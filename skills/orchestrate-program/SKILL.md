@@ -1,0 +1,31 @@
+---
+name: orchestrate-program
+description: Coordinate multi-node dependency DAGs, branch ownership locks, ready queues, stall recovery, upstream invalidation, and parallel worker handoffs.
+---
+
+# Orchestrate Program
+
+## Purpose
+Coordinate multi-task dependency DAGs ([task-graph.schema.json](../../schemas/task-graph.schema.json)), `1 writer per branch` ownership locks (`E09`), worker/verifier capacity balancing, `E26` wait-vs-stall detection, `E27` upstream invalidation, crash recovery, and bounded autonomous loops.
+
+## Applicability & Skip Rules
+- **Apply:** `program-orchestration` (`orchestrated` / `product-engineering`) and `autonomous-run` (`engineered`).
+- **Skip (`E01`, `E15`, `E30`):** Single-slice `direct`/`verified` tasks, read-only `investigation`/`review-only` routes, or uniform multi-file mechanical edits better solved by 1 tested `T0` codemod (`E30`).
+
+## Roles & Authority
+- [Orchestrator](../../roles/orchestrator.md) (sub-coordinators are `orchestrator` instances, preserving strictly 7 roles), [Worker-Owner](../../roles/worker-owner.md), [Verifier](../../roles/verifier.md), [Integration](../../roles/integration.md).
+- **Hard boundaries:** Orchestrator **never writes worker code** in program mode (`orchestrator-no-worker-code`); workers cannot inject unrelated tasks or self-approve gates (`E05`, `E09`); `git worktree` isolates files only and is **not** an OS/security sandbox.
+
+## Orchestration Capabilities
+- **Graph, Ownership & `dispatch`:** Validate acyclic 10-state DAGs (`PENDING`..`NEEDS_DECISION`) and single active writer per branch/worktree via `sp graph validate` and `sp task validate` (`E09`). Prove 1 vertical slice end-to-end before fanning out; pull `sp task ready` / `sp graph ready`, record transitions via `sp task transition`, and compile minimal briefs via `sp context compile`.
+- **Selective `swarm` & `E30` Exception:** Parallelize independent branches/worktrees only when contracts and `allowed_paths` are disjoint and host subagents exist; balance coding workers against verifier/integration capacity; route uniform migrations to 1 tested `T0` codemod (`E30`).
+- **Wait-vs-Stall & `recover-worker` (`E08`, `E26`):** Use `sp task check-stall` and `sp graph status` to distinguish `waiting` external CI from `stalled` heartbeats without LLM polling loops. On crash/stall, run `sp graph reconcile` and `sp checkpoint reconcile --strict` ([checkpoint-resume.md](../../playbooks/checkpoint-resume.md)) before resuming or replacing the owner.
+- **Upstream Invalidation (`E27`):** When an upstream contract/interface changes, run `sp graph invalidate --id <id> --reason "<text>"` to mark `invalidated_by[]`, refresh downstream briefs, and require fresh `PASS` receipts before `--clear-invalidation`.
+- **`autonomous-loop` & `E10` Honesty:** Inspect `sp route-preflight` `host_capabilities`. When `subagents_via_sp_cli` is `false` or parallel subagents are absent, run sequentially (`Worker -> Verifier -> Reviewer`) or mark `BLOCKED`; when `background_wake_daemon` is `false`, refuse unattended/overnight continuation promises.
+
+## Stop & Deferral Rules
+- Stop at `contract.endpoint` (`E13`); log out-of-scope ideas to `.stackpowers/deferred-work.md` ([deferred-work.md](../../templates/deferred-work.md), `E25`).
+
+## Canonical References
+- Playbooks: [route-program-orchestration.md](../../playbooks/route-program-orchestration.md), [route-autonomous-run.md](../../playbooks/route-autonomous-run.md), [ship-pr-stack.md](../../playbooks/ship-pr-stack.md), [checkpoint-resume.md](../../playbooks/checkpoint-resume.md), [execution-routing.md](../../playbooks/execution-routing.md), [model-routing.md](../../playbooks/model-routing.md)
+- Roles, schemas & policies: [orchestrator.md](../../roles/orchestrator.md), [worker-owner.md](../../roles/worker-owner.md), [verifier.md](../../roles/verifier.md), [integration.md](../../roles/integration.md), [task-graph.schema.json](../../schemas/task-graph.schema.json), [checkpoint.schema.json](../../schemas/checkpoint.schema.json), [policies.md](../../principles/policies.md), [MATRIX.md](../../adapters/MATRIX.md)
