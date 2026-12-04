@@ -457,7 +457,7 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
       if (remainder !== '') return full;
       const after = str.slice(offset + full.length);
       const isNounModifierPhrase = new RegExp(
-        String.raw`^\s*(?:${MUTATING_VERB_SRC})(?:\s*\/\s*(?:${MUTATING_VERB_SRC}))*\s+(?:behavior|behaviour|flow|logic|mode|handling|semantics|mechanism|strategy|lifecycle)\b`,
+        String.raw`^\s*(?:(?:just|only|simply)\s+)?(?:${MUTATING_VERB_SRC})(?:\s*\/\s*(?:${MUTATING_VERB_SRC}))*\s+(?:behavior|behaviour|flow|logic|mode|handling|semantics|mechanism|strategy|lifecycle|path|step|check|code|diff|pipeline|operation|rule|change|handler|function|method)\b`,
       ).test(after);
       return isNounModifierPhrase ? ' ' : '; ';
     })
