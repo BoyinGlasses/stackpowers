@@ -1328,3 +1328,135 @@ test('trigger-lint Iteration 10b: polite fillers in parens, noun-modifier (read-
     assert.equal(r.write_allowed, true, `${prompt}: ${JSON.stringify(r)}`);
   }
 });
+
+test('trigger-lint Iteration 11a: objectless coordinated write/ship prohibitions, 2-clause comma-and, refactor guardrails, and ReDoS guard', () => {
+  // Objectless coordinated prohibitions without trailing mutating action
+  for (const [prompt, expectedRoute] of [
+    ['Explain PR, do not push and edit', 'investigation'],
+    ['Explain PR, do not push, deploy, and edit', 'investigation'],
+    ['Review PR, do not push and edit', 'review-only'],
+    ['Explain code, do not refactor and edit', 'investigation'],
+    ['Prepare PR, do not push, edit, or merge', 'investigation'],
+    ['Explain PR, do not edit, push, or deploy', 'investigation'],
+    ['Explain PR, do not edit and push', 'investigation'],
+    ['Explain PR, do not refactor', 'investigation'],
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, expectedRoute, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, false, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_boundary, 'none', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // Objectless coordinated prohibitions paired with bug-fix mutation require clarification
+  for (const prompt of [
+    'Fix bug, do not push and edit',
+    'Fix bug, do not push or edit',
+    'Fix bug, do not update or edit',
+    'Fix bug in handler that fails and do not push and edit',
+    'Fix bug in handler that fails and do not refactor and edit',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'investigation', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, false, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_boundary, 'none', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, true, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // 2-clause ", and" positive second clause preserved
+  for (const [prompt, expectedRoute, expectedEndpoint] of [
+    ['Prepare PR, do not push, and edit', 'pr-finishing', 'merge-ready'],
+    ['Explain PR, do not push, and edit', 'feature', 'implement-and-verify'],
+    ['Prepare PR, do not push, and merge PR', 'pr-finishing', 'merged'],
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, expectedRoute, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, true, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.endpoint, expectedEndpoint, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // Descriptive bug reports with negated non-core verbs preserved
+  for (const prompt of [
+    'Fix bug: function does not refactor',
+    'Fix bug: handlers do not update or delete',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'bug-fix', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, true, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // ReDoS guard on long coordinated objectless verb chains
+  const t0 = performance.now();
+  const redosObj = routePreflight({ prompt: `Explain PR, do not ${'push, '.repeat(30)}and edit` });
+  const dt0 = performance.now() - t0;
+  assert.equal(redosObj.route, 'investigation');
+  assert.equal(redosObj.write_allowed, false);
+  assert.equal(redosObj.clarification_needed, false);
+  assert.ok(dt0 < 5000, `Expected <5000ms, got ${dt0.toFixed(1)}ms`);
+});
+
+test('trigger-lint Iteration 11b: simply/now paren fillers, purpose-clause symptom guards, noun-modifier (read-only) heads, and paren call args', () => {
+  // Findings 1 & 4: simply/now filler adverbs and foo(a, b) paren args inside prohibition parens
+  for (const prompt of [
+    'Inspect handler that fails (simply do not edit files) fix it',
+    'Inspect handler that fails (now do not edit files) fix it',
+    'Inspect handler that fails (do not edit foo(a, b) files) fix it',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'investigation', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, false, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_boundary, 'none', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, true, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // Non-prohibition (now that ...) parenthetical must not trigger read-only blocking
+  const nowThat = routePreflight({ prompt: 'Inspect handler that fails (now that tests pass) fix it' });
+  assert.equal(nowThat.route, 'bug-fix');
+  assert.equal(nowThat.write_allowed, true);
+  assert.equal(nowThat.clarification_needed, false);
+
+  // Finding 2: purpose/subordinate conjunctions stop SYMPTOM_GUARD_WORD_SRC
+  for (const prompt of [
+    'Fix bug and refactor auth so it never fails',
+    'Fix bug and refactor auth so it returns clean JSON',
+    'Fix bug; refactor auth so it never fails',
+    'Fix bug: parser throws TypeError and refactor auth so it never fails',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'refactor', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, true, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // Guardrail: real symptom predicates remain bug-fix
+  const symptomBug = routePreflight({ prompt: 'Fix bug: save button fails and rename button crashes' });
+  assert.equal(symptomBug.route, 'bug-fix');
+  assert.equal(symptomBug.write_allowed, true);
+  assert.equal(symptomBug.clarification_needed, false);
+
+  // Finding 3: expanded singular noun-modifier heads & leading adverbs vs trailing imperatives
+  for (const prompt of [
+    'Explain (read-only) update path',
+    'Explain (read-only) patch step',
+    'Explain (read-only) fix check',
+    'Explain (read-only) just update behavior',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'investigation', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.rigor, 'direct', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, false, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  for (const prompt of [
+    'Explain (read-only) fix it',
+    'Explain (read-only) update config',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'investigation', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, false, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, true, `${prompt}: ${JSON.stringify(r)}`);
+  }
+});
