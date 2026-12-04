@@ -1,0 +1,497 @@
+import { checkFreshness, validateReceipt } from './evidence.mjs';
+
+export const TELEMETRY_UNAVAILABLE = 'unavailable';
+
+export const SUPPORTED_HOSTS = new Set(['claude', 'agy', 'codex', 'opencode', 'node']);
+
+export const VALID_STEP_TYPES = new Set(['tool', 'semantic']);
+export const VALID_RISK_LEVELS = new Set(['low', 'med', 'high']);
+
+function isFiniteNonNeg(v) {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0;
+}
+
+function isPlainObject(v) {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
+function pickFinite(obj, keys) {
+  if (!isPlainObject(obj)) return null;
+  for (const k of keys) {
+    if (isFiniteNonNeg(obj[k])) return obj[k];
+  }
+  return null;
+}
+
+export function normalizeTelemetry(raw = {}) {
+  const src = isPlainObject(raw) ? raw : {};
+  const m = isPlainObject(src.metrics) ? src.metrics : {};
+  const pick = (key) => {
+    if (isFiniteNonNeg(m[key])) return m[key];
+    if (isFiniteNonNeg(src[key])) return src[key];
+    return TELEMETRY_UNAVAILABLE;
+  };
+  return {
+    tokens_in: pick('tokens_in'),
+    tokens_out: pick('tokens_out'),
+    cost_usd: pick('cost_usd'),
+    duration_ms: pick('duration_ms'),
+    retries: pick('retries'),
+  };
+}
+
+function extractStageCosts(obj) {
+  if (!isPlainObject(obj)) return null;
+  const coord = pickFinite(obj, ['coord', 'coordination', 'coord_cost']);
+  const impl = pickFinite(obj, ['impl', 'implementation', 'impl_cost']);
+  const verify = pickFinite(obj, ['verify', 'verification', 'verify_cost']);
+  const review = pickFinite(obj, ['review', 'review_cost']);
+  const repair = pickFinite(obj, ['repair', 'repair_cost']);
+  const hasAnyStageKey = ['coord', 'coordination', 'coord_cost', 'impl', 'implementation', 'impl_cost', 'verify', 'verification', 'verify_cost', 'review', 'review_cost', 'repair', 'repair_cost'].some(
+    (k) => Object.prototype.hasOwnProperty.call(obj, k),
+  );
+  if (!hasAnyStageKey) return null;
+  const allPresent = [coord, impl, verify, review, repair].every((v) => v !== null);
+  return {
+    allPresent,
+    coord: coord ?? TELEMETRY_UNAVAILABLE,
+    impl: impl ?? TELEMETRY_UNAVAILABLE,
+    verify: verify ?? TELEMETRY_UNAVAILABLE,
+    review: review ?? TELEMETRY_UNAVAILABLE,
+    repair: repair ?? TELEMETRY_UNAVAILABLE,
+    total: allPresent ? Number((coord + impl + verify + review + repair).toFixed(6)) : TELEMETRY_UNAVAILABLE,
+  };
+}
+
+function extractHumanEffort(obj) {
+  if (!isPlainObject(obj)) return null;
+  const mins = pickFinite(obj, ['human_minutes', 'human_repair_minutes']);
+  const hours = pickFinite(obj, ['human_hours']);
+  if (mins === null && hours === null) return null;
+  return {
+    ...(mins !== null ? { human_minutes: mins } : {}),
+    ...(hours !== null ? { human_hours: hours } : {}),
+    note: 'Tracked separately from USD runtime cost (no unit mixing).',
+  };
+}
+
+function computePoolTelemetry(items, baseMetrics) {
+  if (!Array.isArray(items) || items.length === 0) return baseMetrics;
+  const result = { ...baseMetrics };
+  for (const field of ['tokens_in', 'tokens_out', 'cost_usd', 'duration_ms', 'retries']) {
+    if (result[field] !== TELEMETRY_UNAVAILABLE) continue;
+    if (items.every((it) => isPlainObject(it) && isFiniteNonNeg(it[field]))) {
+      const sum = items.reduce((acc, it) => acc + it[field], 0);
+      result[field] = field === 'cost_usd' ? Number(sum.toFixed(6)) : sum;
+    }
+  }
+  return result;
+}
+
+export function computeCostMetrics(metricsInput = null) {
+  if (!isPlainObject(metricsInput)) {
+    return {
+      cost_per_accepted_pr: TELEMETRY_UNAVAILABLE,
+      metrics: normalizeTelemetry(),
+      comparison: null,
+      stage_breakdown: null,
+      human_effort: null,
+    };
+  }
+
+  let metrics = normalizeTelemetry(metricsInput);
+  const humanEffort = extractHumanEffort(metricsInput);
+  const stageBreakdown = extractStageCosts(metricsInput);
+
+  let costPerAcceptedPr = TELEMETRY_UNAVAILABLE;
+  let comparison = null;
+
+  // 1. Direct stage breakdown path
+  if (stageBreakdown) {
+    const accepted = pickFinite(metricsInput, ['accepted', 'accepted_prs']);
+    if (stageBreakdown.allPresent && accepted !== null && accepted > 0) {
+      costPerAcceptedPr = Number((stageBreakdown.total / accepted).toFixed(6));
+    }
+  }
+
+  // 2. Named comparisons map path (E11: e.g. cheap vs strong)
+  if (isPlainObject(metricsInput.comparisons)) {
+    const entries = {};
+    let sumCost = 0;
+    let sumAccepted = 0;
+    let allValidForAggregate = true;
+
+    for (const [name, entry] of Object.entries(metricsInput.comparisons)) {
+      if (!isPlainObject(entry)) {
+        allValidForAggregate = false;
+        continue;
+      }
+      const unitCost = pickFinite(entry, ['unit_cost']);
+      const calls = pickFinite(entry, ['calls']);
+      const explicitTotal = pickFinite(entry, ['total_cost', 'total_cost_usd']);
+      const stageEntry = extractStageCosts(entry);
+      let totalCost = TELEMETRY_UNAVAILABLE;
+
+      if (explicitTotal !== null) {
+        totalCost = explicitTotal;
+      } else if (unitCost !== null && calls !== null) {
+        totalCost = Number((unitCost * calls).toFixed(6));
+      } else if (stageEntry && stageEntry.allPresent) {
+        totalCost = stageEntry.total;
+      }
+
+      const acceptedPrs = pickFinite(entry, ['accepted_prs', 'accepted']);
+      const perAccepted =
+        totalCost !== TELEMETRY_UNAVAILABLE && acceptedPrs !== null && acceptedPrs > 0
+          ? Number((totalCost / acceptedPrs).toFixed(6))
+          : TELEMETRY_UNAVAILABLE;
+
+      entries[name] = {
+        total_cost: totalCost,
+        accepted_prs: acceptedPrs ?? TELEMETRY_UNAVAILABLE,
+        cost_per_accepted_pr: perAccepted,
+      };
+
+      if (totalCost !== TELEMETRY_UNAVAILABLE && acceptedPrs !== null && acceptedPrs > 0) {
+        sumCost += totalCost;
+        sumAccepted += acceptedPrs;
+      } else {
+        allValidForAggregate = false;
+      }
+    }
+
+    const entryList = Object.entries(entries).filter(([, v]) => isFiniteNonNeg(v.total_cost));
+    let recommended = null;
+    if (entryList.length > 0) {
+      entryList.sort((a, b) => {
+        const aMetric = isFiniteNonNeg(a[1].cost_per_accepted_pr) ? a[1].cost_per_accepted_pr : a[1].total_cost;
+        const bMetric = isFiniteNonNeg(b[1].cost_per_accepted_pr) ? b[1].cost_per_accepted_pr : b[1].total_cost;
+        return aMetric - bMetric;
+      });
+      recommended = entryList[0][0];
+    }
+
+    comparison = {
+      entries,
+      ...(entries.cheap
+        ? {
+            cheap_total_cost: entries.cheap.total_cost,
+            cheap_cost_per_accepted_pr: entries.cheap.cost_per_accepted_pr,
+          }
+        : {}),
+      ...(entries.strong
+        ? {
+            strong_total_cost: entries.strong.total_cost,
+            strong_cost_per_accepted_pr: entries.strong.cost_per_accepted_pr,
+          }
+        : {}),
+      recommended,
+    };
+
+    if (costPerAcceptedPr === TELEMETRY_UNAVAILABLE && sumAccepted > 0 && allValidForAggregate) {
+      costPerAcceptedPr = Number((sumCost / sumAccepted).toFixed(6));
+    }
+  }
+
+  // 3. candidates[] / runs[] path
+  const pool = Array.isArray(metricsInput.candidates)
+    ? metricsInput.candidates
+    : Array.isArray(metricsInput.runs)
+      ? metricsInput.runs
+      : null;
+
+  if (pool) {
+    metrics = computePoolTelemetry(pool, metrics);
+    let totalPoolCost = 0;
+    let acceptedCount = 0;
+    let missingAcceptedCost = false;
+    const candidateEntries = {};
+
+    for (let i = 0; i < pool.length; i++) {
+      const item = pool[i];
+      if (!isPlainObject(item)) continue;
+
+      let effectiveCost = null;
+      const explicitTotal = pickFinite(item, ['total_cost_usd', 'total_cost']);
+      const itemStage = extractStageCosts(item);
+      const unitCost = pickFinite(item, ['unit_cost']);
+      const calls = pickFinite(item, ['calls']);
+      const baseCostUsd = pickFinite(item, ['cost_usd']);
+      const retries = isFiniteNonNeg(item.retries) ? item.retries : 0;
+
+      if (explicitTotal !== null) {
+        effectiveCost = explicitTotal;
+      } else if (itemStage && itemStage.allPresent) {
+        effectiveCost = itemStage.total;
+      } else if (unitCost !== null && calls !== null) {
+        effectiveCost = Number((unitCost * calls).toFixed(6));
+      } else if (baseCostUsd !== null) {
+        effectiveCost = Number((baseCostUsd * (1 + retries)).toFixed(6));
+      }
+
+      const itemAccepted = isFiniteNonNeg(item.accepted_prs)
+        ? item.accepted_prs
+        : item.accepted === true
+          ? 1
+          : 0;
+
+      if (itemAccepted > 0) {
+        acceptedCount += itemAccepted;
+        if (effectiveCost === null) {
+          missingAcceptedCost = true;
+        }
+      }
+      if (effectiveCost !== null) {
+        totalPoolCost += effectiveCost;
+      }
+
+      const label = item.model || item.name || item.id || `candidate_${i + 1}`;
+      candidateEntries[label] = {
+        total_cost: effectiveCost ?? TELEMETRY_UNAVAILABLE,
+        accepted_prs: itemAccepted,
+        cost_per_accepted_pr:
+          effectiveCost !== null && itemAccepted > 0
+            ? Number((effectiveCost / itemAccepted).toFixed(6))
+            : TELEMETRY_UNAVAILABLE,
+      };
+    }
+
+    if (costPerAcceptedPr === TELEMETRY_UNAVAILABLE && acceptedCount > 0 && !missingAcceptedCost) {
+      costPerAcceptedPr = Number((totalPoolCost / acceptedCount).toFixed(6));
+    }
+
+    if (!comparison && Object.keys(candidateEntries).length >= 2) {
+      const finiteEntries = Object.entries(candidateEntries).filter(([, v]) => isFiniteNonNeg(v.total_cost));
+      let recommended = null;
+      if (finiteEntries.length > 0) {
+        finiteEntries.sort((a, b) => a[1].total_cost - b[1].total_cost);
+        recommended = finiteEntries[0][0];
+      }
+      comparison = {
+        entries: candidateEntries,
+        recommended,
+      };
+    }
+  }
+
+  return {
+    cost_per_accepted_pr: costPerAcceptedPr,
+    metrics,
+    comparison,
+    stage_breakdown: stageBreakdown,
+    human_effort: humanEffort,
+  };
+}
+
+export function checkEvidenceReuseEligibility({
+  receipt,
+  contract = null,
+  repoDir = null,
+  headSha = null,
+  verifierPath = null,
+  verifierRevision = null,
+  baseDir = process.cwd(),
+} = {}) {
+  if (!isPlainObject(receipt)) {
+    return {
+      reusable: false,
+      justified: false,
+      verdict: null,
+      reason: 'Missing or invalid receipt object',
+      errors: [{ code: 'E31_INVALID_OBJECT', message: 'Receipt must be an object' }],
+      mismatches: [],
+      required_tier: 'T2',
+    };
+  }
+
+  const validation = validateReceipt(receipt, { baseDir });
+  const freshness = checkFreshness({
+    receipt,
+    contract,
+    repoDir,
+    headSha,
+    verifierPath,
+    verifierRevision,
+  });
+
+  const reusable = validation.valid && receipt.verdict === 'PASS' && freshness.fresh;
+  let reason = 'Receipt is valid, PASS, and fresh; reusable at T0 without re-running semantic steps.';
+  if (!validation.valid) {
+    reason = `Receipt failed validation: ${validation.errors.map((e) => e.message).join('; ')}`;
+  } else if (receipt.verdict !== 'PASS') {
+    reason = `Receipt verdict is ${receipt.verdict} (only PASS receipts are reusable).`;
+  } else if (!freshness.fresh) {
+    reason = `Receipt is stale or mismatched (${freshness.code}): ${freshness.mismatches.map((m) => m.message).join('; ')}`;
+  } else if (freshness.justified) {
+    reason = 'Receipt has independent equivalence_justification and passes reuse eligibility at T0.';
+  }
+
+  return {
+    reusable,
+    justified: freshness.justified,
+    verdict: receipt.verdict ?? null,
+    reason,
+    errors: validation.errors,
+    mismatches: freshness.mismatches,
+    required_tier: reusable ? 'T0' : 'T2',
+  };
+}
+
+export function routeBudget({
+  stepType,
+  risk = 'med',
+  host = null,
+  escalate = false,
+  metrics = null,
+  receipt = null,
+  contract = null,
+  repoDir = null,
+  headSha = null,
+  verifierPath = null,
+  verifierRevision = null,
+  baseDir = process.cwd(),
+} = {}) {
+  const normalizedStepType = typeof stepType === 'string' ? stepType.trim().toLowerCase() : '';
+  let normalizedRisk = typeof risk === 'string' ? risk.trim().toLowerCase() : 'med';
+  if (normalizedRisk === 'medium') normalizedRisk = 'med';
+
+  if (!VALID_STEP_TYPES.has(normalizedStepType)) {
+    return {
+      ok: false,
+      exitCode: 2,
+      status: 'INVALID_ARGS',
+      error: `Invalid --step-type "${stepType}": expected tool|semantic`,
+    };
+  }
+  if (!VALID_RISK_LEVELS.has(normalizedRisk)) {
+    return {
+      ok: false,
+      exitCode: 2,
+      status: 'INVALID_ARGS',
+      error: `Invalid --risk "${risk}": expected low|med|high`,
+    };
+  }
+
+  const normalizedHost = typeof host === 'string' && host.trim() ? host.trim().toLowerCase() : null;
+  let hostStatus = null;
+  let hostNote = null;
+
+  if (normalizedHost) {
+    if (normalizedHost === 'cursor' || !SUPPORTED_HOSTS.has(normalizedHost)) {
+      return {
+        ok: false,
+        exitCode: 2,
+        status: 'BLOCKED',
+        unsupported: true,
+        host: normalizedHost,
+        host_status: 'unsupported',
+        tier: null,
+        executor: null,
+        model_required: false,
+        reason: `E10: Host "${normalizedHost}" is unsupported/unverified; cannot fabricate reasoning tiers.`,
+        cost_per_accepted_pr: TELEMETRY_UNAVAILABLE,
+        metrics: normalizeTelemetry(),
+      };
+    }
+
+    if (normalizedHost === 'opencode') {
+      hostStatus = 'unverified-live';
+      if (normalizedStepType === 'semantic') {
+        return {
+          ok: false,
+          exitCode: 2,
+          status: 'BLOCKED',
+          unsupported: false,
+          host: normalizedHost,
+          host_status: 'unverified-live',
+          tier: null,
+          executor: null,
+          model_required: false,
+          reason: 'E10: Host "opencode" is unverified-live in this environment; semantic model routing is blocked.',
+          cost_per_accepted_pr: TELEMETRY_UNAVAILABLE,
+          metrics: normalizeTelemetry(),
+        };
+      }
+      hostNote = 'Host "opencode" is unverified-live; deterministic T0 tool execution runs locally via Node.';
+    } else {
+      hostStatus = 'supported';
+    }
+  }
+
+  let tier;
+  let executor;
+  let modelRequired;
+  let rationale;
+
+  if (normalizedStepType === 'tool') {
+    tier = 'T0';
+    executor = 'tool';
+    modelRequired = false;
+    rationale = 'E21: Deterministic tool/check step routes to T0 without consuming model tokens.';
+  } else {
+    executor = 'agent';
+    modelRequired = true;
+    if (normalizedRisk === 'low') {
+      tier = 'T1';
+      rationale = 'Low-risk semantic step routes to T1 fast tier.';
+    } else if (normalizedRisk === 'med') {
+      tier = 'T2';
+      rationale = 'Medium-risk semantic step routes to T2 standard tier.';
+    } else {
+      tier = escalate ? 'T4' : 'T3';
+      rationale = escalate
+        ? 'Escalated high-risk semantic step routes to T4 expert tier.'
+        : 'High-risk semantic step routes to T3 deep reasoning tier.';
+    }
+  }
+
+  const evidenceReuse = receipt
+    ? checkEvidenceReuseEligibility({
+        receipt,
+        contract,
+        repoDir,
+        headSha,
+        verifierPath,
+        verifierRevision,
+        baseDir,
+      })
+    : null;
+
+  const cost = computeCostMetrics(metrics);
+
+  return {
+    ok: true,
+    exitCode: 0,
+    status: 'OK',
+    step_type: normalizedStepType,
+    risk: normalizedRisk,
+    host: normalizedHost,
+    ...(hostStatus ? { host_status: hostStatus } : {}),
+    ...(hostNote ? { host_note: hostNote } : {}),
+    tier,
+    executor,
+    model_required: modelRequired,
+    rationale,
+    cost_per_accepted_pr: cost.cost_per_accepted_pr,
+    metrics: cost.metrics,
+    ...(cost.comparison ? { comparison: cost.comparison } : {}),
+    ...(cost.stage_breakdown ? { stage_breakdown: cost.stage_breakdown } : {}),
+    ...(cost.human_effort ? { human_effort: cost.human_effort } : {}),
+    ...(evidenceReuse ? { evidence_reuse: evidenceReuse } : {}),
+  };
+}
+
+export function generateBudgetReport({ metrics = null } = {}) {
+  const cost = computeCostMetrics(metrics);
+  const notes = [
+    'Missing or unmeasured telemetry is strictly reported as "unavailable", never 0 or null.',
+    'Cost per accepted PR accounts for coordination, implementation, verification, review, and retry/repair overhead.',
+  ];
+  return {
+    ok: true,
+    exitCode: 0,
+    status: 'OK',
+    ...cost,
+    notes,
+  };
+}
