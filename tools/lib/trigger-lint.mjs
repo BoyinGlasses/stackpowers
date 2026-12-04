@@ -545,15 +545,25 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
       ambiguityReasons.push('E18: Performance request lacks target metric, threshold, or representative workload/baseline');
     }
   } else if (
-    /\b(refactor|simplify|clean\s+up|restructure|rename|extract)\b/.test(
-      lower.replace(
-        new RegExp(
-          String.raw`\b(?:do\s+not|don't|dont|does\s+not|doesn't|did\s+not|didn't|is\s+not|isn't|are\s+not|aren't|was\s+not|wasn't|were\s+not|weren't|must\s+not|mustn't|should\s+not|shouldn't|shall\s+not|will\s+not|won't|would\s+not|wouldn't|cannot|can't|could\s+not|couldn't|never|fail(?:s|ed|ing)?\s+to|without)\s+${POST_NEG_ADV_SRC}(?:refactor(?:ing)?|simplif(?:y|ying)|clean(?:ing)?\s+up|restructur(?:e|ing)|renam(?:e|ing)|extract(?:ing)?)\b`,
-          'gi',
-        ),
-        ' ',
-      ),
-    )
+    (() => {
+      const REFACTOR_WORD_SRC =
+        '(?:refactor(?:ing)?|simplif(?:y|ying)|clean(?:ing)?\\s+up|restructur(?:e|ing)|renam(?:e|ing)|extract(?:ing)?)';
+      const REFACTOR_ADV_SRC = '(?:(?:[a-z]{2,15}ly|at\\s+all)\\s+){0,3}';
+      const COORD_NEG_REFACTOR_PREFIX_SRC = `(?:[a-z0-9_-]+(?:\\s*,\\s*(?:(?:or|nor)\\s+)?|\\s+(?:or|nor)\\s+)${REFACTOR_ADV_SRC}){0,3}`;
+      const NEGATED_REFACTOR_RE = new RegExp(
+        String.raw`\b(?:do\s+not|don't|dont|does\s+not|doesn't|did\s+not|didn't|is\s+not|isn't|are\s+not|aren't|was\s+not|wasn't|were\s+not|weren't|must\s+not|mustn't|should\s+not|shouldn't|shall\s+not|will\s+not|won't|would\s+not|wouldn't|cannot|can't|could\s+not|couldn't|never|fail(?:s|ed|ing)?\s+to|without)\s+${REFACTOR_ADV_SRC}${COORD_NEG_REFACTOR_PREFIX_SRC}${REFACTOR_WORD_SRC}(?:(?:\s*,\s*(?:(?:or|nor)\s+)?|\s+(?:or|nor)\s+)${REFACTOR_ADV_SRC}${REFACTOR_WORD_SRC}){0,3}\b`,
+        'gi',
+      );
+      const refactorTestText = lower.replace(NEGATED_REFACTOR_RE, ' ');
+      const BUG_FIX_LEAD_RE =
+        /^(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|kindly)\s+)*fix\s+(?:(?:the|a|an|this|that)\s+)?(?:[a-z0-9_-]+\s+)?bugs?(?:\s*:|\b)/;
+      const ACTIVE_COORD_REFACTOR_RE =
+        /(?:\b(?:and|then|also)\s+|[;.]\s*)(?:(?:please|kindly|just|now|simply|only)\s+)*(?:refactor|simplify|clean\s+up|restructure|rename|extract)\b/;
+      if (BUG_FIX_LEAD_RE.test(lower) && !ACTIVE_COORD_REFACTOR_RE.test(refactorTestText)) {
+        return false;
+      }
+      return /\b(refactor|simplify|clean\s+up|restructure|rename|extract)\b/.test(refactorTestText);
+    })()
   ) {
     route = 'refactor';
     rigor = /\b(typo|comment|rename|single|one-line|trivial)\b/.test(lower) ? 'direct' : 'verified';
