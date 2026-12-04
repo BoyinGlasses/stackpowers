@@ -461,6 +461,8 @@ export function parseUnifiedDiff(diffText = '') {
   let current = null;
 
   let currentHunk = null;
+  let oldLineCursor = 1;
+  let newLineCursor = 1;
 
   const pushCurrent = () => {
     if (!current) return;
@@ -507,12 +509,22 @@ export function parseUnifiedDiff(diffText = '') {
     if (!current) continue;
 
     if (rawLine.startsWith('@@')) {
-      const hm = rawLine.match(/^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/);
+      const hm = rawLine.match(/^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@/);
+      const oldStart = hm ? Number(hm[1]) : 1;
+      const oldCount = hm && hm[2] !== undefined ? Number(hm[2]) : 1;
+      const newStart = hm ? Number(hm[3]) : 1;
+      const newCount = hm && hm[4] !== undefined ? Number(hm[4]) : 1;
+      oldLineCursor = oldStart;
+      newLineCursor = newStart;
       currentHunk = {
-        oldStart: hm ? Number(hm[1]) : 1,
-        newStart: hm ? Number(hm[2]) : 1,
+        oldStart,
+        oldCount,
+        newStart,
+        newCount,
+        newEnd: newStart + Math.max(0, newCount - 1),
         addedLines: [],
         removedLines: [],
+        modifiedNewLines: [],
       };
       current.hunks.push(currentHunk);
       continue;
@@ -550,11 +562,24 @@ export function parseUnifiedDiff(diffText = '') {
     } else if (rawLine.startsWith('+') && !rawLine.startsWith('+++')) {
       const added = rawLine.slice(1);
       current.addedLines.push(added);
-      if (currentHunk) currentHunk.addedLines.push(added);
+      if (currentHunk) {
+        currentHunk.addedLines.push(added);
+        currentHunk.modifiedNewLines.push(newLineCursor);
+        newLineCursor++;
+      }
     } else if (rawLine.startsWith('-') && !rawLine.startsWith('---')) {
       const removed = rawLine.slice(1);
       current.removedLines.push(removed);
-      if (currentHunk) currentHunk.removedLines.push(removed);
+      if (currentHunk) {
+        currentHunk.removedLines.push(removed);
+        currentHunk.modifiedNewLines.push(newLineCursor);
+        oldLineCursor++;
+      }
+    } else if (rawLine.startsWith(' ')) {
+      if (currentHunk) {
+        oldLineCursor++;
+        newLineCursor++;
+      }
     }
   }
 
@@ -1525,18 +1550,36 @@ export function reviewScope({
               break;
             }
           }
-        } else if (currFns.length > 0 && Array.isArray(f.hunks) && f.hunks.length > 0) {
+        }
+        if (!enclosingFnWeakened && currFns.length > 0 && Array.isArray(f.hunks) && f.hunks.length > 0) {
           for (const h of f.hunks) {
             const hunkRemoved = stripJsCommentsFromLines(h.removedLines).lines;
             const hunkAdded = stripJsCommentsFromLines(h.addedLines).lines;
             if (!hasRealGuardInLines(hunkRemoved) || hasRealGuardInLines(hunkAdded)) continue;
-            const enclosing = currFns.find((fn) => h.newStart >= fn.startLine && h.newStart <= fn.endLine);
-            if (enclosing && !hasRealGuardInLines(enclosing.lines) && hasUnconditionalAllowInLines(enclosing.lines)) {
+            const modLines =
+              Array.isArray(h.modifiedNewLines) && h.modifiedNewLines.length > 0 ? h.modifiedNewLines : null;
+            const overlapping = modLines
+              ? currFns.filter((fn) => modLines.some((ln) => ln >= fn.startLine && ln <= fn.endLine))
+              : currFns.filter((fn) => {
+                  const hEnd = typeof h.newEnd === 'number' ? h.newEnd : h.newStart;
+                  return fn.endLine >= h.newStart && fn.startLine <= hEnd;
+                });
+            if (overlapping.some((fn) => !hasRealGuardInLines(fn.lines) && hasUnconditionalAllowInLines(fn.lines))) {
               enclosingFnWeakened = true;
               break;
             }
+            if (overlapping.length === 0 && modLines) {
+              const currAllLines = stripJsCommentsFromLines(currText.split(/\r?\n/)).lines;
+              const minLn = Math.max(1, Math.min(...modLines) - 1);
+              const maxLn = Math.min(currAllLines.length, Math.max(...modLines) + 4);
+              const localSlice = currAllLines.slice(minLn - 1, maxLn);
+              if (!hasRealGuardInLines(localSlice) && hasUnconditionalAllowInLines(localSlice)) {
+                enclosingFnWeakened = true;
+                break;
+              }
+            }
           }
-        } else {
+        } else if (!enclosingFnWeakened && currFns.length === 0) {
           const currStripped = stripJsCommentsFromLines(currText.split(/\r?\n/));
           enclosingFnWeakened = !hasRealGuardInLines(currStripped.lines) && hasUnconditionalAllowInLines(currStripped.lines);
         }
