@@ -1,0 +1,20 @@
+{
+  "name": "stackpowers",
+  "description": "Adaptive, verification-first agentic engineering plugin framework with dynamic routing, real product verification, and evidence-gated completion.",
+  "version": "0.1.0",
+  "author": {
+    "name": "BoyinGlasses",
+    "url": "https://github.com/BoyinGlasses"
+  },
+  "homepage": "https://github.com/BoyinGlasses/stackpowers",
+  "repository": "https://github.com/BoyinGlasses/stackpowers",
+  "license": "MIT",
+  "keywords": [
+    "stackpowers",
+    "skills",
+    "verification",
+    "engineering",
+    "workflows"
+  ],
+  "icon": "./assets/icon.png"
+}

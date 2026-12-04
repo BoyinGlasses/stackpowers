@@ -1,0 +1,22 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "stackpowers",
+  "description": "Stackpowers adaptive agentic engineering framework marketplace",
+  "owner": {
+    "name": "BoyinGlasses",
+    "url": "https://github.com/BoyinGlasses"
+  },
+  "plugins": [
+    {
+      "name": "stackpowers",
+      "description": "Adaptive, verification-first agentic engineering plugin framework",
+      "version": "0.1.0",
+      "source": "./",
+      "author": {
+        "name": "BoyinGlasses",
+        "url": "https://github.com/BoyinGlasses"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}
