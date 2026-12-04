@@ -711,3 +711,59 @@ test('serializeCheckpointMarkdown and parseCheckpointMarkdown roundtrip JSON-lik
   assert.equal(validateCheckpoint(parsedQuoted).valid, true);
   assert.deepEqual(parsedQuoted, quotedBudget);
 });
+
+test('trigger-lint Iteration 5: first-person/RBAC/Claude bug reports stay bug-fix and E15 clause bypasses stay blocked', () => {
+  for (const prompt of [
+    'Fix bug: I cannot edit my profile',
+    'Fix bug: we cannot edit our settings',
+    "Fix bug: we can't edit config in UI",
+    'Fix bug where I cannot edit profile',
+    'Fix bug where we cannot modify records',
+    'Fix bug: user must not edit admin profile',
+    'Fix bug: guest must not modify settings',
+    "Fix bug: admin mustn't edit locked rows",
+    'Fix bug: system shall not write logs on error',
+    'Fix bug: Claude cannot edit files in workspace',
+    'Fix bug where user must not edit admin profile',
+    'Fix bug where we do not modify records',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'bug-fix', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, true, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  for (const prompt of [
+    'Fix bug in function that ignores errors and do not modify `auth.js`',
+    'Fix bug in handler that ignores errors and do not touch `src/app.js`',
+    'Fix bug in function that ignores errors and do not modify tests',
+    'Fix bug in function that ignores errors and do not modify src/',
+    'Fix bug in function that ignores errors and do not touch tests/',
+    'Fix bug in function that ignores errors and do not ever edit files',
+    'Fix bug in handler that fails and do not simply edit files',
+    'Fix bug in handler that fails and never ever modify config',
+    'Fix bug in handler that fails or do not edit files',
+    'Fix bug where API does not modify X and you must not edit Y',
+    'Fix bug in handler that fails or never modify config',
+    'Fix bug in handler that fails or prohibit any edits',
+    'Fix bug in function that ignores errors and do not modify "config.json"',
+    "Fix bug in function that ignores errors and do not modify 'auth.js'",
+    'Fix bug in function that ignores errors and do not modify src/auth',
+    'Fix bug in function that ignores errors and do not modify auth.js',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.write_allowed, false, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, true, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_boundary, 'none', `${prompt}: ${JSON.stringify(r)}`);
+    assert.notEqual(r.endpoint, 'merged', `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  const ensureRo = routePreflight({ prompt: 'Ensure that you do not edit files' });
+  assert.equal(ensureRo.route, 'investigation');
+  assert.equal(ensureRo.write_allowed, false);
+  assert.equal(ensureRo.write_boundary, 'none');
+
+  const prNoEverMerge = routePreflight({ prompt: 'Prepare PR, do not ever merge' });
+  assert.equal(prNoEverMerge.route, 'pr-finishing');
+  assert.equal(prNoEverMerge.endpoint, 'merge-ready');
+});
