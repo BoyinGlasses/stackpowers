@@ -243,6 +243,12 @@ function main() {
         ]);
         process.exit(2);
       }
+      if (flags['diff-base'] !== undefined && (typeof flags['diff-base'] !== 'string' || !flags['diff-base'].trim())) {
+        emit({ ok: false, error: 'gate evaluate --diff-base requires a non-empty git ref' }, jsonMode, [
+          'Error: --diff-base requires a non-empty git ref',
+        ]);
+        process.exit(2);
+      }
       const contract = readJsonFile(flags.contract);
       const receipt = readJsonFile(flags.receipt);
       const diffText = typeof flags.diff === 'string' ? fs.readFileSync(path.resolve(flags.diff), 'utf8') : null;
