@@ -1,0 +1,344 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+
+export const REQUIRED_RECEIPT_FIELDS = [
+  'contract_id',
+  'contract_revision',
+  'artifact',
+  'verifier',
+  'scenario',
+  'properties',
+  'environment',
+  'command',
+  'exit_status',
+  'expected',
+  'observed',
+  'artifacts',
+  'verdict',
+  'actor',
+];
+
+export const VALID_VERDICTS = new Set(['PASS', 'FAIL', 'INCONCLUSIVE', 'BLOCKED']);
+export const VALID_ARTIFACT_KINDS = new Set(['git-commit', 'working-tree', 'build', 'pr', 'fixture']);
+
+export function resolveGitHead(repoDir) {
+  if (!repoDir) return null;
+  try {
+    const out = execFileSync('git', ['-C', path.resolve(repoDir), 'rev-parse', 'HEAD'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 3000,
+    });
+    const sha = out.trim();
+    return sha || null;
+  } catch {
+    return null;
+  }
+}
+
+export function computeFileSha256(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) return null;
+  const buf = fs.readFileSync(filePath);
+  return `sha256:${crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16)}`;
+}
+
+export function createReceipt({
+  contractId,
+  contractRevision = 1,
+  artifactKind = 'git-commit',
+  artifactIdentity = null,
+  repoDir = null,
+  verifierId,
+  verifierRevision = null,
+  verifierPath = null,
+  scenario,
+  properties = [],
+  environment = `${process.platform} node ${process.version}`,
+  command,
+  exitStatus,
+  expected,
+  observed,
+  artifacts = [],
+  verdict,
+  actor,
+  equivalenceJustification = null,
+} = {}) {
+  const resolvedIdentity = artifactIdentity || resolveGitHead(repoDir) || 'unknown';
+  const resolvedVerifierRev =
+    verifierRevision || (verifierPath ? computeFileSha256(verifierPath) : null) || '1';
+
+  const receipt = {
+    contract_id: contractId,
+    contract_revision: Number(contractRevision),
+    artifact: {
+      kind: artifactKind,
+      identity: resolvedIdentity,
+    },
+    verifier: {
+      id: verifierId,
+      revision: resolvedVerifierRev,
+    },
+    scenario,
+    properties: Array.isArray(properties) ? properties : [properties].filter(Boolean),
+    environment,
+    command,
+    exit_status: exitStatus,
+    expected,
+    observed,
+    artifacts: Array.isArray(artifacts) ? artifacts : [artifacts].filter(Boolean),
+    verdict,
+    actor,
+    timestamp: new Date().toISOString(),
+  };
+
+  if (equivalenceJustification) {
+    receipt.equivalence_justification = equivalenceJustification;
+  }
+
+  return receipt;
+}
+
+function isNonEmptyString(v) {
+  return typeof v === 'string' && v.trim().length > 0;
+}
+
+export function validateReceipt(receipt, { baseDir = process.cwd() } = {}) {
+  const errors = [];
+  if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)) {
+    return {
+      valid: false,
+      pass_eligible: false,
+      verdict: null,
+      errors: [{ code: 'E31_INVALID_OBJECT', message: 'Receipt must be a JSON object' }],
+    };
+  }
+
+  for (const field of REQUIRED_RECEIPT_FIELDS) {
+    if (receipt[field] === undefined || receipt[field] === null) {
+      errors.push({ code: 'E31_MISSING_FIELD', field, message: `Missing required receipt field: ${field}` });
+    }
+  }
+
+  if (receipt.contract_id !== undefined && !isNonEmptyString(receipt.contract_id)) {
+    errors.push({ code: 'E31_BAD_FIELD', field: 'contract_id', message: 'contract_id must be a non-empty string' });
+  }
+  if (
+    receipt.contract_revision !== undefined &&
+    (!Number.isInteger(receipt.contract_revision) || receipt.contract_revision < 1)
+  ) {
+    errors.push({
+      code: 'E31_BAD_FIELD',
+      field: 'contract_revision',
+      message: 'contract_revision must be an integer >= 1',
+    });
+  }
+
+  if (receipt.artifact !== undefined) {
+    if (!receipt.artifact || typeof receipt.artifact !== 'object') {
+      errors.push({ code: 'E31_BAD_FIELD', field: 'artifact', message: 'artifact must be an object' });
+    } else {
+      if (!VALID_ARTIFACT_KINDS.has(receipt.artifact.kind)) {
+        errors.push({
+          code: 'E31_BAD_FIELD',
+          field: 'artifact.kind',
+          message: `artifact.kind must be one of ${[...VALID_ARTIFACT_KINDS].join('|')}`,
+        });
+      }
+      if (!isNonEmptyString(receipt.artifact.identity)) {
+        errors.push({
+          code: 'E31_BAD_FIELD',
+          field: 'artifact.identity',
+          message: 'artifact.identity must be non-empty',
+        });
+      }
+    }
+  }
+
+  if (receipt.verifier !== undefined) {
+    if (!receipt.verifier || typeof receipt.verifier !== 'object') {
+      errors.push({ code: 'E31_BAD_FIELD', field: 'verifier', message: 'verifier must be an object' });
+    } else {
+      if (!isNonEmptyString(receipt.verifier.id)) {
+        errors.push({ code: 'E31_BAD_FIELD', field: 'verifier.id', message: 'verifier.id must be non-empty' });
+      }
+      if (!isNonEmptyString(receipt.verifier.revision)) {
+        errors.push({
+          code: 'E31_BAD_FIELD',
+          field: 'verifier.revision',
+          message: 'verifier.revision must be non-empty',
+        });
+      }
+    }
+  }
+
+  for (const strField of ['scenario', 'command', 'expected', 'observed', 'actor']) {
+    if (receipt[strField] !== undefined && !isNonEmptyString(receipt[strField])) {
+      errors.push({ code: 'E31_BAD_FIELD', field: strField, message: `${strField} must be a non-empty string` });
+    }
+  }
+
+  if (receipt.properties !== undefined) {
+    if (!Array.isArray(receipt.properties) || receipt.properties.length === 0 || receipt.properties.some((p) => !isNonEmptyString(p))) {
+      errors.push({
+        code: 'E31_BAD_FIELD',
+        field: 'properties',
+        message: 'properties must be a non-empty array of non-empty strings',
+      });
+    }
+  }
+
+  if (receipt.environment !== undefined) {
+    const validEnv =
+      isNonEmptyString(receipt.environment) ||
+      (typeof receipt.environment === 'object' &&
+        !Array.isArray(receipt.environment) &&
+        Object.keys(receipt.environment).length > 0);
+    if (!validEnv) {
+      errors.push({
+        code: 'E31_BAD_FIELD',
+        field: 'environment',
+        message: 'environment must be a non-empty string or object',
+      });
+    }
+  }
+
+  if (receipt.exit_status !== undefined) {
+    const validExit =
+      Number.isInteger(receipt.exit_status) || isNonEmptyString(receipt.exit_status);
+    if (!validExit) {
+      errors.push({
+        code: 'E31_BAD_FIELD',
+        field: 'exit_status',
+        message: 'exit_status must be an integer or non-empty string',
+      });
+    }
+  }
+
+  if (receipt.verdict !== undefined && !VALID_VERDICTS.has(receipt.verdict)) {
+    errors.push({
+      code: 'E31_BAD_VERDICT',
+      field: 'verdict',
+      message: `verdict must be one of PASS|FAIL|INCONCLUSIVE|BLOCKED (got "${receipt.verdict}")`,
+    });
+  }
+
+  if (receipt.artifacts !== undefined) {
+    if (!Array.isArray(receipt.artifacts)) {
+      errors.push({ code: 'E31_BAD_FIELD', field: 'artifacts', message: 'artifacts must be an array of paths' });
+    } else {
+      if (receipt.verdict === 'PASS' && receipt.artifacts.length === 0) {
+        errors.push({
+          code: 'E31_MISSING_ARTIFACTS',
+          field: 'artifacts',
+          message: 'PASS verdict requires at least one existing artifact path in artifacts[]',
+        });
+      }
+      for (const artPath of receipt.artifacts) {
+        if (!isNonEmptyString(artPath)) {
+          errors.push({ code: 'E31_BAD_ARTIFACT_PATH', field: 'artifacts', message: 'Empty artifact path entry' });
+          continue;
+        }
+        const resolved = path.isAbsolute(artPath) ? artPath : path.resolve(baseDir, artPath);
+        if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+          errors.push({
+            code: 'E31_ARTIFACT_NOT_FOUND',
+            field: 'artifacts',
+            path: artPath,
+            message: `Evidence artifact path does not exist on disk: ${artPath}`,
+          });
+        }
+      }
+    }
+  }
+
+  const valid = errors.length === 0;
+  return {
+    valid,
+    pass_eligible: valid && receipt.verdict === 'PASS',
+    verdict: receipt.verdict ?? null,
+    errors,
+  };
+}
+
+export function checkFreshness({
+  receipt,
+  contract = null,
+  repoDir = null,
+  headSha = null,
+  verifierPath = null,
+  verifierRevision = null,
+} = {}) {
+  const mismatches = [];
+
+  if (contract) {
+    if (receipt?.contract_id !== contract.id) {
+      mismatches.push({
+        field: 'contract_id',
+        expected: contract.id,
+        actual: receipt?.contract_id ?? null,
+        message: `Receipt contract_id (${receipt?.contract_id}) != contract.id (${contract.id})`,
+      });
+    }
+    if (receipt?.contract_revision !== contract.revision) {
+      mismatches.push({
+        field: 'contract_revision',
+        expected: contract.revision,
+        actual: receipt?.contract_revision ?? null,
+        message: `Receipt contract_revision (${receipt?.contract_revision}) != contract.revision (${contract.revision})`,
+      });
+    }
+  }
+
+  const currentHead = headSha || resolveGitHead(repoDir);
+  if (currentHead && receipt?.artifact?.identity !== currentHead) {
+    mismatches.push({
+      field: 'artifact.identity',
+      expected: currentHead,
+      actual: receipt?.artifact?.identity ?? null,
+      message: `Receipt artifact.identity (${receipt?.artifact?.identity}) is stale vs HEAD (${currentHead})`,
+    });
+  }
+
+  const expectedVerifierRev = verifierRevision || (verifierPath ? computeFileSha256(verifierPath) : null);
+  if (expectedVerifierRev && receipt?.verifier?.revision !== expectedVerifierRev) {
+    mismatches.push({
+      field: 'verifier.revision',
+      expected: expectedVerifierRev,
+      actual: receipt?.verifier?.revision ?? null,
+      message: `Receipt verifier.revision (${receipt?.verifier?.revision}) != current verifier revision (${expectedVerifierRev})`,
+    });
+  }
+
+  if (mismatches.length === 0) {
+    return { fresh: true, justified: false, mismatches: [], code: null };
+  }
+
+  // Check explicit equivalence justification (must not be self-approved by contract owner or receipt actor)
+  const eq = receipt?.equivalence_justification;
+  const hasJustification =
+    eq &&
+    typeof eq === 'object' &&
+    isNonEmptyString(eq.reason) &&
+    isNonEmptyString(eq.approved_by) &&
+    (!contract?.owner || eq.approved_by !== contract.owner) &&
+    eq.approved_by !== receipt?.actor;
+
+  if (hasJustification) {
+    return {
+      fresh: true,
+      justified: true,
+      equivalence_justification: eq,
+      mismatches,
+      code: null,
+    };
+  }
+
+  return {
+    fresh: false,
+    justified: false,
+    mismatches,
+    code: 'E07',
+  };
+}
