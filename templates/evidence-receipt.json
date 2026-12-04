@@ -1,0 +1,27 @@
+{
+  "contract_id": "example-task",
+  "contract_revision": 1,
+  "artifact": {
+    "kind": "git-commit",
+    "identity": "<actual-git-head-sha>"
+  },
+  "verifier": {
+    "id": "project-verifier",
+    "revision": "<actual-verifier-revision>"
+  },
+  "scenario": "representative-end-to-end-flow",
+  "properties": [
+    "functional-correctness",
+    "contract-invariants"
+  ],
+  "environment": "node >=20, local fixture",
+  "command": "node verify/run-verify.mjs",
+  "exit_status": 0,
+  "expected": "Independently stated expected outcome",
+  "observed": "Actual command output and verified state",
+  "artifacts": [
+    ".stackpowers/runs/example/verify.log"
+  ],
+  "verdict": "PASS",
+  "actor": "project-verifier"
+}
