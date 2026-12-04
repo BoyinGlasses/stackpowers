@@ -104,6 +104,15 @@ function isNonEmptyString(v) {
   return typeof v === 'string' && v.trim().length > 0;
 }
 
+export function resolveContractOwner(contract) {
+  if (!contract || typeof contract !== 'object') return null;
+  if (isNonEmptyString(contract.owner)) return contract.owner.trim();
+  if (contract.authority && typeof contract.authority === 'object' && isNonEmptyString(contract.authority.owner)) {
+    return contract.authority.owner.trim();
+  }
+  return null;
+}
+
 export function validateReceipt(receipt, { baseDir = process.cwd() } = {}) {
   const errors = [];
   if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)) {
@@ -317,13 +326,16 @@ export function checkFreshness({
 
   // Check explicit equivalence justification (must not be self-approved by contract owner or receipt actor)
   const eq = receipt?.equivalence_justification;
+  const contractOwner = resolveContractOwner(contract);
+  const approvedBy = isNonEmptyString(eq?.approved_by) ? eq.approved_by.trim() : null;
+  const actor = isNonEmptyString(receipt?.actor) ? receipt.actor.trim() : null;
   const hasJustification =
     eq &&
     typeof eq === 'object' &&
     isNonEmptyString(eq.reason) &&
-    isNonEmptyString(eq.approved_by) &&
-    (!contract?.owner || eq.approved_by !== contract.owner) &&
-    eq.approved_by !== receipt?.actor;
+    Boolean(approvedBy) &&
+    (!contractOwner || approvedBy !== contractOwner) &&
+    approvedBy !== actor;
 
   if (hasJustification) {
     return {
