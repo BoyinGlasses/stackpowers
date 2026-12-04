@@ -6,14 +6,14 @@ import { validateBundle } from '../tools/lib/manifest-validator.mjs';
 import { routePreflight } from '../tools/lib/trigger-lint.mjs';
 import { checkFreshness, createReceipt, validateReceipt } from '../tools/lib/evidence.mjs';
 import { evaluateGate } from '../tools/lib/gate.mjs';
+import { reviewScope } from '../tools/lib/scope-diff.mjs';
+import { runVerifier } from '../tools/lib/verifier-runner.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DEFAULT_ROOT = path.resolve(__dirname, '..');
 
 const FUTURE_COMMANDS = new Set([
-  'scope',
-  'verify',
   'checkpoint',
   'context',
   'budget',
@@ -55,12 +55,47 @@ function parseArgs(argv) {
   return { positionals, flags };
 }
 
-function readJsonFile(filePath) {
-  const abs = path.resolve(filePath);
+function readJsonFile(filePath, baseDir = null) {
+  let abs = path.resolve(filePath);
+  if (!fs.existsSync(abs) && baseDir && !path.isAbsolute(filePath)) {
+    const alt = path.resolve(baseDir, filePath);
+    if (fs.existsSync(alt)) abs = alt;
+  }
   if (!fs.existsSync(abs)) {
     throw new Error(`File not found: ${filePath}`);
   }
   return JSON.parse(fs.readFileSync(abs, 'utf8'));
+}
+
+function resolveOptionalRepoDir(flags, jsonMode, cmdName) {
+  if (flags.repo === undefined) return null;
+  if (typeof flags.repo !== 'string' || !flags.repo.trim()) {
+    emit({ ok: false, error: `${cmdName} --repo requires a valid directory path` }, jsonMode, [
+      `Error: --repo requires a valid directory path`,
+    ]);
+    process.exit(2);
+  }
+  const resolved = path.resolve(flags.repo);
+  if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+    emit(
+      { ok: false, error: `Repository directory does not exist: ${flags.repo}`, repo: resolved },
+      jsonMode,
+      [`Error: Repository directory does not exist: ${flags.repo}`],
+    );
+    process.exit(2);
+  }
+  return resolved;
+}
+
+function requireNonEmptyFlag(flags, name, jsonMode, cmdName) {
+  if (flags[name] === undefined) return null;
+  if (typeof flags[name] !== 'string' || !flags[name].trim()) {
+    emit({ ok: false, error: `${cmdName} --${name} requires a non-empty value` }, jsonMode, [
+      `Error: --${name} requires a non-empty value`,
+    ]);
+    process.exit(2);
+  }
+  return flags[name].trim();
 }
 
 function emit(result, jsonMode, humanLines = []) {
@@ -77,13 +112,15 @@ function usageText() {
   return [
     'Usage: node bin/sp.mjs <command> [subcommand] [--json] [options]',
     '',
-    'Implemented M1 commands:',
+    'Implemented commands:',
     '  validate [--root <dir>] [--strict] [--json]',
-    '  route-preflight --prompt <text> [--repo <dir>] [--root <dir>] [--json]',
+    '  route-preflight --prompt <text> [--repo <dir>] [--root <dir>] [--host <name>] [--json]',
     '  evidence create [options] [--out <path>] [--json]',
     '  evidence validate --receipt <path> [--base-dir <dir>] [--json]',
     '  evidence check-freshness --receipt <path> [--contract <path>] [--repo <dir>] [--head <sha>] [--verifier-path <p>] [--verifier-rev <rev>] [--json]',
     '  gate evaluate --contract <path> --receipt <path> [--repo <dir>] [--head <sha>] [--diff <path>] [--diff-base <ref>] [--history <path>] [--base-dir <dir>] [--json]',
+    '  scope review --contract <path> [--base <ref>] [--head <ref>] [--repo <dir>] [--diff <path>] [--json]',
+    '  verify run [--driver <path>] [--negative-control <path>] [--contract <path>] [--feature-map <path>] [--repo <dir>] [--out <path>] [--actor <name>] [--scenario <name>] [--json]',
   ].join('\n');
 }
 
@@ -133,14 +170,15 @@ function main() {
         process.exit(2);
       }
       const rootDir = typeof flags.root === 'string' ? flags.root : DEFAULT_ROOT;
-      const repoDir = typeof flags.repo === 'string' ? flags.repo : null;
-      const res = routePreflight({ prompt: flags.prompt, repoDir, rootDir });
+      const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'route-preflight');
+      const host = requireNonEmptyFlag(flags, 'host', jsonMode, 'route-preflight');
+      const res = routePreflight({ prompt: flags.prompt, repoDir, rootDir, host });
       emit(res, jsonMode, [
         `route-preflight: route=${res.route} rigor=${res.rigor} write_allowed=${res.write_allowed} endpoint=${res.endpoint} clarification_needed=${res.clarification_needed}`,
         ...res.ambiguity_reasons.map((r) => `  AMBIGUITY: ${r}`),
         ...res.notes.map((n) => `  NOTE: ${n}`),
       ]);
-      process.exit(0);
+      process.exit(flags.prompt.trim() ? 0 : 2);
     }
 
     if (cmd === 'evidence') {
@@ -249,6 +287,18 @@ function main() {
         ]);
         process.exit(2);
       }
+      if (flags.diff !== undefined && (typeof flags.diff !== 'string' || !flags.diff.trim())) {
+        emit({ ok: false, error: 'gate evaluate --diff requires a non-empty file path' }, jsonMode, [
+          'Error: --diff requires a non-empty file path',
+        ]);
+        process.exit(2);
+      }
+      if (flags.history !== undefined && (typeof flags.history !== 'string' || !flags.history.trim())) {
+        emit({ ok: false, error: 'gate evaluate --history requires a non-empty file path' }, jsonMode, [
+          'Error: --history requires a non-empty file path',
+        ]);
+        process.exit(2);
+      }
       const contract = readJsonFile(flags.contract);
       const receipt = readJsonFile(flags.receipt);
       const diffText = typeof flags.diff === 'string' ? fs.readFileSync(path.resolve(flags.diff), 'utf8') : null;
@@ -277,6 +327,105 @@ function main() {
       emit(res, jsonMode, [
         `gate evaluate: verdict=${res.verdict} exit=${res.exitCode}${res.action_required ? ` action_required=${res.action_required}` : ''}`,
         ...res.violations.map((v) => `  VIOLATION [${v.code}] ${v.message || v.detail || ''}`),
+      ]);
+      process.exit(res.exitCode);
+    }
+
+    if (cmd === 'scope') {
+      if (!sub) {
+        const payload = {
+          ok: false,
+          status: 'UNIMPLEMENTED',
+          command: 'scope',
+          message: 'Bare "sp scope" requires a subcommand; use "sp scope review --contract <path>".',
+        };
+        emit(payload, jsonMode, [payload.message]);
+        process.exit(2);
+      }
+      if (sub !== 'review') {
+        emit({ ok: false, error: `Unknown scope subcommand: ${sub}` }, jsonMode, [`Unknown scope subcommand: ${sub}`]);
+        process.exit(2);
+      }
+      const contractArg = requireNonEmptyFlag(flags, 'contract', jsonMode, 'scope review');
+      if (!contractArg) {
+        emit({ ok: false, error: 'scope review requires --contract <path>' }, jsonMode, [
+          'Error: --contract <path> is required',
+        ]);
+        process.exit(2);
+      }
+      const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'scope review');
+      const base = requireNonEmptyFlag(flags, 'base', jsonMode, 'scope review');
+      const head = requireNonEmptyFlag(flags, 'head', jsonMode, 'scope review');
+      const diffArg = requireNonEmptyFlag(flags, 'diff', jsonMode, 'scope review');
+
+      const contract = readJsonFile(contractArg, repoDir);
+      let diffText = null;
+      if (diffArg) {
+        let diffAbs = path.resolve(diffArg);
+        if (!fs.existsSync(diffAbs) && repoDir && !path.isAbsolute(diffArg)) {
+          const alt = path.resolve(repoDir, diffArg);
+          if (fs.existsSync(alt)) diffAbs = alt;
+        }
+        if (!fs.existsSync(diffAbs)) {
+          throw new Error(`Diff file not found: ${diffArg}`);
+        }
+        diffText = fs.readFileSync(diffAbs, 'utf8');
+      }
+
+      const res = reviewScope({
+        contract,
+        repoDir: repoDir || path.dirname(path.resolve(contractArg)),
+        base,
+        head,
+        diffText,
+      });
+      emit(res, jsonMode, [
+        `scope review: verdict=${res.verdict} missing=${res.missing?.length ?? 0} extra=${res.extra?.length ?? 0} misunderstood=${res.misunderstood?.length ?? 0} weakening=${res.threshold_weakening?.length ?? 0} blast=${res.blast_radius?.length ?? 0} deferred=${res.deferred_suggestions?.length ?? 0}`,
+        ...(res.error ? [`  ERROR: ${res.error}`] : []),
+      ]);
+      process.exit(res.exitCode);
+    }
+
+    if (cmd === 'verify') {
+      if (!sub) {
+        const payload = {
+          ok: false,
+          status: 'UNIMPLEMENTED',
+          command: 'verify',
+          message: 'Bare "sp verify" requires a subcommand; use "sp verify run --driver <path>".',
+        };
+        emit(payload, jsonMode, [payload.message]);
+        process.exit(2);
+      }
+      if (sub !== 'run') {
+        emit({ ok: false, error: `Unknown verify subcommand: ${sub}` }, jsonMode, [`Unknown verify subcommand: ${sub}`]);
+        process.exit(2);
+      }
+      const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'verify run');
+      const driverPath = requireNonEmptyFlag(flags, 'driver', jsonMode, 'verify run');
+      const negativeControlPath = requireNonEmptyFlag(flags, 'negative-control', jsonMode, 'verify run');
+      const contractArg = requireNonEmptyFlag(flags, 'contract', jsonMode, 'verify run');
+      const featureMapArg = requireNonEmptyFlag(flags, 'feature-map', jsonMode, 'verify run');
+      const outPath = requireNonEmptyFlag(flags, 'out', jsonMode, 'verify run');
+      const actor = requireNonEmptyFlag(flags, 'actor', jsonMode, 'verify run') || 'verifier-runner';
+      const scenario = requireNonEmptyFlag(flags, 'scenario', jsonMode, 'verify run');
+
+      const contract = contractArg ? readJsonFile(contractArg, repoDir) : null;
+      const featureMap = featureMapArg ? readJsonFile(featureMapArg, repoDir) : null;
+
+      const res = runVerifier({
+        driverPath,
+        negativeControlPath,
+        contract,
+        featureMap,
+        repoDir,
+        outPath,
+        actor,
+        scenario,
+      });
+      emit(res, jsonMode, [
+        `verify run: verdict=${res.verdict}${res.negative_control ? ` negative_control_caught=${res.negative_control_caught}` : ''}${res.log_path ? ` log=${res.log_path}` : ''}${res.receipt_path ? ` receipt=${res.receipt_path}` : ''}`,
+        ...(res.error ? [`  ERROR: ${res.error}`] : []),
       ]);
       process.exit(res.exitCode);
     }
