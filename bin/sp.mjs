@@ -8,15 +8,15 @@ import { checkFreshness, createReceipt, validateReceipt } from '../tools/lib/evi
 import { evaluateGate } from '../tools/lib/gate.mjs';
 import { reviewScope } from '../tools/lib/scope-diff.mjs';
 import { runVerifier } from '../tools/lib/verifier-runner.mjs';
+import { loadCheckpoint, reconcileCheckpoint, saveCheckpoint } from '../tools/lib/checkpoint.mjs';
+import { compileBrief, recallContext } from '../tools/lib/context-compiler.mjs';
+import { generateBudgetReport, routeBudget } from '../tools/lib/budget.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DEFAULT_ROOT = path.resolve(__dirname, '..');
 
 const FUTURE_COMMANDS = new Set([
-  'checkpoint',
-  'context',
-  'budget',
   'task',
   'graph',
   'integration',
@@ -121,6 +121,13 @@ function usageText() {
     '  gate evaluate --contract <path> --receipt <path> [--repo <dir>] [--head <sha>] [--diff <path>] [--diff-base <ref>] [--history <path>] [--base-dir <dir>] [--json]',
     '  scope review --contract <path> [--base <ref>] [--head <ref>] [--repo <dir>] [--diff <path>] [--json]',
     '  verify run [--driver <path>] [--negative-control <path>] [--contract <path>] [--feature-map <path>] [--repo <dir>] [--out <path>] [--actor <name>] [--scenario <name>] [--json]',
+    '  checkpoint save [--file <path>] [--in <path>] [--contract <path>] [--repo <dir>] [--md <path>] [--owner <name>] [--branch <name>] [--stage <stage>] [--next-step <text>] [--json]',
+    '  checkpoint load [--file <path>] [--repo <dir>] [--json]',
+    '  checkpoint reconcile [--file <path>] [--repo <dir>] [--contract <path>] [--base-dir <dir>] [--strict] [--json]',
+    '  context compile --task <id> [--checkpoint <path>] [--contract <path>] [--graph <path>] [--repo <dir>] [--max-bytes <n>] [--max-tokens <n>] [--out <path>] [--json]',
+    '  context recall [--checkpoint <path>] [--contract <path>] [--repo <dir>] [--query <text>] [--section <name>] [--max-bytes <n>] [--json]',
+    '  budget route --step-type <tool|semantic> [--risk <low|med|high>] [--host <name>] [--metrics <path>] [--receipt <path>] [--contract <path>] [--repo <dir>] [--head <sha>] [--verifier-path <p>] [--verifier-rev <rev>] [--escalate] [--json]',
+    '  budget report [--metrics <path>] [--repo <dir>] [--json]',
   ].join('\n');
 }
 
@@ -435,6 +442,301 @@ function main() {
         ...(res.error ? [`  ERROR: ${res.error}`] : []),
       ]);
       process.exit(res.exitCode);
+    }
+
+    if (cmd === 'checkpoint') {
+      if (!sub) {
+        emit(
+          { ok: false, error: 'Missing checkpoint subcommand; use save|load|reconcile' },
+          jsonMode,
+          ['Error: Missing checkpoint subcommand; use save|load|reconcile'],
+        );
+        process.exit(2);
+      }
+
+      const repoDir = resolveOptionalRepoDir(flags, jsonMode, `checkpoint ${sub}`);
+      const fileArg = requireNonEmptyFlag(flags, 'file', jsonMode, `checkpoint ${sub}`);
+
+      if (sub === 'save') {
+        const inArg = requireNonEmptyFlag(flags, 'in', jsonMode, 'checkpoint save');
+        const contractArg = requireNonEmptyFlag(flags, 'contract', jsonMode, 'checkpoint save');
+        const mdArg = requireNonEmptyFlag(flags, 'md', jsonMode, 'checkpoint save');
+        const owner = requireNonEmptyFlag(flags, 'owner', jsonMode, 'checkpoint save');
+        const branch = requireNonEmptyFlag(flags, 'branch', jsonMode, 'checkpoint save');
+        const stage = requireNonEmptyFlag(flags, 'stage', jsonMode, 'checkpoint save');
+        const nextStep = requireNonEmptyFlag(flags, 'next-step', jsonMode, 'checkpoint save');
+        const contract = contractArg ? readJsonFile(contractArg, repoDir) : null;
+
+        const res = saveCheckpoint({
+          filePath: fileArg,
+          inputPath: inArg,
+          contract,
+          repoDir,
+          mdOutPath: mdArg,
+          owner,
+          branch,
+          stage,
+          nextStep,
+        });
+        emit(res, jsonMode, [
+          `checkpoint save: ok=${res.ok} valid=${res.valid} file=${res.file}${res.md_file ? ` md=${res.md_file}` : ''}`,
+          ...(res.error ? [`  ERROR: ${res.error}`] : []),
+          ...(res.errors || []).map((e) => `  ERROR [${e.code || 'E08'}] ${e.message}`),
+        ]);
+        process.exit(res.exitCode);
+      }
+
+      if (sub === 'load') {
+        const res = loadCheckpoint({ filePath: fileArg, repoDir });
+        emit(res, jsonMode, [
+          `checkpoint load: valid=${res.valid} file=${res.file}`,
+          ...(res.error ? [`  ERROR: ${res.error}`] : []),
+          ...(res.errors || []).map((e) => `  ERROR [${e.code || 'E08'}] ${e.message}`),
+        ]);
+        process.exit(res.exitCode);
+      }
+
+      if (sub === 'reconcile') {
+        const contractArg = requireNonEmptyFlag(flags, 'contract', jsonMode, 'checkpoint reconcile');
+        const baseDirArg = requireNonEmptyFlag(flags, 'base-dir', jsonMode, 'checkpoint reconcile');
+        const contract = contractArg ? readJsonFile(contractArg, repoDir) : null;
+        const res = reconcileCheckpoint({
+          filePath: fileArg,
+          repoDir,
+          contract,
+          baseDir: baseDirArg,
+          strict: Boolean(flags.strict),
+        });
+        emit(res, jsonMode, [
+          `checkpoint reconcile: valid=${res.valid} reconciled=${res.reconciled} head=${res.git_head || 'none'} dirty=${res.git_dirty} drift=${res.drift.length} warnings=${res.warnings.length}`,
+          ...(res.error ? [`  ERROR: ${res.error}`] : []),
+          ...(res.errors || []).map((e) => `  ERROR [${e.code || 'E08'}] ${e.message}`),
+          ...(res.drift || []).map((d) => `  DRIFT [${d.code}] ${d.message}`),
+          ...(res.warnings || []).map((w) => `  WARN  [${w.code}] ${w.message}`),
+        ]);
+        process.exit(res.exitCode);
+      }
+
+      emit(
+        { ok: false, error: `Unknown checkpoint subcommand: ${sub}` },
+        jsonMode,
+        [`Unknown checkpoint subcommand: ${sub}`],
+      );
+      process.exit(2);
+    }
+
+    if (cmd === 'context') {
+      if (!sub) {
+        emit(
+          { ok: false, error: 'Missing context subcommand; use compile|recall' },
+          jsonMode,
+          ['Error: Missing context subcommand; use compile|recall'],
+        );
+        process.exit(2);
+      }
+
+      const repoDir = resolveOptionalRepoDir(flags, jsonMode, `context ${sub}`);
+
+      if (sub === 'compile') {
+        const taskId = requireNonEmptyFlag(flags, 'task', jsonMode, 'context compile');
+        if (!taskId) {
+          emit({ ok: false, error: 'context compile requires --task <id>' }, jsonMode, [
+            'Error: --task <id> is required',
+          ]);
+          process.exit(2);
+        }
+        const cpArg = requireNonEmptyFlag(flags, 'checkpoint', jsonMode, 'context compile');
+        const contractArg = requireNonEmptyFlag(flags, 'contract', jsonMode, 'context compile');
+        const graphArg = requireNonEmptyFlag(flags, 'graph', jsonMode, 'context compile');
+        const outArg = requireNonEmptyFlag(flags, 'out', jsonMode, 'context compile');
+        const maxBytesArg = requireNonEmptyFlag(flags, 'max-bytes', jsonMode, 'context compile');
+        const maxTokensArg = requireNonEmptyFlag(flags, 'max-tokens', jsonMode, 'context compile');
+
+        let checkpoint = null;
+        if (cpArg) {
+          const loaded = loadCheckpoint({ filePath: cpArg, repoDir });
+          if (loaded.exitCode !== 0) {
+            emit(
+              { ok: false, error: loaded.error || 'Checkpoint failed validation', file: loaded.file, errors: loaded.errors },
+              jsonMode,
+              [`Error: ${loaded.error || 'Checkpoint failed validation'}`],
+            );
+            process.exit(loaded.exitCode);
+          }
+          checkpoint = loaded.checkpoint;
+        } else {
+          const defaultCpPath = path.join(repoDir || process.cwd(), '.stackpowers', 'checkpoint.json');
+          if (fs.existsSync(defaultCpPath)) {
+            const loaded = loadCheckpoint({ filePath: defaultCpPath, repoDir });
+            if (loaded.valid) checkpoint = loaded.checkpoint;
+          }
+        }
+
+        let contract = null;
+        if (contractArg) {
+          contract = readJsonFile(contractArg, repoDir);
+        } else {
+          const defaultContractPath = path.join(repoDir || process.cwd(), '.stackpowers', 'contract.json');
+          if (fs.existsSync(defaultContractPath)) {
+            contract = readJsonFile(defaultContractPath, repoDir);
+          }
+        }
+
+        const taskGraph = graphArg ? readJsonFile(graphArg, repoDir) : null;
+        const res = compileBrief({
+          taskId,
+          checkpoint,
+          contract,
+          taskGraph,
+          maxBytes: maxBytesArg,
+          maxTokens: maxTokensArg,
+        });
+
+        if (!res.ok) {
+          emit(res, jsonMode, [`Error: ${res.error}`]);
+          process.exit(res.exitCode);
+        }
+
+        if (outArg) {
+          const outAbs = path.resolve(outArg);
+          fs.mkdirSync(path.dirname(outAbs), { recursive: true });
+          fs.writeFileSync(outAbs, `${res.brief}\n`, 'utf8');
+          res.out_file = outAbs;
+        }
+
+        emit(res, jsonMode, [
+          `context compile: task=${res.task_id} bytes=${res.byte_count}/${res.max_bytes} truncated=${res.truncated}${res.out_file ? ` out=${res.out_file}` : ''}`,
+          res.brief,
+        ]);
+        process.exit(res.exitCode);
+      }
+
+      if (sub === 'recall') {
+        const cpArg = requireNonEmptyFlag(flags, 'checkpoint', jsonMode, 'context recall');
+        const contractArg = requireNonEmptyFlag(flags, 'contract', jsonMode, 'context recall');
+        const query = requireNonEmptyFlag(flags, 'query', jsonMode, 'context recall');
+        const section = requireNonEmptyFlag(flags, 'section', jsonMode, 'context recall') || 'all';
+        const maxBytesArg = requireNonEmptyFlag(flags, 'max-bytes', jsonMode, 'context recall');
+
+        let checkpoint = null;
+        if (cpArg) {
+          const loaded = loadCheckpoint({ filePath: cpArg, repoDir });
+          if (loaded.exitCode !== 0) {
+            emit(
+              { ok: false, error: loaded.error || 'Checkpoint failed validation', file: loaded.file, errors: loaded.errors },
+              jsonMode,
+              [`Error: ${loaded.error || 'Checkpoint failed validation'}`],
+            );
+            process.exit(loaded.exitCode);
+          }
+          checkpoint = loaded.checkpoint;
+        } else {
+          const defaultCpPath = path.join(repoDir || process.cwd(), '.stackpowers', 'checkpoint.json');
+          if (fs.existsSync(defaultCpPath)) {
+            const loaded = loadCheckpoint({ filePath: defaultCpPath, repoDir });
+            if (loaded.valid) checkpoint = loaded.checkpoint;
+          }
+        }
+
+        let contract = null;
+        if (contractArg) {
+          contract = readJsonFile(contractArg, repoDir);
+        } else {
+          const defaultContractPath = path.join(repoDir || process.cwd(), '.stackpowers', 'contract.json');
+          if (fs.existsSync(defaultContractPath)) {
+            contract = readJsonFile(defaultContractPath, repoDir);
+          }
+        }
+
+        const res = recallContext({
+          checkpoint,
+          contract,
+          query,
+          section,
+          maxBytes: maxBytesArg ?? undefined,
+        });
+        emit(res, jsonMode, [
+          res.ok
+            ? `context recall: section=${res.section} bytes=${res.byte_count}/${res.max_bytes} truncated=${res.truncated}`
+            : `Error: ${res.error}`,
+          ...(res.ok ? [res.brief] : []),
+        ]);
+        process.exit(res.exitCode);
+      }
+
+      emit({ ok: false, error: `Unknown context subcommand: ${sub}` }, jsonMode, [`Unknown context subcommand: ${sub}`]);
+      process.exit(2);
+    }
+
+    if (cmd === 'budget') {
+      if (!sub) {
+        emit(
+          { ok: false, error: 'Missing budget subcommand; use route|report' },
+          jsonMode,
+          ['Error: Missing budget subcommand; use route|report'],
+        );
+        process.exit(2);
+      }
+
+      const repoDir = resolveOptionalRepoDir(flags, jsonMode, `budget ${sub}`);
+
+      if (sub === 'route') {
+        const stepType = requireNonEmptyFlag(flags, 'step-type', jsonMode, 'budget route');
+        if (!stepType) {
+          emit({ ok: false, error: 'budget route requires --step-type <tool|semantic>' }, jsonMode, [
+            'Error: --step-type <tool|semantic> is required',
+          ]);
+          process.exit(2);
+        }
+        const risk = requireNonEmptyFlag(flags, 'risk', jsonMode, 'budget route') || 'med';
+        const host = requireNonEmptyFlag(flags, 'host', jsonMode, 'budget route');
+        const metricsArg = requireNonEmptyFlag(flags, 'metrics', jsonMode, 'budget route');
+        const receiptArg = requireNonEmptyFlag(flags, 'receipt', jsonMode, 'budget route');
+        const contractArg = requireNonEmptyFlag(flags, 'contract', jsonMode, 'budget route');
+        const headSha = requireNonEmptyFlag(flags, 'head', jsonMode, 'budget route');
+        const verifierPath = requireNonEmptyFlag(flags, 'verifier-path', jsonMode, 'budget route');
+        const verifierRevision = requireNonEmptyFlag(flags, 'verifier-rev', jsonMode, 'budget route');
+        const baseDirArg = requireNonEmptyFlag(flags, 'base-dir', jsonMode, 'budget route');
+
+        const metrics = metricsArg ? readJsonFile(metricsArg, repoDir) : null;
+        const receipt = receiptArg ? readJsonFile(receiptArg, repoDir) : null;
+        const contract = contractArg ? readJsonFile(contractArg, repoDir) : null;
+        const baseDir = baseDirArg ? path.resolve(baseDirArg) : repoDir || process.cwd();
+
+        const res = routeBudget({
+          stepType,
+          risk,
+          host,
+          escalate: Boolean(flags.escalate),
+          metrics,
+          receipt,
+          contract,
+          repoDir,
+          headSha,
+          verifierPath,
+          verifierRevision,
+          baseDir,
+        });
+        emit(res, jsonMode, [
+          res.ok
+            ? `budget route: tier=${res.tier} executor=${res.executor} step_type=${res.step_type} risk=${res.risk} cost_per_accepted_pr=${res.cost_per_accepted_pr}`
+            : `budget route: status=${res.status} ${res.reason || res.error}`,
+        ]);
+        process.exit(res.exitCode);
+      }
+
+      if (sub === 'report') {
+        const metricsArg = requireNonEmptyFlag(flags, 'metrics', jsonMode, 'budget report');
+        const metrics = metricsArg ? readJsonFile(metricsArg, repoDir) : null;
+        const res = generateBudgetReport({ metrics });
+        emit(res, jsonMode, [
+          `budget report: cost_per_accepted_pr=${res.cost_per_accepted_pr} tokens_in=${res.metrics.tokens_in} tokens_out=${res.metrics.tokens_out} cost_usd=${res.metrics.cost_usd}`,
+        ]);
+        process.exit(res.exitCode);
+      }
+
+      emit({ ok: false, error: `Unknown budget subcommand: ${sub}` }, jsonMode, [`Unknown budget subcommand: ${sub}`]);
+      process.exit(2);
     }
 
     emit({ ok: false, error: `Unknown command: ${cmd}` }, jsonMode, [`Unknown command: ${cmd}`, usageText()]);
