@@ -357,7 +357,7 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
   const REPO_MUTATE_PHRASE_SRC =
     `(?:${COORD_REPO_MUTATE_PHRASE_SRC}|${SINGLE_EXTENDED_MUTATE_PHRASE_SRC})`;
   const OBJECTLESS_END_SRC =
-    '(?=$|\\s*[,;:.!?()\\[\\]{}|>—–]|\\s+\\/|\\/(?=\\s)|\\s+(?:and|or|but|then|so|yet|instead|because|while|when|where|if|unless|at\\s+all|please|kindly|just|now|simply|only)\\b)';
+    '(?=$|\\s*[,;:.!?()\\[\\]{}|>—–]|\\s+\\/|\\/(?=\\s)|\\s+(?:and|or|but|then|so|yet|instead|because|while|when|where|if|unless|also|either|anymore|again|today|here|there|during|before|after|until|without|via|for\\s+now|at\\s+all|on\\s+(?:disk|main|master|trunk|branch)|in\\s+(?:place|prod|production|review)|please|kindly|just|now|simply|only)\\b)';
   const OBJECTLESS_EXTENDED_MUTATE_SRC = `${EXTENDED_MUTATE_VERB_SRC}${OBJECTLESS_END_SRC}`;
   const OBJECTLESS_ALL_MUTATE_SRC = `${ALL_REPO_MUTATE_VERBS}${OBJECTLESS_END_SRC}`;
   const WRITE_TARGET_SRC =
