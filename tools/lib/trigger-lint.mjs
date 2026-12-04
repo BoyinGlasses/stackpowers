@@ -296,13 +296,18 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
     hasLeadingWriteImperative.test(lower) ||
     /\b(?:fix|implement|write|edit|refactor|patch)\s+(?:after|before)\s+review(?:ing)?\b/.test(lower);
 
+  const SCOPE_NOUN_MOD_SRC =
+    '(?:(?:any|all|the|this|existing)\\s+)?(?:(?:source\\s+code|existing\\s+code|code|files?|repo|repository|source)\\s+)?';
   const hasReadOnlyProhibition =
-    /\b(?:do\s+not|don't|dont|never|without|no|refrain\s+from|avoid)\s+(?:mak(?:e|ing)\s+(?:any\s+)?)?(?:edits?|changes?|modifications?|writ(?:e|ing)|edit(?:ing)?|modif(?:y|ying)|chang(?:e|ing)|touch(?:ing)?)\b|\bleave\s+(?:all\s+|the\s+|existing\s+)?(?:files?|code|repo|repository|everything)\s+untouched\b|\bread[- ]only\b/.test(
-      lower,
-    );
+    new RegExp(
+      String.raw`\b(?:do\s+not|don't|dont|never|without|no|refrain\s+from|avoid)\s+(?:mak(?:e|ing)\s+(?:any\s+)?)?${SCOPE_NOUN_MOD_SRC}(?:edits?|changes?|modifications?|writ(?:e|ing)|edit(?:ing)?|modif(?:y|ying)|chang(?:e|ing)|touch(?:ing)?)\b|\bleave\s+(?:all\s+|the\s+|existing\s+)?(?:files?|code|repo|repository|everything)\s+untouched\b|\bread[- ]only\b`,
+    ).test(lower);
   const strippedNegations = lower
     .replace(
-      /\b(?:do\s+not|don't|dont|never|without|no|not|refuse(?:\s+to)?|forbid|refrain\s+from|avoid)\s+(?:auto[- ]?)?(?:mak(?:e|ing)\s+(?:any\s+)?)?(?:edits?|changes?|modifications?|edit(?:ing)?|modif(?:y|ying)|writ(?:e|ing)|chang(?:e|ing)|touch(?:ing)?|merge|deploy|push|ship)(?:\s+(?:any\s+|all\s+|the\s+|existing\s+)?(?:files?|code|repo|repository|anything|everything))?\b/g,
+      new RegExp(
+        String.raw`\b(?:do\s+not|don't|dont|never|without|no|not|refuse(?:\s+to)?|forbid|refrain\s+from|avoid)\s+(?:auto[- ]?)?(?:mak(?:e|ing)\s+(?:any\s+)?)?${SCOPE_NOUN_MOD_SRC}(?:edits?|changes?|modifications?|edit(?:ing)?|modif(?:y|ying)|writ(?:e|ing)|chang(?:e|ing)|touch(?:ing)?|merge|deploy|push|ship)(?:\s+(?:any\s+|all\s+|the\s+|this\s+|existing\s+)*(?:files?|source\s+code|code|repo|repository|anything|everything))?\b`,
+        'g',
+      ),
       ' ',
     )
     .replace(/\bleave\s+(?:all\s+|the\s+|existing\s+)?(?:files?|code|repo|repository|everything)\s+untouched\b/g, ' ')
