@@ -240,12 +240,39 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
 
   const readmePath = path.join(root, 'README.md');
   if (fs.existsSync(readmePath)) {
+    checkMarkdownLinks(readmePath, root, checkedPaths, errors);
     const readme = fs.readFileSync(readmePath, 'utf8');
     if (!/\/plugin install\s+stackpowers\s+--marketplace\s+[^\s]+/.test(readme)) {
       warnings.push({
         code: 'README_INSTALL_HINT',
         file: 'README.md',
         message: 'README.md should include `/plugin install stackpowers --marketplace <owner>/<repo>`',
+      });
+    }
+  }
+
+  const upstreamPath = path.join(root, 'UPSTREAM.md');
+  if (fs.existsSync(upstreamPath)) {
+    checkMarkdownLinks(upstreamPath, root, checkedPaths, errors);
+    const upstreamText = fs.readFileSync(upstreamPath, 'utf8');
+    const missingProvenance = [];
+    if (!/obra\/superpowers/i.test(upstreamText)) missingProvenance.push('obra/superpowers reference');
+    if (!/pstack/i.test(upstreamText)) missingProvenance.push('cursor/plugins/pstack reference');
+    if (!/\b[0-9a-f]{40}\b/i.test(upstreamText)) missingProvenance.push('pinned 40-char commit SHA');
+    if (!/Jesse Vincent/i.test(upstreamText) || !/\bMIT\b/.test(upstreamText)) {
+      missingProvenance.push('upstream MIT license notice');
+    }
+    if (!/\b(inherit|merge|improve|replace|exclude|extend)\b/.test(upstreamText)) {
+      missingProvenance.push('capability matrix decisions');
+    }
+    if (/\b(?:TBD|TODO)\b/i.test(upstreamText)) {
+      missingProvenance.push('unresolved TBD/TODO placeholder');
+    }
+    if (missingProvenance.length > 0) {
+      errors.push({
+        code: 'UPSTREAM_PROVENANCE_INCOMPLETE',
+        file: 'UPSTREAM.md',
+        message: `UPSTREAM.md provenance/matrix incomplete: missing or invalid ${missingProvenance.join(', ')}`,
       });
     }
   }
@@ -417,6 +444,7 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
   }
 
   // Validate all skills/*/SKILL.md frontmatter + markdown links
+  const catalogArtifactsOnDisk = [];
   const skillsDir = path.join(root, 'skills');
   let skillsCount = 0;
   if (fs.existsSync(skillsDir)) {
@@ -429,6 +457,7 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
         continue;
       }
       skillsCount++;
+      catalogArtifactsOnDisk.push(skillRel);
       const md = fs.readFileSync(skillAbs, 'utf8');
       const parsed = parseSkillFrontmatter(md);
       if (!parsed.hasFrontmatter) {
@@ -459,9 +488,18 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
     }
   }
 
+  for (const catDir of ['playbooks', 'principles', 'lenses', 'roles']) {
+    const catAbs = path.join(root, catDir);
+    for (const mdFile of listFilesRecursive(catAbs, (p) => p.endsWith('.md'))) {
+      checkMarkdownLinks(mdFile, root, checkedPaths, errors);
+      catalogArtifactsOnDisk.push(path.relative(root, mdFile).replace(/\\/g, '/'));
+    }
+  }
+
   // Validate registry/capabilities.json against schema rules & disk existence
   const regPath = path.join(root, 'registry/capabilities.json');
   let capabilitiesCount = 0;
+  const registeredPaths = new Set();
   if (fs.existsSync(regPath)) {
     const reg = readJsonSafe(regPath, errors, 'registry/capabilities.json');
     if (reg) {
@@ -476,6 +514,7 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
         });
       } else {
         const seenIds = new Set();
+        let roleCount = 0;
         for (const cap of reg.capabilities) {
           capabilitiesCount++;
           const required = ['id', 'kind', 'path', 'routes', 'rigor_min', 'executor', 'upstream_source', 'upstream_decision'];
@@ -500,8 +539,22 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
           if (cap.kind && !VALID_KINDS.has(cap.kind)) {
             errors.push({ code: 'REG_BAD_KIND', file: 'registry/capabilities.json', message: `Invalid kind "${cap.kind}" on ${cap.id}` });
           }
+          if (cap.kind === 'role') {
+            roleCount++;
+          }
           if (cap.rigor_min && !VALID_RIGORS.has(cap.rigor_min)) {
             errors.push({ code: 'REG_BAD_RIGOR', file: 'registry/capabilities.json', message: `Invalid rigor_min "${cap.rigor_min}" on ${cap.id}` });
+          }
+          if (
+            (cap.id === 'route-review-only' || cap.id === 'route-investigation') &&
+            cap.rigor_min &&
+            cap.rigor_min !== 'direct'
+          ) {
+            errors.push({
+              code: 'REG_MIN_RIGOR_VIOLATION',
+              file: 'registry/capabilities.json',
+              message: `Read-only route capability "${cap.id}" must keep rigor_min="direct" (got "${cap.rigor_min}")`,
+            });
           }
           if (cap.executor && !VALID_EXECUTORS.has(cap.executor)) {
             errors.push({ code: 'REG_BAD_EXECUTOR', file: 'registry/capabilities.json', message: `Invalid executor "${cap.executor}" on ${cap.id}` });
@@ -517,6 +570,8 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
             errors.push({ code: 'REG_BAD_ROUTES', file: 'registry/capabilities.json', message: `routes must be non-empty array on ${cap.id}` });
           }
           if (cap.path) {
+            const normPath = String(cap.path).replace(/^\.\//, '').replace(/\\/g, '/');
+            registeredPaths.add(normPath);
             checkedPaths.push(cap.path);
             if (!fs.existsSync(resolveInsideRoot(root, cap.path))) {
               errors.push({
@@ -525,6 +580,22 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
                 message: `Capability "${cap.id}" path does not exist on disk: ${cap.path}`,
               });
             }
+          }
+        }
+        if (roleCount > 7) {
+          errors.push({
+            code: 'REG_ROLE_COUNT_EXCEEDED',
+            file: 'registry/capabilities.json',
+            message: `Maximum 7 logical roles allowed (found ${roleCount} registered role capabilities)`,
+          });
+        }
+        for (const relPath of catalogArtifactsOnDisk) {
+          if (!registeredPaths.has(relPath)) {
+            warnings.push({
+              code: 'REG_UNREGISTERED_CAPABILITY',
+              file: relPath,
+              message: `Unregistered capability artifact on disk (missing from registry/capabilities.json): ${relPath}`,
+            });
           }
         }
       }
