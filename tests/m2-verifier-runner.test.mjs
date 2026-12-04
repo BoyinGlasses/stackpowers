@@ -175,3 +175,49 @@ test('E31 & missing driver: failing driver exits 1, INCONCLUSIVE/BLOCKED exits 2
   assert.equal(missingRes.json.verdict, 'BLOCKED');
   assert.match(missingRes.json.error, /not found/i);
 });
+
+test('B1: relative --driver and --negative-control resolve strictly against --repo without process.cwd() fallback', (t) => {
+  const cwdWithDriver = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-m2-b1-cwd-'));
+  const repoWithoutDriver = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-m2-b1-repo-'));
+  t.after(() => {
+    fs.rmSync(cwdWithDriver, { recursive: true, force: true });
+    fs.rmSync(repoWithoutDriver, { recursive: true, force: true });
+  });
+
+  const markerPath = path.join(cwdWithDriver, 'executed.marker');
+  fs.mkdirSync(path.join(cwdWithDriver, 'verify'), { recursive: true });
+  fs.writeFileSync(
+    path.join(cwdWithDriver, 'verify', 'run.mjs'),
+    `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(markerPath)}, 'ran'); console.log(JSON.stringify({ verdict: 'PASS' }));\n`,
+  );
+  fs.writeFileSync(path.join(cwdWithDriver, 'verify', 'neg.mjs'), 'process.exit(1);\n');
+
+  const driverRes = runSp(
+    ['verify', 'run', '--driver', 'verify/run.mjs', '--repo', repoWithoutDriver, '--json'],
+    cwdWithDriver,
+  );
+  assert.equal(driverRes.status, 2, driverRes.stdout);
+  assert.equal(driverRes.json.verdict, 'BLOCKED');
+  assert.match(driverRes.json.error, /Driver file not found/i);
+  assert.equal(fs.existsSync(markerPath), false);
+
+  fs.mkdirSync(path.join(repoWithoutDriver, 'verify'), { recursive: true });
+  fs.writeFileSync(path.join(repoWithoutDriver, 'verify', 'run.mjs'), 'process.exit(0);\n');
+  const negRes = runSp(
+    [
+      'verify',
+      'run',
+      '--driver',
+      'verify/run.mjs',
+      '--negative-control',
+      'verify/neg.mjs',
+      '--repo',
+      repoWithoutDriver,
+      '--json',
+    ],
+    cwdWithDriver,
+  );
+  assert.equal(negRes.status, 2, negRes.stdout);
+  assert.equal(negRes.json.verdict, 'BLOCKED');
+  assert.match(negRes.json.error, /Negative control file not found/i);
+});
