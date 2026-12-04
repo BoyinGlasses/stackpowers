@@ -530,10 +530,17 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
       clarificationNeeded = true;
       ambiguityReasons.push('E18: Performance request lacks target metric, threshold, or representative workload/baseline');
     }
-  } else if (/^(?:please\s+)?fix\s+(?:the\s+|a\s+)?bug\b/.test(lower)) {
-    route = 'bug-fix';
-    rigor = /\b(typo|whitespace|comment|trivial|one-line)\b/.test(lower) ? 'direct' : 'verified';
-  } else if (/\b(refactor|simplify|clean\s+up|restructure|rename|extract)\b/.test(lower)) {
+  } else if (
+    /\b(refactor|simplify|clean\s+up|restructure|rename|extract)\b/.test(
+      lower.replace(
+        new RegExp(
+          String.raw`\b(?:do\s+not|don't|dont|does\s+not|doesn't|did\s+not|didn't|is\s+not|isn't|are\s+not|aren't|was\s+not|wasn't|were\s+not|weren't|must\s+not|mustn't|should\s+not|shouldn't|shall\s+not|will\s+not|won't|would\s+not|wouldn't|cannot|can't|could\s+not|couldn't|never|fail(?:s|ed|ing)?\s+to|without)\s+${POST_NEG_ADV_SRC}(?:refactor(?:ing)?|simplif(?:y|ying)|clean(?:ing)?\s+up|restructur(?:e|ing)|renam(?:e|ing)|extract(?:ing)?)\b`,
+          'gi',
+        ),
+        ' ',
+      ),
+    )
+  ) {
     route = 'refactor';
     rigor = /\b(typo|comment|rename|single|one-line|trivial)\b/.test(lower) ? 'direct' : 'verified';
   } else if (/\b(fix|bug|broken|error|failing|regression|crash|typo)\b/.test(lower)) {
