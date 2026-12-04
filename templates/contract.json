@@ -1,0 +1,22 @@
+{
+  "id": "example-task",
+  "revision": 1,
+  "intent": "Preserve original user outcome and reason verbatim.",
+  "goal": "Deliver the authorized engineering slice cleanly.",
+  "non_goals": [
+    "Unrequested new platforms, dependencies, or speculative layers",
+    "Unrelated refactors outside authorized scope"
+  ],
+  "invariants": [
+    "Preserve existing API compatibility and access controls"
+  ],
+  "acceptance": [
+    "Observable product behavior verified end-to-end on real surface",
+    "Empty, boundary, and error paths handled cleanly"
+  ],
+  "verification": "reuse-project-harness-or-design-one",
+  "scope": "material new complexity requires a present reason",
+  "endpoint": "implement-and-verify",
+  "authority": "no implicit merge or deploy",
+  "budget": "use host/user constraints; stop when progress or authority is blocked"
+}
