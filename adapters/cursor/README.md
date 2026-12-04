@@ -14,7 +14,7 @@
 |---|---|---|
 | **1. Discovery / Activation (`discovery`)** | `unsupported` / `unverified` | No Cursor plugin manifest packaged. |
 | **2. Agent Launch / Messaging (`launch`)** | `unsupported` / `unverified` | `subagents_via_sp_cli: false`; no Cursor runtime available. |
-| **3. Model / Reasoning & Telemetry (`model`)** | `unsupported` / `unverified` | `sp budget route --host cursor --json` exits `2` (`status: "BLOCKED"`, `unsupported: true`, `tier: null`); telemetry stays `"unavailable"`. |
+| **3. Model / Reasoning & Telemetry (`model`)** | `unsupported` / `unverified` | `sp budget route --step-type <tool|semantic> --host cursor --json` exits `2` (`status: "BLOCKED"`, `unsupported: true`, `tier: null`); telemetry stays `"unavailable"`. |
 | **4. Isolation & Git Worktree (`worktree`)** | `unsupported` / `unverified` | Not tested on Cursor. |
 | **5. Checkpoints & Compaction (`checkpoint`)** | `unsupported` / `unverified` | Not tested on Cursor. |
 | **6. Runtime Verification (`verification`)** | `unsupported` / `unverified` | Cursor host verification unavailable; select a supported host (`claude`, `agy`, `codex`) for live execution. |
