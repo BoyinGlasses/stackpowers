@@ -1,0 +1,398 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import {
+  TASK_STATES,
+  computeReadyQueue,
+  detectWaitVsStall,
+  getGraphStatus,
+  invalidateDownstream,
+  listTasks,
+  reconcileGraph,
+  transitionTask,
+  validateTaskGraph,
+} from '../tools/lib/task-graph.mjs';
+import { createReceipt } from '../tools/lib/evidence.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '..');
+const SP_CLI = path.join(REPO_ROOT, 'bin', 'sp.mjs');
+const MULTI_TASK_FIXTURE = path.join(REPO_ROOT, 'fixtures', 'multi-task-repo');
+
+function runSp(args, cwd = REPO_ROOT) {
+  try {
+    const stdout = execFileSync(process.execPath, [SP_CLI, ...args], {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let json = null;
+    try {
+      json = JSON.parse(stdout);
+    } catch {
+      json = null;
+    }
+    return { status: 0, stdout, stderr: '', json };
+  } catch (err) {
+    const stdout = String(err.stdout || '');
+    let json = null;
+    try {
+      json = JSON.parse(stdout);
+    } catch {
+      json = null;
+    }
+    return { status: err.status ?? 1, stdout, stderr: String(err.stderr || ''), json };
+  }
+}
+
+function makeTempDir(t, prefix = 'sp-m4-tg-') {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function makeTempGitRepo(t, setupFn, prefix = 'sp-m4-tg-git-') {
+  const dir = makeTempDir(t, prefix);
+  execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.email', 'test@stackpowers.local'], { cwd: dir, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.name', 'Test Worker'], { cwd: dir, stdio: 'ignore' });
+  execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: dir, stdio: 'ignore' });
+  if (setupFn) setupFn(dir);
+  execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'ignore' });
+  execFileSync('git', ['commit', '--allow-empty', '-m', 'chore: init'], { cwd: dir, stdio: 'ignore' });
+  return dir;
+}
+
+function readJson(p) {
+  return JSON.parse(fs.readFileSync(p, 'utf8'));
+}
+
+test('validateTaskGraph validates multi-task-repo positive fixture and rejects cycle, dup-branch, and ownerless variants (E09)', () => {
+  assert.equal(TASK_STATES.length, 10);
+
+  const validGraph = readJson(path.join(MULTI_TASK_FIXTURE, 'task-graph.json'));
+  const okRes = validateTaskGraph(validGraph);
+  assert.equal(okRes.valid, true);
+  assert.equal(okRes.cycle_detected, false);
+  assert.deepEqual(okRes.ownership_conflicts, []);
+
+  const cycleGraph = readJson(path.join(MULTI_TASK_FIXTURE, 'variants', 'cycle-graph.json'));
+  const cycleRes = validateTaskGraph(cycleGraph);
+  assert.equal(cycleRes.valid, false);
+  assert.equal(cycleRes.cycle_detected, true);
+  assert.equal(cycleRes.exitCode, 1);
+
+  const dupGraph = readJson(path.join(MULTI_TASK_FIXTURE, 'variants', 'dup-branch-graph.json'));
+  const dupRes = validateTaskGraph(dupGraph);
+  assert.equal(dupRes.valid, false);
+  assert.ok(dupRes.ownership_conflicts.length >= 1);
+  assert.equal(dupRes.exitCode, 1);
+
+  const ownerlessGraph = readJson(path.join(MULTI_TASK_FIXTURE, 'variants', 'ownerless-graph.json'));
+  const ownerRes = validateTaskGraph(ownerlessGraph);
+  assert.equal(ownerRes.valid, false);
+  assert.ok(ownerRes.errors.some((e) => /owner/i.test(e.message)));
+
+  // Worktree conflict & self-dependency
+  const wtGraph = {
+    graph_id: 'wt-conflict',
+    contract_ref: 'contract.json',
+    nodes: [
+      { ...validGraph.nodes[0], state: 'RUNNING', owner: 'w1', branch: 'feat/x', worktree: '/tmp/wt-1' },
+      { ...validGraph.nodes[1], state: 'VERIFYING', owner: 'w2', branch: 'feat/y', worktree: '/tmp/wt-1', depends_on: [] },
+    ],
+  };
+  const wtRes = validateTaskGraph(wtGraph);
+  assert.equal(wtRes.valid, false);
+  assert.ok(wtRes.ownership_conflicts.some((c) => c.type === 'worktree'));
+});
+
+test('computeReadyQueue and transitionTask enforce dependency gating, jumps, and full 4-node DAG lifecycle (E09)', (t) => {
+  const tmpDir = makeTempDir(t);
+  const graphPath = path.join(tmpDir, 'task-graph.json');
+  fs.copyFileSync(path.join(MULTI_TASK_FIXTURE, 'task-graph.json'), graphPath);
+
+  const q0 = computeReadyQueue(readJson(graphPath));
+  assert.deepEqual(q0.ready, ['A']);
+
+  // Reject premature D -> RUNNING and illegal PENDING -> MERGED
+  const badD = transitionTask({ graphPath, id: 'D', to: 'RUNNING', owner: 'w-d' });
+  assert.equal(badD.exitCode, 1);
+  assert.match(badD.error, /depend/i);
+
+  const badJump = transitionTask({ graphPath, id: 'A', to: 'MERGED', owner: 'w-a' });
+  assert.equal(badJump.exitCode, 1);
+  assert.equal(readJson(graphPath).nodes[0].state, 'READY');
+
+  // Drive A -> ACCEPTED
+  for (const to of ['RUNNING', 'VERIFYING', 'ACCEPTED']) {
+    const res = transitionTask({ graphPath, id: 'A', to, owner: 'w-a' });
+    assert.equal(res.exitCode, 0, res.error);
+  }
+
+  const q1 = computeReadyQueue(readJson(graphPath));
+  assert.deepEqual(q1.ready.sort(), ['B', 'C']);
+
+  // Drive B & C directly from PENDING -> RUNNING -> VERIFYING -> ACCEPTED
+  for (const id of ['B', 'C']) {
+    for (const to of ['RUNNING', 'VERIFYING', 'ACCEPTED']) {
+      const res = transitionTask({ graphPath, id, to, owner: `w-${id.toLowerCase()}` });
+      assert.equal(res.exitCode, 0, res.error);
+    }
+  }
+
+  const q2 = computeReadyQueue(readJson(graphPath));
+  assert.deepEqual(q2.ready, ['D']);
+
+  for (const to of ['RUNNING', 'VERIFYING', 'ACCEPTED', 'MERGE_READY', 'MERGED']) {
+    const res = transitionTask({ graphPath, id: 'D', to, owner: 'w-d' });
+    assert.equal(res.exitCode, 0, res.error);
+  }
+  assert.equal(readJson(graphPath).nodes.find((n) => n.id === 'D').state, 'MERGED');
+});
+
+test('invalidateDownstream propagates transitively, blocks MERGE_READY/MERGED, and clears upon fresh re-verification (E27)', (t) => {
+  const repoDir = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, '.stackpowers', 'runs', 'b'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'runs', 'b', 'verify.log'), 'PASS\n', 'utf8');
+    fs.writeFileSync(
+      path.join(dir, '.stackpowers', 'contract.json'),
+      fs.readFileSync(path.join(MULTI_TASK_FIXTURE, 'contract.json'), 'utf8'),
+      'utf8',
+    );
+  });
+
+  const graphPath = path.join(repoDir, '.stackpowers', 'task-graph.json');
+  const receiptPath = path.join(repoDir, '.stackpowers', 'runs', 'b', 'receipt.json');
+  const receipt = createReceipt({
+    contractId: 'multi-task-repo-fixture',
+    contractRevision: 1,
+    repoDir,
+    verifierId: 'v-ind',
+    verifierRevision: '1.0.0',
+    scenario: 'reverify-b',
+    properties: ['left-transform'],
+    command: 'node --test',
+    exitStatus: 0,
+    expected: 'pass',
+    observed: 'pass',
+    artifacts: ['.stackpowers/runs/b/verify.log'],
+    verdict: 'PASS',
+    actor: 'verifier-ind',
+  });
+  fs.writeFileSync(receiptPath, JSON.stringify(receipt, null, 2), 'utf8');
+
+  const seed = readJson(path.join(MULTI_TASK_FIXTURE, 'task-graph.json'));
+  seed.nodes[0].state = 'ACCEPTED';
+  seed.nodes[0].owner = 'w-a';
+  seed.nodes[1].state = 'ACCEPTED';
+  seed.nodes[1].owner = 'w-b';
+  seed.nodes[1].evidence_ref = '.stackpowers/runs/b/receipt.json';
+  seed.nodes[2].state = 'MERGE_READY';
+  seed.nodes[2].owner = 'w-c';
+  seed.nodes[3].state = 'VERIFYING';
+  seed.nodes[3].owner = 'w-d';
+  fs.writeFileSync(graphPath, JSON.stringify(seed, null, 2), 'utf8');
+
+  const inv = invalidateDownstream({ graphPath, id: 'A', reason: 'contract-rev-2' });
+  assert.equal(inv.exitCode, 0);
+  assert.deepEqual(inv.invalidated.sort(), ['B', 'C', 'D']);
+
+  const after = readJson(graphPath);
+  for (const id of ['B', 'C', 'D']) {
+    const n = after.nodes.find((x) => x.id === id);
+    assert.equal(n.state, 'NEEDS_FIX');
+    assert.ok(n.invalidated_by.includes('A'));
+  }
+
+  // Attempting to advance invalidated B to MERGE_READY must fail
+  const blocked = transitionTask({ graphPath, id: 'B', to: 'MERGE_READY' });
+  assert.equal(blocked.exitCode, 1);
+  assert.match(blocked.error, /invalidat/i);
+
+  // Re-run B -> RUNNING -> VERIFYING -> ACCEPTED with fresh PASS receipt clears invalidation
+  assert.equal(transitionTask({ graphPath, id: 'B', to: 'RUNNING', owner: 'w-b' }).exitCode, 0);
+  assert.equal(transitionTask({ graphPath, id: 'B', to: 'VERIFYING', owner: 'w-b' }).exitCode, 0);
+  const reaccepted = transitionTask({ graphPath, id: 'B', to: 'ACCEPTED', owner: 'w-b', repoDir });
+  assert.equal(reaccepted.exitCode, 0, reaccepted.error);
+  assert.deepEqual(reaccepted.node.invalidated_by, []);
+});
+
+test('detectWaitVsStall distinguishes WAITING from STALLED tasks (E26)', () => {
+  const now = '2026-12-04T21:10:00Z';
+  const graph = {
+    graph_id: 'stall-test',
+    contract_ref: 'contract.json',
+    nodes: [
+      {
+        id: 'W',
+        title: 'Waiting on CI',
+        state: 'VERIFYING',
+        owner: 'w-1',
+        branch: 'feat/w',
+        worktree: null,
+        depends_on: [],
+        contract_ref: 'contract.json',
+        evidence_ref: null,
+        invalidated_by: [],
+        waiting_on: 'ci',
+        waiting_reason: 'GitHub Actions running',
+      },
+      {
+        id: 'S',
+        title: 'Stalled worker',
+        state: 'RUNNING',
+        owner: 'w-2',
+        branch: 'feat/s',
+        worktree: null,
+        depends_on: [],
+        contract_ref: 'contract.json',
+        evidence_ref: null,
+        invalidated_by: [],
+        last_heartbeat_at: '2026-12-04T20:50:00Z',
+      },
+      {
+        id: 'A',
+        title: 'Active worker',
+        state: 'RUNNING',
+        owner: 'w-3',
+        branch: 'feat/a',
+        worktree: null,
+        depends_on: [],
+        contract_ref: 'contract.json',
+        evidence_ref: null,
+        invalidated_by: [],
+        last_heartbeat_at: '2026-12-04T21:09:30Z',
+      },
+    ],
+  };
+
+  const res = detectWaitVsStall(graph, { stallThresholdMs: 300000, now });
+  assert.equal(res.exitCode, 1);
+  assert.deepEqual(res.waiting.map((w) => w.id), ['W']);
+  assert.deepEqual(res.stalled.map((s) => s.id), ['S']);
+  assert.deepEqual(res.active.map((a) => a.id), ['A']);
+  assert.equal(res.stalled[0].action_required, 'recover-worker');
+});
+
+test('reconcileGraph and CLI sp task/graph subcommands handle missing defaults, contract/evidence resolution, and human output', (t) => {
+  const repoDir = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, '.stackpowers', 'runs', 'r1'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'runs', 'r1', 'verify.log'), 'PASS\n', 'utf8');
+    const contract = readJson(path.join(MULTI_TASK_FIXTURE, 'contract.json'));
+    contract.endpoint = 'merged';
+    contract.authority.allow_merge = true;
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'ci-pass.json'), JSON.stringify({ status: 'pass', checks: ['unit'] }), 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'ci-fail.json'), JSON.stringify({ status: 'fail', checks: ['unit'] }), 'utf8');
+  });
+
+  // Missing default .stackpowers/task-graph.json returns clean JSON error exit 2
+  const missingList = runSp(['task', 'list', '--repo', repoDir, '--json']);
+  assert.equal(missingList.status, 2);
+  assert.equal(missingList.json?.ok, false);
+  assert.notEqual(missingList.json?.status, 'UNIMPLEMENTED');
+
+  execFileSync('git', ['-C', repoDir, 'checkout', '-b', 'feat/base'], { stdio: 'ignore' });
+  fs.writeFileSync(path.join(repoDir, 'base.mjs'), 'export const b = 1;\n', 'utf8');
+  execFileSync('git', ['-C', repoDir, 'add', '-A'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', repoDir, 'commit', '-m', 'feat: base'], { stdio: 'ignore' });
+
+  const receipt = createReceipt({
+    contractId: 'multi-task-repo-fixture',
+    contractRevision: 1,
+    repoDir,
+    verifierId: 'v-ind',
+    verifierRevision: '1.0.0',
+    scenario: 'merge-base',
+    properties: ['base'],
+    command: 'node --test',
+    exitStatus: 0,
+    expected: 'pass',
+    observed: 'pass',
+    artifacts: ['.stackpowers/runs/r1/verify.log'],
+    verdict: 'PASS',
+    actor: 'verifier-ind',
+  });
+  fs.writeFileSync(path.join(repoDir, '.stackpowers', 'runs', 'r1', 'receipt.json'), JSON.stringify(receipt, null, 2), 'utf8');
+
+  const graphPath = path.join(repoDir, '.stackpowers', 'task-graph.json');
+  const graph = {
+    graph_id: 'cli-test-graph',
+    contract_ref: '.stackpowers/contract.json',
+    nodes: [
+      {
+        id: 'A',
+        title: 'Base',
+        state: 'MERGE_READY',
+        owner: 'w-a',
+        branch: 'feat/base',
+        worktree: null,
+        depends_on: [],
+        contract_ref: '.stackpowers/contract.json',
+        evidence_ref: '.stackpowers/runs/r1/receipt.json',
+        invalidated_by: [],
+      },
+    ],
+  };
+  fs.writeFileSync(graphPath, JSON.stringify(graph, null, 2), 'utf8');
+
+  const rec = reconcileGraph(graph, { repoDir });
+  assert.equal(rec.reconciled, true);
+
+  const statusHuman = runSp(['graph', 'status', '--repo', repoDir]);
+  assert.equal(statusHuman.status, 0);
+  assert.match(statusHuman.stdout, /graph status: graph=cli-test-graph valid=true/);
+
+  const listJson = runSp(['task', 'list', '--repo', repoDir, '--json']);
+  assert.equal(listJson.status, 0);
+  assert.equal(listTasks(graph).node_count, 1);
+  assert.equal(getGraphStatus(graph).counts.MERGE_READY, 1);
+
+  // Failing CI blocks MERGED without mutating graph on disk
+  const blockedMerge = runSp([
+    'task',
+    'transition',
+    '--graph',
+    graphPath,
+    '--id',
+    'A',
+    '--to',
+    'MERGED',
+    '--ci',
+    path.join(repoDir, '.stackpowers', 'ci-fail.json'),
+    '--trunk',
+    'main',
+    '--repo',
+    repoDir,
+    '--json',
+  ]);
+  assert.equal(blockedMerge.status, 1);
+  assert.equal(readJson(graphPath).nodes[0].state, 'MERGE_READY');
+
+  // Passing CI + fresh receipt succeeds
+  const okMerge = runSp([
+    'task',
+    'transition',
+    '--graph',
+    graphPath,
+    '--id',
+    'A',
+    '--to',
+    'MERGED',
+    '--ci',
+    path.join(repoDir, '.stackpowers', 'ci-pass.json'),
+    '--trunk',
+    'main',
+    '--repo',
+    repoDir,
+    '--json',
+  ]);
+  assert.equal(okMerge.status, 0, okMerge.stdout);
+  assert.equal(readJson(graphPath).nodes[0].state, 'MERGED');
+});
