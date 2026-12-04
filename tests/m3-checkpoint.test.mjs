@@ -387,6 +387,64 @@ test('trigger-lint enforces asymmetric read-only negators without breaking zero-
   assert.equal(withZeroEditsPush.clarification_needed, true);
 });
 
+test('trigger-lint Iteration 3: clause-aware prohibitions block zero-changes/prohibit/conditional leaks without breaking descriptive bug reports', () => {
+  // True prohibitions (no contradicting write verb -> read-only explain, write_allowed: false)
+  for (const prompt of [
+    'Check this repo and make zero changes',
+    'Inspect auth.js with zero changes',
+    'If tests do not edit files, explain why',
+    'Prohibit any edits to auth.js',
+    'Prepare PR, refuse to edit, forbid merging',
+    'do not allow changes to auth.js',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'investigation', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, false, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_boundary, 'none', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.endpoint, 'explain', `${prompt}: ${JSON.stringify(r)}`);
+    assert.notEqual(r.endpoint, 'merged', `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // Contradictory prohibitions + write/merge imperatives -> read-only + clarification_needed: true
+  for (const prompt of [
+    'Merge PR #42 with zero changes',
+    'Merge PR #42 while making zero changes',
+    'forbid any edits, and merge PR now',
+    'Fix functions that do not modify X, and do not edit any files',
+    'with zero code changes, fix bug',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'investigation', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, false, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_boundary, 'none', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.endpoint, 'explain', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, true, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // PR-finishing with merge prohibition (no edit prohibition) stays merge-ready
+  for (const prompt of ['Prepare PR, forbid merging', 'Prepare PR, prohibit merging']) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'pr-finishing', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.endpoint, 'merge-ready', `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // Bug-report descriptive clauses stay bug-fix with write_allowed: true
+  for (const prompt of [
+    'Fix functions that do not modify X when input is empty',
+    'Fix functions that fail and do not modify X',
+    'Fix handlers that currently do not modify X',
+    'Fix bug when API responds with zero changes',
+    'Fix bug when API responds with zero edits',
+    'Fix bug when API responds with zero changes or zero edits',
+    'Fix bug when handlers fail and do not modify X',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'bug-fix', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, true, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+});
+
 test('reconcileCheckpoint handles untracked .stackpowers/, relative --file with --repo, empty contract.budget, and PATH_ESCAPES_REPO', (t) => {
   const repo = makeTempGitRepo(t, (dir) => {
     fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
