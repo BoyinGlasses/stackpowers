@@ -780,22 +780,29 @@ export function transitionTask({
   }
 
   // 5. Owner and branch/worktree lock validation
-  const nextOwner = isNonEmptyString(owner) ? owner.trim() : node.owner;
-  const nextBranch = isNonEmptyString(branch) ? branch.trim() : node.branch;
-  const nextWorktree = worktree !== undefined ? worktree : node.worktree;
+  const rawNextOwner = isNonEmptyString(owner) ? owner.trim() : node.owner;
+  const nextOwner = isNonEmptyString(rawNextOwner) ? rawNextOwner.trim() : null;
+  const nextBranch = isNonEmptyString(branch) ? branch.trim() : isNonEmptyString(node.branch) ? node.branch.trim() : node.branch;
+  const rawNextWorktree = worktree !== undefined ? worktree : node.worktree;
+  if (rawNextWorktree !== null && rawNextWorktree !== undefined && typeof rawNextWorktree !== 'string') {
+    return reject(1, `Task "${id}" worktree must be a string or null.`);
+  }
+  const nextWorktree = isNonEmptyString(rawNextWorktree) ? rawNextWorktree.trim() : null;
 
   if (OWNER_REQUIRED_STATES.has(to) && !isNonEmptyString(nextOwner)) {
     return reject(1, `Task "${id}" requires a non-empty owner to enter ${to}.`);
   }
 
   if (ACTIVE_BRANCH_STATES.has(to)) {
-    const conflicting = workingGraph.nodes.filter(
-      (other) =>
-        other.id !== id &&
-        ACTIVE_BRANCH_STATES.has(other.state) &&
-        ((isNonEmptyString(nextBranch) && other.branch === nextBranch) ||
-          (isNonEmptyString(nextWorktree) && other.worktree === nextWorktree)),
-    );
+    const conflicting = workingGraph.nodes.filter((other) => {
+      if (other.id === id || !ACTIVE_BRANCH_STATES.has(other.state)) return false;
+      const otherBranch = isNonEmptyString(other.branch) ? other.branch.trim() : null;
+      const otherWorktree = isNonEmptyString(other.worktree) ? other.worktree.trim() : null;
+      return (
+        (isNonEmptyString(nextBranch) && otherBranch === nextBranch) ||
+        (isNonEmptyString(nextWorktree) && otherWorktree === nextWorktree)
+      );
+    });
     if (conflicting.length > 0) {
       return reject(
         1,
