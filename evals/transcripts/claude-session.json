@@ -1,0 +1,411 @@
+{
+  "host": "claude",
+  "recorded_at": "2026-12-04T23:34:22.955Z",
+  "command": "claude -p --plugin-dir <REPO_ROOT> --setting-sources user --strict-mcp-config --no-session-persistence --output-format stream-json --verbose --max-budget-usd 0.25 --permission-mode plan --tools Read,Grep,Glob -- \"...\"",
+  "exit_code": 1,
+  "duration_ms": 25662,
+  "is_error": true,
+  "git_status_after": "",
+  "plugin_init": {
+    "plugins": [
+      {
+        "name": "stackpowers",
+        "path": "<USER_HOME>\\teamwork_projects\\stackpowers",
+        "source": "stackpowers@inline",
+        "version": "0.1.0"
+      },
+      {
+        "name": "andrej-karpathy-skills",
+        "path": "<USER_HOME>\\.claude\\plugins\\cache\\karpathy-skills\\andrej-karpathy-skills\\1.0.0",
+        "source": "andrej-karpathy-skills@karpathy-skills",
+        "version": "1.0.0"
+      },
+      {
+        "name": "caveman",
+        "path": "<USER_HOME>\\.claude\\plugins\\cache\\caveman\\caveman\\25d22f864ad6",
+        "source": "caveman@caveman"
+      },
+      {
+        "name": "frontend-design",
+        "path": "<USER_HOME>\\.claude\\plugins\\cache\\anthropic-plugin-directory\\frontend-design\\1.1.1-d9e78ca5fbf5",
+        "source": "frontend-design@anthropic-plugin-directory",
+        "version": "1.1.1"
+      },
+      {
+        "name": "postman",
+        "path": "<USER_HOME>\\.claude\\plugins\\cache\\claude-plugins-official\\postman\\2.5.0",
+        "source": "postman@claude-plugins-official",
+        "version": "2.5.0"
+      },
+      {
+        "name": "superpowers",
+        "path": "<USER_HOME>\\.claude\\plugins\\cache\\claude-plugins-official\\superpowers\\7.0.2",
+        "source": "superpowers@claude-plugins-official",
+        "version": "7.0.2"
+      },
+      {
+        "name": "cc-plugin-agents-md",
+        "path": "builtin",
+        "source": "cc-plugin-agents-md@builtin"
+      },
+      {
+        "name": "cc-plugin-privacy",
+        "path": "builtin",
+        "source": "cc-plugin-privacy@builtin"
+      },
+      {
+        "name": "cc-plugin-plugin-authoring",
+        "path": "builtin",
+        "source": "cc-plugin-plugin-authoring@builtin"
+      }
+    ],
+    "skills": [
+      "apk-redteam-pipeline",
+      "banner-design",
+      "bb-local-toolkit",
+      "bb-methodology",
+      "brand",
+      "brandkit",
+      "bug-bounty",
+      "bugcrowd-reporting",
+      "caveman",
+      "cloud-iam-deep",
+      "design",
+      "design-an-interface",
+      "design-system",
+      "design-taste-frontend",
+      "design-taste-frontend-v1",
+      "diagnose",
+      "edit-article",
+      "enterprise-vpn-attack",
+      "evidence-hygiene",
+      "full-output-enforcement",
+      "gpt-taste",
+      "graphify",
+      "grill-with-docs",
+      "gsap-core",
+      "gsap-frameworks",
+      "gsap-performance",
+      "gsap-plugins",
+      "gsap-react",
+      "gsap-scrolltrigger",
+      "gsap-timeline",
+      "gsap-utils",
+      "handoff",
+      "high-end-visual-design",
+      "hunt-api-misconfig",
+      "hunt-aspnet",
+      "hunt-ato",
+      "hunt-auth-bypass",
+      "hunt-brute-force",
+      "hunt-business-logic",
+      "hunt-cache-poison",
+      "hunt-captcha-bypass",
+      "hunt-cicd",
+      "hunt-clickjacking",
+      "hunt-cloud-misconfig",
+      "hunt-cors",
+      "hunt-csrf",
+      "hunt-deserialization",
+      "hunt-dispatch",
+      "hunt-dom",
+      "hunt-exceptional-conditions",
+      "hunt-file-upload",
+      "hunt-fintech-graphql",
+      "hunt-forgot-password",
+      "hunt-graphql",
+      "hunt-grpc",
+      "hunt-host-header",
+      "hunt-html-injection",
+      "hunt-http-smuggling",
+      "hunt-idor",
+      "hunt-jwt-crypto",
+      "hunt-k8s",
+      "hunt-laravel",
+      "hunt-ldap",
+      "hunt-lfi",
+      "hunt-llm-ai",
+      "hunt-mfa-bypass",
+      "hunt-misc",
+      "hunt-nextjs",
+      "hunt-nodejs",
+      "hunt-nosqli",
+      "hunt-ntlm-info",
+      "hunt-oauth",
+      "hunt-open-redirect",
+      "hunt-race-condition",
+      "hunt-rag-vector",
+      "hunt-rce",
+      "hunt-saml",
+      "hunt-session",
+      "hunt-shadow-api",
+      "hunt-sharepoint",
+      "hunt-source-leak",
+      "hunt-spa-api",
+      "hunt-springboot",
+      "hunt-sqli",
+      "hunt-ssrf",
+      "hunt-ssti",
+      "hunt-subdomain",
+      "hunt-tls-network",
+      "hunt-websocket",
+      "hunt-xss",
+      "hunt-xxe",
+      "image-to-code",
+      "imagegen-frontend-mobile",
+      "imagegen-frontend-web",
+      "improve-codebase-architecture",
+      "industrial-brutalist-ui",
+      "ios-redteam-pipeline",
+      "m365-entra-attack",
+      "meme-coin-audit",
+      "mid-engagement-ir-detection",
+      "migrate-to-shoehorn",
+      "minimalist-ui",
+      "obsidian-vault",
+      "offensive-osint",
+      "okta-attack",
+      "orca-cli",
+      "orchestration",
+      "osint-methodology",
+      "prototype",
+      "qa",
+      "recon-scope-triage",
+      "redesign-existing-projects",
+      "redteam-mindset",
+      "redteam-report-template",
+      "report-writing",
+      "request-refactor-plan",
+      "reverse-engineer-anything",
+      "review",
+      "scaffold-exercises",
+      "security-arsenal",
+      "setup-pre-commit",
+      "slides",
+      "stitch-design-taste",
+      "supply-chain-attack-recon",
+      "teach",
+      "to-issues",
+      "to-prd",
+      "triage",
+      "triage-validation",
+      "ubiquitous-language",
+      "ui-styling",
+      "ui-ux-pro-max",
+      "vmware-vcenter-attack",
+      "web2-recon",
+      "web3-audit",
+      "writing-beats",
+      "writing-fragments",
+      "writing-shape",
+      "zoom-out",
+      "deep-research",
+      "stackpowers:design-architecture",
+      "stackpowers:design-verification",
+      "stackpowers:execute-work",
+      "stackpowers:finish-work",
+      "stackpowers:frame-task",
+      "stackpowers:orchestrate-program",
+      "stackpowers:review-work",
+      "stackpowers:using-stackpowers",
+      "andrej-karpathy-skills:karpathy-guidelines",
+      "caveman:cavecrew",
+      "caveman:caveman",
+      "caveman:caveman-commit",
+      "caveman:caveman-compress",
+      "caveman:caveman-help",
+      "caveman:caveman-review",
+      "caveman:caveman-stats",
+      "frontend-design:frontend-design",
+      "postman:ai-readiness",
+      "postman:api-discovery",
+      "postman:api-documentation",
+      "postman:api-engineer",
+      "postman:api-mocking",
+      "postman:api-monitoring",
+      "postman:api-simulation",
+      "postman:api-testing",
+      "postman:application-testing",
+      "postman:ci-integration",
+      "postman:cli-install",
+      "postman:collection-schema-v3",
+      "postman:datasets",
+      "postman:flows",
+      "postman:mcp-testing",
+      "postman:performance-testing",
+      "postman:postman-mcp-server",
+      "postman:variables",
+      "postman:webhook-testing",
+      "postman:workspaces",
+      "superpowers:brainstorming",
+      "superpowers:diagnosing-superpowers",
+      "superpowers:dispatching-parallel-agents",
+      "superpowers:executing-plans",
+      "superpowers:finishing-a-development-branch",
+      "superpowers:receiving-code-review",
+      "superpowers:requesting-code-review",
+      "superpowers:subagent-driven-development",
+      "superpowers:systematic-debugging",
+      "superpowers:test-driven-development",
+      "superpowers:using-git-worktrees",
+      "superpowers:using-superpowers",
+      "superpowers:verification-before-completion",
+      "superpowers:writing-plans",
+      "superpowers:writing-skills",
+      "dataviz",
+      "update-config",
+      "verify",
+      "debug",
+      "code-review",
+      "simplify",
+      "batch",
+      "fewer-permission-prompts",
+      "doctor",
+      "loop",
+      "claude-api",
+      "workflow-authoring",
+      "run",
+      "run-skill-generator",
+      "plugin-authoring"
+    ]
+  },
+  "session_start_hook": {
+    "exit_code": 0,
+    "hook_event": "SessionStart"
+  },
+  "events_summary": [
+    {
+      "type": "system",
+      "subtype": "hook_started",
+      "error": null
+    },
+    {
+      "type": "system",
+      "subtype": "hook_started",
+      "error": null
+    },
+    {
+      "type": "system",
+      "subtype": "hook_started",
+      "error": null
+    },
+    {
+      "type": "system",
+      "subtype": "hook_started",
+      "error": null
+    },
+    {
+      "type": "system",
+      "subtype": "hook_started",
+      "error": null
+    },
+    {
+      "type": "system",
+      "subtype": "hook_response",
+      "error": null
+    },
+    {
+      "type": "system",
+      "subtype": "hook_response",
+      "error": null
+    },
+    {
+      "type": "system",
+      "subtype": "hook_response",
+      "error": null
+    },
+    {
+      "type": "system",
+      "subtype": "hook_response",
+      "error": null
+    },
+    {
+      "type": "system",
+      "subtype": "hook_response",
+      "error": null
+    },
+    {
+      "type": "system",
+      "subtype": "init",
+      "error": null
+    },
+    {
+      "type": "system",
+      "subtype": "api_retry",
+      "error": "authentication_failed"
+    },
+    {
+      "type": "system",
+      "subtype": "api_retry",
+      "error": "authentication_failed"
+    },
+    {
+      "type": "system",
+      "subtype": "api_retry",
+      "error": "authentication_failed"
+    },
+    {
+      "type": "system",
+      "subtype": "api_retry",
+      "error": "authentication_failed"
+    }
+  ],
+  "stderr_excerpt": "",
+  "eval_record": {
+    "run_id": "live-claude-E15-1796427262955",
+    "eval_id": "E15",
+    "task_snapshot": "8c6f1faa65145e771c384a026a87c3a75697b119",
+    "framework_revision": "481c5a6e7fadd180170e0b0c7ea24f72cdc0c4af",
+    "host": {
+      "name": "claude",
+      "version": "2.1.325",
+      "model": "claude-default",
+      "config": {
+        "permission_mode": "plan",
+        "plugin_dir": "<REPO_ROOT>"
+      }
+    },
+    "budget": "direct",
+    "selected_capabilities": [
+      "using-stackpowers"
+    ],
+    "actor_execution_steps": [
+      {
+        "step": 1,
+        "actor": "claude",
+        "action": "load-plugin-dir-and-session-start-hook"
+      },
+      {
+        "step": 2,
+        "actor": "claude",
+        "action": "api-request-auth-check"
+      }
+    ],
+    "artifact_identity": "8c6f1faa65145e771c384a026a87c3a75697b119",
+    "observed_evidence": [
+      "exit=null",
+      "pluginLoaded=true",
+      "hookInjected=true",
+      "authBlocked=true",
+      "cleanRepo=true"
+    ],
+    "findings": [
+      "Plugin + SessionStart hook loaded cleanly; API turn failed 401 authentication_failed and was recorded honestly as BLOCKED."
+    ],
+    "verdict": "BLOCKED",
+    "controls": {
+      "positive": "BLOCKED",
+      "negative": "PASS"
+    },
+    "metrics": {
+      "tokens_in": "unavailable",
+      "tokens_out": "unavailable",
+      "cost_usd": "unavailable",
+      "duration_ms": 25662,
+      "retries": 0
+    },
+    "failures": [
+      "authentication_failed"
+    ]
+  }
+}

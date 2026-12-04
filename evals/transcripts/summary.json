@@ -1,0 +1,33 @@
+{
+  "recorded_at": "2026-12-04T23:34:22.972Z",
+  "framework_revision": "481c5a6e7fadd180170e0b0c7ea24f72cdc0c4af",
+  "hosts": {
+    "codex": {
+      "verdict": "PASS",
+      "exit_code": 0,
+      "duration_ms": 143662,
+      "tokens_in": 209830,
+      "tokens_out": 1807,
+      "cost_usd": "unavailable",
+      "transcript_file": "evals/transcripts/codex-session.json"
+    },
+    "agy": {
+      "verdict": "PASS",
+      "exit_code": 0,
+      "duration_ms": 35362,
+      "tokens_in": 36780,
+      "tokens_out": 4303,
+      "cost_usd": "unavailable",
+      "transcript_file": "evals/transcripts/agy-session.json"
+    },
+    "claude": {
+      "verdict": "BLOCKED",
+      "exit_code": 1,
+      "duration_ms": 25662,
+      "tokens_in": "unavailable",
+      "tokens_out": "unavailable",
+      "cost_usd": "unavailable",
+      "transcript_file": "evals/transcripts/claude-session.json"
+    }
+  }
+}
