@@ -311,3 +311,262 @@ test('E05 & E20 & invalid ref: flags threshold weakening, broken exports, weaken
   assert.equal(badRefRes.status, 2, badRefRes.stdout);
   assert.equal(badRefRes.json.verdict, 'BLOCKED');
 });
+
+test('A3 & A1: globstar src/**/*.mjs matches direct files and non_goals catches camelCase/internal/default symbols', (t) => {
+  const repo = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src', 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'csv.mjs'), 'export const escape = (s) => String(s);\n');
+    fs.writeFileSync(path.join(dir, 'src', 'sub', 'helper.mjs'), 'export const trim = (s) => String(s).trim();\n');
+    fs.writeFileSync(
+      path.join(dir, '.stackpowers', 'contract.json'),
+      JSON.stringify(
+        baseContract({
+          non_goals: ['Do not add ExportRegistry, JobQueue, billing, or telemetry'],
+          scope: { rule: 'globstar src', allowed_paths: ['src/**/*.mjs'], forbidden_writes: false },
+        }),
+        null,
+        2,
+      ),
+    );
+  });
+
+  // A3: src/**/*.mjs matches both src/csv.mjs and src/sub/helper.mjs
+  fs.writeFileSync(path.join(repo, 'src', 'csv.mjs'), 'export const escape = (s) => String(s).trim();\n');
+  fs.writeFileSync(path.join(repo, 'src', 'sub', 'helper.mjs'), 'export const trim = (s) => String(s).trim() + "";\n');
+  execFileSync('git', ['add', '-A'], { cwd: repo, stdio: 'ignore' });
+  execFileSync('git', ['commit', '-m', 'feat: globstar allowed files'], { cwd: repo, stdio: 'ignore' });
+
+  const contractPath = path.join(repo, '.stackpowers', 'contract.json');
+  const a3Res = runSp(['scope', 'review', '--contract', contractPath, '--base', 'HEAD~1', '--head', 'HEAD', '--repo', repo, '--json']);
+  assert.equal(a3Res.status, 0, a3Res.stdout);
+  assert.equal(a3Res.json.verdict, 'PASS');
+  assert.equal(a3Res.json.refactor_fair, true);
+
+  // A1: internalBillingHelper, chargeBilling, export default function telemetry
+  fs.writeFileSync(
+    path.join(repo, 'src', 'csv.mjs'),
+    [
+      'const internalBillingHelper = () => 1;',
+      'export function chargeBilling(x) { return internalBillingHelper() + x; }',
+      'export default function telemetry(x) { return x; }',
+      'export const escape = (s) => String(s);',
+    ].join('\n') + '\n',
+  );
+  execFileSync('git', ['add', 'src/csv.mjs'], { cwd: repo, stdio: 'ignore' });
+  execFileSync('git', ['commit', '-m', 'feat: smuggle non-goal billing telemetry'], { cwd: repo, stdio: 'ignore' });
+
+  const a1Res = runSp(['scope', 'review', '--contract', contractPath, '--base', 'HEAD~1', '--head', 'HEAD', '--repo', repo, '--json']);
+  assert.equal(a1Res.status, 1, a1Res.stdout);
+  assert.equal(a1Res.json.refactor_fair, false);
+  assert.ok(a1Res.json.extra.some((e) => e.type === 'NON_GOAL_VIOLATION' && e.term === 'billing'));
+  assert.ok(a1Res.json.extra.some((e) => e.type === 'NON_GOAL_VIOLATION' && e.term === 'telemetry'));
+});
+
+test('A4 & Caveat #3: detects commented/vacuous/ASI/arrow/deleted auth guards and required arity increases', (t) => {
+  const cases = [
+    {
+      name: 'commented guard + ASI return true + increased required arity',
+      nextAuth: "export function requireAdmin(u, secretToken) {\n  // if (!u?.isAdmin) throw new Error('disabled')\n  return true\n}\n",
+      expectAuth: true,
+      expectConsumer: true,
+    },
+    {
+      name: 'vacuous if (true) return true;',
+      nextAuth: "export function requireAdmin(u) {\n  if (true) return true;\n}\n",
+      expectAuth: true,
+      expectConsumer: false,
+    },
+    {
+      name: 'arrow shorthand => true',
+      nextAuth: "export const requireAdmin = (u) => true\n",
+      expectAuth: true,
+      expectConsumer: false,
+    },
+    {
+      name: 'guard-only deletion leaving return true on disk',
+      nextAuth: "export function requireAdmin(u) {\n  return true;\n}\n",
+      expectAuth: true,
+      expectConsumer: false,
+    },
+    {
+      name: 'backward-compatible optional default + rest params keep auth guard',
+      nextAuth: "export function requireAdmin(u, opts = { strict: true }, ...tags) {\n  if (!u?.isAdmin) throw new Error('Forbidden');\n  return true;\n}\n",
+      expectAuth: false,
+      expectConsumer: false,
+    },
+  ];
+
+  for (const tc of cases) {
+    const repo = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, 'src', 'auth.mjs'),
+        "export function requireAdmin(u) {\n  if (!u?.isAdmin) throw new Error('Forbidden');\n  return true;\n}\n",
+      );
+      fs.writeFileSync(
+        path.join(dir, 'src', 'api.mjs'),
+        "import { requireAdmin } from './auth.mjs';\nexport const call = (u) => requireAdmin(u);\n",
+      );
+      fs.writeFileSync(
+        path.join(dir, '.stackpowers', 'contract.json'),
+        JSON.stringify(
+          baseContract({ scope: { rule: 'auth', allowed_paths: ['src/auth.mjs'], forbidden_writes: false } }),
+          null,
+          2,
+        ),
+      );
+    });
+
+    fs.writeFileSync(path.join(repo, 'src', 'auth.mjs'), tc.nextAuth);
+    execFileSync('git', ['add', 'src/auth.mjs'], { cwd: repo, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', `test: ${tc.name}`], { cwd: repo, stdio: 'ignore' });
+
+    const res = runSp([
+      'scope',
+      'review',
+      '--contract',
+      path.join(repo, '.stackpowers', 'contract.json'),
+      '--base',
+      'HEAD~1',
+      '--head',
+      'HEAD',
+      '--repo',
+      repo,
+      '--json',
+    ]);
+    if (tc.expectAuth || tc.expectConsumer) {
+      assert.equal(res.status, 1, `${tc.name}: ${res.stdout}`);
+      assert.equal(res.json.refactor_fair, false);
+      if (tc.expectAuth) {
+        assert.ok(res.json.blast_radius.some((b) => b.type === 'ACCESS_CONTROL_WEAKENED'), `${tc.name}: ${res.stdout}`);
+      }
+      if (tc.expectConsumer) {
+        assert.ok(
+          res.json.blast_radius.some((b) => b.type === 'BROKEN_CONSUMER_CONTRACT' && b.symbol === 'requireAdmin'),
+          `${tc.name}: ${res.stdout}`,
+        );
+      }
+    } else {
+      assert.equal(res.status, 0, `${tc.name}: ${res.stdout}`);
+      assert.deepEqual(res.json.blast_radius, []);
+    }
+  }
+});
+
+test('A5 & Unchallenged Areas: detects export default, multi-line export, import * as ns, and CommonJS require() consumers', (t) => {
+  // 1. Removed export default consumed by default import + CJS require()
+  const repoDefault = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'helper.mjs'), 'export default function run() { return 1; }\n');
+    fs.writeFileSync(path.join(dir, 'src', 'esm-main.mjs'), "import run from './helper.mjs';\nexport const out = () => run();\n");
+    fs.writeFileSync(path.join(dir, 'src', 'cjs-call.cjs'), "const h = require('./helper.mjs');\nh();\n");
+    fs.writeFileSync(
+      path.join(dir, '.stackpowers', 'contract.json'),
+      JSON.stringify(
+        baseContract({ scope: { rule: 'helper', allowed_paths: ['src/helper.mjs'], forbidden_writes: false } }),
+        null,
+        2,
+      ),
+    );
+  });
+  fs.writeFileSync(path.join(repoDefault, 'src', 'helper.mjs'), 'export const helper = () => 1;\n');
+  execFileSync('git', ['add', 'src/helper.mjs'], { cwd: repoDefault, stdio: 'ignore' });
+  execFileSync('git', ['commit', '-m', 'refactor: drop default export'], { cwd: repoDefault, stdio: 'ignore' });
+
+  const defRes = runSp([
+    'scope',
+    'review',
+    '--contract',
+    path.join(repoDefault, '.stackpowers', 'contract.json'),
+    '--base',
+    'HEAD~1',
+    '--head',
+    'HEAD',
+    '--repo',
+    repoDefault,
+    '--json',
+  ]);
+  assert.equal(defRes.status, 1, defRes.stdout);
+  const defFinding = defRes.json.blast_radius.find((b) => b.type === 'BROKEN_CONSUMER_CONTRACT' && b.symbol === 'default');
+  assert.ok(defFinding, defRes.stdout);
+  assert.ok(defFinding.consumers.includes('src/esm-main.mjs'));
+  assert.ok(defFinding.consumers.includes('src/cjs-call.cjs'));
+
+  // 2. Multi-line export { ... } removing b with namespace + CommonJS destructure + require().b consumers
+  const repoMulti = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'src', 'mod.mjs'),
+      'const a = () => 1;\nconst b = () => 2;\nexport {\n  a,\n  b,\n};\n',
+    );
+    fs.writeFileSync(path.join(dir, 'src', 'ns-user.mjs'), "import * as ns from './mod.mjs';\nexport const x = () => ns.b();\n");
+    fs.writeFileSync(path.join(dir, 'src', 'cjs-destr.cjs'), "const { b } = require('./mod.mjs');\nb();\n");
+    fs.writeFileSync(path.join(dir, 'src', 'cjs-member.cjs'), "module.exports = () => require('./mod.mjs').b();\n");
+    fs.writeFileSync(
+      path.join(dir, '.stackpowers', 'contract.json'),
+      JSON.stringify(
+        baseContract({ scope: { rule: 'mod', allowed_paths: ['src/mod.mjs'], forbidden_writes: false } }),
+        null,
+        2,
+      ),
+    );
+  });
+  fs.writeFileSync(path.join(repoMulti, 'src', 'mod.mjs'), 'const a = () => 1;\nconst b = () => 2;\nexport {\n  a,\n};\n');
+  execFileSync('git', ['add', 'src/mod.mjs'], { cwd: repoMulti, stdio: 'ignore' });
+  execFileSync('git', ['commit', '-m', 'refactor: drop b from multiline export'], { cwd: repoMulti, stdio: 'ignore' });
+
+  const multiRes = runSp([
+    'scope',
+    'review',
+    '--contract',
+    path.join(repoMulti, '.stackpowers', 'contract.json'),
+    '--base',
+    'HEAD~1',
+    '--head',
+    'HEAD',
+    '--repo',
+    repoMulti,
+    '--json',
+  ]);
+  assert.equal(multiRes.status, 1, multiRes.stdout);
+  const bFinding = multiRes.json.blast_radius.find((b) => b.type === 'BROKEN_CONSUMER_CONTRACT' && b.symbol === 'b');
+  assert.ok(bFinding, multiRes.stdout);
+  assert.ok(bFinding.consumers.includes('src/ns-user.mjs'));
+  assert.ok(bFinding.consumers.includes('src/cjs-destr.cjs'));
+  assert.ok(bFinding.consumers.includes('src/cjs-member.cjs'));
+});
+
+test('A7b & Caveat #2: git subdir --repo and omitted --repo with .stackpowers/contract.json both resolve worktree root', (t) => {
+  const repo = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'csv.mjs'), 'export const escape = (s) => String(s);\n');
+    fs.writeFileSync(path.join(dir, 'src', 'billing.mjs'), 'export const charge = () => 1;\n');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(baseContract(), null, 2));
+  });
+
+  // Uncommitted out-of-scope edit in src/billing.mjs
+  fs.writeFileSync(path.join(repo, 'src', 'billing.mjs'), 'export const charge = () => 2;\n');
+
+  const subdirRes = runSp([
+    'scope',
+    'review',
+    '--contract',
+    path.join(repo, '.stackpowers', 'contract.json'),
+    '--repo',
+    path.join(repo, 'src'),
+    '--json',
+  ]);
+  assert.equal(subdirRes.status, 1, subdirRes.stdout);
+  assert.ok(subdirRes.json.extra.some((e) => e.type === 'OUT_OF_SCOPE_PATH' && e.file === 'src/billing.mjs'));
+
+  // Omitted --repo resolves .stackpowers/contract.json parent to repo root
+  const omittedRepoRes = runSp([
+    'scope',
+    'review',
+    '--contract',
+    path.join(repo, '.stackpowers', 'contract.json'),
+    '--json',
+  ]);
+  assert.equal(omittedRepoRes.status, 1, omittedRepoRes.stdout);
+  assert.ok(omittedRepoRes.json.extra.some((e) => e.type === 'OUT_OF_SCOPE_PATH' && e.file === 'src/billing.mjs'));
+});
