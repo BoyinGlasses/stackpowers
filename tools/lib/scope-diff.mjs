@@ -1111,6 +1111,160 @@ function parseParamList(paramStr) {
   };
 }
 
+function parseVarDeclarators(text, startIdx) {
+  const results = [];
+  let i = startIdx;
+  const len = text.length;
+
+  const skipWs = () => {
+    while (i < len && /[ \t\r\n]/.test(text[i])) i++;
+  };
+
+  while (i < len) {
+    skipWs();
+    if (i >= len || text[i] === ';') break;
+    const idMatch = text.slice(i).match(/^([A-Za-z_$][\w$]*)/);
+    if (!idMatch) {
+      let parenDepth = 0;
+      let bracketDepth = 0;
+      let braceDepth = 0;
+      let quote = null;
+      let lastNonWs = '';
+      while (i < len) {
+        const ch = text[i];
+        if (quote) {
+          if (ch === '\\') { i += 2; continue; }
+          if (ch === quote) quote = null;
+          i++;
+          continue;
+        }
+        if (ch === "'" || ch === '"' || ch === '`') { quote = ch; lastNonWs = ch; i++; continue; }
+        if (ch === '(') parenDepth++;
+        else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+        else if (ch === '[') bracketDepth++;
+        else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+        else if (ch === '{') braceDepth++;
+        else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
+        else if (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
+          if (ch === ';' || ch === ',') break;
+          if (ch === '\n' && lastNonWs !== ',' && lastNonWs !== '=') break;
+        }
+        if (!/[ \t\r\n]/.test(ch)) lastNonWs = ch;
+        i++;
+      }
+      if (i < len && text[i] === ',') {
+        i++;
+        continue;
+      }
+      break;
+    }
+
+    const name = idMatch[1];
+    i += name.length;
+    skipWs();
+
+    if (i < len && text[i] === ':') {
+      let parenDepth = 0;
+      let bracketDepth = 0;
+      let braceDepth = 0;
+      let angleDepth = 0;
+      let quote = null;
+      i++;
+      while (i < len) {
+        const ch = text[i];
+        if (quote) {
+          if (ch === '\\') { i += 2; continue; }
+          if (ch === quote) quote = null;
+          i++;
+          continue;
+        }
+        if (ch === "'" || ch === '"' || ch === '`') { quote = ch; i++; continue; }
+        if (ch === '(') parenDepth++;
+        else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+        else if (ch === '[') bracketDepth++;
+        else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+        else if (ch === '{') braceDepth++;
+        else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
+        else if (ch === '<') angleDepth++;
+        else if (ch === '>') angleDepth = Math.max(0, angleDepth - 1);
+        else if (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0 && angleDepth === 0) {
+          if (ch === '=' || ch === ',' || ch === ';') break;
+        }
+        i++;
+      }
+    }
+
+    let info = { name, kind: 'binding', requiredArity: null, maxArity: null };
+    skipWs();
+    if (i < len && text[i] === '=' && text[i + 1] !== '=') {
+      i++;
+      skipWs();
+      const asyncMatch = text.slice(i).match(/^async\s+/);
+      const fnCheckIdx = asyncMatch ? i + asyncMatch[0].length : i;
+      const fnSlice = text.slice(fnCheckIdx);
+      const fnExprMatch = fnSlice.match(/^function(?:\s*\*)?(?:\s+[A-Za-z_$][\w$]*)?\s*\(/);
+      if (fnExprMatch) {
+        const balanced = readBalancedParens(text, fnCheckIdx + fnExprMatch[0].length - 1);
+        if (balanced && /^\s*(?::\s*[^;={\n]+)?\{/.test(text.slice(balanced.endIdx + 1))) {
+          info = { name, kind: 'function', ...parseParamList(balanced.content) };
+        }
+      } else if (text[fnCheckIdx] === '(') {
+        const balanced = readBalancedParens(text, fnCheckIdx);
+        if (balanced && /^\s*(?::\s*[^;={\n]+)?=>/.test(text.slice(balanced.endIdx + 1))) {
+          info = { name, kind: 'function', ...parseParamList(balanced.content) };
+        }
+      } else if (/^[A-Za-z_$][\w$]*\s*=>/.test(fnSlice)) {
+        info = { name, kind: 'function', requiredArity: 1, maxArity: 1 };
+      }
+
+      let parenDepth = 0;
+      let bracketDepth = 0;
+      let braceDepth = 0;
+      let quote = null;
+      let lastNonWs = '=';
+      let prevNonWs = '';
+      while (i < len) {
+        const ch = text[i];
+        if (quote) {
+          if (ch === '\\') { i += 2; continue; }
+          if (ch === quote) quote = null;
+          i++;
+          continue;
+        }
+        if (ch === "'" || ch === '"' || ch === '`') {
+          quote = ch;
+          prevNonWs = lastNonWs;
+          lastNonWs = ch;
+          i++;
+          continue;
+        }
+        if (ch === '(') parenDepth++;
+        else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+        else if (ch === '[') bracketDepth++;
+        else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+        else if (ch === '{') braceDepth++;
+        else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
+        else if (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
+          if (ch === ';' || ch === ',') break;
+          if (ch === '\n' && lastNonWs !== ',' && lastNonWs !== '=' && !(prevNonWs === '=' && lastNonWs === '>')) break;
+        }
+        if (!/[ \t\r\n]/.test(ch)) {
+          prevNonWs = lastNonWs;
+          lastNonWs = ch;
+        }
+        i++;
+      }
+    }
+    results.push(info);
+    if (i < len && text[i] === ',') {
+      i++;
+      continue;
+    }
+    break;
+  }
+  return results;
+}
+
 function extractExportsFromLines(lines) {
   const exportsMap = new Map();
   const { text } = stripJsCommentsFromLines(lines);
@@ -1157,18 +1311,11 @@ function extractExportsFromLines(lines) {
       localArities.set(m[1], { kind: 'function', ...parseParamList(balanced.content) });
     }
   }
-  for (const m of text.matchAll(
-    /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:function(?:\s*\*)?(?:\s+[A-Za-z_$][\w$]*)?\s*(?=\()|(?=\(|[A-Za-z_$][\w$]*\s*=>))/g,
-  )) {
-    const name = m[1];
-    const afterIdx = m.index + m[0].length;
-    if (text[afterIdx] === '(') {
-      const balanced = readBalancedParens(text, afterIdx);
-      if (balanced && /^\s*(?:=>|\{)/.test(text.slice(balanced.endIdx + 1))) {
-        localArities.set(name, { kind: 'function', ...parseParamList(balanced.content) });
+  for (const m of text.matchAll(/(?:^|[;\n])[ \t]*(?:export\s+)?(?:const|let|var)\s+/g)) {
+    for (const decl of parseVarDeclarators(text, m.index + m[0].length)) {
+      if (decl.kind === 'function') {
+        localArities.set(decl.name, { kind: 'function', requiredArity: decl.requiredArity, maxArity: decl.maxArity });
       }
-    } else if (/^[A-Za-z_$][\w$]*\s*=>/.test(text.slice(afterIdx))) {
-      localArities.set(name, { kind: 'function', requiredArity: 1, maxArity: 1 });
     }
   }
 
@@ -1184,23 +1331,19 @@ function extractExportsFromLines(lines) {
     });
   }
 
-  for (const m of text.matchAll(
-    /\bexport\s+(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:function(?:\s*\*)?(?:\s+[A-Za-z_$][\w$]*)?\s*(?=\()|(?=\(|[A-Za-z_$][\w$]*\s*=>))/g,
-  )) {
-    const name = m[1];
-    const afterIdx = m.index + m[0].length;
-    if (text[afterIdx] === '(') {
-      const balanced = readBalancedParens(text, afterIdx);
-      if (balanced && /^\s*(?:=>|\{)/.test(text.slice(balanced.endIdx + 1))) {
-        const arity = parseParamList(balanced.content);
-        exportsMap.set(name, { kind: 'function', ...arity });
+  for (const m of text.matchAll(/(?:^|[;\n])[ \t]*export\s+(?:const|let|var)\s+/g)) {
+    for (const decl of parseVarDeclarators(text, m.index + m[0].length)) {
+      if (decl.kind === 'function' || !exportsMap.has(decl.name)) {
+        exportsMap.set(decl.name, {
+          kind: decl.kind,
+          requiredArity: decl.requiredArity,
+          maxArity: decl.maxArity,
+        });
       }
-    } else if (/^[A-Za-z_$][\w$]*\s*=>/.test(text.slice(afterIdx))) {
-      exportsMap.set(name, { kind: 'function', requiredArity: 1, maxArity: 1 });
     }
   }
 
-  for (const m of text.matchAll(/\bexport\s+(?:const|let|var|class)\s+([A-Za-z_$][\w$]*)\b/g)) {
+  for (const m of text.matchAll(/\bexport\s+class\s+([A-Za-z_$][\w$]*)\b/g)) {
     if (!exportsMap.has(m[1])) {
       exportsMap.set(m[1], { kind: 'binding', requiredArity: null, maxArity: null });
     }
