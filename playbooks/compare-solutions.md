@@ -1,0 +1,35 @@
+# Compare Solutions Playbook
+
+Evaluate 2–3 plausible candidate architectures or optimization strategies against fixed invariants, identical workload, and measured criteria before selecting the smallest sufficient winner.
+
+## Applicability & Skip Rules
+- **When:** `engineered` design trade-offs or `performance` candidate comparisons where material structural or latency differences exist (`arena` / multi-candidate evaluation).
+- **Minimum Rigor:** `engineered`.
+- **Skip when:** A single obvious path satisfies the contract (`E01`, [Laziness Protocol](../principles/laziness-protocol.md)).
+
+## Roles & Authority
+- **Primary Roles:** [Architect](../roles/architect.md) frames candidates; [Evaluator](../roles/evaluator.md) or [Reviewer](../roles/reviewer.md) judges side-by-side results under [Cross-Cutting Policies](../principles/policies.md).
+- **Execution Split (`E21`):** Run benchmarks and invariant suites deterministically via `T0` commands before scoring trade-offs.
+
+## Conditional Steps
+1. **Confirm comparison value (`E01`):** Verify material uncertainty exists; include "reuse existing code / minimal change" as the baseline candidate.
+2. **Freeze comparison controls (`E18`):** Hold repository snapshot, `contract.acceptance[]`, `invariants[]` ([contract.schema.json](../schemas/contract.schema.json)), representative workload, and budget strictly constant across candidates.
+3. **Prototype bounded candidates:** **When** behavior or feasibility is uncertain, use isolated probes per [Architecture Spike](architecture-spike.md) without merging prototype artifacts.
+4. **Filter on correctness first:** Run `T0` invariant/acceptance checks across every candidate. Disqualify any option that violates correctness or access-control boundaries (`E20`).
+5. **Measure and explain numbers (`E18`):** Apply [Explain the Number](../principles/explain-the-number.md), [Architecture Lens](../lenses/architecture.md), [Performance Lens](../lenses/performance.md), and [Simplicity Lens](../lenses/simplicity.md). Record exact units, sample size, and `"unavailable"` for missing cost/telemetry fields (never invent numbers or report `0`).
+6. **Select winner and discard losers (`E02`):** Pick the smallest sufficient candidate within `contract.intent` and discard losing prototype code.
+
+## Scope & Non-Duplication Boundaries
+- Detailed architecture & evaluation mechanics live in `design-architecture` (`skills/design-architecture/SKILL.md`) and `review-work` (`skills/review-work/SKILL.md`).
+- Never retain losing speculative abstractions in the final diff (`E02`, `E29`).
+
+## Exit Criteria & Evidence
+- Reproducible side-by-side matrix anchored to identical invariants and workload, explicit `"unavailable"` markers for absent metrics (`E18`), and one selected implementation plan.
+- **Stop:** Proceed with winner to `design-verification` / `execute-work`, or stop at `plan` endpoint if requested.
+
+## Canonical References
+- [Architecture Spike](architecture-spike.md), [Explain the Number](../principles/explain-the-number.md), [Laziness Protocol](../principles/laziness-protocol.md)
+- [Architecture Lens](../lenses/architecture.md), [Performance Lens](../lenses/performance.md), [Simplicity Lens](../lenses/simplicity.md)
+- [Architect Role](../roles/architect.md), [Evaluator Role](../roles/evaluator.md), [Reviewer Role](../roles/reviewer.md)
+- [Contract Schema](../schemas/contract.schema.json)
+- Canonical skills (M2.3+): `design-architecture` (`skills/design-architecture/SKILL.md`), `design-verification` (`skills/design-verification/SKILL.md`), `execute-work` (`skills/execute-work/SKILL.md`), `review-work` (`skills/review-work/SKILL.md`)
