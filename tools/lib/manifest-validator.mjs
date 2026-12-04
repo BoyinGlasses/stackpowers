@@ -43,7 +43,7 @@ const VALID_KINDS = new Set([
 const VALID_RIGORS = new Set(['direct', 'verified', 'engineered', 'orchestrated', 'product-engineering']);
 const VALID_EXECUTORS = new Set(['T0', 'T1', 'T2', 'T3', 'T4', 'adaptive', 'host']);
 const VALID_DECISIONS = new Set(['inherit', 'merge', 'improve', 'replace', 'exclude', 'extend']);
-const UNSAFE_HOOK_RE = /\b(bash|sh|python3?|jq|bun|powershell(?:\.exe)?|pwsh(?:\.exe)?)\b/i;
+const UNSAFE_HOOK_RE = /\b(bash|sh|python3?|jq|bun|powershell(?:\.exe)?|pwsh(?:\.exe)?|cmd(?:\.exe)?|wsl(?:\.exe)?)\b/i;
 const VALID_CONTRACT_ENDPOINTS = new Set([
   'explain',
   'plan',
@@ -162,11 +162,12 @@ function validateMarketplaceSources(market, root, fileLabel, checkedPaths, error
     if (typeof candidate === 'string' && candidate.trim() && !isRemoteSourceRef(candidate.trim())) {
       const trimmed = candidate.trim();
       checkedPaths.push(`${fileLabel}:${trimmed}`);
-      if (!fs.existsSync(resolveInsideRoot(root, trimmed))) {
+      const resolved = resolveInsideRoot(root, trimmed);
+      if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
         errors.push({
           code: 'E23_BROKEN_MARKETPLACE_SOURCE',
           file: fileLabel,
-          message: `Marketplace plugin "${plugin.name || '?'}" source does not exist on disk: ${trimmed}`,
+          message: `Marketplace plugin "${plugin.name || '?'}" local source must resolve to an existing directory: ${trimmed}`,
         });
       }
     }
@@ -571,6 +572,7 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
           errors.push({ code: 'TEMPLATE_SCHEMA_INVALID', file: rel, message: `${rel} invalid endpoint "${tpl.endpoint}"` });
         }
       } else if (f === 'evidence-receipt.json') {
+        const isNonEmptyStr = (v) => typeof v === 'string' && v.trim().length > 0;
         for (const reqKey of REQUIRED_RECEIPT_FIELDS) {
           if (tpl[reqKey] === undefined || tpl[reqKey] === null || tpl[reqKey] === '') {
             errors.push({
@@ -580,12 +582,55 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
             });
           }
         }
-        if (tpl.artifact && !VALID_ARTIFACT_KINDS.has(tpl.artifact.kind)) {
-          errors.push({
-            code: 'TEMPLATE_SCHEMA_INVALID',
-            file: rel,
-            message: `${rel} invalid artifact.kind "${tpl.artifact.kind}"`,
-          });
+        if (tpl.contract_id !== undefined && !isNonEmptyStr(tpl.contract_id)) {
+          errors.push({ code: 'TEMPLATE_SCHEMA_INVALID', file: rel, message: `${rel} contract_id must be a non-empty string` });
+        }
+        if (tpl.contract_revision !== undefined && (!Number.isInteger(tpl.contract_revision) || tpl.contract_revision < 1)) {
+          errors.push({ code: 'TEMPLATE_SCHEMA_INVALID', file: rel, message: `${rel} contract_revision must be integer >= 1` });
+        }
+        if (tpl.artifact !== undefined) {
+          if (!tpl.artifact || typeof tpl.artifact !== 'object' || Array.isArray(tpl.artifact)) {
+            errors.push({ code: 'TEMPLATE_SCHEMA_INVALID', file: rel, message: `${rel} artifact must be an object` });
+          } else {
+            if (!VALID_ARTIFACT_KINDS.has(tpl.artifact.kind)) {
+              errors.push({ code: 'TEMPLATE_SCHEMA_INVALID', file: rel, message: `${rel} invalid artifact.kind "${tpl.artifact.kind}"` });
+            }
+            if (!isNonEmptyStr(tpl.artifact.identity)) {
+              errors.push({ code: 'TEMPLATE_SCHEMA_INVALID', file: rel, message: `${rel} artifact.identity must be a non-empty string` });
+            }
+          }
+        }
+        if (tpl.verifier !== undefined) {
+          if (!tpl.verifier || typeof tpl.verifier !== 'object' || Array.isArray(tpl.verifier)) {
+            errors.push({ code: 'TEMPLATE_SCHEMA_INVALID', file: rel, message: `${rel} verifier must be an object` });
+          } else {
+            if (!isNonEmptyStr(tpl.verifier.id)) {
+              errors.push({ code: 'TEMPLATE_SCHEMA_INVALID', file: rel, message: `${rel} verifier.id must be a non-empty string` });
+            }
+            if (!isNonEmptyStr(tpl.verifier.revision)) {
+              errors.push({ code: 'TEMPLATE_SCHEMA_INVALID', file: rel, message: `${rel} verifier.revision must be a non-empty string` });
+            }
+          }
+        }
+        for (const strKey of ['scenario', 'command', 'expected', 'observed', 'actor']) {
+          if (tpl[strKey] !== undefined && !isNonEmptyStr(tpl[strKey])) {
+            errors.push({ code: 'TEMPLATE_SCHEMA_INVALID', file: rel, message: `${rel} ${strKey} must be a non-empty string` });
+          }
+        }
+        if (tpl.properties !== undefined && (!Array.isArray(tpl.properties) || tpl.properties.length === 0 || tpl.properties.some((p) => !isNonEmptyStr(p)))) {
+          errors.push({ code: 'TEMPLATE_SCHEMA_INVALID', file: rel, message: `${rel} properties must be a non-empty array of non-empty strings` });
+        }
+        if (tpl.environment !== undefined) {
+          const validEnv = isNonEmptyStr(tpl.environment) || (typeof tpl.environment === 'object' && tpl.environment !== null && !Array.isArray(tpl.environment) && Object.keys(tpl.environment).length > 0);
+          if (!validEnv) {
+            errors.push({ code: 'TEMPLATE_SCHEMA_INVALID', file: rel, message: `${rel} environment must be a non-empty string or object` });
+          }
+        }
+        if (tpl.exit_status !== undefined && !Number.isInteger(tpl.exit_status) && !isNonEmptyStr(tpl.exit_status)) {
+          errors.push({ code: 'TEMPLATE_SCHEMA_INVALID', file: rel, message: `${rel} exit_status must be an integer or non-empty string` });
+        }
+        if (tpl.artifacts !== undefined && (!Array.isArray(tpl.artifacts) || tpl.artifacts.some((a) => !isNonEmptyStr(a)))) {
+          errors.push({ code: 'TEMPLATE_SCHEMA_INVALID', file: rel, message: `${rel} artifacts must be an array of non-empty strings` });
         }
         if (tpl.verdict !== undefined && !VALID_VERDICTS.has(tpl.verdict)) {
           errors.push({ code: 'TEMPLATE_SCHEMA_INVALID', file: rel, message: `${rel} invalid verdict "${tpl.verdict}"` });
