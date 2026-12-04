@@ -152,7 +152,7 @@ export function computeCostMetrics(metricsInput = null) {
         cost_per_accepted_pr: perAccepted,
       };
 
-      if (totalCost !== TELEMETRY_UNAVAILABLE && acceptedPrs !== null && acceptedPrs > 0) {
+      if (totalCost !== TELEMETRY_UNAVAILABLE && acceptedPrs !== null) {
         sumCost += totalCost;
         sumAccepted += acceptedPrs;
       } else {
@@ -160,15 +160,17 @@ export function computeCostMetrics(metricsInput = null) {
       }
     }
 
-    const entryList = Object.entries(entries).filter(([, v]) => isFiniteNonNeg(v.total_cost));
+    const eligibleEntries = Object.entries(entries).filter(
+      ([, v]) => isFiniteNonNeg(v.accepted_prs) && v.accepted_prs > 0 && isFiniteNonNeg(v.cost_per_accepted_pr),
+    );
     let recommended = null;
-    if (entryList.length > 0) {
-      entryList.sort((a, b) => {
-        const aMetric = isFiniteNonNeg(a[1].cost_per_accepted_pr) ? a[1].cost_per_accepted_pr : a[1].total_cost;
-        const bMetric = isFiniteNonNeg(b[1].cost_per_accepted_pr) ? b[1].cost_per_accepted_pr : b[1].total_cost;
-        return aMetric - bMetric;
+    if (eligibleEntries.length > 0) {
+      eligibleEntries.sort((a, b) => {
+        const diff = a[1].cost_per_accepted_pr - b[1].cost_per_accepted_pr;
+        if (diff !== 0) return diff;
+        return a[1].total_cost - b[1].total_cost;
       });
-      recommended = entryList[0][0];
+      recommended = eligibleEntries[0][0];
     }
 
     comparison = {
@@ -204,12 +206,15 @@ export function computeCostMetrics(metricsInput = null) {
     metrics = computePoolTelemetry(pool, metrics);
     let totalPoolCost = 0;
     let acceptedCount = 0;
-    let missingAcceptedCost = false;
+    let missingCost = false;
     const candidateEntries = {};
 
     for (let i = 0; i < pool.length; i++) {
       const item = pool[i];
-      if (!isPlainObject(item)) continue;
+      if (!isPlainObject(item)) {
+        missingCost = true;
+        continue;
+      }
 
       let effectiveCost = null;
       const explicitTotal = pickFinite(item, ['total_cost_usd', 'total_cost']);
@@ -237,35 +242,52 @@ export function computeCostMetrics(metricsInput = null) {
 
       if (itemAccepted > 0) {
         acceptedCount += itemAccepted;
-        if (effectiveCost === null) {
-          missingAcceptedCost = true;
-        }
       }
-      if (effectiveCost !== null) {
+      if (effectiveCost === null) {
+        missingCost = true;
+      } else {
         totalPoolCost += effectiveCost;
       }
 
       const label = item.model || item.name || item.id || `candidate_${i + 1}`;
-      candidateEntries[label] = {
-        total_cost: effectiveCost ?? TELEMETRY_UNAVAILABLE,
-        accepted_prs: itemAccepted,
-        cost_per_accepted_pr:
-          effectiveCost !== null && itemAccepted > 0
-            ? Number((effectiveCost / itemAccepted).toFixed(6))
-            : TELEMETRY_UNAVAILABLE,
-      };
+      if (!Object.prototype.hasOwnProperty.call(candidateEntries, label)) {
+        candidateEntries[label] = {
+          total_cost: 0,
+          accepted_prs: 0,
+          cost_per_accepted_pr: TELEMETRY_UNAVAILABLE,
+          has_missing_cost: false,
+        };
+      }
+      const entry = candidateEntries[label];
+      entry.accepted_prs += itemAccepted;
+      if (effectiveCost === null) {
+        entry.has_missing_cost = true;
+        entry.total_cost = TELEMETRY_UNAVAILABLE;
+      } else if (!entry.has_missing_cost) {
+        entry.total_cost = Number((entry.total_cost + effectiveCost).toFixed(6));
+      }
+      entry.cost_per_accepted_pr =
+        !entry.has_missing_cost && entry.accepted_prs > 0
+          ? Number((entry.total_cost / entry.accepted_prs).toFixed(6))
+          : TELEMETRY_UNAVAILABLE;
     }
 
-    if (costPerAcceptedPr === TELEMETRY_UNAVAILABLE && acceptedCount > 0 && !missingAcceptedCost) {
+    if (costPerAcceptedPr === TELEMETRY_UNAVAILABLE && acceptedCount > 0 && !missingCost) {
       costPerAcceptedPr = Number((totalPoolCost / acceptedCount).toFixed(6));
     }
 
     if (!comparison && Object.keys(candidateEntries).length >= 2) {
-      const finiteEntries = Object.entries(candidateEntries).filter(([, v]) => isFiniteNonNeg(v.total_cost));
+      const eligibleEntries = Object.entries(candidateEntries).filter(
+        ([, v]) => !v.has_missing_cost && v.accepted_prs > 0 && isFiniteNonNeg(v.cost_per_accepted_pr),
+      );
       let recommended = null;
-      if (finiteEntries.length > 0) {
-        finiteEntries.sort((a, b) => a[1].total_cost - b[1].total_cost);
-        recommended = finiteEntries[0][0];
+      if (eligibleEntries.length > 0) {
+        eligibleEntries.sort((a, b) => {
+          const diff = a[1].cost_per_accepted_pr - b[1].cost_per_accepted_pr;
+          if (diff !== 0) return diff;
+          return a[1].total_cost - b[1].total_cost;
+        });
+        recommended = eligibleEntries[0][0];
       }
       comparison = {
         entries: candidateEntries,
