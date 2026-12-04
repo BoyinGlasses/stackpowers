@@ -1540,3 +1540,90 @@ test('trigger-lint Iteration 12a: objectless coordinated ship+mutate prohibition
     assert.ok(dt < 5000, `Expected <5000ms, got ${dt.toFixed(1)}ms`);
   }
 });
+
+test('trigger-lint Iteration 12b: host/we normative modal prohibitions, BUG-FP-17 preservation, infinitive to symptom guard, and plural read-only noun heads', () => {
+  // Host & we normative modal prohibitions across main, relative, adverbial, and period-split clauses
+  for (const prompt of [
+    'Fix bug, agy must not edit files',
+    'Fix bug, claude must not edit files',
+    'Fix bug, claude code must not edit files',
+    'Fix bug, codex must not edit files',
+    'Fix bug, opencode must not edit files',
+    'Fix bug, we must not edit files',
+    'Fix bug, agy should not edit files',
+    "Fix bug, we won't edit files",
+    "Fix bug, agy mustn't edit files",
+    'Fix bug in handler that fails and agy must not edit files',
+    'Fix bug in handler that agy must not edit files',
+    'Fix bug where agy must not edit files',
+    'Inspect handler that fails.simply agy must not edit files.fix it',
+    'Inspect handler that fails.agy must not edit files.fix it',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'investigation', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, false, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_boundary, 'none', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, true, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // Guardrails: BUG-FP-17 & descriptive inability/domain rules remain writable bug-fixes
+  for (const prompt of [
+    'Fix bug: Claude Code cannot edit files in workspace',
+    'Fix bug: we must not allow anonymous users to edit profile',
+    'Fix bug in handler that claude cannot edit',
+    'Fix bug in handler that fails and claude cannot edit files',
+    'Fix bug where we cannot modify records',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'bug-fix', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, true, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // Infinitive "to" stops SYMPTOM_GUARD_WORD_SRC so compound refactors route to refactor
+  for (const prompt of [
+    'Fix bug and refactor auth to never fail',
+    'Fix bug and refactor auth to return clean JSON',
+    'Fix bug and refactor auth to return data',
+    'Fix bug and refactor auth to fail less',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'refactor', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, true, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // Guardrail: real symptom predicates without infinitive "to" stay bug-fix
+  const symptomBug = routePreflight({ prompt: 'Fix bug where login fails and simplify button never works' });
+  assert.equal(symptomBug.route, 'bug-fix');
+  assert.equal(symptomBug.write_allowed, true);
+  assert.equal(symptomBug.clarification_needed, false);
+
+  // Plural (read-only) noun-modifier heads & now/please adverbs vs trailing imperatives
+  for (const prompt of [
+    'Explain (read-only) update paths',
+    'Explain (read-only) patch steps',
+    'Explain (read-only) fix checks',
+    'Explain (read-only) update handlers',
+    'Explain (read-only) change functions',
+    'Explain (read-only) update strategies',
+    'Explain (read-only) now update path',
+    'Explain (read-only) please update path',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'investigation', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.rigor, 'direct', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, false, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  for (const prompt of [
+    'Explain (read-only) fix it',
+    'Explain (read-only) please update config',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'investigation', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, false, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, true, `${prompt}: ${JSON.stringify(r)}`);
+  }
+});
