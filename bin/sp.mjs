@@ -446,11 +446,13 @@ function main() {
 
     if (cmd === 'checkpoint') {
       if (!sub) {
-        emit(
-          { ok: false, error: 'Missing checkpoint subcommand; use save|load|reconcile' },
-          jsonMode,
-          ['Error: Missing checkpoint subcommand; use save|load|reconcile'],
-        );
+        const payload = {
+          ok: false,
+          status: 'UNIMPLEMENTED',
+          command: 'checkpoint',
+          message: 'Bare "sp checkpoint" requires a subcommand; use save|load|reconcile.',
+        };
+        emit(payload, jsonMode, [payload.message]);
         process.exit(2);
       }
 
@@ -527,11 +529,13 @@ function main() {
 
     if (cmd === 'context') {
       if (!sub) {
-        emit(
-          { ok: false, error: 'Missing context subcommand; use compile|recall' },
-          jsonMode,
-          ['Error: Missing context subcommand; use compile|recall'],
-        );
+        const payload = {
+          ok: false,
+          status: 'UNIMPLEMENTED',
+          command: 'context',
+          message: 'Bare "sp context" requires a subcommand; use compile|recall.',
+        };
+        emit(payload, jsonMode, [payload.message]);
         process.exit(2);
       }
 
@@ -670,11 +674,13 @@ function main() {
 
     if (cmd === 'budget') {
       if (!sub) {
-        emit(
-          { ok: false, error: 'Missing budget subcommand; use route|report' },
-          jsonMode,
-          ['Error: Missing budget subcommand; use route|report'],
-        );
+        const payload = {
+          ok: false,
+          status: 'UNIMPLEMENTED',
+          command: 'budget',
+          message: 'Bare "sp budget" requires a subcommand; use route|report.',
+        };
+        emit(payload, jsonMode, [payload.message]);
         process.exit(2);
       }
 
