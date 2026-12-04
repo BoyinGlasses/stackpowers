@@ -80,7 +80,8 @@ export function resolveAuthority({ authority = null, contract = null } = {}) {
         allowed_endpoint: null,
       };
     }
-    explicitCap = authority.trim();
+    const trimmedAuth = authority.trim();
+    explicitCap = trimmedAuth === 'implement-and-verify' ? 'accepted' : trimmedAuth;
   }
 
   let contractCap = null;
@@ -94,13 +95,14 @@ export function resolveAuthority({ authority = null, contract = null } = {}) {
     let authObjCap = null;
     if (isNonEmptyString(contract.authority)) {
       if (endpointRank(contract.authority) >= 0) {
-        authObjCap = contract.authority.trim();
+        const authStr = contract.authority.trim();
+        authObjCap = authStr === 'implement-and-verify' ? 'accepted' : authStr;
       }
     } else if (contract.authority && typeof contract.authority === 'object') {
       const a = contract.authority;
-      if (a.allow_deploy === true) {
+      if (a.allow_deploy === true && a.allow_merge === true && a.allow_write !== false) {
         authObjCap = 'deployed';
-      } else if (a.allow_merge === true) {
+      } else if (a.allow_merge === true && a.allow_write !== false) {
         authObjCap = 'merged';
       } else if (a.allow_write === true) {
         authObjCap = 'merge-ready';
