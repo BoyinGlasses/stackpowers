@@ -1,0 +1,319 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+
+const STOPWORDS = new Set([
+  'a', 'an', 'and', 'are', 'as', 'at', 'be', 'based', 'by', 'for', 'from',
+  'in', 'into', 'is', 'it', 'of', 'on', 'or', 'such', 'that', 'the', 'their',
+  'this', 'to', 'use', 'when', 'with', 'without', 'your',
+]);
+
+function normalizeToken(word) {
+  let w = word.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (!w || w.length < 2 || STOPWORDS.has(w)) return null;
+  if (w.endsWith('ing') && w.length > 5) w = w.slice(0, -3);
+  else if (w.endsWith('ed') && w.length > 4) w = w.slice(0, -2);
+  else if (w.endsWith('es') && w.length > 4) w = w.slice(0, -2);
+  else if (w.endsWith('s') && w.length > 3) w = w.slice(0, -1);
+  return STOPWORDS.has(w) ? null : w;
+}
+
+export function tokenizeText(text) {
+  const tokens = new Set();
+  for (const raw of String(text || '').split(/[\s/_,.:;!?()[\]{}"'`-]+/)) {
+    const t = normalizeToken(raw);
+    if (t) tokens.add(t);
+  }
+  return tokens;
+}
+
+function readSkillDescriptions(rootDir) {
+  const skillsDir = path.join(rootDir, 'skills');
+  const entries = [];
+  if (!fs.existsSync(skillsDir)) return entries;
+
+  for (const dir of fs.readdirSync(skillsDir, { withFileTypes: true })) {
+    if (!dir.isDirectory() || dir.name.startsWith('.')) continue;
+    const skillPath = path.join(skillsDir, dir.name, 'SKILL.md');
+    if (!fs.existsSync(skillPath)) continue;
+    const raw = fs.readFileSync(skillPath, 'utf8');
+    const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+    if (!match) continue;
+    let name = dir.name;
+    let description = '';
+    for (const line of match[1].split('\n')) {
+      const clean = line.replace(/\r$/, '');
+      const mName = clean.match(/^name:\s*(.+)$/);
+      if (mName) name = mName[1].trim().replace(/^["']|["']$/g, '');
+      const mDesc = clean.match(/^description:\s*(.+)$/);
+      if (mDesc) description = mDesc[1].trim().replace(/^["']|["']$/g, '');
+    }
+    entries.push({ id: name, path: `skills/${dir.name}/SKILL.md`, text: description });
+  }
+  return entries;
+}
+
+export function lintSkillTriggers({ rootDir = process.cwd(), overlapThreshold = 0.5 } = {}) {
+  const skills = readSkillDescriptions(rootDir);
+  const tokenized = skills.map((s) => ({
+    ...s,
+    tokens: tokenizeText(s.text),
+  }));
+
+  const overlaps = [];
+  for (let i = 0; i < tokenized.length; i++) {
+    for (let j = i + 1; j < tokenized.length; j++) {
+      const a = tokenized[i];
+      const b = tokenized[j];
+      const shared = [...a.tokens].filter((t) => b.tokens.has(t));
+      const unionSize = new Set([...a.tokens, ...b.tokens]).size;
+      const jaccard = unionSize === 0 ? 0 : shared.length / unionSize;
+      const minSize = Math.min(a.tokens.size, b.tokens.size);
+      const overlapCoeff = minSize === 0 ? 0 : shared.length / minSize;
+
+      if (jaccard >= overlapThreshold || (overlapCoeff >= 0.7 && shared.length >= 3)) {
+        overlaps.push({
+          a: a.id,
+          b: b.id,
+          jaccard: Number(jaccard.toFixed(3)),
+          overlapCoeff: Number(overlapCoeff.toFixed(3)),
+          sharedTokens: shared.sort(),
+          code: 'E22',
+        });
+      }
+    }
+  }
+
+  return {
+    checkedSkills: tokenized.length,
+    overlapThreshold,
+    overlaps,
+    clean: overlaps.length === 0,
+  };
+}
+
+function probeBinary(name) {
+  const isWin = process.platform === 'win32';
+  let resolvedPath = null;
+  try {
+    const locator = isWin ? 'where.exe' : 'which';
+    const out = execFileSync(locator, [name], { encoding: 'utf8', timeout: 2500, stdio: ['ignore', 'pipe', 'ignore'] });
+    const first = out.split(/\r?\n/).map((l) => l.trim()).find(Boolean);
+    if (first) resolvedPath = first;
+  } catch {
+    return { available: false, version: null, path: null };
+  }
+
+  if (!resolvedPath) return { available: false, version: null, path: null };
+
+  try {
+    let verOut;
+    if (isWin && /\.(cmd|bat)$/i.test(resolvedPath)) {
+      verOut = execFileSync('cmd.exe', ['/d', '/c', `"${resolvedPath}"`, '--version'], {
+        encoding: 'utf8',
+        timeout: 2500,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } else {
+      verOut = execFileSync(resolvedPath, ['--version'], {
+        encoding: 'utf8',
+        timeout: 2500,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    }
+    const line = String(verOut || '').split(/\r?\n/).map((l) => l.trim()).find(Boolean) || 'unknown';
+    return { available: true, version: line, path: resolvedPath };
+  } catch {
+    return { available: false, version: null, path: resolvedPath, reason: 'binary failed --version probe' };
+  }
+}
+
+export function detectHostCapabilities() {
+  return {
+    node: { available: true, version: process.version, path: process.execPath },
+    git: probeBinary('git'),
+    claude: probeBinary('claude'),
+    agy: probeBinary('agy'),
+    codex: probeBinary('codex'),
+    gh: probeBinary('gh'),
+    opencode: probeBinary('opencode'),
+    cursor: probeBinary('cursor'),
+    subagents_via_sp_cli: false,
+    background_wake_daemon: false,
+  };
+}
+
+function inspectRepoContext(repoDir) {
+  const context = {
+    exists: false,
+    hasGit: false,
+    hasPackageJson: false,
+    hasTests: false,
+    signals: [],
+  };
+  if (!repoDir || !fs.existsSync(repoDir)) return context;
+
+  context.exists = true;
+  context.hasGit = fs.existsSync(path.join(repoDir, '.git'));
+  const pkgPath = path.join(repoDir, 'package.json');
+  if (fs.existsSync(pkgPath)) {
+    context.hasPackageJson = true;
+    try {
+      const pkgText = fs.readFileSync(pkgPath, 'utf8').toLowerCase();
+      if (/postgres|pg|mysql|sqlite|prisma|drizzle|mongoose/.test(pkgText)) context.signals.push('database');
+      if (/express|fastify|hono|koa|next|react|vue|fetch/.test(pkgText)) context.signals.push('api-or-ui');
+      if (/auth|jwt|oauth|session|rbac|acl|permission/.test(pkgText)) context.signals.push('access-control');
+    } catch {
+      // ignore malformed package.json during preflight
+    }
+  }
+  context.hasTests =
+    fs.existsSync(path.join(repoDir, 'tests')) || fs.existsSync(path.join(repoDir, 'test'));
+
+  // Shallow scan of top-level & src filenames for context signals
+  for (const sub of ['.', 'src']) {
+    const dir = path.join(repoDir, sub);
+    if (!fs.existsSync(dir)) continue;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const n = entry.name.toLowerCase();
+      if (/auth|acl|perm|tenant/.test(n) && !context.signals.includes('access-control')) {
+        context.signals.push('access-control');
+      }
+      if (/db|sql|store|query|index/.test(n) && !context.signals.includes('database')) {
+        context.signals.push('database');
+      }
+      if (/api|client|route|server/.test(n) && !context.signals.includes('api-or-ui')) {
+        context.signals.push('api-or-ui');
+      }
+    }
+  }
+
+  return context;
+}
+
+export function routePreflight({ prompt = '', repoDir = null, rootDir = null } = {}) {
+  const text = String(prompt || '').trim();
+  const lower = text.toLowerCase();
+  const repoContext = inspectRepoContext(repoDir);
+  const hostCaps = detectHostCapabilities();
+  const triggerLint = rootDir ? lintSkillTriggers({ rootDir }) : null;
+
+  let route = 'feature';
+  let rigor = 'verified';
+  let writeAllowed = true;
+  let writeBoundary = 'authorized-contract-scope';
+  let endpoint = 'implement-and-verify';
+  let clarificationNeeded = false;
+  const ambiguityReasons = [];
+  const notes = [];
+
+  if (!text) {
+    return {
+      preflight: true,
+      deterministic_preflight_only: true,
+      route: 'investigation',
+      rigor: 'direct',
+      write_allowed: false,
+      write_boundary: 'none',
+      endpoint: 'explain',
+      clarification_needed: true,
+      ambiguity_reasons: ['Empty prompt'],
+      repo_context: repoContext,
+      host_capabilities: hostCaps,
+      trigger_lint: triggerLint,
+      notes: ['Deterministic preflight only; semantic judgment belongs to the active model.'],
+    };
+  }
+
+  // Classify route with explicit priority ordering
+  if (/\b(eval|hillclimb|benchmark\s+skill|evaluate\s+(skill|agent|workflow))\b/.test(lower)) {
+    route = 'workflow-eval';
+    rigor = 'engineered';
+    writeBoundary = 'eval-artifacts-only';
+    endpoint = 'accepted';
+  } else if (/\b(orchestrate|multi-task|task\s+graph|parallel\s+prs|multiple\s+tasks)\b/.test(lower)) {
+    route = 'program-orchestration';
+    rigor = 'orchestrated';
+    writeBoundary = 'orchestrator-no-worker-code';
+    endpoint = 'merge-ready';
+  } else if (/\b(overnight|unattended|autonomous\s+loop|while\s+i\s+sleep)\b/.test(lower)) {
+    route = 'autonomous-run';
+    rigor = 'engineered';
+    if (!hostCaps.background_wake_daemon) {
+      clarificationNeeded = true;
+      ambiguityReasons.push('E10: Host lacks verified background wake daemon for unattended overnight continuation');
+    }
+  } else if (/\b(review\s+(this|the|pr|diff|code)|audit\s+(this|the|diff|code))\b/.test(lower) && !/\b(fix|implement|write|edit|refactor)\b/.test(lower)) {
+    route = 'review-only';
+    rigor = 'verified';
+    writeAllowed = false;
+    writeBoundary = 'none';
+    endpoint = 'review';
+  } else if (/^(explain|why|how|what\s+does|trace|describe|summarize)\b/.test(lower) && !/\b(fix|implement|add|change|edit|refactor|build)\b/.test(lower)) {
+    route = 'investigation';
+    rigor = 'direct';
+    writeAllowed = false;
+    writeBoundary = 'none';
+    endpoint = 'explain';
+  } else if (/\b(verifier|harness|feature[- ]map)\b/.test(lower) && /\b(broken|drift|stale|library|swapped|maintain|repair)\b/.test(lower)) {
+    route = 'verifier-maintenance';
+    rigor = 'verified';
+    writeBoundary = 'harness-and-feature-map-only';
+  } else if (/\b(ship|merge[- ]ready|fix\s+ci|resolve\s+review|babysit\s+pr|finish\s+(the\s+)?pr)\b/.test(lower)) {
+    route = 'pr-finishing';
+    rigor = 'verified';
+    endpoint = /\bmerge\b/.test(lower) && !/\bmerge[- ]ready\b/.test(lower) ? 'merged' : 'merge-ready';
+  } else if (/\b(fast|faster|slow|latency|throughput|memory|optimize|speed\s+up|perf|performance)\b/.test(lower)) {
+    route = 'performance';
+    rigor = 'engineered';
+    const hasMetric = /\b(\d+\s*(ms|s|sec|mb|gb|kb|rps|qps|%|x)|p95|p99|baseline|benchmark)\b/.test(lower);
+    if (!hasMetric) {
+      clarificationNeeded = true;
+      ambiguityReasons.push('E18: Performance request lacks target metric, threshold, or representative workload/baseline');
+    }
+  } else if (/\b(refactor|simplify|clean\s+up|restructure|rename|extract)\b/.test(lower)) {
+    route = 'refactor';
+    rigor = /\b(typo|comment|rename|single|one-line|trivial)\b/.test(lower) ? 'direct' : 'verified';
+  } else if (/\b(fix|bug|broken|error|failing|regression|crash|typo)\b/.test(lower)) {
+    route = 'bug-fix';
+    rigor = /\b(typo|whitespace|comment|trivial|one-line)\b/.test(lower) ? 'direct' : 'verified';
+  } else {
+    route = 'feature';
+    rigor = /\b(trivial|tiny|small\s+note|comment)\b/.test(lower) ? 'direct' : 'verified';
+  }
+
+  // Context-sensitive routing (E28): search/filter depends on repo context
+  if (/\b(search|filter)\b/.test(lower)) {
+    if (repoContext.signals.includes('access-control') || repoContext.signals.includes('database')) {
+      if (rigor === 'direct' || rigor === 'verified') rigor = 'engineered';
+      notes.push(`E28: Escalated rigor to engineered due to repo signals [${repoContext.signals.join(', ')}]`);
+    } else {
+      notes.push('E28: In-memory/UI scope detected; do not invent external search infrastructure without demonstrated need.');
+    }
+  }
+
+  if (rigor === 'direct') {
+    notes.push('E01: Trivial/direct mode selected; skip design docs and multi-agent panels.');
+  }
+  if (!writeAllowed) {
+    notes.push('E15: Read-only route; code modifications forbidden without explicit new authorization.');
+  }
+
+  notes.push('Deterministic preflight only; not a substitute for semantic routing.');
+
+  return {
+    preflight: true,
+    deterministic_preflight_only: true,
+    route,
+    rigor,
+    write_allowed: writeAllowed,
+    write_boundary: writeBoundary,
+    endpoint,
+    clarification_needed: clarificationNeeded,
+    ambiguity_reasons: ambiguityReasons,
+    repo_context: repoContext,
+    host_capabilities: hostCaps,
+    trigger_lint: triggerLint,
+    notes,
+  };
+}
