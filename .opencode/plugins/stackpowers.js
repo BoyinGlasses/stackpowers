@@ -112,10 +112,14 @@ export const isChildSession = async (fetchSession, sessionID) => {
     if (!session || typeof session !== 'object' || Array.isArray(session) || session.id !== sessionID) {
       throw new Error('Invalid session identity');
     }
-    if (session.parentID !== undefined && (typeof session.parentID !== 'string' || session.parentID.length === 0)) {
-      throw new Error('Invalid parentID');
+    if (session.parentID != null) {
+      if (typeof session.parentID !== 'string' || session.parentID.length === 0) {
+        throw new Error('Invalid parentID');
+      }
+      isChild = true;
+    } else {
+      isChild = false;
     }
-    isChild = session.parentID !== undefined;
   } catch {
     return false;
   }
@@ -152,8 +156,7 @@ export const StackpowersPlugin = async ({ client } = {}) => {
         return;
       }
 
-      const ref = firstUser.parts[0];
-      firstUser.parts.unshift({ ...ref, type: 'text', text: bootstrap });
+      firstUser.parts.unshift({ type: 'text', text: bootstrap });
     },
   };
 };
@@ -205,7 +208,7 @@ async function setup(ctx) {
       const bootstrap = getBootstrapContent(V2_MAPPING);
       if (!bootstrap || !event?.messages?.length) return;
       const firstUser = event.messages.find((m) => m?.role === 'user');
-      if (firstUser && (!Array.isArray(firstUser.content) || !firstUser.content.length)) return;
+      if (firstUser && !Array.isArray(firstUser.content)) return;
       if (
         firstUser?.content.some(
           (p) => p?.type === 'text' && typeof p.text === 'string' && p.text.startsWith(BOOTSTRAP_MARKER),
