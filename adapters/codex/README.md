@@ -24,5 +24,5 @@
 | **8. Events / Wakeups (`wakeup`)** | Single-shot `codex exec` runs only. | `background_wake_daemon: false`; `sp route-preflight --prompt "run unattended overnight loop" --host codex` sets `clarification_needed: true` (`E10`). |
 
 ## Windows & `E10` Fallback Notes
-- On Windows, invoke Codex via `codex.cmd` (resolved by `probeBinary('codex')` in `tools/lib/trigger-lint.mjs`) rather than bare POSIX shell assumptions.
+- On Windows, invoke Codex directly via `codex.cmd` (`codex.cmd --version` -> `codex-cli 0.172.0` or `codex exec`) rather than bare POSIX shell assumptions. Note (`E10`): `where.exe codex` returns the extensionless npm shim (`...\npm\codex`) first, so `sp route-preflight --host codex` (`probeBinary('codex')` in `tools/lib/trigger-lint.mjs`) reports `available: false` (`binary failed --version probe`) even though invoking `codex.cmd` works live.
 - Because `multi_agent` is deprecated and `multi_agent_v2` is not stable, execute `Worker` -> `Verifier` -> `Reviewer` sequentially using fresh compiled briefs (`sp context compile`) when parallel subagent support is unavailable (`E10`).
