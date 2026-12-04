@@ -87,7 +87,8 @@ export function resolveAuthority({ authority = null, contract = null } = {}) {
   if (contract && typeof contract === 'object') {
     let endpointCap = null;
     if (isNonEmptyString(contract.endpoint) && endpointRank(contract.endpoint) >= 0) {
-      endpointCap = contract.endpoint.trim();
+      const ep = contract.endpoint.trim();
+      endpointCap = ep === 'implement-and-verify' ? 'accepted' : ep;
     }
 
     let authObjCap = null;
