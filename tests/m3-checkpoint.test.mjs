@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   REQUIRED_CHECKPOINT_FIELDS,
+  buildCheckpointFromContext,
   parseCheckpointMarkdown,
   reconcileCheckpoint,
   saveCheckpoint,
@@ -370,4 +371,129 @@ test('trigger-lint enforces asymmetric read-only negators without breaking zero-
   const bugZeroChanges = routePreflight({ prompt: 'Fix bug when diff returns zero changes' });
   assert.equal(bugZeroChanges.route, 'bug-fix');
   assert.equal(bugZeroChanges.write_allowed, true);
+
+  const bugDoNotModify = routePreflight({ prompt: 'Fix functions that do not modify X when input is empty' });
+  assert.equal(bugDoNotModify.route, 'bug-fix');
+  assert.equal(bugDoNotModify.write_allowed, true);
+  assert.equal(bugDoNotModify.clarification_needed, false);
+
+  const bugApiZeroChanges = routePreflight({ prompt: 'Fix bug when API responds with zero changes' });
+  assert.equal(bugApiZeroChanges.route, 'bug-fix');
+  assert.equal(bugApiZeroChanges.write_allowed, true);
+  assert.equal(bugApiZeroChanges.clarification_needed, false);
+
+  const withZeroEditsPush = routePreflight({ prompt: 'with zero edits, push' });
+  assert.equal(withZeroEditsPush.write_allowed, false);
+  assert.equal(withZeroEditsPush.clarification_needed, true);
+});
+
+test('reconcileCheckpoint handles untracked .stackpowers/, relative --file with --repo, empty contract.budget, and PATH_ESCAPES_REPO', (t) => {
+  const repo = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'app.mjs'), 'export const x = 1;\n', 'utf8');
+  });
+  const otherCwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-m3-othercwd-'));
+  t.after(() => fs.rmSync(otherCwd, { recursive: true, force: true }));
+
+  const outsideFile = path.join(otherCwd, 'outside-secret.txt');
+  fs.writeFileSync(outsideFile, 'secret\n', 'utf8');
+
+  const contractPath = path.join(repo, '.stackpowers', 'contract.json');
+  fs.mkdirSync(path.dirname(contractPath), { recursive: true });
+  const contract = makeContract({ budget: '   ' });
+  fs.writeFileSync(contractPath, JSON.stringify(contract, null, 2), 'utf8');
+  execFileSync('git', ['-C', repo, 'add', '.stackpowers/contract.json'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', repo, 'commit', '-m', 'chore: add contract'], { stdio: 'ignore' });
+
+  // buildCheckpointFromContext falls back empty/whitespace budget to 'unspecified'
+  const built = buildCheckpointFromContext({ contract, repoDir: repo });
+  assert.equal(validateCheckpoint(built).valid, true);
+  assert.equal(built.budget_next_step.remaining_budget, 'unspecified');
+
+  // Relative --file + --repo from otherCwd saves into repo, NOT otherCwd
+  const relSave = runSp(
+    ['checkpoint', 'save', '--file', '.stackpowers/rel-cp.json', '--repo', repo, '--contract', contractPath, '--json'],
+    otherCwd,
+  );
+  assert.equal(relSave.status, 0, relSave.stdout);
+  assert.equal(fs.existsSync(path.join(repo, '.stackpowers', 'rel-cp.json')), true);
+  assert.equal(fs.existsSync(path.join(otherCwd, '.stackpowers', 'rel-cp.json')), false);
+
+  // Untracked .stackpowers/rel-cp.json alone must reconcile cleanly (no GIT_DIRTY_WORKING_TREE false positive)
+  const relRec = runSp(['checkpoint', 'reconcile', '--file', '.stackpowers/rel-cp.json', '--repo', repo, '--json'], otherCwd);
+  assert.equal(relRec.status, 0, relRec.stdout);
+  assert.equal(relRec.json.reconciled, true);
+  assert.equal(relRec.json.git_dirty, false);
+
+  // Adding another untracked file inside .stackpowers/ must still trigger GIT_DIRTY_WORKING_TREE
+  fs.writeFileSync(path.join(repo, '.stackpowers', 'extra.txt'), 'dirty\n', 'utf8');
+  const dirtyRec = runSp(['checkpoint', 'reconcile', '--file', '.stackpowers/rel-cp.json', '--repo', repo, '--json'], otherCwd);
+  assert.equal(dirtyRec.status, 1);
+  assert.equal(dirtyRec.json.git_dirty, true);
+  assert.ok(dirtyRec.json.drift.some((d) => d.code === 'GIT_DIRTY_WORKING_TREE'));
+  fs.rmSync(path.join(repo, '.stackpowers', 'extra.txt'));
+  fs.rmSync(path.join(repo, '.stackpowers', 'rel-cp.json'));
+
+  // Path escaping repoDir via ../ or absolute path outside repo emits PATH_ESCAPES_REPO even when file exists
+  const escapeCpPath = path.join(repo, '.stackpowers', 'escape-cp.json');
+  const relOutside = path.relative(repo, outsideFile);
+  const escapeCp = makeCheckpoint({
+    ownership: { owner: 'worker-1', branch: 'main', worktree: null, artifact_identity: gitHead(repo) },
+    files_to_read: [relOutside],
+    verified_state: {
+      items: [
+        {
+          what: 'outside',
+          how: 'node v.mjs',
+          revision: gitHead(repo),
+          evidence_pointer: outsideFile,
+          verdict: 'PASS',
+        },
+      ],
+    },
+  });
+  fs.writeFileSync(escapeCpPath, `${JSON.stringify(escapeCp, null, 2)}\n`, 'utf8');
+
+  const recEscapeWarn = reconcileCheckpoint({ filePath: escapeCpPath, repoDir: repo, strict: false });
+  assert.equal(recEscapeWarn.reconciled, true);
+  assert.ok(recEscapeWarn.warnings.some((w) => w.code === 'PATH_ESCAPES_REPO' && w.field === 'files_to_read'));
+  assert.ok(
+    recEscapeWarn.warnings.some((w) => w.code === 'PATH_ESCAPES_REPO' && w.field === 'verified_state.items.evidence_pointer'),
+  );
+
+  const recEscapeStrict = reconcileCheckpoint({ filePath: escapeCpPath, repoDir: repo, strict: true });
+  assert.equal(recEscapeStrict.reconciled, false);
+  assert.ok(recEscapeStrict.drift.some((d) => d.code === 'PATH_ESCAPES_REPO'));
+});
+
+test('serializeCheckpointMarkdown and parseCheckpointMarkdown preserve colons in decisions, backticks+parens in hypotheses, outer backticks in prose, and JSON-like list strings', () => {
+  const original = makeCheckpoint({
+    goal_intent: {
+      goal: '`Keep outer backticks in goal`',
+      original_intent: '`Original backticked intent`',
+      contract_id: 'edge-rt-01',
+      contract_revision: 2,
+    },
+    non_goals_authority: {
+      non_goals: ['["a", "b"]'],
+      invariants: ['(none)'],
+      authority: '`implement-and-verify`',
+    },
+    decisions: [
+      { decision: 'Phase 1: Use ESM', rationale: 'Portability across OSes: Windows & Linux' },
+      { decision: 'Use **bold** marker', rationale: 'Handled cleanly' },
+    ],
+    rejected_hypotheses: [
+      { hypothesis: 'Use `eval()` for parsing', attempt: 1, reason: 'Arbitrary code execution' },
+    ],
+    budget_next_step: {
+      remaining_budget: '5 steps',
+      authorized_next_step: '`Run tests`',
+    },
+  });
+
+  const md = serializeCheckpointMarkdown(original);
+  const parsed = parseCheckpointMarkdown(md);
+  assert.equal(validateCheckpoint(parsed).valid, true);
+  assert.deepEqual(parsed, original);
 });
