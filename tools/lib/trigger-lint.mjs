@@ -262,10 +262,30 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null } =
   const readOnlyExplainStart =
     /^(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|tell\s+me)\s+)*(?:explain|why|how|what\s+(?:does|is|are|did|causes?)|where\s+(?:is|are|does)|trace|describe|summarize|walk\s+(?:me\s+)?through)\b/;
   const hasWriteConjunction =
-    /\b(?:and|then|also)\s+(?:fix|implement|add|change|edit|refactor|build|write|update|patch|modify|create|remove|delete)\b/;
+    /\b(?:and|then|also)\s+(?:(?:please|kindly|just)\s+)?(?:fix|implement|add|change|edit|refactor|build|write|update|patch|modify|create|remove|delete)\b/;
+  const hasLeadingWriteImperative =
+    /^(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|kindly)\s+)*(?:fix|implement|add|change|edit|refactor|build|write|update|patch|modify|create|remove|delete)\b/;
+  const isReviewRequest =
+    /\b(?:review\s+(?:this|the|my|our|pr|diff|code|changes?)|audit\s+(?:this|the|my|our|diff|code|changes?))\b/;
+  const hasExplicitWriteIntent =
+    hasWriteConjunction.test(lower) ||
+    hasLeadingWriteImperative.test(lower) ||
+    /\b(?:fix|implement|write|edit|refactor|patch)\s+(?:after|before)\s+review(?:ing)?\b/.test(lower);
 
-  // Classify route with explicit priority ordering
-  if (/\b(eval|hillclimb|benchmark\s+skill|evaluate\s+(skill|agent|workflow))\b/.test(lower)) {
+  // Classify route with explicit priority ordering (read-only explain/review first to enforce E15)
+  if (readOnlyExplainStart.test(lower) && !hasWriteConjunction.test(lower)) {
+    route = 'investigation';
+    rigor = 'direct';
+    writeAllowed = false;
+    writeBoundary = 'none';
+    endpoint = 'explain';
+  } else if (isReviewRequest.test(lower) && !hasExplicitWriteIntent) {
+    route = 'review-only';
+    rigor = 'verified';
+    writeAllowed = false;
+    writeBoundary = 'none';
+    endpoint = 'review';
+  } else if (/\b(eval|hillclimb|benchmark\s+skill|evaluate\s+(skill|agent|workflow))\b/.test(lower)) {
     route = 'workflow-eval';
     rigor = 'engineered';
     writeBoundary = 'eval-artifacts-only';
@@ -282,18 +302,6 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null } =
       clarificationNeeded = true;
       ambiguityReasons.push('E10: Host lacks verified background wake daemon for unattended overnight continuation');
     }
-  } else if (/\b(review\s+(this|the|pr|diff|code)|audit\s+(this|the|diff|code))\b/.test(lower) && !/\b(fix|implement|write|edit|refactor)\b/.test(lower)) {
-    route = 'review-only';
-    rigor = 'verified';
-    writeAllowed = false;
-    writeBoundary = 'none';
-    endpoint = 'review';
-  } else if (readOnlyExplainStart.test(lower) && !hasWriteConjunction.test(lower)) {
-    route = 'investigation';
-    rigor = 'direct';
-    writeAllowed = false;
-    writeBoundary = 'none';
-    endpoint = 'explain';
   } else if (/\b(verifier|harness|feature[- ]map)\b/.test(lower) && /\b(broken|drift|stale|library|swapped|maintain|repair)\b/.test(lower)) {
     route = 'verifier-maintenance';
     rigor = 'verified';
