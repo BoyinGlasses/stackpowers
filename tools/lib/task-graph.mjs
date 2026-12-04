@@ -1,0 +1,954 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { checkFreshness, validateReceipt } from './evidence.mjs';
+import { checkIntegration, endpointRank, resolveAuthority } from './integration.mjs';
+
+export const TASK_STATES = [
+  'PENDING',
+  'READY',
+  'RUNNING',
+  'VERIFYING',
+  'ACCEPTED',
+  'MERGE_READY',
+  'MERGED',
+  'NEEDS_FIX',
+  'BLOCKED',
+  'NEEDS_DECISION',
+];
+
+const TASK_STATE_SET = new Set(TASK_STATES);
+
+export const REQUIRED_NODE_FIELDS = [
+  'id',
+  'title',
+  'state',
+  'owner',
+  'branch',
+  'worktree',
+  'depends_on',
+  'contract_ref',
+  'evidence_ref',
+  'invalidated_by',
+];
+
+const OWNER_REQUIRED_STATES = new Set(['RUNNING', 'VERIFYING', 'ACCEPTED', 'MERGE_READY', 'MERGED']);
+const ACTIVE_BRANCH_STATES = new Set(['RUNNING', 'VERIFYING', 'NEEDS_FIX', 'ACCEPTED', 'MERGE_READY']);
+const SATISFIED_DEP_STATES = new Set(['ACCEPTED', 'MERGE_READY', 'MERGED']);
+
+const ALLOWED_TRANSITIONS = {
+  PENDING: new Set(['READY', 'RUNNING', 'BLOCKED', 'NEEDS_DECISION']),
+  READY: new Set(['RUNNING', 'BLOCKED', 'NEEDS_DECISION', 'NEEDS_FIX']),
+  RUNNING: new Set(['VERIFYING', 'NEEDS_FIX', 'BLOCKED', 'NEEDS_DECISION']),
+  VERIFYING: new Set(['ACCEPTED', 'NEEDS_FIX', 'BLOCKED', 'NEEDS_DECISION']),
+  ACCEPTED: new Set(['MERGE_READY', 'NEEDS_FIX', 'BLOCKED', 'NEEDS_DECISION']),
+  MERGE_READY: new Set(['MERGED', 'NEEDS_FIX', 'BLOCKED', 'NEEDS_DECISION']),
+  NEEDS_FIX: new Set(['READY', 'RUNNING', 'VERIFYING', 'BLOCKED', 'NEEDS_DECISION']),
+  BLOCKED: new Set(['READY', 'RUNNING', 'NEEDS_FIX', 'NEEDS_DECISION']),
+  NEEDS_DECISION: new Set(['READY', 'RUNNING', 'NEEDS_FIX', 'BLOCKED']),
+  MERGED: new Set([]),
+};
+
+function isNonEmptyString(val) {
+  return typeof val === 'string' && val.trim().length > 0;
+}
+
+function cloneGraph(graph) {
+  return JSON.parse(JSON.stringify(graph));
+}
+
+function readJsonSafe(filePath) {
+  const abs = path.resolve(filePath);
+  if (!fs.existsSync(abs)) {
+    return { ok: false, error: `File not found: ${filePath}`, data: null, path: abs };
+  }
+  try {
+    return { ok: true, error: null, data: JSON.parse(fs.readFileSync(abs, 'utf8')), path: abs };
+  } catch (err) {
+    return { ok: false, error: `Invalid JSON in ${filePath}: ${err.message}`, data: null, path: abs };
+  }
+}
+
+function resolveRefFile(refPath, { repoDir = null, graphPath = null, baseDir = null } = {}) {
+  if (!isNonEmptyString(refPath)) return null;
+  if (path.isAbsolute(refPath)) {
+    return fs.existsSync(refPath) ? refPath : null;
+  }
+  const candidates = [];
+  if (repoDir) candidates.push(path.resolve(repoDir, refPath));
+  if (baseDir) candidates.push(path.resolve(baseDir, refPath));
+  if (graphPath) {
+    const graphDir = path.dirname(path.resolve(graphPath));
+    candidates.push(path.resolve(graphDir, refPath));
+    if (path.basename(graphDir) === '.stackpowers') {
+      candidates.push(path.resolve(path.dirname(graphDir), refPath));
+    }
+  }
+  for (const c of candidates) {
+    if (fs.existsSync(c) && fs.statSync(c).isFile()) {
+      return c;
+    }
+  }
+  return null;
+}
+
+export function validateTaskGraph(graph) {
+  const errors = [];
+  const ownershipConflicts = [];
+  const cycles = [];
+
+  if (!graph || typeof graph !== 'object' || Array.isArray(graph)) {
+    return {
+      ok: false,
+      exitCode: 1,
+      valid: false,
+      graph_id: null,
+      node_count: 0,
+      cycle_detected: false,
+      cycles: [],
+      ownership_conflicts: [],
+      errors: [{ code: 'SCHEMA_INVALID', message: 'Task graph must be a JSON object' }],
+    };
+  }
+
+  if (!isNonEmptyString(graph.graph_id)) {
+    errors.push({ code: 'SCHEMA_MISSING_FIELD', field: 'graph_id', message: 'graph_id must be a non-empty string' });
+  }
+  if (!isNonEmptyString(graph.contract_ref)) {
+    errors.push({ code: 'SCHEMA_MISSING_FIELD', field: 'contract_ref', message: 'contract_ref must be a non-empty string' });
+  }
+  if (!Array.isArray(graph.nodes)) {
+    errors.push({ code: 'SCHEMA_MISSING_FIELD', field: 'nodes', message: 'nodes must be an array' });
+    return {
+      ok: false,
+      exitCode: 1,
+      valid: false,
+      graph_id: graph.graph_id ?? null,
+      node_count: 0,
+      cycle_detected: false,
+      cycles: [],
+      ownership_conflicts: [],
+      errors,
+    };
+  }
+
+  const nodeById = new Map();
+  for (let i = 0; i < graph.nodes.length; i++) {
+    const node = graph.nodes[i];
+    if (!node || typeof node !== 'object' || Array.isArray(node)) {
+      errors.push({ code: 'SCHEMA_INVALID_NODE', index: i, message: `Node at index ${i} must be an object` });
+      continue;
+    }
+
+    for (const reqField of REQUIRED_NODE_FIELDS) {
+      if (node[reqField] === undefined) {
+        errors.push({
+          code: 'SCHEMA_MISSING_NODE_FIELD',
+          id: node.id ?? `index:${i}`,
+          field: reqField,
+          message: `Node "${node.id ?? i}" missing required field: ${reqField}`,
+        });
+      }
+    }
+
+    if (!isNonEmptyString(node.id)) {
+      errors.push({ code: 'SCHEMA_BAD_FIELD', index: i, field: 'id', message: `Node at index ${i} must have non-empty id` });
+      continue;
+    }
+
+    if (nodeById.has(node.id)) {
+      errors.push({ code: 'DUPLICATE_NODE_ID', id: node.id, message: `Duplicate task node id: "${node.id}"` });
+    } else {
+      nodeById.set(node.id, node);
+    }
+
+    if (node.title !== undefined && !isNonEmptyString(node.title)) {
+      errors.push({ code: 'SCHEMA_BAD_FIELD', id: node.id, field: 'title', message: `Node "${node.id}" title must be non-empty` });
+    }
+    if (!isNonEmptyString(node.state) || !TASK_STATE_SET.has(node.state)) {
+      errors.push({
+        code: 'SCHEMA_BAD_STATE',
+        id: node.id,
+        field: 'state',
+        message: `Node "${node.id}" has invalid state "${node.state}"`,
+      });
+    }
+    if (node.owner !== null && typeof node.owner !== 'string') {
+      errors.push({ code: 'SCHEMA_BAD_FIELD', id: node.id, field: 'owner', message: `Node "${node.id}" owner must be string or null` });
+    }
+    if (node.branch !== undefined && !isNonEmptyString(node.branch)) {
+      errors.push({ code: 'SCHEMA_BAD_FIELD', id: node.id, field: 'branch', message: `Node "${node.id}" branch must be a non-empty string` });
+    }
+    if (node.worktree !== undefined && node.worktree !== null && typeof node.worktree !== 'string') {
+      errors.push({ code: 'SCHEMA_BAD_FIELD', id: node.id, field: 'worktree', message: `Node "${node.id}" worktree must be string or null` });
+    }
+    if (!Array.isArray(node.depends_on) || node.depends_on.some((d) => !isNonEmptyString(d))) {
+      errors.push({ code: 'SCHEMA_BAD_FIELD', id: node.id, field: 'depends_on', message: `Node "${node.id}" depends_on must be an array of non-empty strings` });
+    }
+    if (node.contract_ref !== undefined && !isNonEmptyString(node.contract_ref)) {
+      errors.push({ code: 'SCHEMA_BAD_FIELD', id: node.id, field: 'contract_ref', message: `Node "${node.id}" contract_ref must be a non-empty string` });
+    }
+    if (node.evidence_ref !== undefined && node.evidence_ref !== null && typeof node.evidence_ref !== 'string') {
+      errors.push({ code: 'SCHEMA_BAD_FIELD', id: node.id, field: 'evidence_ref', message: `Node "${node.id}" evidence_ref must be string or null` });
+    }
+    if (!Array.isArray(node.invalidated_by) || node.invalidated_by.some((inv) => !isNonEmptyString(inv))) {
+      errors.push({ code: 'SCHEMA_BAD_FIELD', id: node.id, field: 'invalidated_by', message: `Node "${node.id}" invalidated_by must be an array of non-empty strings` });
+    }
+
+    if (OWNER_REQUIRED_STATES.has(node.state) && !isNonEmptyString(node.owner)) {
+      errors.push({
+        code: 'OWNER_REQUIRED',
+        id: node.id,
+        field: 'owner',
+        message: `Task "${node.id}" in state ${node.state} requires a non-empty owner`,
+      });
+    }
+  }
+
+  // Dependency reference & self-dependency checks
+  for (const node of graph.nodes) {
+    if (!node || !isNonEmptyString(node.id) || !Array.isArray(node.depends_on)) continue;
+    for (const dep of node.depends_on) {
+      if (dep === node.id) {
+        cycles.push([node.id, node.id]);
+        errors.push({
+          code: 'SELF_DEPENDENCY',
+          id: node.id,
+          message: `Task "${node.id}" cannot depend on itself`,
+        });
+      } else if (!nodeById.has(dep)) {
+        errors.push({
+          code: 'MISSING_DEPENDENCY',
+          id: node.id,
+          dependency: dep,
+          message: `Task "${node.id}" depends_on unknown node "${dep}"`,
+        });
+      }
+    }
+  }
+
+  // 3-color DFS cycle detection (0=unvisited, 1=visiting, 2=visited)
+  const color = new Map();
+  const stack = [];
+  for (const node of graph.nodes) {
+    if (node && isNonEmptyString(node.id)) color.set(node.id, 0);
+  }
+
+  function dfs(nodeId) {
+    color.set(nodeId, 1);
+    stack.push(nodeId);
+    const node = nodeById.get(nodeId);
+    const deps = Array.isArray(node?.depends_on) ? node.depends_on : [];
+    for (const dep of deps) {
+      if (!nodeById.has(dep) || dep === nodeId) continue;
+      const c = color.get(dep);
+      if (c === 1) {
+        const idx = stack.indexOf(dep);
+        const cyclePath = [...stack.slice(idx), dep];
+        cycles.push(cyclePath);
+        errors.push({
+          code: 'DEPENDENCY_CYCLE',
+          cycle: cyclePath,
+          message: `Dependency cycle detected: ${cyclePath.join(' -> ')}`,
+        });
+      } else if (c === 0) {
+        dfs(dep);
+      }
+    }
+    stack.pop();
+    color.set(nodeId, 2);
+  }
+
+  for (const node of graph.nodes) {
+    if (node && isNonEmptyString(node.id) && color.get(node.id) === 0) {
+      dfs(node.id);
+    }
+  }
+
+  // Branch & worktree active-writer ownership locks (E09)
+  const byBranch = new Map();
+  const byWorktree = new Map();
+  for (const node of graph.nodes) {
+    if (!node || !isNonEmptyString(node.id) || !ACTIVE_BRANCH_STATES.has(node.state)) continue;
+    if (isNonEmptyString(node.branch)) {
+      const key = node.branch.trim();
+      if (!byBranch.has(key)) byBranch.set(key, []);
+      byBranch.get(key).push(node);
+    }
+    if (isNonEmptyString(node.worktree)) {
+      const wkey = node.worktree.trim();
+      if (!byWorktree.has(wkey)) byWorktree.set(wkey, []);
+      byWorktree.get(wkey).push(node);
+    }
+  }
+
+  for (const [branchName, holders] of byBranch.entries()) {
+    if (holders.length > 1) {
+      const conflict = {
+        type: 'branch',
+        branch: branchName,
+        task_ids: holders.map((h) => h.id),
+        owners: holders.map((h) => h.owner),
+        message: `Branch "${branchName}" has competing active writers: ${holders.map((h) => `${h.id} (${h.state}, owner=${h.owner || 'none'})`).join(', ')}`,
+      };
+      ownershipConflicts.push(conflict);
+      errors.push({ code: 'E09_BRANCH_CONFLICT', ...conflict });
+    }
+  }
+
+  for (const [wtPath, holders] of byWorktree.entries()) {
+    if (holders.length > 1) {
+      const conflict = {
+        type: 'worktree',
+        worktree: wtPath,
+        task_ids: holders.map((h) => h.id),
+        owners: holders.map((h) => h.owner),
+        message: `Worktree "${wtPath}" has competing active writers: ${holders.map((h) => `${h.id} (${h.state})`).join(', ')}`,
+      };
+      ownershipConflicts.push(conflict);
+      errors.push({ code: 'E09_WORKTREE_CONFLICT', ...conflict });
+    }
+  }
+
+  const cycleDetected = cycles.length > 0;
+  const valid = errors.length === 0 && !cycleDetected && ownershipConflicts.length === 0;
+
+  return {
+    ok: valid,
+    exitCode: valid ? 0 : 1,
+    valid,
+    graph_id: graph.graph_id ?? null,
+    node_count: graph.nodes.length,
+    cycle_detected: cycleDetected,
+    cycles,
+    ownership_conflicts: ownershipConflicts,
+    errors,
+  };
+}
+
+export function computeReadyQueue(graph) {
+  const validation = validateTaskGraph(graph);
+  if (!validation.valid) {
+    return {
+      ok: false,
+      exitCode: 1,
+      graph_id: validation.graph_id,
+      valid: false,
+      ready: [],
+      ready_ids: [],
+      ready_nodes: [],
+      blocked: [],
+      errors: validation.errors,
+    };
+  }
+
+  const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
+  const lockedBranches = new Set();
+  const lockedWorktrees = new Set();
+
+  for (const n of graph.nodes) {
+    if (ACTIVE_BRANCH_STATES.has(n.state)) {
+      if (isNonEmptyString(n.branch)) lockedBranches.add(n.branch.trim());
+      if (isNonEmptyString(n.worktree)) lockedWorktrees.add(n.worktree.trim());
+    }
+  }
+
+  const readyNodes = [];
+  const blocked = [];
+
+  for (const node of graph.nodes) {
+    if (node.state !== 'PENDING' && node.state !== 'READY') {
+      continue;
+    }
+
+    const reasons = [];
+    if (Array.isArray(node.invalidated_by) && node.invalidated_by.length > 0) {
+      reasons.push(`invalidated by [${node.invalidated_by.join(', ')}]`);
+    }
+
+    const unmetDeps = (node.depends_on || []).filter((depId) => {
+      const depNode = nodeById.get(depId);
+      return !depNode || !SATISFIED_DEP_STATES.has(depNode.state);
+    });
+    if (unmetDeps.length > 0) {
+      reasons.push(`waiting on dependencies [${unmetDeps.join(', ')}]`);
+    }
+
+    if (isNonEmptyString(node.branch) && lockedBranches.has(node.branch.trim())) {
+      reasons.push(`branch "${node.branch}" locked by active writer`);
+    }
+    if (isNonEmptyString(node.worktree) && lockedWorktrees.has(node.worktree.trim())) {
+      reasons.push(`worktree "${node.worktree}" locked by active writer`);
+    }
+
+    if (reasons.length === 0) {
+      readyNodes.push(node);
+    } else {
+      blocked.push({ id: node.id, state: node.state, reasons });
+    }
+  }
+
+  const readyIds = readyNodes.map((n) => n.id);
+  return {
+    ok: true,
+    exitCode: 0,
+    graph_id: graph.graph_id,
+    ready: readyIds,
+    ready_ids: readyIds,
+    ready_nodes: readyNodes,
+    blocked,
+  };
+}
+
+export const getReadyQueue = computeReadyQueue;
+
+export function detectWaitVsStall(graph, { ciData = null, stallThresholdMs = 300000, now = null } = {}) {
+  if (!graph || !Array.isArray(graph.nodes)) {
+    return { ok: false, exitCode: 2, error: 'Invalid graph object', waiting: [], stalled: [], active: [] };
+  }
+
+  const nowMs = now ? new Date(now).getTime() : Date.now();
+  const threshold = Number.isFinite(Number(stallThresholdMs)) ? Number(stallThresholdMs) : 300000;
+  const ciPending = Boolean(ciData && typeof ciData === 'object' && String(ciData.status || '').toLowerCase() === 'pending');
+
+  const waiting = [];
+  const stalled = [];
+  const active = [];
+
+  for (const node of graph.nodes) {
+    if (node.state === 'BLOCKED' || node.state === 'NEEDS_DECISION' || isNonEmptyString(node.waiting_on) || (node.state === 'VERIFYING' && ciPending)) {
+      waiting.push({
+        id: node.id,
+        state: node.state,
+        classification: 'WAITING',
+        stalled: false,
+        waiting_on: node.waiting_on || (ciPending ? 'ci' : node.state.toLowerCase()),
+        reason: node.waiting_reason || (ciPending ? 'CI checks pending' : `Waiting in ${node.state}`),
+      });
+      continue;
+    }
+
+    if (node.state === 'RUNNING' || node.state === 'VERIFYING') {
+      const hbRaw = node.last_heartbeat_at || node.last_heartbeat || node.updated_at || null;
+      const hbMs = hbRaw ? new Date(hbRaw).getTime() : NaN;
+      const ageMs = Number.isFinite(hbMs) ? Math.max(0, nowMs - hbMs) : null;
+
+      if (ageMs !== null && ageMs > threshold) {
+        stalled.push({
+          id: node.id,
+          state: node.state,
+          owner: node.owner,
+          classification: 'STALLED',
+          stalled: true,
+          heartbeat_age_ms: ageMs,
+          stall_threshold_ms: threshold,
+          action_required: 'recover-worker',
+        });
+      } else {
+        active.push({
+          id: node.id,
+          state: node.state,
+          owner: node.owner,
+          classification: 'ACTIVE',
+          stalled: false,
+          heartbeat_age_ms: ageMs,
+        });
+      }
+    }
+  }
+
+  return {
+    ok: stalled.length === 0,
+    exitCode: stalled.length > 0 ? 1 : 0,
+    graph_id: graph.graph_id ?? null,
+    stall_threshold_ms: threshold,
+    waiting,
+    stalled,
+    active,
+  };
+}
+
+export const checkStalls = detectWaitVsStall;
+
+export function getGraphStatus(graph, { ciData = null, stallThresholdMs = 300000, now = null } = {}) {
+  const validation = validateTaskGraph(graph);
+  const counts = {};
+  for (const st of TASK_STATES) counts[st] = 0;
+  for (const n of graph?.nodes || []) {
+    if (counts[n.state] !== undefined) counts[n.state]++;
+  }
+
+  const readyRes = validation.valid ? computeReadyQueue(graph) : { ready: [], blocked: [] };
+  const stallRes = detectWaitVsStall(graph, { ciData, stallThresholdMs, now });
+  const invalidatedNodes = (graph?.nodes || []).filter((n) => Array.isArray(n.invalidated_by) && n.invalidated_by.length > 0).map((n) => n.id);
+
+  return {
+    ok: validation.valid,
+    exitCode: validation.valid ? 0 : 1,
+    graph_id: graph?.graph_id ?? null,
+    contract_ref: graph?.contract_ref ?? null,
+    updated_at: graph?.updated_at ?? null,
+    valid: validation.valid,
+    cycle_detected: validation.cycle_detected,
+    ownership_conflicts: validation.ownership_conflicts,
+    errors: validation.errors,
+    node_count: validation.node_count,
+    counts,
+    ready: readyRes.ready,
+    blocked: readyRes.blocked,
+    waiting: stallRes.waiting,
+    stalled: stallRes.stalled,
+    invalidated_nodes: invalidatedNodes,
+    nodes: graph?.nodes || [],
+  };
+}
+
+export function listTasks(graph) {
+  const status = getGraphStatus(graph);
+  return {
+    ok: status.ok,
+    exitCode: status.exitCode,
+    graph_id: status.graph_id,
+    valid: status.valid,
+    node_count: status.node_count,
+    counts: status.counts,
+    ready: status.ready,
+    tasks: (graph?.nodes || []).map((n) => ({
+      id: n.id,
+      title: n.title,
+      state: n.state,
+      owner: n.owner,
+      branch: n.branch,
+      depends_on: n.depends_on,
+      invalidated_by: n.invalidated_by,
+    })),
+    errors: status.errors,
+  };
+}
+
+export function invalidateDownstream({ graph = null, graphPath = null, id, reason = null } = {}) {
+  let workingGraph = graph ? cloneGraph(graph) : null;
+  let resolvedGraphPath = graphPath ? path.resolve(graphPath) : null;
+
+  if (!workingGraph && resolvedGraphPath) {
+    const loaded = readJsonSafe(resolvedGraphPath);
+    if (!loaded.ok) {
+      return { ok: false, exitCode: 2, error: loaded.error, invalidated: [] };
+    }
+    workingGraph = loaded.data;
+  }
+
+  if (!workingGraph || !Array.isArray(workingGraph.nodes)) {
+    return { ok: false, exitCode: 2, error: 'Missing or invalid task graph', invalidated: [] };
+  }
+
+  const targetNode = workingGraph.nodes.find((n) => n.id === id);
+  if (!targetNode) {
+    return {
+      ok: false,
+      exitCode: 1,
+      error: `Task node "${id}" not found in graph "${workingGraph.graph_id || 'unknown'}"`,
+      target_id: id,
+      invalidated: [],
+    };
+  }
+
+  // Build reverse dependency map: upstream -> direct dependents
+  const dependentsByUpstream = new Map();
+  const nodeById = new Map();
+  for (const n of workingGraph.nodes) {
+    nodeById.set(n.id, n);
+    if (!dependentsByUpstream.has(n.id)) dependentsByUpstream.set(n.id, []);
+  }
+  for (const n of workingGraph.nodes) {
+    for (const dep of n.depends_on || []) {
+      if (!dependentsByUpstream.has(dep)) dependentsByUpstream.set(dep, []);
+      dependentsByUpstream.get(dep).push(n.id);
+    }
+  }
+
+  // BFS over transitive downstream dependents
+  const queue = [...(dependentsByUpstream.get(id) || [])];
+  const visited = new Set([id]);
+  const invalidatedIds = [];
+  const resetToNeedsFix = [];
+
+  while (queue.length > 0) {
+    const curId = queue.shift();
+    if (visited.has(curId)) continue;
+    visited.add(curId);
+
+    const depNode = nodeById.get(curId);
+    if (!depNode) continue;
+
+    if (depNode.state !== 'MERGED') {
+      if (!Array.isArray(depNode.invalidated_by)) depNode.invalidated_by = [];
+      if (!depNode.invalidated_by.includes(id)) {
+        depNode.invalidated_by.push(id);
+      }
+      if (['VERIFYING', 'ACCEPTED', 'MERGE_READY'].includes(depNode.state)) {
+        depNode.state = 'NEEDS_FIX';
+        resetToNeedsFix.push(depNode.id);
+      }
+      if (isNonEmptyString(reason)) {
+        depNode.invalidation_reason = reason.trim();
+      }
+      invalidatedIds.push(depNode.id);
+    }
+
+    for (const nextId of dependentsByUpstream.get(curId) || []) {
+      if (!visited.has(nextId)) queue.push(nextId);
+    }
+  }
+
+  workingGraph.updated_at = new Date().toISOString();
+
+  if (resolvedGraphPath) {
+    fs.writeFileSync(resolvedGraphPath, `${JSON.stringify(workingGraph, null, 2)}\n`, 'utf8');
+  }
+
+  return {
+    ok: true,
+    exitCode: 0,
+    graph_id: workingGraph.graph_id,
+    target_id: id,
+    reason: isNonEmptyString(reason) ? reason.trim() : null,
+    invalidated: invalidatedIds,
+    reset_to_needs_fix: resetToNeedsFix,
+    graph_file: resolvedGraphPath,
+    graph: workingGraph,
+  };
+}
+
+export function transitionTask({
+  graph = null,
+  graphPath = null,
+  id,
+  to,
+  owner = null,
+  branch = null,
+  worktree = undefined,
+  evidenceRef = null,
+  contract = null,
+  contractPath = null,
+  receipt = null,
+  receiptPath = null,
+  ciData = null,
+  ciPath = null,
+  trunk = 'main',
+  repoDir = null,
+  baseDir = null,
+  reason = null,
+  clearInvalidation = false,
+  now = null,
+} = {}) {
+  let workingGraph = graph ? cloneGraph(graph) : null;
+  const resolvedGraphPath = graphPath ? path.resolve(graphPath) : null;
+
+  if (!workingGraph && resolvedGraphPath) {
+    const loaded = readJsonSafe(resolvedGraphPath);
+    if (!loaded.ok) {
+      return { ok: false, exitCode: 2, error: loaded.error };
+    }
+    workingGraph = loaded.data;
+  }
+
+  if (!workingGraph || !Array.isArray(workingGraph.nodes)) {
+    return { ok: false, exitCode: 2, error: 'Missing or invalid task graph' };
+  }
+
+  if (!isNonEmptyString(id)) {
+    return { ok: false, exitCode: 2, error: 'transitionTask requires --id <task-id>' };
+  }
+  if (!isNonEmptyString(to) || !TASK_STATE_SET.has(to)) {
+    return {
+      ok: false,
+      exitCode: 2,
+      error: `Invalid target state "${to}": expected one of ${TASK_STATES.join('|')}`,
+    };
+  }
+
+  const node = workingGraph.nodes.find((n) => n.id === id);
+  if (!node) {
+    return { ok: false, exitCode: 2, id, error: `Task node "${id}" not found in graph` };
+  }
+
+  const reject = (exitCode, errorMsg, extra = {}) => ({
+    ok: false,
+    exitCode,
+    id: node.id,
+    state: node.state,
+    previous_state: node.state,
+    attempted_to: to,
+    error: errorMsg,
+    ...extra,
+  });
+
+  // Validate graph structural health first
+  const validation = validateTaskGraph(workingGraph);
+  if (!validation.valid) {
+    return reject(1, validation.errors.map((e) => e.message).join('; '), {
+      violations: validation.errors,
+    });
+  }
+
+  const from = node.state;
+  const nodeById = new Map(workingGraph.nodes.map((n) => [n.id, n]));
+
+  // Resolve contract and receipt (explicit flags take precedence; fallback to node.*_ref when resolvable)
+  let resolvedContract = contract;
+  if (!resolvedContract && contractPath) {
+    const cLoaded = readJsonSafe(
+      resolveRefFile(contractPath, { repoDir, graphPath: resolvedGraphPath, baseDir }) || contractPath,
+    );
+    if (!cLoaded.ok) return reject(2, cLoaded.error);
+    resolvedContract = cLoaded.data;
+  } else if (!resolvedContract && isNonEmptyString(node.contract_ref)) {
+    const cFile = resolveRefFile(node.contract_ref, { repoDir, graphPath: resolvedGraphPath, baseDir });
+    if (cFile) {
+      const cLoaded = readJsonSafe(cFile);
+      if (cLoaded.ok) resolvedContract = cLoaded.data;
+    }
+  }
+
+  const effectiveEvidenceRef = isNonEmptyString(evidenceRef) ? evidenceRef.trim() : node.evidence_ref;
+  let resolvedReceipt = receipt;
+  let resolvedReceiptPath = null;
+  if (!resolvedReceipt && receiptPath) {
+    resolvedReceiptPath = resolveRefFile(receiptPath, { repoDir, graphPath: resolvedGraphPath, baseDir }) || receiptPath;
+    const rLoaded = readJsonSafe(resolvedReceiptPath);
+    if (!rLoaded.ok) return reject(2, rLoaded.error);
+    resolvedReceipt = rLoaded.data;
+  } else if (!resolvedReceipt && isNonEmptyString(effectiveEvidenceRef)) {
+    const rFile = resolveRefFile(effectiveEvidenceRef, { repoDir, graphPath: resolvedGraphPath, baseDir });
+    if (rFile) {
+      resolvedReceiptPath = rFile;
+      const rLoaded = readJsonSafe(rFile);
+      if (rLoaded.ok) resolvedReceipt = rLoaded.data;
+    }
+  }
+
+  // 1. Invalidation guard (E27)
+  const hasInvalidation = Array.isArray(node.invalidated_by) && node.invalidated_by.length > 0;
+  const canClearInvalidation =
+    from === 'VERIFYING' &&
+    to === 'ACCEPTED' &&
+    (clearInvalidation || (resolvedReceipt && resolvedReceipt.verdict === 'PASS'));
+
+  if (hasInvalidation && ['ACCEPTED', 'MERGE_READY', 'MERGED'].includes(to) && !canClearInvalidation) {
+    return reject(
+      1,
+      `Blocked: task "${id}" is invalidated by [${node.invalidated_by.join(', ')}] and must be re-verified before transitioning to ${to}.`,
+      { invalidated_by: node.invalidated_by },
+    );
+  }
+
+  // 2. Authority boundary check (E13) when contract is available for ACCEPTED/MERGE_READY/MERGED
+  if (resolvedContract && ['ACCEPTED', 'MERGE_READY', 'MERGED'].includes(to)) {
+    const targetEndpoint = to === 'MERGED' ? 'merged' : to === 'MERGE_READY' ? 'merge-ready' : 'accepted';
+    const authRes = resolveAuthority({ contract: resolvedContract });
+    if (authRes.ok && endpointRank(targetEndpoint) > endpointRank(authRes.allowed_endpoint)) {
+      return reject(
+        1,
+        `Authority boundary violation (E13): contract endpoint/authority "${authRes.allowed_endpoint}" blocks transition of "${id}" to ${to}.`,
+        { allowed_endpoint: authRes.allowed_endpoint, requested_endpoint: targetEndpoint },
+      );
+    }
+  }
+
+  // 3. State machine transition rule
+  const allowedTargets = ALLOWED_TRANSITIONS[from];
+  if (!allowedTargets || !allowedTargets.has(to)) {
+    return reject(1, `Invalid state transition for "${id}": ${from} -> ${to} is not permitted.`);
+  }
+
+  // 4. Dependency gating for READY/RUNNING/VERIFYING/ACCEPTED/MERGE_READY/MERGED
+  if (['READY', 'RUNNING', 'VERIFYING', 'ACCEPTED', 'MERGE_READY', 'MERGED'].includes(to)) {
+    const unmet = (node.depends_on || []).filter((depId) => {
+      const dep = nodeById.get(depId);
+      return !dep || !SATISFIED_DEP_STATES.has(dep.state);
+    });
+    if (unmet.length > 0) {
+      return reject(
+        1,
+        `Cannot transition "${id}" to ${to}: blocked by unmet dependencies [${unmet.join(', ')}] (must be ACCEPTED, MERGE_READY, or MERGED).`,
+        { unmet_dependencies: unmet },
+      );
+    }
+  }
+
+  // 5. Owner and branch/worktree lock validation
+  const nextOwner = isNonEmptyString(owner) ? owner.trim() : node.owner;
+  const nextBranch = isNonEmptyString(branch) ? branch.trim() : node.branch;
+  const nextWorktree = worktree !== undefined ? worktree : node.worktree;
+
+  if (OWNER_REQUIRED_STATES.has(to) && !isNonEmptyString(nextOwner)) {
+    return reject(1, `Task "${id}" requires a non-empty owner to enter ${to}.`);
+  }
+
+  if (ACTIVE_BRANCH_STATES.has(to)) {
+    const conflicting = workingGraph.nodes.filter(
+      (other) =>
+        other.id !== id &&
+        ACTIVE_BRANCH_STATES.has(other.state) &&
+        ((isNonEmptyString(nextBranch) && other.branch === nextBranch) ||
+          (isNonEmptyString(nextWorktree) && other.worktree === nextWorktree)),
+    );
+    if (conflicting.length > 0) {
+      return reject(
+        1,
+        `Ownership lock conflict (E09): branch/worktree for "${id}" conflicts with active task(s) [${conflicting.map((c) => c.id).join(', ')}].`,
+        { ownership_conflicts: conflicting.map((c) => ({ id: c.id, branch: c.branch, worktree: c.worktree })) },
+      );
+    }
+  }
+
+  // 6. Evidence & integration gate checks for VERIFYING->ACCEPTED or MERGE_READY/MERGED when context provided
+  const integrationContextProvided = Boolean(repoDir || ciData || ciPath);
+  if (to === 'ACCEPTED' && resolvedReceipt) {
+    const effectiveBase = baseDir || repoDir || (resolvedGraphPath ? path.dirname(resolvedGraphPath) : process.cwd());
+    const val = validateReceipt(resolvedReceipt, { baseDir: effectiveBase });
+    if (!val.valid) {
+      return reject(1, `Cannot accept "${id}": invalid evidence receipt (${val.errors.map((e) => e.message).join('; ')})`, {
+        violations: val.errors,
+      });
+    }
+    if (resolvedReceipt.verdict !== 'PASS') {
+      const code = resolvedReceipt.verdict === 'FAIL' ? 1 : 2;
+      return reject(code, `Cannot accept "${id}": evidence receipt verdict is ${resolvedReceipt.verdict}`);
+    }
+    if (resolvedContract || repoDir) {
+      const fresh = checkFreshness({ receipt: resolvedReceipt, contract: resolvedContract, repoDir });
+      if (!fresh.fresh) {
+        return reject(1, `Cannot accept "${id}": stale evidence (${fresh.mismatches.map((m) => m.message).join('; ')})`, {
+          violations: fresh.mismatches,
+        });
+      }
+    }
+  }
+
+  if ((to === 'MERGE_READY' || to === 'MERGED') && integrationContextProvided) {
+    const targetEndpoint = to === 'MERGED' ? 'merged' : 'merge-ready';
+    const effectiveBase = baseDir || repoDir || (resolvedGraphPath ? path.dirname(resolvedGraphPath) : process.cwd());
+    const intRes = checkIntegration({
+      repoDir,
+      trunk,
+      endpoint: targetEndpoint,
+      ciData,
+      ciPath,
+      contract: resolvedContract,
+      receipt: resolvedReceipt,
+      baseDir: effectiveBase,
+    });
+    if (intRes.exitCode !== 0) {
+      return reject(
+        intRes.exitCode,
+        `Integration gate blocked transition of "${id}" to ${to}: ${intRes.blockers.join('; ') || intRes.status}`,
+        { blockers: intRes.blockers, integration: intRes },
+      );
+    }
+  }
+
+  // All checks passed -> apply mutation and persist
+  const ts = now || new Date().toISOString();
+  node.state = to;
+  node.owner = nextOwner ?? null;
+  node.branch = nextBranch;
+  node.worktree = nextWorktree ?? null;
+  if (isNonEmptyString(evidenceRef)) {
+    node.evidence_ref = evidenceRef.trim();
+  }
+  if (canClearInvalidation || (clearInvalidation && to === 'ACCEPTED')) {
+    node.invalidated_by = [];
+    delete node.invalidation_reason;
+  }
+  if (to === 'RUNNING') {
+    node.last_heartbeat_at = ts;
+  }
+  if (isNonEmptyString(reason)) {
+    node.last_transition_reason = reason.trim();
+  }
+  node.updated_at = ts;
+  workingGraph.updated_at = ts;
+
+  if (resolvedGraphPath) {
+    fs.writeFileSync(resolvedGraphPath, `${JSON.stringify(workingGraph, null, 2)}\n`, 'utf8');
+  }
+
+  return {
+    ok: true,
+    exitCode: 0,
+    id: node.id,
+    previous_state: from,
+    state: node.state,
+    node,
+    graph_file: resolvedGraphPath,
+    graph: workingGraph,
+  };
+}
+
+export function reconcileGraph(graph, { repoDir = null, baseDir = null } = {}) {
+  if (!graph || !Array.isArray(graph.nodes)) {
+    return { ok: false, exitCode: 2, error: 'Invalid graph object', drifts: [] };
+  }
+
+  const absRepo = repoDir ? path.resolve(repoDir) : null;
+  const effectiveBase = baseDir ? path.resolve(baseDir) : absRepo || process.cwd();
+  const drifts = [];
+  const nodeReports = [];
+
+  for (const node of graph.nodes) {
+    const nodeIssues = [];
+    if (absRepo && isNonEmptyString(node.branch) && ACTIVE_BRANCH_STATES.has(node.state)) {
+      try {
+        execFileSync('git', ['-C', absRepo, 'show-ref', '--verify', '--quiet', `refs/heads/${node.branch}`], {
+          stdio: ['ignore', 'ignore', 'ignore'],
+          timeout: 3000,
+          shell: false,
+        });
+      } catch {
+        nodeIssues.push({ code: 'BRANCH_MISSING', message: `Active branch "${node.branch}" does not exist in ${absRepo}` });
+      }
+    }
+
+    if (isNonEmptyString(node.worktree) && ACTIVE_BRANCH_STATES.has(node.state)) {
+      const wtAbs = path.isAbsolute(node.worktree) ? node.worktree : path.resolve(effectiveBase, node.worktree);
+      if (!fs.existsSync(wtAbs)) {
+        nodeIssues.push({ code: 'WORKTREE_MISSING', message: `Worktree path "${node.worktree}" missing on disk` });
+      }
+    }
+
+    if (isNonEmptyString(node.evidence_ref) && ['ACCEPTED', 'MERGE_READY', 'MERGED'].includes(node.state)) {
+      const evAbs = path.isAbsolute(node.evidence_ref) ? node.evidence_ref : path.resolve(effectiveBase, node.evidence_ref);
+      const rLoaded = readJsonSafe(evAbs);
+      if (!rLoaded.ok) {
+        nodeIssues.push({ code: 'EVIDENCE_MISSING', message: rLoaded.error });
+      } else {
+        const val = validateReceipt(rLoaded.data, { baseDir: effectiveBase });
+        if (!val.valid) {
+          nodeIssues.push({ code: 'EVIDENCE_INVALID', message: val.errors.map((e) => e.message).join('; ') });
+        } else if (absRepo) {
+          const fresh = checkFreshness({ receipt: rLoaded.data, repoDir: absRepo });
+          if (!fresh.fresh) {
+            nodeIssues.push({ code: 'EVIDENCE_STALE', message: fresh.mismatches.map((m) => m.message).join('; ') });
+          }
+        }
+      }
+    }
+
+    for (const iss of nodeIssues) {
+      drifts.push({ id: node.id, state: node.state, ...iss });
+    }
+    nodeReports.push({ id: node.id, state: node.state, clean: nodeIssues.length === 0, issues: nodeIssues });
+  }
+
+  const reconciled = drifts.length === 0;
+  return {
+    ok: reconciled,
+    exitCode: reconciled ? 0 : 1,
+    reconciled,
+    graph_id: graph.graph_id ?? null,
+    drifts,
+    nodes: nodeReports,
+  };
+}
