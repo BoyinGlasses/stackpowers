@@ -79,7 +79,7 @@ export function probeGitState(repoDir, { ignoreRepoRelPaths = [] } = {}) {
     return { isGitRepo: false, head: null, branch: null, dirty: false, dirtyFiles: [] };
   }
   const branchRes = runGit(resolved, ['rev-parse', '--abbrev-ref', 'HEAD']);
-  const statusRes = runGit(resolved, ['status', '--porcelain']);
+  const statusRes = runGit(resolved, ['status', '--porcelain', '-uall']);
   const ignored = new Set(ignoreRepoRelPaths.map((p) => String(p).replace(/\\/g, '/')));
   const dirtyFiles = statusRes.ok
     ? statusRes.stdout
@@ -772,14 +772,16 @@ export function buildCheckpointFromContext({
         ? existing.files_to_read
         : defaultFiles;
 
+  const pickValidBudget = (val) => {
+    if (isNonEmptyString(val)) return val.trim();
+    if (isPlainObject(val)) return val;
+    return null;
+  };
   const derivedRemainingBudget =
-    remainingBudget ??
-    existing.budget_next_step?.remaining_budget ??
-    (contract?.budget !== undefined
-      ? typeof contract.budget === 'string'
-        ? contract.budget
-        : contract.budget
-      : 'within contract budget');
+    pickValidBudget(remainingBudget) ??
+    pickValidBudget(existing.budget_next_step?.remaining_budget) ??
+    pickValidBudget(contract?.budget) ??
+    'unspecified';
 
   const goalIntent = {
     goal: contract?.goal || existing.goal_intent?.goal || 'Execute authorized task contract',
@@ -842,10 +844,11 @@ export function resolveCheckpointPath(filePath, repoDir = null) {
   }
   if (path.isAbsolute(filePath)) return path.resolve(filePath);
   const fromCwd = path.resolve(filePath);
-  if (fs.existsSync(fromCwd)) return fromCwd;
   if (repoDir) {
     const fromRepo = path.resolve(base, filePath);
     if (fs.existsSync(fromRepo)) return fromRepo;
+    if (fs.existsSync(fromCwd)) return fromCwd;
+    return fromRepo;
   }
   return fromCwd;
 }
@@ -863,8 +866,8 @@ export function saveCheckpoint({
   nextStep = null,
 } = {}) {
   const outAbs = filePath
-    ? path.isAbsolute(filePath)
-      ? path.resolve(filePath)
+    ? !path.isAbsolute(filePath) && repoDir
+      ? path.resolve(repoDir, filePath)
       : path.resolve(filePath)
     : path.join(repoDir ? path.resolve(repoDir) : process.cwd(), '.stackpowers', 'checkpoint.json');
 
@@ -964,7 +967,7 @@ export function saveCheckpoint({
 
   let resolvedMdOut = null;
   if (mdOutPath) {
-    resolvedMdOut = path.resolve(mdOutPath);
+    resolvedMdOut = !path.isAbsolute(mdOutPath) && repoDir ? path.resolve(repoDir, mdOutPath) : path.resolve(mdOutPath);
     fs.mkdirSync(path.dirname(resolvedMdOut), { recursive: true });
     fs.writeFileSync(resolvedMdOut, serializeCheckpointMarkdown(checkpoint), 'utf8');
   }
