@@ -742,6 +742,11 @@ export function transitionTask({
   const from = node.state;
   const nodeById = new Map(workingGraph.nodes.map((n) => [n.id, n]));
 
+  const isAcceptOrShip = ['ACCEPTED', 'MERGE_READY', 'MERGED'].includes(to);
+  if (evidenceRef !== null && evidenceRef !== undefined && !isNonEmptyString(evidenceRef)) {
+    return reject(1, 'Invalid --evidence path: must be a non-empty string');
+  }
+
   // Resolve contract and receipt (explicit flags take precedence; fallback to node.*_ref when resolvable)
   let resolvedContract = contract;
   if (!resolvedContract && contractPath) {
@@ -754,7 +759,12 @@ export function transitionTask({
     const cFile = resolveRefFile(node.contract_ref, { repoDir, graphPath: resolvedGraphPath, baseDir });
     if (cFile) {
       const cLoaded = readJsonSafe(cFile);
-      if (cLoaded.ok) resolvedContract = cLoaded.data;
+      if (!cLoaded.ok) return reject(1, `Cannot transition "${id}" to ${to}: ${cLoaded.error}`, { contract_ref: node.contract_ref });
+      resolvedContract = cLoaded.data;
+    } else if (repoDir && isAcceptOrShip) {
+      return reject(1, `Cannot transition "${id}" to ${to}: contract_ref not found: ${node.contract_ref}`, {
+        contract_ref: node.contract_ref,
+      });
     }
   }
 
@@ -766,6 +776,26 @@ export function transitionTask({
     const rLoaded = readJsonSafe(resolvedReceiptPath);
     if (!rLoaded.ok) return reject(2, rLoaded.error);
     resolvedReceipt = rLoaded.data;
+  } else if (!resolvedReceipt && isAcceptOrShip) {
+    if (effectiveEvidenceRef !== null && effectiveEvidenceRef !== undefined && !isNonEmptyString(effectiveEvidenceRef)) {
+      return reject(1, `Cannot transition "${id}" to ${to}: invalid evidence_ref`);
+    }
+    if (isNonEmptyString(effectiveEvidenceRef)) {
+      const rFile = resolveRefFile(effectiveEvidenceRef, { repoDir, graphPath: resolvedGraphPath, baseDir });
+      if (!rFile) {
+        return reject(1, `Cannot transition "${id}" to ${to}: evidence receipt not found: ${effectiveEvidenceRef}`, {
+          evidence_ref: effectiveEvidenceRef,
+        });
+      }
+      const rLoaded = readJsonSafe(rFile);
+      if (!rLoaded.ok) {
+        return reject(1, `Cannot transition "${id}" to ${to}: ${rLoaded.error}`, {
+          evidence_ref: effectiveEvidenceRef,
+        });
+      }
+      resolvedReceiptPath = rFile;
+      resolvedReceipt = rLoaded.data;
+    }
   } else if (!resolvedReceipt && isNonEmptyString(effectiveEvidenceRef)) {
     const rFile = resolveRefFile(effectiveEvidenceRef, { repoDir, graphPath: resolvedGraphPath, baseDir });
     if (rFile) {
@@ -777,17 +807,17 @@ export function transitionTask({
 
   // 1. Invalidation guard (E27)
   const hasInvalidation = Array.isArray(node.invalidated_by) && node.invalidated_by.length > 0;
-  const canClearInvalidation =
-    from === 'VERIFYING' &&
-    to === 'ACCEPTED' &&
-    (clearInvalidation || (resolvedReceipt && resolvedReceipt.verdict === 'PASS'));
-
-  if (hasInvalidation && ['ACCEPTED', 'MERGE_READY', 'MERGED'].includes(to) && !canClearInvalidation) {
-    return reject(
-      1,
-      `Blocked: task "${id}" is invalidated by [${node.invalidated_by.join(', ')}] and must be re-verified before transitioning to ${to}.`,
-      { invalidated_by: node.invalidated_by },
-    );
+  if (hasInvalidation && isAcceptOrShip) {
+    const canAttemptClear = from === 'VERIFYING' && to === 'ACCEPTED' && Boolean(resolvedReceipt);
+    if (!canAttemptClear) {
+      return reject(
+        1,
+        from === 'VERIFYING' && to === 'ACCEPTED'
+          ? `Blocked: task "${id}" is invalidated by [${node.invalidated_by.join(', ')}] and requires a valid fresh PASS evidence receipt to clear invalidation and transition to ${to}.`
+          : `Blocked: task "${id}" is invalidated by [${node.invalidated_by.join(', ')}] and must be re-verified before transitioning to ${to}.`,
+        { invalidated_by: node.invalidated_by },
+      );
+    }
   }
 
   // 2. Authority boundary check (E13) when contract is available for ACCEPTED/MERGE_READY/MERGED
@@ -859,7 +889,7 @@ export function transitionTask({
 
   // 6. Evidence & integration gate checks for VERIFYING->ACCEPTED or MERGE_READY/MERGED when context provided
   const integrationContextProvided = Boolean(repoDir || ciData || ciPath);
-  if (to === 'ACCEPTED' && resolvedReceipt) {
+  if (isAcceptOrShip && resolvedReceipt) {
     const effectiveBase = baseDir || repoDir || (resolvedGraphPath ? path.dirname(resolvedGraphPath) : process.cwd());
     const val = validateReceipt(resolvedReceipt, { baseDir: effectiveBase });
     if (!val.valid) {
@@ -912,7 +942,7 @@ export function transitionTask({
   if (isNonEmptyString(evidenceRef)) {
     node.evidence_ref = evidenceRef.trim();
   }
-  if (canClearInvalidation || (clearInvalidation && to === 'ACCEPTED')) {
+  if (hasInvalidation && from === 'VERIFYING' && to === 'ACCEPTED' && resolvedReceipt && resolvedReceipt.verdict === 'PASS') {
     node.invalidated_by = [];
     delete node.invalidation_reason;
   }
