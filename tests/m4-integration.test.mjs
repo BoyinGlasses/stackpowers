@@ -315,6 +315,11 @@ test('babysitPR, shipPR, shipStack, postMergeAudit, and CLI sp integration subco
   const repoDir = makeTempGitRepo(t, (dir) => {
     fs.writeFileSync(path.join(dir, 'index.mjs'), 'export const x = 1;\n', 'utf8');
     fs.writeFileSync(
+      path.join(dir, 'contract.json'),
+      JSON.stringify({ id: 'stack-c1', revision: 1, endpoint: 'merge-ready', authority: { allow_write: true, allow_merge: false } }),
+      'utf8',
+    );
+    fs.writeFileSync(
       path.join(dir, 'ci-pass.json'),
       JSON.stringify({ status: 'passing', checks: [{ name: 'test', status: 'pass' }] }),
       'utf8',
@@ -327,6 +332,13 @@ test('babysitPR, shipPR, shipStack, postMergeAudit, and CLI sp integration subco
   });
 
   const sha = gitHead(repoDir);
+  execFileSync('git', ['-C', repoDir, 'checkout', '-b', 'feat/a'], { stdio: 'ignore' });
+  fs.writeFileSync(path.join(repoDir, 'a.mjs'), 'export const a = 1;\n', 'utf8');
+  gitCommit(repoDir, 'feat: a');
+  execFileSync('git', ['-C', repoDir, 'checkout', '-b', 'feat/b'], { stdio: 'ignore' });
+  fs.writeFileSync(path.join(repoDir, 'b.mjs'), 'export const b = 1;\n', 'utf8');
+  gitCommit(repoDir, 'feat: b');
+  execFileSync('git', ['-C', repoDir, 'checkout', 'main'], { stdio: 'ignore' });
   const babWait = babysitPR({
     repoDir,
     prHead: sha,
