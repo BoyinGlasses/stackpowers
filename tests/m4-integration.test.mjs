@@ -1,0 +1,418 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import {
+  ENDPOINT_ORDER,
+  babysitPR,
+  checkIntegration,
+  checkTrunkDrift,
+  evaluateCiStatus,
+  postMergeAudit,
+  resolveAuthority,
+  shipPR,
+  shipStack,
+} from '../tools/lib/integration.mjs';
+import { createReceipt } from '../tools/lib/evidence.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '..');
+const SP_CLI = path.join(REPO_ROOT, 'bin', 'sp.mjs');
+
+function runSp(args, cwd = REPO_ROOT) {
+  try {
+    const stdout = execFileSync(process.execPath, [SP_CLI, ...args], {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let json = null;
+    try {
+      json = JSON.parse(stdout);
+    } catch {
+      json = null;
+    }
+    return { status: 0, stdout, stderr: '', json };
+  } catch (err) {
+    const stdout = String(err.stdout || '');
+    let json = null;
+    try {
+      json = JSON.parse(stdout);
+    } catch {
+      json = null;
+    }
+    return { status: err.status ?? 1, stdout, stderr: String(err.stderr || ''), json };
+  }
+}
+
+function makeTempGitRepo(t, setupFn, prefix = 'sp-m4-int-') {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.email', 'test@stackpowers.local'], { cwd: dir, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.name', 'Test Worker'], { cwd: dir, stdio: 'ignore' });
+  execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: dir, stdio: 'ignore' });
+  if (setupFn) setupFn(dir);
+  execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'ignore' });
+  execFileSync('git', ['commit', '--allow-empty', '-m', 'chore: init'], { cwd: dir, stdio: 'ignore' });
+  return dir;
+}
+
+function gitHead(dir) {
+  return execFileSync('git', ['-C', dir, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+}
+
+function gitCommit(dir, msg) {
+  execFileSync('git', ['-C', dir, 'add', '-A'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', dir, 'commit', '-m', msg], { stdio: 'ignore' });
+  return gitHead(dir);
+}
+
+test('resolveAuthority enforces monotonic endpoints and contract authority boundaries (E13)', () => {
+  assert.deepEqual(ENDPOINT_ORDER, [
+    'explain',
+    'plan',
+    'review',
+    'implement-and-verify',
+    'accepted',
+    'merge-ready',
+    'merged',
+    'deployed',
+  ]);
+
+  assert.equal(resolveAuthority({}).allowed_endpoint, 'merge-ready');
+  assert.equal(
+    resolveAuthority({
+      contract: { endpoint: 'merge-ready', authority: { allow_write: true, allow_merge: true, allow_deploy: false } },
+    }).allowed_endpoint,
+    'merge-ready',
+  );
+  assert.equal(
+    resolveAuthority({
+      authority: 'merged',
+      contract: { endpoint: 'merge-ready', authority: { allow_write: true, allow_merge: false } },
+    }).allowed_endpoint,
+    'merge-ready',
+  );
+  assert.equal(
+    resolveAuthority({
+      authority: 'deployed',
+      contract: { endpoint: 'deployed', authority: { allow_write: true, allow_merge: true, allow_deploy: true } },
+    }).allowed_endpoint,
+    'deployed',
+  );
+  assert.equal(resolveAuthority({ authority: 'bogus' }).ok, false);
+});
+
+test('evaluateCiStatus parses object checks, string checks, pending, fail, and unavailable', () => {
+  const passObj = evaluateCiStatus({ status: 'passing', checks: [{ name: 'unit', status: 'pass' }] });
+  assert.equal(passObj.ci_status, 'pass');
+  assert.equal(passObj.ci_passed, true);
+
+  const passStr = evaluateCiStatus({ status: 'pass', checks: ['unit', 'e2e'] });
+  assert.equal(passStr.ci_status, 'pass');
+  assert.equal(passStr.ci_passed, true);
+
+  const failCheck = evaluateCiStatus({ status: 'passing', checks: [{ name: 'lint', status: 'fail' }] });
+  assert.equal(failCheck.ci_status, 'fail');
+  assert.equal(failCheck.ci_passed, false);
+
+  const pendingCheck = evaluateCiStatus({ status: 'pending', checks: [{ name: 'build', status: 'queued' }] });
+  assert.equal(pendingCheck.ci_status, 'pending');
+  assert.equal(pendingCheck.ci_passed, false);
+
+  const unavail = evaluateCiStatus(null);
+  assert.equal(unavail.ci_status, 'unavailable');
+  assert.equal(unavail.ci_passed, false);
+});
+
+test('checkIntegration passes shipping-repo fixture and blocks authority escalation, stale head (E07), trunk drift (E32), pending CI (E26), and missing CI/remote (E10)', (t) => {
+  const fixtureSrc = path.join(REPO_ROOT, 'fixtures', 'shipping-repo');
+  const repoDir = makeTempGitRepo(t, (dir) => {
+    fs.cpSync(fixtureSrc, dir, { recursive: true });
+    fs.mkdirSync(path.join(dir, '.stackpowers', 'runs', 'r1'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'runs', 'r1', 'verify.log'), 'PASS\n', 'utf8');
+  });
+
+  execFileSync('git', ['-C', repoDir, 'checkout', '-b', 'feat/ship-1'], { stdio: 'ignore' });
+  fs.writeFileSync(path.join(repoDir, 'src', 'ship.mjs'), '// updated\nexport const v = 2;\n', 'utf8');
+  const sha1 = gitCommit(repoDir, 'feat: ship slice');
+
+  const contract = JSON.parse(fs.readFileSync(path.join(repoDir, 'contract.json'), 'utf8'));
+  const receipt = createReceipt({
+    contractId: contract.id,
+    contractRevision: contract.revision,
+    repoDir,
+    verifierId: 'v-ind',
+    verifierRevision: '1.0.0',
+    scenario: 'shipping-fixture',
+    properties: ['release-tag-format'],
+    command: 'node --test test/unit.test.mjs',
+    exitStatus: 0,
+    expected: 'pass',
+    observed: 'pass',
+    artifacts: ['.stackpowers/runs/r1/verify.log'],
+    verdict: 'PASS',
+    actor: 'verifier-ind',
+  });
+
+  // Positive: merge-ready passes
+  const passRes = checkIntegration({
+    repoDir,
+    prHead: sha1,
+    trunk: 'main',
+    endpoint: 'merge-ready',
+    authority: 'merge-ready',
+    ciPath: path.join(repoDir, 'ci-pass.json'),
+    contract,
+    receipt,
+  });
+  assert.equal(passRes.exitCode, 0, JSON.stringify(passRes.blockers));
+  assert.equal(passRes.ready, true);
+  assert.equal(passRes.head_fresh, true);
+  assert.equal(passRes.trunk_drift, false);
+  assert.equal(passRes.ci_passed, true);
+  assert.equal(passRes.authority_ok, true);
+  assert.deepEqual(passRes.blockers, []);
+
+  // E13: merged exceeds merge-ready authority
+  const authRes = checkIntegration({
+    repoDir,
+    prHead: sha1,
+    trunk: 'main',
+    endpoint: 'merged',
+    ciPath: path.join(repoDir, 'ci-pass.json'),
+    contract,
+    receipt,
+  });
+  assert.equal(authRes.exitCode, 1);
+  assert.equal(authRes.authority_ok, false);
+  assert.equal(authRes.ready, false);
+
+  // E26: pending CI exits 2
+  const pendRes = checkIntegration({
+    repoDir,
+    prHead: sha1,
+    trunk: 'main',
+    endpoint: 'merge-ready',
+    authority: 'merge-ready',
+    ciPath: path.join(repoDir, 'ci-pending.json'),
+    contract,
+    receipt,
+  });
+  assert.equal(pendRes.exitCode, 2);
+  assert.equal(pendRes.ci_status, 'pending');
+  assert.equal(pendRes.ready, false);
+  assert.ok(pendRes.blockers.some((b) => /pending|waiting/i.test(b)));
+
+  // Failing CI exits 1
+  const failRes = checkIntegration({
+    repoDir,
+    prHead: sha1,
+    trunk: 'main',
+    endpoint: 'merge-ready',
+    authority: 'merge-ready',
+    ciPath: path.join(repoDir, 'ci-fail.json'),
+    contract,
+    receipt,
+  });
+  assert.equal(failRes.exitCode, 1);
+  assert.equal(failRes.ci_status, 'fail');
+
+  // E10: missing CI on local repo without remote exits 2 BLOCKED
+  const noCiRes = checkIntegration({
+    repoDir,
+    prHead: sha1,
+    trunk: 'main',
+    endpoint: 'merge-ready',
+    authority: 'merge-ready',
+    contract,
+    receipt,
+  });
+  assert.equal(noCiRes.exitCode, 2);
+  assert.equal(noCiRes.status, 'BLOCKED');
+  assert.equal(noCiRes.blocked, true);
+  assert.equal(noCiRes.ci_status, 'unavailable');
+  assert.ok(noCiRes.blockers.some((b) => /remote|forge|ci|unavailable/i.test(b)));
+
+  // E07: stale head + stale receipt exits 1
+  fs.writeFileSync(path.join(repoDir, 'src', 'ship.mjs'), 'export const v = 3;\n', 'utf8');
+  const sha2 = gitCommit(repoDir, 'feat: advance pr');
+  const staleRes = checkIntegration({
+    repoDir,
+    prHead: sha1,
+    trunk: 'main',
+    endpoint: 'merge-ready',
+    authority: 'merge-ready',
+    ciPath: path.join(repoDir, 'ci-pass.json'),
+    contract,
+    receipt,
+  });
+  assert.equal(staleRes.exitCode, 1);
+  assert.equal(staleRes.head_fresh, false);
+
+  // E07: justified equivalence with current --pr-head passes
+  const eqReceipt = {
+    ...receipt,
+    equivalence_justification: {
+      reason: 'Comment-only update, verified identical AST',
+      approved_by: 'independent-reviewer',
+    },
+  };
+  const eqRes = checkIntegration({
+    repoDir,
+    prHead: sha2,
+    trunk: 'main',
+    endpoint: 'merge-ready',
+    authority: 'merge-ready',
+    ciPath: path.join(repoDir, 'ci-pass.json'),
+    contract,
+    receipt: eqReceipt,
+  });
+  assert.equal(eqRes.exitCode, 0);
+  assert.equal(eqRes.head_fresh, true);
+
+  // E32: advance main -> trunk_drift: true
+  execFileSync('git', ['-C', repoDir, 'checkout', 'main'], { stdio: 'ignore' });
+  fs.writeFileSync(path.join(repoDir, 'trunk-note.txt'), 'advance\n', 'utf8');
+  gitCommit(repoDir, 'chore: trunk move');
+  execFileSync('git', ['-C', repoDir, 'checkout', 'feat/ship-1'], { stdio: 'ignore' });
+
+  const drift = checkTrunkDrift(repoDir, sha2, 'main');
+  assert.equal(drift.trunk_drift, true);
+  assert.equal(drift.trunk_commits_ahead, 1);
+
+  const driftCheck = checkIntegration({
+    repoDir,
+    prHead: sha2,
+    trunk: 'main',
+    endpoint: 'merge-ready',
+    authority: 'merge-ready',
+    ciPath: path.join(repoDir, 'ci-pass.json'),
+  });
+  assert.equal(driftCheck.exitCode, 1);
+  assert.equal(driftCheck.trunk_drift, true);
+});
+
+test('babysitPR, shipPR, shipStack, postMergeAudit, and CLI sp integration subcommands work end-to-end', (t) => {
+  const repoDir = makeTempGitRepo(t, (dir) => {
+    fs.writeFileSync(path.join(dir, 'index.mjs'), 'export const x = 1;\n', 'utf8');
+    fs.writeFileSync(
+      path.join(dir, 'ci-pass.json'),
+      JSON.stringify({ status: 'passing', checks: [{ name: 'test', status: 'pass' }] }),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(dir, 'ci-pending.json'),
+      JSON.stringify({ status: 'pending', checks: [{ name: 'test', status: 'pending' }] }),
+      'utf8',
+    );
+  });
+
+  const sha = gitHead(repoDir);
+  const babWait = babysitPR({
+    repoDir,
+    prHead: sha,
+    ciPath: path.join(repoDir, 'ci-pending.json'),
+  });
+  assert.equal(babWait.exitCode, 2);
+  assert.equal(babWait.action, 'wait-for-ci');
+
+  const shipDenied = shipPR({
+    repoDir,
+    prHead: sha,
+    authority: 'merge-ready',
+    ciPath: path.join(repoDir, 'ci-pass.json'),
+  });
+  assert.equal(shipDenied.exitCode, 1);
+  assert.equal(shipDenied.action, 'stop-at-authority');
+
+  const stackGraph = {
+    graph_id: 'stack-1',
+    contract_ref: 'contract.json',
+    nodes: [
+      {
+        id: 'A',
+        title: 'Base',
+        state: 'ACCEPTED',
+        owner: 'w-a',
+        branch: 'feat/a',
+        worktree: null,
+        depends_on: [],
+        contract_ref: 'contract.json',
+        evidence_ref: null,
+        invalidated_by: [],
+      },
+      {
+        id: 'B',
+        title: 'Top',
+        state: 'PENDING',
+        owner: 'w-b',
+        branch: 'feat/b',
+        worktree: null,
+        depends_on: ['A'],
+        contract_ref: 'contract.json',
+        evidence_ref: null,
+        invalidated_by: [],
+      },
+    ],
+  };
+  const stackOk = shipStack({
+    graph: stackGraph,
+    repoDir,
+    endpoint: 'merge-ready',
+    authority: 'merge-ready',
+    ciPath: path.join(repoDir, 'ci-pass.json'),
+  });
+  assert.equal(stackOk.exitCode, 0);
+  assert.deepEqual(stackOk.order, ['A', 'B']);
+
+  // postMergeAudit on trunk
+  const auditOk = postMergeAudit({ repoDir, trunk: 'main', mergeSha: sha });
+  assert.equal(auditOk.exitCode, 0);
+  assert.equal(auditOk.merged_into_trunk, true);
+
+  // CLI human-readable and --json modes
+  const cliJson = runSp([
+    'integration',
+    'check',
+    '--repo',
+    repoDir,
+    '--pr-head',
+    sha,
+    '--trunk',
+    'main',
+    '--endpoint',
+    'merge-ready',
+    '--authority',
+    'merge-ready',
+    '--ci',
+    path.join(repoDir, 'ci-pass.json'),
+    '--json',
+  ]);
+  assert.equal(cliJson.status, 0);
+  assert.equal(cliJson.json?.ready, true);
+
+  const cliHuman = runSp([
+    'integration',
+    'check',
+    '--repo',
+    repoDir,
+    '--pr-head',
+    sha,
+    '--trunk',
+    'main',
+    '--endpoint',
+    'merge-ready',
+    '--authority',
+    'merge-ready',
+    '--ci',
+    path.join(repoDir, 'ci-pass.json'),
+  ]);
+  assert.equal(cliHuman.status, 0);
+  assert.match(cliHuman.stdout, /integration check: status=READY ready=true/);
+});
