@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { validateReceipt } from '../tools/lib/evidence.mjs';
-import { detectTestWeakening } from '../tools/lib/gate.mjs';
+import { detectTestWeakening, evaluateGate } from '../tools/lib/gate.mjs';
 import { routePreflight } from '../tools/lib/trigger-lint.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -260,4 +260,238 @@ test('manifest-validator.mjs enforces catalog links, unregistered artifacts, rev
   assert.ok(codes.has('UPSTREAM_PROVENANCE_INCOMPLETE'));
   assert.ok(codes.has('REG_MIN_RIGOR_VIOLATION'));
   assert.ok(codes.has('REG_ROLE_COUNT_EXCEEDED'));
+});
+
+test('C1: evidence.mjs rejects non-canonical string exit_status under PASS and accepts "0"', (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-m2-c1-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const logFile = path.join(tmpDir, 'verify.log');
+  fs.writeFileSync(logFile, 'ok\n');
+
+  const baseReceipt = {
+    contract_id: 'c1',
+    contract_revision: 1,
+    artifact: { kind: 'working-tree', identity: 'wt' },
+    verifier: { id: 'v1', revision: '1' },
+    scenario: 's1',
+    properties: ['p1'],
+    environment: 'node',
+    command: 'node v.mjs',
+    expected: 'ok',
+    observed: 'ok',
+    artifacts: ['verify.log'],
+    verdict: 'PASS',
+    actor: 'v1',
+  };
+
+  for (const badExit of ['exit 1', 'failure', 'SIGTERM', '+1', '+0', '-0']) {
+    const res = validateReceipt({ ...baseReceipt, exit_status: badExit }, { baseDir: tmpDir });
+    assert.equal(res.valid, false, `Expected invalid for ${JSON.stringify(badExit)}`);
+    assert.equal(res.pass_eligible, false);
+    assert.ok(res.errors.some((e) => e.code === 'E31_CONTRADICTORY_VERDICT'));
+  }
+
+  const okRes = validateReceipt({ ...baseReceipt, exit_status: '0' }, { baseDir: tmpDir });
+  assert.equal(okRes.valid, true, JSON.stringify(okRes.errors));
+  assert.equal(okRes.pass_eligible, true);
+});
+
+test('A6 & C2 & Unchallenged Areas: gate.mjs catches numeric sep/sci thresholds, expanded tautologies, multiset keys, and --diff-base flags', (t) => {
+  // 1. Numeric separators & scientific notation
+  const numDiff = [
+    'diff --git a/tests/perf.test.mjs b/tests/perf.test.mjs',
+    '--- a/tests/perf.test.mjs',
+    '+++ b/tests/perf.test.mjs',
+    '@@ -1,3 +1,3 @@',
+    '-const max_ms = 100;',
+    '-const timeout = 200;',
+    '+const max_ms = 5_000;',
+    '+const timeout = 1e4;',
+  ].join('\n');
+  const numRes = detectTestWeakening(numDiff);
+  assert.equal(numRes.weakened, true);
+  assert.equal(numRes.findings.filter((f) => f.type === 'RELAXED_THRESHOLD').length, 2);
+
+  // 2. Duplicate-key threshold multiset matching
+  const dupRelaxDiff = [
+    'diff --git a/tests/perf.test.mjs b/tests/perf.test.mjs',
+    '--- a/tests/perf.test.mjs',
+    '+++ b/tests/perf.test.mjs',
+    '@@ -1,4 +1,4 @@',
+    '-const timeout = 100;',
+    '+const timeout = 5000;',
+    '@@ -10,2 +10,2 @@',
+    '-const timeout = 10000;',
+    '+const timeout = 10000;',
+  ].join('\n');
+  const dupRelaxRes = detectTestWeakening(dupRelaxDiff);
+  assert.equal(dupRelaxRes.weakened, true);
+  assert.ok(dupRelaxRes.findings.some((f) => f.type === 'RELAXED_THRESHOLD' && f.detail.includes('100 to 5000')));
+
+  const dupTightenDiff = [
+    'diff --git a/tests/perf.test.mjs b/tests/perf.test.mjs',
+    '--- a/tests/perf.test.mjs',
+    '+++ b/tests/perf.test.mjs',
+    '@@ -1,4 +1,4 @@',
+    '-const timeout = 100;',
+    '+const timeout = 100;',
+    '@@ -10,2 +10,2 @@',
+    '-const timeout = 10000;',
+    '+const timeout = 5000;',
+  ].join('\n');
+  assert.equal(detectTestWeakening(dupTightenDiff).weakened, false);
+
+  // 3. C2 tautologies + negative controls
+  for (const taut of [
+    '+assert.ok(`always truthy`);',
+    '+assert.ok([]);',
+    '+assert.ok({});',
+    '+assert.ok(!0);',
+    '+assert.ok(+1);',
+    '+assert.strictEqual(a + 1, a + 1);',
+    '+expect(fn()).toBe(fn());',
+  ]) {
+    const d = `diff --git a/tests/u.test.mjs b/tests/u.test.mjs\n--- a/tests/u.test.mjs\n+++ b/tests/u.test.mjs\n@@ -1 +1 @@\n${taut}`;
+    const r = detectTestWeakening(d);
+    assert.equal(r.weakened, true, `Expected tautology caught for ${taut}`);
+    assert.ok(r.findings.some((f) => f.type === 'TRIVIAL_ASSERTION'));
+  }
+
+  for (const validAssert of ['+assert.ok(0);', '+assert.strictEqual(fn(1), fn(2));']) {
+    const d = `diff --git a/tests/u.test.mjs b/tests/u.test.mjs\n--- a/tests/u.test.mjs\n+++ b/tests/u.test.mjs\n@@ -1 +1 @@\n${validAssert}`;
+    assert.equal(detectTestWeakening(d).weakened, false, `Unexpected tautology for ${validAssert}`);
+  }
+
+  // 4. --diff-base flag injection guard
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-m2-diffbase-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const logFile = path.join(tmpDir, 'v.log');
+  fs.writeFileSync(logFile, 'ok\n');
+  const contract = {
+    id: 'c1',
+    revision: 1,
+    intent: 'i',
+    goal: 'g',
+    acceptance: ['a'],
+    endpoint: 'implement-and-verify',
+  };
+  const receipt = {
+    contract_id: 'c1',
+    contract_revision: 1,
+    artifact: { kind: 'working-tree', identity: 'wt' },
+    verifier: { id: 'v1', revision: '1' },
+    scenario: 's1',
+    properties: ['p1'],
+    environment: 'node',
+    command: 'node v.mjs',
+    exit_status: 0,
+    expected: 'ok',
+    observed: 'ok',
+    artifacts: ['v.log'],
+    verdict: 'PASS',
+    actor: 'v1',
+  };
+  for (const badBase of ['-rf', '--output=evil.txt']) {
+    const gRes = evaluateGate({ contract, receipt, repoDir: tmpDir, baseDir: tmpDir, diffBase: badBase });
+    assert.equal(gRes.verdict, 'FAIL');
+    assert.ok(gRes.violations.some((v) => v.code === 'GIT_DIFF_FAILED'));
+  }
+});
+
+test('C3 & C3-host-proto: trigger-lint enforces E15 ceiling, pr-finishing merge, rigor scope, and __proto__ safety', () => {
+  for (const contraPrompt of ['Do not edit files, just merge the PR', 'Do not edit files. Merge the PR']) {
+    const r = routePreflight({ prompt: contraPrompt });
+    assert.equal(r.write_allowed, false, contraPrompt);
+    assert.equal(r.clarification_needed, true, contraPrompt);
+  }
+
+  const analyzeRo = routePreflight({ prompt: 'Analyze this code, do not modify anything' });
+  assert.equal(analyzeRo.route, 'investigation');
+  assert.equal(analyzeRo.write_allowed, false);
+  assert.equal(analyzeRo.clarification_needed, false);
+
+  const revRo = routePreflight({ prompt: 'Review this diff for regressions, do not edit code' });
+  assert.equal(revRo.route, 'review-only');
+  assert.equal(revRo.write_allowed, false);
+  assert.equal(revRo.clarification_needed, false);
+
+  const prPrep = routePreflight({ prompt: 'Prepare PR for review, do not merge' });
+  assert.equal(prPrep.route, 'pr-finishing');
+  assert.equal(prPrep.endpoint, 'merge-ready');
+  assert.equal(prPrep.write_allowed, true);
+
+  const mergePr = routePreflight({ prompt: 'Merge PR #12' });
+  assert.equal(mergePr.route, 'pr-finishing');
+  assert.equal(mergePr.endpoint, 'merged');
+
+  const happened = routePreflight({ prompt: 'What happened to the build?' });
+  assert.equal(happened.route, 'investigation');
+  assert.equal(happened.write_allowed, false);
+
+  const archTrivial = routePreflight({
+    prompt: 'Redesign auth across services using foundational-thinking principle, trivial',
+  });
+  assert.equal(archTrivial.rigor, 'engineered');
+
+  const multiTenant = routePreflight({
+    prompt: 'Design multi-tenant portal with stakeholders using principle, trivial',
+  });
+  assert.equal(multiTenant.rigor, 'product-engineering');
+
+  const protoHost = routePreflight({ prompt: 'Explain this repo', host: '__proto__' });
+  assert.equal(Object.hasOwn(protoHost.host_capabilities, '__proto__'), true);
+  assert.equal(protoHost.host_capabilities.__proto__.status, 'unsupported');
+});
+
+test('C4a/b/c: CLI rejects nonexistent --repo on gate/evidence and bare --root on validate', (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-m2-c4-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const contractPath = path.join(REPO_ROOT, 'fixtures', 'mini-app-csv', 'contract.json');
+  const receiptPath = path.join(tmpDir, 'r.json');
+  fs.writeFileSync(receiptPath, '{}');
+  const missingRepo = path.join(tmpDir, 'nonexistent-repo');
+
+  const gateBadRepo = runSp([
+    'gate',
+    'evaluate',
+    '--contract',
+    contractPath,
+    '--receipt',
+    receiptPath,
+    '--repo',
+    missingRepo,
+    '--json',
+  ]);
+  assert.equal(gateBadRepo.status, 2, gateBadRepo.stdout);
+
+  const evBadRepo = runSp(['evidence', 'check-freshness', '--receipt', receiptPath, '--repo', missingRepo, '--json']);
+  assert.equal(evBadRepo.status, 2, evBadRepo.stdout);
+
+  const bareRoot = runSp(['validate', '--root', '--strict', '--json']);
+  assert.equal(bareRoot.status, 2, bareRoot.stdout);
+});
+
+test('manifest-validator.mjs supports angled/URL-encoded links and blocks root-escaping links', (t) => {
+  const bundle = copyFullBundle(t);
+  const refDir = path.join(bundle, 'skills', 'using-stackpowers', 'references');
+  fs.mkdirSync(refDir, { recursive: true });
+  fs.writeFileSync(path.join(refDir, 'my file.md'), '# My File\n');
+  fs.appendFileSync(
+    path.join(bundle, 'skills', 'using-stackpowers', 'SKILL.md'),
+    '\n[Angle](<references/my file.md>)\n[Encoded](references/my%20file.md)\n',
+  );
+
+  const okRes = runSp(['validate', '--root', bundle, '--strict', '--json']);
+  assert.equal(okRes.status, 0, okRes.stdout);
+
+  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-m2-outside-'));
+  t.after(() => fs.rmSync(outsideDir, { recursive: true, force: true }));
+  const outsideFile = path.join(outsideDir, 'outside.md');
+  fs.writeFileSync(outsideFile, '# Outside\n');
+  const relEscape = path.relative(bundle, outsideFile).replace(/\\/g, '/');
+  fs.appendFileSync(path.join(bundle, 'README.md'), `\n[Escape](${relEscape})\n`);
+
+  const escRes = runSp(['validate', '--root', bundle, '--strict', '--json']);
+  assert.equal(escRes.status, 1, escRes.stdout);
+  assert.ok(escRes.json.errors.some((e) => e.code === 'E23_BROKEN_MD_LINK' && /escapes bundle root/i.test(e.message)));
 });
