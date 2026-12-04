@@ -1,0 +1,20 @@
+{
+  "version": "1",
+  "project": "<project-name>",
+  "features": [
+    {
+      "id": "<feature-id>",
+      "surface": "cli",
+      "description": "How a real user reaches and uses this feature",
+      "preconditions": [
+        "<required input fixture or environment>"
+      ],
+      "command_or_path": "<actual CLI command, API endpoint, or UI route>",
+      "observable_state": [
+        "<real output bytes, exit code, or persisted state>"
+      ],
+      "verifier_recipe": "<project-local deterministic driver command>",
+      "negative_control": "<known broken variant that verifier must reject>"
+    }
+  ]
+}
