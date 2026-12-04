@@ -106,6 +106,19 @@ test('resolveAuthority enforces monotonic endpoints and contract authority bound
     'deployed',
   );
   assert.equal(resolveAuthority({ authority: 'bogus' }).ok, false);
+  assert.equal(
+    resolveAuthority({
+      authority: 'accepted',
+      contract: { endpoint: 'implement-and-verify', authority: { allow_write: true, allow_merge: false } },
+    }).allowed_endpoint,
+    'accepted',
+  );
+  assert.equal(
+    resolveAuthority({
+      contract: { endpoint: 'implement-and-verify', authority: { allow_write: true, allow_merge: false } },
+    }).allowed_endpoint,
+    'accepted',
+  );
 });
 
 test('evaluateCiStatus parses object checks, string checks, pending, fail, and unavailable', () => {
