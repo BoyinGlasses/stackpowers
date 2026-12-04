@@ -830,8 +830,13 @@ function main() {
     if (cmd === 'task') {
       if (flags.help) emitCommandHelp('task', jsonMode);
       if (!sub) {
-        const msg = 'Bare "sp task" requires a subcommand; use validate|ready|list|transition|check-stall.';
-        emit({ ok: false, error: msg, command: 'task' }, jsonMode, [msg]);
+        const payload = {
+          ok: false,
+          status: 'UNIMPLEMENTED',
+          command: 'task',
+          message: 'Bare "sp task" requires a subcommand; use validate|ready|list|transition|check-stall.',
+        };
+        emit(payload, jsonMode, [payload.message]);
         process.exit(2);
       }
 
@@ -942,8 +947,13 @@ function main() {
     if (cmd === 'graph') {
       if (flags.help) emitCommandHelp('graph', jsonMode);
       if (!sub) {
-        const msg = 'Bare "sp graph" requires a subcommand; use validate|ready|status|invalidate|reconcile.';
-        emit({ ok: false, error: msg, command: 'graph' }, jsonMode, [msg]);
+        const payload = {
+          ok: false,
+          status: 'UNIMPLEMENTED',
+          command: 'graph',
+          message: 'Bare "sp graph" requires a subcommand; use validate|ready|status|invalidate|reconcile.',
+        };
+        emit(payload, jsonMode, [payload.message]);
         process.exit(2);
       }
 
@@ -1018,8 +1028,13 @@ function main() {
     if (cmd === 'integration') {
       if (flags.help) emitCommandHelp('integration', jsonMode);
       if (!sub) {
-        const msg = 'Bare "sp integration" requires a subcommand; use check|babysit|ship-stack|audit.';
-        emit({ ok: false, error: msg, command: 'integration' }, jsonMode, [msg]);
+        const payload = {
+          ok: false,
+          status: 'UNIMPLEMENTED',
+          command: 'integration',
+          message: 'Bare "sp integration" requires a subcommand; use check|babysit|ship-stack|audit.',
+        };
+        emit(payload, jsonMode, [payload.message]);
         process.exit(2);
       }
 
