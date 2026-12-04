@@ -74,9 +74,7 @@ function resolvePathAgainst(baseDir, inputPath) {
   const trimmed = inputPath.trim();
   if (!trimmed) return null;
   if (path.isAbsolute(trimmed)) return path.resolve(trimmed);
-  const candidateBase = path.resolve(baseDir || process.cwd(), trimmed);
-  if (fs.existsSync(candidateBase)) return candidateBase;
-  return path.resolve(trimmed);
+  return path.resolve(baseDir || process.cwd(), trimmed);
 }
 
 export function runVerifier({
