@@ -1,0 +1,286 @@
+#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { validateBundle } from '../tools/lib/manifest-validator.mjs';
+import { routePreflight } from '../tools/lib/trigger-lint.mjs';
+import { checkFreshness, createReceipt, validateReceipt } from '../tools/lib/evidence.mjs';
+import { evaluateGate } from '../tools/lib/gate.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const DEFAULT_ROOT = path.resolve(__dirname, '..');
+
+const FUTURE_COMMANDS = new Set([
+  'scope',
+  'verify',
+  'checkpoint',
+  'context',
+  'budget',
+  'task',
+  'graph',
+  'integration',
+  'eval',
+]);
+
+function parseArgs(argv) {
+  const positionals = [];
+  const flags = {};
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i];
+    if (token === '--') {
+      positionals.push(...argv.slice(i + 1));
+      break;
+    }
+    if (token.startsWith('--')) {
+      const eqIdx = token.indexOf('=');
+      if (eqIdx > 2) {
+        flags[token.slice(2, eqIdx)] = token.slice(eqIdx + 1);
+      } else {
+        const key = token.slice(2);
+        const next = argv[i + 1];
+        if (next !== undefined && !next.startsWith('--')) {
+          flags[key] = next;
+          i++;
+        } else {
+          flags[key] = true;
+        }
+      }
+    } else if (token === '-h') {
+      flags.help = true;
+    } else {
+      positionals.push(token);
+    }
+  }
+  return { positionals, flags };
+}
+
+function readJsonFile(filePath) {
+  const abs = path.resolve(filePath);
+  if (!fs.existsSync(abs)) {
+    throw new Error(`File not found: ${filePath}`);
+  }
+  return JSON.parse(fs.readFileSync(abs, 'utf8'));
+}
+
+function emit(result, jsonMode, humanLines = []) {
+  if (jsonMode) {
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  } else {
+    for (const line of humanLines) {
+      process.stdout.write(`${line}\n`);
+    }
+  }
+}
+
+function usageText() {
+  return [
+    'Usage: node bin/sp.mjs <command> [subcommand] [--json] [options]',
+    '',
+    'Implemented M1 commands:',
+    '  validate [--root <dir>] [--strict] [--json]',
+    '  route-preflight --prompt <text> [--repo <dir>] [--root <dir>] [--json]',
+    '  evidence create [options] [--out <path>] [--json]',
+    '  evidence validate --receipt <path> [--base-dir <dir>] [--json]',
+    '  evidence check-freshness --receipt <path> [--contract <path>] [--repo <dir>] [--head <sha>] [--verifier-path <p>] [--verifier-rev <rev>] [--json]',
+    '  gate evaluate --contract <path> --receipt <path> [--repo <dir>] [--head <sha>] [--diff <path>] [--diff-base <ref>] [--history <path>] [--base-dir <dir>] [--json]',
+  ].join('\n');
+}
+
+function main() {
+  const { positionals, flags } = parseArgs(process.argv.slice(2));
+  const jsonMode = Boolean(flags.json);
+  const cmd = positionals[0];
+  const sub = positionals[1];
+
+  if (flags.help && !cmd) {
+    process.stdout.write(`${usageText()}\n`);
+    process.exit(0);
+  }
+
+  if (!cmd) {
+    emit({ ok: false, error: 'Missing command', usage: usageText() }, jsonMode, [usageText()]);
+    process.exit(2);
+  }
+
+  if (FUTURE_COMMANDS.has(cmd)) {
+    const payload = {
+      ok: false,
+      status: 'UNIMPLEMENTED',
+      command: cmd,
+      message: `Command "${cmd}" is reserved for a later milestone (M2-M5) and is not implemented in M1.`,
+    };
+    emit(payload, jsonMode, [`[UNIMPLEMENTED] ${payload.message}`]);
+    process.exit(2);
+  }
+
+  try {
+    if (cmd === 'validate') {
+      const rootDir = typeof flags.root === 'string' ? flags.root : DEFAULT_ROOT;
+      const strict = Boolean(flags.strict);
+      const res = validateBundle({ rootDir, strict });
+      emit(res, jsonMode, [
+        `validate (${res.root}): ${res.valid ? 'PASS' : 'FAIL'} (errors=${res.errors.length}, warnings=${res.warnings.length}, skills=${res.skillsCount}, capabilities=${res.capabilitiesCount})`,
+        ...res.errors.map((e) => `  ERROR [${e.code}] ${e.message}`),
+        ...res.warnings.map((w) => `  WARN  [${w.code}] ${w.message}`),
+      ]);
+      process.exit(res.valid ? 0 : 1);
+    }
+
+    if (cmd === 'route-preflight') {
+      if (typeof flags.prompt !== 'string') {
+        emit({ ok: false, error: 'route-preflight requires --prompt <text>' }, jsonMode, ['Error: --prompt <text> is required']);
+        process.exit(2);
+      }
+      const rootDir = typeof flags.root === 'string' ? flags.root : DEFAULT_ROOT;
+      const repoDir = typeof flags.repo === 'string' ? flags.repo : null;
+      const res = routePreflight({ prompt: flags.prompt, repoDir, rootDir });
+      emit(res, jsonMode, [
+        `route-preflight: route=${res.route} rigor=${res.rigor} write_allowed=${res.write_allowed} endpoint=${res.endpoint} clarification_needed=${res.clarification_needed}`,
+        ...res.ambiguity_reasons.map((r) => `  AMBIGUITY: ${r}`),
+        ...res.notes.map((n) => `  NOTE: ${n}`),
+      ]);
+      process.exit(0);
+    }
+
+    if (cmd === 'evidence') {
+      if (sub === 'create') {
+        const requiredFlags = ['contract-id', 'verifier-id', 'scenario', 'command', 'expected', 'observed', 'verdict', 'actor'];
+        const missing = requiredFlags.filter((k) => typeof flags[k] !== 'string' || !flags[k].trim());
+        if (missing.length > 0 || flags['exit-status'] === undefined) {
+          const msg = `Missing required flags for evidence create: ${[...missing, ...(flags['exit-status'] === undefined ? ['exit-status'] : [])].join(', ')}`;
+          emit({ ok: false, error: msg }, jsonMode, [`Error: ${msg}`]);
+          process.exit(2);
+        }
+        const exitNum = Number(flags['exit-status']);
+        const receipt = createReceipt({
+          contractId: flags['contract-id'],
+          contractRevision: flags['contract-revision'] ? Number(flags['contract-revision']) : 1,
+          artifactKind: typeof flags['artifact-kind'] === 'string' ? flags['artifact-kind'] : 'git-commit',
+          artifactIdentity: typeof flags['artifact-identity'] === 'string' ? flags['artifact-identity'] : null,
+          repoDir: typeof flags.repo === 'string' ? flags.repo : null,
+          verifierId: flags['verifier-id'],
+          verifierRevision: typeof flags['verifier-revision'] === 'string' ? flags['verifier-revision'] : null,
+          verifierPath: typeof flags['verifier-path'] === 'string' ? flags['verifier-path'] : null,
+          scenario: flags.scenario,
+          properties: typeof flags.properties === 'string' ? flags.properties.split(',').map((s) => s.trim()).filter(Boolean) : ['functional-correctness'],
+          environment: typeof flags.environment === 'string' ? flags.environment : `${process.platform} node ${process.version}`,
+          command: flags.command,
+          exitStatus: Number.isNaN(exitNum) ? String(flags['exit-status']) : exitNum,
+          expected: flags.expected,
+          observed: flags.observed,
+          artifacts: typeof flags.artifacts === 'string' ? flags.artifacts.split(',').map((s) => s.trim()).filter(Boolean) : [],
+          verdict: flags.verdict,
+          actor: flags.actor,
+        });
+
+        const baseDir = typeof flags['base-dir'] === 'string' ? path.resolve(flags['base-dir']) : (typeof flags.repo === 'string' ? path.resolve(flags.repo) : process.cwd());
+        const validation = validateReceipt(receipt, { baseDir });
+
+        if (typeof flags.out === 'string') {
+          const outAbs = path.resolve(flags.out);
+          fs.mkdirSync(path.dirname(outAbs), { recursive: true });
+          fs.writeFileSync(outAbs, `${JSON.stringify(receipt, null, 2)}\n`, 'utf8');
+        }
+
+        const outPayload = { valid: validation.valid, receipt, errors: validation.errors };
+        emit(outPayload, jsonMode, [
+          `evidence create: valid=${validation.valid} verdict=${receipt.verdict}${typeof flags.out === 'string' ? ` out=${flags.out}` : ''}`,
+          ...validation.errors.map((e) => `  ERROR [${e.code}] ${e.message}`),
+        ]);
+        process.exit(validation.valid ? 0 : 1);
+      }
+
+      if (sub === 'validate') {
+        if (typeof flags.receipt !== 'string') {
+          emit({ ok: false, error: 'evidence validate requires --receipt <path>' }, jsonMode, ['Error: --receipt <path> is required']);
+          process.exit(2);
+        }
+        const receipt = readJsonFile(flags.receipt);
+        const baseDir = typeof flags['base-dir'] === 'string' ? path.resolve(flags['base-dir']) : path.dirname(path.resolve(flags.receipt));
+        const res = validateReceipt(receipt, { baseDir });
+        emit(res, jsonMode, [
+          `evidence validate: valid=${res.valid} verdict=${res.verdict} pass_eligible=${res.pass_eligible}`,
+          ...res.errors.map((e) => `  ERROR [${e.code}] ${e.message}`),
+        ]);
+        process.exit(res.valid ? 0 : 1);
+      }
+
+      if (sub === 'check-freshness') {
+        if (typeof flags.receipt !== 'string') {
+          emit({ ok: false, error: 'evidence check-freshness requires --receipt <path>' }, jsonMode, ['Error: --receipt <path> is required']);
+          process.exit(2);
+        }
+        const receipt = readJsonFile(flags.receipt);
+        const contract = typeof flags.contract === 'string' ? readJsonFile(flags.contract) : null;
+        const res = checkFreshness({
+          receipt,
+          contract,
+          repoDir: typeof flags.repo === 'string' ? flags.repo : null,
+          headSha: typeof flags.head === 'string' ? flags.head : null,
+          verifierPath: typeof flags['verifier-path'] === 'string' ? flags['verifier-path'] : null,
+          verifierRevision: typeof flags['verifier-rev'] === 'string' ? flags['verifier-rev'] : null,
+        });
+        emit(res, jsonMode, [
+          `evidence check-freshness: fresh=${res.fresh} justified=${res.justified}`,
+          ...res.mismatches.map((m) => `  MISMATCH [${m.field}] ${m.message}`),
+        ]);
+        process.exit(res.fresh ? 0 : 1);
+      }
+
+      emit({ ok: false, error: `Unknown evidence subcommand: ${sub || '(none)'}` }, jsonMode, [`Unknown evidence subcommand: ${sub || '(none)'}`]);
+      process.exit(2);
+    }
+
+    if (cmd === 'gate') {
+      if (sub !== 'evaluate') {
+        emit({ ok: false, error: `Unknown gate subcommand: ${sub || '(none)'}` }, jsonMode, [`Unknown gate subcommand: ${sub || '(none)'}`]);
+        process.exit(2);
+      }
+      if (typeof flags.contract !== 'string' || typeof flags.receipt !== 'string') {
+        emit({ ok: false, error: 'gate evaluate requires --contract <path> and --receipt <path>' }, jsonMode, [
+          'Error: --contract <path> and --receipt <path> are required',
+        ]);
+        process.exit(2);
+      }
+      const contract = readJsonFile(flags.contract);
+      const receipt = readJsonFile(flags.receipt);
+      const diffText = typeof flags.diff === 'string' ? fs.readFileSync(path.resolve(flags.diff), 'utf8') : null;
+      const history = typeof flags.history === 'string' ? readJsonFile(flags.history) : null;
+      const baseDir =
+        typeof flags['base-dir'] === 'string'
+          ? path.resolve(flags['base-dir'])
+          : typeof flags.repo === 'string'
+            ? path.resolve(flags.repo)
+            : path.dirname(path.resolve(flags.receipt));
+
+      const res = evaluateGate({
+        contract,
+        receipt,
+        repoDir: typeof flags.repo === 'string' ? flags.repo : null,
+        headSha: typeof flags.head === 'string' ? flags.head : null,
+        verifierPath: typeof flags['verifier-path'] === 'string' ? flags['verifier-path'] : null,
+        verifierRevision: typeof flags['verifier-rev'] === 'string' ? flags['verifier-rev'] : null,
+        diffText,
+        diffBase: typeof flags['diff-base'] === 'string' ? flags['diff-base'] : null,
+        history,
+        baseDir,
+        gateChangeApprovedBy: typeof flags['approved-by'] === 'string' ? flags['approved-by'] : null,
+      });
+
+      emit(res, jsonMode, [
+        `gate evaluate: verdict=${res.verdict} exit=${res.exitCode}${res.action_required ? ` action_required=${res.action_required}` : ''}`,
+        ...res.violations.map((v) => `  VIOLATION [${v.code}] ${v.message || v.detail || ''}`),
+      ]);
+      process.exit(res.exitCode);
+    }
+
+    emit({ ok: false, error: `Unknown command: ${cmd}` }, jsonMode, [`Unknown command: ${cmd}`, usageText()]);
+    process.exit(2);
+  } catch (err) {
+    emit({ ok: false, error: err.message }, jsonMode, [`Error: ${err.message}`]);
+    process.exit(2);
+  }
+}
+
+main();
