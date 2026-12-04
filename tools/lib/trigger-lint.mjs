@@ -442,13 +442,18 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
       ' __neg_clause__ ',
     )
     .replace(/\bleave\s+(?:all\s+|the\s+|existing\s+)?(?:files?|code|repo|repository|everything)\s+untouched\b/g, ' __neg_clause__ ')
-    .replace(/\(([^()]*)\)/g, (full, inner) => {
+    .replace(/\(((?:[^()]|\([^()]*\))*)\)/g, (full, inner, offset, str) => {
       if (!/(?:__neg_clause__|\bread[- ]only\b)/.test(inner)) return full;
       const remainder = inner
         .replace(/__neg_clause__/g, ' ')
-        .replace(/\b(?:please|kindly|just|only|read[- ]only|and|or)\b/g, ' ')
-        .replace(/[\s,;:]+/g, '');
-      return remainder === '' ? '; ' : full;
+        .replace(new RegExp(`\\b(?:${POLITE_FILLER_ADV_SRC}|read[- ]only|and|or)\\b`, 'g'), ' ')
+        .replace(/[\s,;:.!?]+/g, '');
+      if (remainder !== '') return full;
+      const after = str.slice(offset + full.length);
+      const isNounModifierPhrase = new RegExp(
+        String.raw`^\s*(?:${MUTATING_VERB_SRC})(?:\s*\/\s*(?:${MUTATING_VERB_SRC}))*\s+(?:behavior|behaviour|flow|logic|mode|handling|semantics|mechanism|strategy|lifecycle)\b`,
+      ).test(after);
+      return isNounModifierPhrase ? ' ' : '; ';
     })
     .replace(/__neg_clause__/g, ' ')
     .replace(/\bmerge[- ]ready\b/g, ' ');
