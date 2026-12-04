@@ -314,11 +314,11 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
     `(?:(?:do\\s+not|don't|dont|never)\\s+${POST_NEG_ADV_SRC}(?:allow|permit|let)(?:\\s+${COORD_ALLOW_SUBJECT_SRC}(?:\\s+to)?)?|${MODAL_AGENT_PROHIBITION_SRC}|do\\s+not|don't|dont|never|without|no|refus(?:e|ing)(?:\\s+to)?|forbid(?:ding)?|prohibit(?:ing)?|disallow(?:ing)?|refrain(?:ing)?\\s+from|avoid(?:ing)?)`;
   const FULL_NEGATION_LEADER_SRC = `(?:${STRICT_PROHIBITION_LEADER_SRC}|not)`;
   const GENERIC_WRITE_OBJ_SRC =
-    '(?:(?:(?:any|all|some|none)\\s+of\\s+(?:the\\s+|these\\s+|those\\s+)?)?(?:any\\s+|all\\s+|the\\s+|this\\s+|these\\s+|those\\s+|existing\\s+|other\\s+|unrelated\\s+)*(?:(?:codebase|dirs?|directories|repo|repository|disk|anything|everything|source|docs?|readme|(?:[a-z0-9_-]+\\s+)?(?:files?|tests?|code|config(?:uration)?|routes?|modules?|scripts?|functions?|lines?|schemas?|templates?|adapters?|helpers?|handlers?)|(?:[a-z]:[\\\\/])?[a-z0-9_.-]+(?:[\\\\/][a-z0-9_.-]*)+|(?:[a-z]:[\\\\/])?[a-z0-9_./-]+\\.[a-z0-9]{1,6}|\\.[a-z0-9][a-z0-9_.-]*)\\b|(?:[a-z]:(?:[\\\\/][a-z0-9_.-]*)*[\\\\/]|[a-z0-9_.-]+(?:[\\\\/][a-z0-9_.-]*)*[\\\\/])(?=$|[\\s,;.:\n!?—–)\\]])|"[^"\\n]+"|\'[^\'\\n]+\'|`[^`\\n]+`))';
+    '(?:(?:(?:any|all|some|none)\\s+of\\s+(?:the\\s+|these\\s+|those\\s+)?)?(?:any\\s+|all\\s+|the\\s+|this\\s+|these\\s+|those\\s+|existing\\s+|other\\s+|unrelated\\s+)*(?:(?:codebase|dirs?|directories|repo|repository|disk|anything|everything|source|docs?|readme|(?:[a-z0-9_-]+(?:\\s*,\\s*(?:(?:or|and)\\s+)?|\\s+(?:or|and)\\s+)){0,3}(?:[a-z0-9_-]+\\s+)?(?:files?|tests?|code|config(?:uration)?|routes?|modules?|scripts?|functions?|lines?|schemas?|templates?|adapters?|helpers?|handlers?)|(?:[a-z]:[\\\\/])?[a-z0-9_.-]+(?:[\\\\/][a-z0-9_.-]*)+|(?:[a-z]:[\\\\/])?[a-z0-9_./-]+\\.[a-z0-9]{1,6}|\\.[a-z0-9][a-z0-9_.-]*)\\b|(?:[a-z]:(?:[\\\\/][a-z0-9_.-]*)*[\\\\/]|[a-z0-9_.-]+(?:[\\\\/][a-z0-9_.-]*)*[\\\\/])(?=$|[\\s,;.:\n!?—–)\\]])|"[^"\\n]+"|\'[^\'\\n]+\'|`[^`\\n]+`))';
   const ALL_REPO_MUTATE_VERBS =
     '(?:edit(?:ing)?|modif(?:y|ying)|chang(?:e|ing)|touch(?:ing)?|writ(?:e|ing)|updat(?:e|ing)|patch(?:ing)?|delet(?:e|ing)|remov(?:e|ing)|refactor(?:ing)?|overwrit(?:e|ing))';
   const COORD_REPO_MUTATE_PHRASE_SRC =
-    `(?:${ALL_REPO_MUTATE_VERBS})(?:\\s+(?:or|and)\\s+(?:${ALL_REPO_MUTATE_VERBS}))+\\s+(?:to\\s+)?${GENERIC_WRITE_OBJ_SRC}`;
+    `(?:${ALL_REPO_MUTATE_VERBS})(?:(?:\\s*,\\s*(?:(?:or|and)\\s+)?|\\s+(?:or|and)\\s+|\\s*\\/\\s*)${POST_NEG_ADV_SRC}(?:${ALL_REPO_MUTATE_VERBS}))+\\s+(?:to\\s+)?${GENERIC_WRITE_OBJ_SRC}`;
   const SINGLE_EXTENDED_MUTATE_PHRASE_SRC =
     `(?:updat(?:e|ing)|patch(?:ing)?|delet(?:e|ing)|remov(?:e|ing)|refactor(?:ing)?|overwrit(?:e|ing))\\s+${GENERIC_WRITE_OBJ_SRC}`;
   const REPO_MUTATE_PHRASE_SRC =
