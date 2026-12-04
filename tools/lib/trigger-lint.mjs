@@ -584,7 +584,7 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
         String.raw`^(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|kindly)\s+)*fix\s+(?:(?:the|a|an|this|that)\s+)?(?:${BUG_LEAD_MOD_SRC}\s+){0,3}(?:bugs?(?:\s*:|\b)|(?:crash(?:es)?|errors?|failures?|issues?|regressions?)(?=\s*(?::|where\b)))`,
       );
       const SYMPTOM_GUARD_WORD_SRC =
-        '(?!(?:and|or|that|which|who|when|where|while)\\b)[a-z0-9_-]+';
+        '(?!(?:and|or|so|that|which|who|when|where|while|until|before|after|because|since|unless)\\b)[a-z0-9_-]+';
       const SYMPTOM_PREDICATE_SRC =
         '(?:throws?|crashes?|fails?|errors?|breaks?|hangs?|freezes?|panics?|loops?|stops?|returns?|is\\s+broken|does\\s+not|doesn\'t|won\'t|can\'t|cannot|never)';
       const ACTIVE_COORD_REFACTOR_RE = new RegExp(
