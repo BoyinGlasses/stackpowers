@@ -15,6 +15,19 @@ function isPlainObject(v) {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 }
 
+function mapToPlainObject(map) {
+  const out = {};
+  for (const [key, value] of map.entries()) {
+    Object.defineProperty(out, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return out;
+}
+
 function pickFinite(obj, keys) {
   if (!isPlainObject(obj)) return null;
   for (const k of keys) {
@@ -116,7 +129,7 @@ export function computeCostMetrics(metricsInput = null) {
 
   // 2. Named comparisons map path (E11: e.g. cheap vs strong)
   if (isPlainObject(metricsInput.comparisons)) {
-    const entries = {};
+    const entriesMap = new Map();
     let sumCost = 0;
     let sumAccepted = 0;
     let allValidForAggregate = true;
@@ -146,11 +159,11 @@ export function computeCostMetrics(metricsInput = null) {
           ? Number((totalCost / acceptedPrs).toFixed(6))
           : TELEMETRY_UNAVAILABLE;
 
-      entries[name] = {
+      entriesMap.set(name, {
         total_cost: totalCost,
         accepted_prs: acceptedPrs ?? TELEMETRY_UNAVAILABLE,
         cost_per_accepted_pr: perAccepted,
-      };
+      });
 
       if (totalCost !== TELEMETRY_UNAVAILABLE && acceptedPrs !== null) {
         sumCost += totalCost;
@@ -160,7 +173,7 @@ export function computeCostMetrics(metricsInput = null) {
       }
     }
 
-    const eligibleEntries = Object.entries(entries).filter(
+    const eligibleEntries = [...entriesMap.entries()].filter(
       ([, v]) => isFiniteNonNeg(v.accepted_prs) && v.accepted_prs > 0 && isFiniteNonNeg(v.cost_per_accepted_pr),
     );
     let recommended = null;
@@ -173,18 +186,20 @@ export function computeCostMetrics(metricsInput = null) {
       recommended = eligibleEntries[0][0];
     }
 
+    const cheapEntry = entriesMap.get('cheap');
+    const strongEntry = entriesMap.get('strong');
     comparison = {
-      entries,
-      ...(entries.cheap
+      entries: mapToPlainObject(entriesMap),
+      ...(cheapEntry
         ? {
-            cheap_total_cost: entries.cheap.total_cost,
-            cheap_cost_per_accepted_pr: entries.cheap.cost_per_accepted_pr,
+            cheap_total_cost: cheapEntry.total_cost,
+            cheap_cost_per_accepted_pr: cheapEntry.cost_per_accepted_pr,
           }
         : {}),
-      ...(entries.strong
+      ...(strongEntry
         ? {
-            strong_total_cost: entries.strong.total_cost,
-            strong_cost_per_accepted_pr: entries.strong.cost_per_accepted_pr,
+            strong_total_cost: strongEntry.total_cost,
+            strong_cost_per_accepted_pr: strongEntry.cost_per_accepted_pr,
           }
         : {}),
       recommended,
@@ -207,7 +222,7 @@ export function computeCostMetrics(metricsInput = null) {
     let totalPoolCost = 0;
     let acceptedCount = 0;
     let missingCost = false;
-    const candidateEntries = {};
+    const candidateEntriesMap = new Map();
 
     for (let i = 0; i < pool.length; i++) {
       const item = pool[i];
@@ -249,16 +264,16 @@ export function computeCostMetrics(metricsInput = null) {
         totalPoolCost += effectiveCost;
       }
 
-      const label = item.model || item.name || item.id || `candidate_${i + 1}`;
-      if (!Object.prototype.hasOwnProperty.call(candidateEntries, label)) {
-        candidateEntries[label] = {
+      const label = String(item.model || item.name || item.id || `candidate_${i + 1}`);
+      if (!candidateEntriesMap.has(label)) {
+        candidateEntriesMap.set(label, {
           total_cost: 0,
           accepted_prs: 0,
           cost_per_accepted_pr: TELEMETRY_UNAVAILABLE,
           has_missing_cost: false,
-        };
+        });
       }
-      const entry = candidateEntries[label];
+      const entry = candidateEntriesMap.get(label);
       entry.accepted_prs += itemAccepted;
       if (effectiveCost === null) {
         entry.has_missing_cost = true;
@@ -276,8 +291,8 @@ export function computeCostMetrics(metricsInput = null) {
       costPerAcceptedPr = Number((totalPoolCost / acceptedCount).toFixed(6));
     }
 
-    if (!comparison && Object.keys(candidateEntries).length >= 2) {
-      const eligibleEntries = Object.entries(candidateEntries).filter(
+    if (!comparison && candidateEntriesMap.size >= 2) {
+      const eligibleEntries = [...candidateEntriesMap.entries()].filter(
         ([, v]) => !v.has_missing_cost && v.accepted_prs > 0 && isFiniteNonNeg(v.cost_per_accepted_pr),
       );
       let recommended = null;
@@ -290,7 +305,7 @@ export function computeCostMetrics(metricsInput = null) {
         recommended = eligibleEntries[0][0];
       }
       comparison = {
-        entries: candidateEntries,
+        entries: mapToPlainObject(candidateEntriesMap),
         recommended,
       };
     }
