@@ -1,0 +1,180 @@
+{
+  "version": "0.1.0",
+  "capabilities": [
+    {
+      "id": "using-stackpowers",
+      "kind": "meta",
+      "path": "skills/using-stackpowers/SKILL.md",
+      "routes": [
+        "investigation",
+        "bug-fix",
+        "feature",
+        "refactor",
+        "performance",
+        "verifier-maintenance",
+        "review-only",
+        "pr-finishing",
+        "autonomous-run",
+        "program-orchestration",
+        "workflow-eval"
+      ],
+      "rigor_min": "direct",
+      "executor": "adaptive",
+      "upstream_source": "superpowers",
+      "upstream_decision": "merge",
+      "activation_cues": [
+        "adaptive engineering workflow",
+        "route task",
+        "select rigor",
+        "stackpowers entrypoint"
+      ],
+      "skip_when": [
+        "Dispatched as task-scoped subagent with explicit brief (<SUBAGENT-STOP>)"
+      ],
+      "outputs": [
+        "selected route",
+        "rigor mode",
+        "authorized endpoint"
+      ]
+    },
+    {
+      "id": "adaptive-router-reference",
+      "kind": "reference",
+      "path": "skills/using-stackpowers/references/adaptive-router.md",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "merge",
+      "activation_cues": [
+        "10-step router",
+        "context-sensitive routing",
+        "search bar ambiguity"
+      ],
+      "skip_when": [
+        "Trivial direct edit with unambiguous target"
+      ]
+    },
+    {
+      "id": "routes-reference",
+      "kind": "reference",
+      "path": "skills/using-stackpowers/references/routes.md",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "adaptive",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": [
+        "route selection",
+        "write boundary",
+        "verifier maintenance"
+      ]
+    },
+    {
+      "id": "rigor-modes-reference",
+      "kind": "reference",
+      "path": "skills/using-stackpowers/references/rigor-modes.md",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "adaptive",
+      "upstream_source": "bmad",
+      "upstream_decision": "improve",
+      "activation_cues": [
+        "rigor escalation",
+        "authority boundary",
+        "stop condition"
+      ]
+    },
+    {
+      "id": "session-start-hook",
+      "kind": "hook",
+      "path": "hooks/session-start.mjs",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "T0",
+      "upstream_source": "superpowers",
+      "upstream_decision": "improve",
+      "activation_cues": [
+        "session bootstrap",
+        "claude hook",
+        "antigravity injectSteps"
+      ]
+    },
+    {
+      "id": "sp-cli",
+      "kind": "tool",
+      "path": "bin/sp.mjs",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "T0",
+      "upstream_source": "pstack",
+      "upstream_decision": "extend",
+      "activation_cues": [
+        "deterministic CLI",
+        "sp validate",
+        "sp evidence",
+        "sp gate"
+      ]
+    },
+    {
+      "id": "manifest-validator",
+      "kind": "tool",
+      "path": "tools/lib/manifest-validator.mjs",
+      "routes": ["workflow-eval", "pr-finishing"],
+      "rigor_min": "direct",
+      "executor": "T0",
+      "upstream_source": "addy-osmani",
+      "upstream_decision": "improve",
+      "activation_cues": [
+        "validate manifests",
+        "check frontmatter",
+        "verify package paths"
+      ]
+    },
+    {
+      "id": "trigger-lint",
+      "kind": "tool",
+      "path": "tools/lib/trigger-lint.mjs",
+      "routes": ["workflow-eval", "investigation"],
+      "rigor_min": "direct",
+      "executor": "T0",
+      "upstream_source": "addy-osmani",
+      "upstream_decision": "improve",
+      "activation_cues": [
+        "route preflight",
+        "trigger overlap lint",
+        "host capability check"
+      ]
+    },
+    {
+      "id": "evidence-engine",
+      "kind": "tool",
+      "path": "tools/lib/evidence.mjs",
+      "routes": ["bug-fix", "feature", "refactor", "performance", "verifier-maintenance", "pr-finishing"],
+      "rigor_min": "verified",
+      "executor": "T0",
+      "upstream_source": "pstack",
+      "upstream_decision": "extend",
+      "activation_cues": [
+        "create evidence receipt",
+        "validate 14-field receipt",
+        "check SHA freshness"
+      ]
+    },
+    {
+      "id": "gate-evaluator",
+      "kind": "tool",
+      "path": "tools/lib/gate.mjs",
+      "routes": ["bug-fix", "feature", "refactor", "pr-finishing", "autonomous-run"],
+      "rigor_min": "verified",
+      "executor": "T0",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve",
+      "activation_cues": [
+        "evaluate acceptance gate",
+        "detect test weakening",
+        "attack-the-premise check"
+      ]
+    }
+  ]
+}
