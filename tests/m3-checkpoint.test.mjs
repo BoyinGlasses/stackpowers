@@ -1054,3 +1054,51 @@ test('trigger-lint Iteration 8b: CLI flags, empty-paren boundary, coordinated sh
     assert.equal(r.write_allowed, true, `${prompt}: ${JSON.stringify(r)}`);
   }
 });
+
+test('trigger-lint Iteration 9a: parenthetical prohibition normalization, function-call parens, and dotted conditionals', () => {
+  // ATK8-PAREN-1..5 & non-prohibition paren controls stay read-only without clarification
+  for (const [prompt, expectedRoute, expectedRigor] of [
+    ['If foo() update fails, explain why', 'investigation', 'direct'],
+    ['When bar() build fails, explain why', 'investigation', 'direct'],
+    ['If init() patch fails, explain why', 'investigation', 'direct'],
+    ['Explain foo() fix behavior, do not edit files', 'investigation', 'direct'],
+    ['Review PR bar() add behavior, do not edit files', 'review-only', 'verified'],
+    ['If (v2) update fails, explain why', 'investigation', 'direct'],
+    ['If (v3.1) refactor fails, explain why', 'investigation', 'direct'],
+    ['If config.json update fails, explain why', 'investigation', 'direct'],
+    ['Explain (function that does not edit files) update', 'investigation', 'direct'],
+    ['Explain foo () fix behavior, do not edit files', 'investigation', 'direct'],
+    ['Explain read-only update behavior', 'investigation', 'direct'],
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, expectedRoute, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.rigor, expectedRigor, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, false, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_boundary, 'none', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // NEW-PUNC-2 & ATK8-PUNC2-1..3: prohibition parentheticals followed by trailing mutation require clarification
+  for (const prompt of [
+    'Explain handler that fails (do not edit files) fix it',
+    'Explain handler that fails (please do not edit files) fix it',
+    'Explain handler that fails (read-only, do not edit files) fix it',
+    'Explain handler that fails (do not edit files, please) fix it',
+    'Explain handler that fails (read-only) fix it',
+    'Explain handler that fails (no edits) fix it',
+    'Explain handler that fails (without editing files) fix it',
+    'Explain handler that fails (you must not edit files) fix it',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'investigation', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, false, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_boundary, 'none', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, true, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // Multi-sentence period before space still ends the conditional and routes to refactor
+  const multiSentence = routePreflight({ prompt: 'If tests pass. Refactor auth module' });
+  assert.equal(multiSentence.route, 'refactor');
+  assert.equal(multiSentence.write_allowed, true);
+  assert.equal(multiSentence.clarification_needed, false);
+});
