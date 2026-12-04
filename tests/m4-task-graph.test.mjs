@@ -396,3 +396,306 @@ test('reconcileGraph and CLI sp task/graph subcommands handle missing defaults, 
   assert.equal(okMerge.status, 0, okMerge.stdout);
   assert.equal(readJson(graphPath).nodes[0].state, 'MERGED');
 });
+
+test('regression E07/E27/E09: missing evidence_ref/contract_ref, --clear-invalidation without receipt, padded worktree locks, and prototype counts', (t) => {
+  const tmpDir = makeTempDir(t);
+  const graphPath = path.join(tmpDir, 'task-graph.json');
+  const seed = {
+    graph_id: 'reg-tg-01',
+    contract_ref: '.stackpowers/contract.json',
+    nodes: [
+      {
+        id: 'A',
+        title: 'Missing evidence node',
+        state: 'VERIFYING',
+        owner: 'w-a',
+        branch: 'feat/a',
+        worktree: 'C:\\wt\\1',
+        depends_on: [],
+        contract_ref: '.stackpowers/contract.json',
+        evidence_ref: null,
+        invalidated_by: [],
+      },
+      {
+        id: 'B',
+        title: 'Invalidated node',
+        state: 'VERIFYING',
+        owner: 'w-b',
+        branch: 'feat/b',
+        worktree: null,
+        depends_on: [],
+        contract_ref: '.stackpowers/contract.json',
+        evidence_ref: null,
+        invalidated_by: ['A'],
+      },
+      {
+        id: 'C',
+        title: 'Padded worktree challenger',
+        state: 'READY',
+        owner: null,
+        branch: 'feat/c',
+        worktree: null,
+        depends_on: [],
+        contract_ref: '.stackpowers/contract.json',
+        evidence_ref: null,
+        invalidated_by: [],
+      },
+    ],
+  };
+  fs.writeFileSync(graphPath, JSON.stringify(seed, null, 2), 'utf8');
+
+  // E07: explicit missing --evidence must fail without mutating task-graph.json
+  const missingEv = transitionTask({
+    graphPath,
+    id: 'A',
+    to: 'ACCEPTED',
+    owner: 'w-a',
+    evidenceRef: '.stackpowers/nonexistent-receipt.json',
+  });
+  assert.equal(missingEv.ok, false);
+  assert.equal(missingEv.exitCode, 1);
+  assert.equal(readJson(graphPath).nodes[0].state, 'VERIFYING');
+
+  // E07: non-null missing node.evidence_ref must fail
+  const brokenNodeGraphPath = path.join(tmpDir, 'broken-ev-graph.json');
+  const brokenSeed = JSON.parse(JSON.stringify(seed));
+  brokenSeed.nodes[0].evidence_ref = '.stackpowers/missing-on-disk.json';
+  fs.writeFileSync(brokenNodeGraphPath, JSON.stringify(brokenSeed, null, 2), 'utf8');
+  const brokenNodeEv = transitionTask({ graphPath: brokenNodeGraphPath, id: 'A', to: 'ACCEPTED', owner: 'w-a' });
+  assert.equal(brokenNodeEv.ok, false);
+  assert.equal(brokenNodeEv.exitCode, 1);
+  assert.equal(readJson(brokenNodeGraphPath).nodes[0].state, 'VERIFYING');
+
+  // E07: missing explicit --contract must fail cleanly
+  const missingContract = transitionTask({
+    graphPath,
+    id: 'A',
+    to: 'ACCEPTED',
+    owner: 'w-a',
+    contractPath: path.join(tmpDir, 'does-not-exist-contract.json'),
+  });
+  assert.equal(missingContract.ok, false);
+  assert.equal(missingContract.exitCode, 2);
+
+  // E27: --clear-invalidation alone without receipt MUST be rejected via CLI
+  const cliClearNoReceipt = runSp([
+    'task',
+    'transition',
+    '--graph',
+    graphPath,
+    '--id',
+    'B',
+    '--to',
+    'ACCEPTED',
+    '--owner',
+    'w-b',
+    '--clear-invalidation',
+    '--json',
+  ]);
+  assert.equal(cliClearNoReceipt.status, 1);
+  assert.equal(cliClearNoReceipt.json?.ok, false);
+  assert.match(cliClearNoReceipt.json?.error || '', /receipt|invalidat/i);
+  const afterClearAttempt = readJson(graphPath).nodes.find((n) => n.id === 'B');
+  assert.equal(afterClearAttempt.state, 'VERIFYING');
+  assert.deepEqual(afterClearAttempt.invalidated_by, ['A']);
+
+  // E09: padded worktree matching active node must be rejected
+  const paddedWt = transitionTask({
+    graphPath,
+    id: 'C',
+    to: 'RUNNING',
+    owner: 'w-c',
+    worktree: 'C:\\wt\\1 ',
+  });
+  assert.equal(paddedWt.ok, false);
+  assert.equal(paddedWt.exitCode, 1);
+  assert.match(paddedWt.error, /conflict|worktree/i);
+  assert.equal(readJson(graphPath).nodes.find((n) => n.id === 'C').state, 'READY');
+
+  // E09-2: getGraphStatus must not corrupt Object.prototype properties on invalid state 'toString'
+  const protoGraph = {
+    graph_id: 'proto-safe',
+    contract_ref: 'contract.json',
+    nodes: [{ ...seed.nodes[0], state: 'toString' }],
+  };
+  const protoStatus = getGraphStatus(protoGraph);
+  assert.equal(protoStatus.valid, false);
+  assert.equal(typeof protoStatus.counts.toString, 'function');
+
+  // E07/repoDir: missing node.contract_ref when repoDir is provided fails cleanly
+  const repoDir = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, '.stackpowers', 'runs', 'r1'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'runs', 'r1', 'verify.log'), 'PASS\n', 'utf8');
+  });
+  const receipt = createReceipt({
+    contractId: 'reg-tg-01',
+    contractRevision: 1,
+    repoDir,
+    verifierId: 'v1',
+    verifierRevision: '1.0.0',
+    scenario: 'clear-inv',
+    properties: ['p1'],
+    command: 'node --test',
+    exitStatus: 0,
+    expected: 'pass',
+    observed: 'pass',
+    artifacts: ['.stackpowers/runs/r1/verify.log'],
+    verdict: 'PASS',
+    actor: 'verifier-1',
+  });
+  const receiptPath = path.join(repoDir, '.stackpowers', 'runs', 'r1', 'receipt.json');
+  fs.writeFileSync(receiptPath, JSON.stringify(receipt, null, 2), 'utf8');
+  const repoGraphPath = path.join(repoDir, '.stackpowers', 'task-graph.json');
+  fs.writeFileSync(repoGraphPath, JSON.stringify(seed, null, 2), 'utf8');
+
+  const missingRepoContract = transitionTask({
+    graphPath: repoGraphPath,
+    id: 'B',
+    to: 'ACCEPTED',
+    owner: 'w-b',
+    evidenceRef: '.stackpowers/runs/r1/receipt.json',
+    clearInvalidation: true,
+    repoDir,
+  });
+  assert.equal(missingRepoContract.ok, false);
+  assert.equal(missingRepoContract.exitCode, 1);
+
+  // Add valid contract -> --clear-invalidation with valid fresh PASS receipt succeeds
+  fs.writeFileSync(
+    path.join(repoDir, '.stackpowers', 'contract.json'),
+    JSON.stringify({ id: 'reg-tg-01', revision: 1, endpoint: 'accepted', authority: { allow_write: true, allow_merge: false } }),
+    'utf8',
+  );
+  const validClear = transitionTask({
+    graphPath: repoGraphPath,
+    id: 'B',
+    to: 'ACCEPTED',
+    owner: 'w-b',
+    evidenceRef: '.stackpowers/runs/r1/receipt.json',
+    clearInvalidation: true,
+    repoDir,
+  });
+  assert.equal(validClear.ok, true, validClear.error);
+  assert.equal(validClear.exitCode, 0);
+  assert.deepEqual(validClear.node.invalidated_by, []);
+});
+
+test('regression E26: detectWaitVsStall per-check pending CI, malformed timestamps/staleMs, missing heartbeats, and sp graph status flags', (t) => {
+  const now = '2026-12-04T21:10:00Z';
+  const verifyingGraph = {
+    graph_id: 'g-26',
+    contract_ref: 'contract.json',
+    nodes: [
+      {
+        id: 'V1',
+        title: 'Verifying node',
+        state: 'VERIFYING',
+        owner: 'w1',
+        branch: 'feat/v1',
+        worktree: null,
+        depends_on: [],
+        contract_ref: 'contract.json',
+        evidence_ref: null,
+        invalidated_by: [],
+        last_heartbeat_at: '2026-12-04T20:00:00Z',
+      },
+    ],
+  };
+
+  // Per-check pending under top-level pass must classify VERIFYING as WAITING
+  const perCheckWait = detectWaitVsStall(verifyingGraph, {
+    ciData: { status: 'pass', checks: [{ name: 'e2e', status: 'pending' }] },
+    stallThresholdMs: 300000,
+    now,
+  });
+  assert.equal(perCheckWait.exitCode, 0);
+  assert.deepEqual(perCheckWait.waiting.map((w) => w.id), ['V1']);
+  assert.deepEqual(perCheckWait.stalled, []);
+
+  // Array ciData with in_progress check must classify VERIFYING as WAITING
+  const arrayCiWait = detectWaitVsStall(verifyingGraph, {
+    ciData: [{ name: 'build', status: 'in_progress' }],
+    stallThresholdMs: 300000,
+    now,
+  });
+  assert.equal(arrayCiWait.exitCode, 0);
+  assert.deepEqual(arrayCiWait.waiting.map((w) => w.id), ['V1']);
+
+  // Malformed now and invalid stallThresholdMs must exit 2
+  const badNow = detectWaitVsStall(verifyingGraph, { now: 'not-a-valid-iso-date', stallThresholdMs: 300000 });
+  assert.equal(badNow.ok, false);
+  assert.equal(badNow.exitCode, 2);
+
+  const badStaleStr = detectWaitVsStall(verifyingGraph, { now, stallThresholdMs: 'abc' });
+  assert.equal(badStaleStr.ok, false);
+  assert.equal(badStaleStr.exitCode, 2);
+
+  const negStale = detectWaitVsStall(verifyingGraph, { now, stallThresholdMs: -1 });
+  assert.equal(negStale.ok, false);
+  assert.equal(negStale.exitCode, 2);
+
+  // Malformed or missing heartbeat on active RUNNING node must flag STALLED (exitCode 1), not ACTIVE
+  const badHbGraph = {
+    graph_id: 'g-26-hb',
+    contract_ref: 'contract.json',
+    nodes: [
+      {
+        id: 'R1',
+        title: 'Bad heartbeat',
+        state: 'RUNNING',
+        owner: 'w1',
+        branch: 'feat/r1',
+        worktree: null,
+        depends_on: [],
+        contract_ref: 'contract.json',
+        evidence_ref: null,
+        invalidated_by: [],
+        last_heartbeat_at: 'not-a-date',
+      },
+      {
+        id: 'R2',
+        title: 'Missing heartbeat',
+        state: 'RUNNING',
+        owner: 'w2',
+        branch: 'feat/r2',
+        worktree: null,
+        depends_on: [],
+        contract_ref: 'contract.json',
+        evidence_ref: null,
+        invalidated_by: [],
+      },
+    ],
+  };
+  const badHbRes = detectWaitVsStall(badHbGraph, { now, stallThresholdMs: 300000 });
+  assert.equal(badHbRes.ok, false);
+  assert.equal(badHbRes.exitCode, 1);
+  assert.deepEqual(badHbRes.active, []);
+  assert.deepEqual(badHbRes.stalled.map((s) => s.id), ['R1', 'R2']);
+
+  // CLI sp graph status forwards --ci, --now, --stale-ms
+  const tmpDir = makeTempDir(t);
+  const gPath = path.join(tmpDir, 'graph.json');
+  const ciPath = path.join(tmpDir, 'ci.json');
+  fs.writeFileSync(gPath, JSON.stringify(verifyingGraph, null, 2), 'utf8');
+  fs.writeFileSync(ciPath, JSON.stringify({ status: 'pass', checks: [{ name: 'e2e', status: 'queued' }] }), 'utf8');
+
+  const statusRes = runSp([
+    'graph',
+    'status',
+    '--graph',
+    gPath,
+    '--ci',
+    ciPath,
+    '--now',
+    now,
+    '--stale-ms',
+    '300000',
+    '--json',
+  ]);
+  assert.equal(statusRes.status, 0);
+  assert.deepEqual(statusRes.json?.waiting?.map((w) => w.id), ['V1']);
+  assert.deepEqual(statusRes.json?.stalled, []);
+
+  const badStatusNow = runSp(['graph', 'status', '--graph', gPath, '--now', 'invalid-ts', '--json']);
+  assert.equal(badStatusNow.status, 2);
+});
