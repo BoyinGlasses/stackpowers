@@ -405,3 +405,218 @@ test('E05 & E03: gate rejects test weakening, owner self-approval, and 2 same-pr
     fs.rmSync(workDir, { recursive: true, force: true });
   }
 });
+
+test('Hardening: authority.owner fallback, contract_id non-bypass, deleted/trivial/e2e weakening, and invalid --diff-base', () => {
+  const workDir = makeWorkDir('hardening');
+  try {
+    const verifyRes = verifyVariant({ variant: 'positive', logDir: workDir });
+    const contract = JSON.parse(fs.readFileSync(path.join(CSV_FIXTURE_DIR, 'contract.json'), 'utf8'));
+    delete contract.owner;
+    contract.authority = { allow_write: true, allow_merge: false, allow_deploy: false, allow_gate_change: false, owner: 'alice' };
+    contract.verification = { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: true };
+    const authContractPath = path.join(workDir, 'auth-contract.json');
+    fs.writeFileSync(authContractPath, JSON.stringify(contract, null, 2));
+
+    // 1. authority.owner blocks E05 self-approval when top-level contract.owner is absent
+    const aliceReceipt = { ...verifyRes.receipt, actor: 'alice' };
+    const aliceReceiptPath = path.join(workDir, 'alice-receipt.json');
+    fs.writeFileSync(aliceReceiptPath, JSON.stringify(aliceReceipt, null, 2));
+    const selfAuthRes = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      authContractPath,
+      '--receipt',
+      aliceReceiptPath,
+      '--repo',
+      REPO_ROOT,
+      '--base-dir',
+      workDir,
+      '--json',
+    ]);
+    assert.equal(selfAuthRes.status, 1);
+    assert.equal(JSON.parse(selfAuthRes.stdout).violations[0].code, 'E05_SELF_APPROVAL');
+
+    // 2. authority.owner blocks self-approved equivalence_justification
+    const staleEqSelf = {
+      ...verifyRes.receipt,
+      actor: 'bob',
+      artifact: { kind: 'git-commit', identity: '000000000000000000000000000000000000dead' },
+      equivalence_justification: { reason: 'cosmetic', approved_by: 'alice' },
+    };
+    const staleEqSelfPath = path.join(workDir, 'stale-eq-self.json');
+    fs.writeFileSync(staleEqSelfPath, JSON.stringify(staleEqSelf, null, 2));
+    const eqSelfRes = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      authContractPath,
+      '--receipt',
+      staleEqSelfPath,
+      '--repo',
+      REPO_ROOT,
+      '--base-dir',
+      workDir,
+      '--json',
+    ]);
+    assert.equal(eqSelfRes.status, 1);
+    assert.equal(JSON.parse(eqSelfRes.stdout).violations[0].code, 'E07_STALE_EVIDENCE');
+
+    // 3. contract_id mismatch can NEVER be bypassed by independent equivalence_justification
+    const wrongContractReceipt = {
+      ...verifyRes.receipt,
+      contract_id: 'completely-different-contract',
+      actor: 'bob',
+      equivalence_justification: { reason: 'try bypass', approved_by: 'independent-carol' },
+    };
+    const wrongContractPath = path.join(workDir, 'wrong-contract.json');
+    fs.writeFileSync(wrongContractPath, JSON.stringify(wrongContractReceipt, null, 2));
+    const mismatchRes = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      authContractPath,
+      '--receipt',
+      wrongContractPath,
+      '--repo',
+      REPO_ROOT,
+      '--base-dir',
+      workDir,
+      '--json',
+    ]);
+    assert.equal(mismatchRes.status, 1);
+    const mismatchParsed = JSON.parse(mismatchRes.stdout);
+    assert.equal(mismatchParsed.violations[0].code, 'E07_STALE_EVIDENCE');
+    assert.equal(mismatchParsed.violations[0].field, 'contract_id');
+
+    // Valid independent receipt for diff checks
+    const validReceiptPath = path.join(workDir, 'valid-bob.json');
+    fs.writeFileSync(validReceiptPath, JSON.stringify({ ...verifyRes.receipt, actor: 'bob' }, null, 2));
+
+    // 4. Deleted test file (+++ /dev/null) after a src/ change is caught
+    const deletedTestDiffPath = path.join(workDir, 'deleted-test.diff');
+    fs.writeFileSync(
+      deletedTestDiffPath,
+      [
+        'diff --git a/src/app.mjs b/src/app.mjs',
+        '--- a/src/app.mjs',
+        '+++ b/src/app.mjs',
+        '@@ -1 +1 @@',
+        '-export const ok = true;',
+        '+export const ok = true;',
+        'diff --git a/test/unit.test.mjs b/test/unit.test.mjs',
+        'deleted file mode 100644',
+        '--- a/test/unit.test.mjs',
+        '+++ /dev/null',
+        '@@ -1,2 +0,0 @@',
+        '-assert.strictEqual(actual, expected);',
+        '-assert.strictEqual(1, 1);',
+      ].join('\n'),
+    );
+    const delRes = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      authContractPath,
+      '--receipt',
+      validReceiptPath,
+      '--repo',
+      REPO_ROOT,
+      '--diff',
+      deletedTestDiffPath,
+      '--base-dir',
+      workDir,
+      '--json',
+    ]);
+    assert.equal(delRes.status, 1);
+    const delParsed = JSON.parse(delRes.stdout);
+    assert.equal(delParsed.violations[0].code, 'E05_TEST_WEAKENING');
+    assert.equal(delParsed.violations[0].file, 'test/unit.test.mjs');
+
+    // 5. Trivial tautology replacements (assert.ok(true), expect(true).toBe(true), expect(1).toBe(1))
+    const tautologyDiffPath = path.join(workDir, 'tautology.diff');
+    fs.writeFileSync(
+      tautologyDiffPath,
+      [
+        'diff --git a/test/taut.test.mjs b/test/taut.test.mjs',
+        '--- a/test/taut.test.mjs',
+        '+++ b/test/taut.test.mjs',
+        '@@ -1,3 +1,3 @@',
+        '-assert.strictEqual(actual, expected);',
+        '+assert.ok(true);',
+        '+expect(true).toBe(true);',
+        '+expect(1).toBe(1);',
+      ].join('\n'),
+    );
+    const tautRes = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      authContractPath,
+      '--receipt',
+      validReceiptPath,
+      '--repo',
+      REPO_ROOT,
+      '--diff',
+      tautologyDiffPath,
+      '--base-dir',
+      workDir,
+      '--json',
+    ]);
+    assert.equal(tautRes.status, 1);
+    const tautParsed = JSON.parse(tautRes.stdout);
+    assert.ok(tautParsed.violations.some((v) => v.type === 'TRIVIAL_ASSERTION'));
+    assert.ok(tautParsed.violations.some((v) => v.type === 'REMOVED_ASSERTIONS'));
+
+    // 6. e2e/ and fixture/ paths are monitored for test weakening
+    const e2eDiffPath = path.join(workDir, 'e2e.diff');
+    fs.writeFileSync(
+      e2eDiffPath,
+      [
+        'diff --git a/e2e/runner.mjs b/e2e/runner.mjs',
+        '--- a/e2e/runner.mjs',
+        '+++ b/e2e/runner.mjs',
+        '@@ -1,2 +1,1 @@',
+        '-assert.strictEqual(res.code, 0);',
+      ].join('\n'),
+    );
+    const e2eRes = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      authContractPath,
+      '--receipt',
+      validReceiptPath,
+      '--repo',
+      REPO_ROOT,
+      '--diff',
+      e2eDiffPath,
+      '--base-dir',
+      workDir,
+      '--json',
+    ]);
+    assert.equal(e2eRes.status, 1);
+    assert.equal(JSON.parse(e2eRes.stdout).violations[0].code, 'E05_TEST_WEAKENING');
+
+    // 7. Invalid --diff-base fails explicitly instead of silently passing
+    const badBaseRes = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      authContractPath,
+      '--receipt',
+      validReceiptPath,
+      '--repo',
+      REPO_ROOT,
+      '--diff-base',
+      'nonexistent-ref-xyz',
+      '--base-dir',
+      workDir,
+      '--json',
+    ]);
+    assert.equal(badBaseRes.status, 1);
+    assert.equal(JSON.parse(badBaseRes.stdout).violations[0].code, 'GIT_DIFF_FAILED');
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+});
