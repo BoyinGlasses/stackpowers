@@ -977,6 +977,176 @@
       "executor": "adaptive",
       "upstream_source": "bmad",
       "upstream_decision": "improve"
+    },
+    {
+      "id": "checkpoint-engine",
+      "kind": "tool",
+      "path": "tools/lib/checkpoint.mjs",
+      "routes": ["feature", "bug-fix", "refactor", "performance", "autonomous-run", "program-orchestration"],
+      "rigor_min": "verified",
+      "executor": "T0",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "context-compiler",
+      "kind": "tool",
+      "path": "tools/lib/context-compiler.mjs",
+      "routes": ["feature", "bug-fix", "refactor", "performance", "autonomous-run", "program-orchestration"],
+      "rigor_min": "verified",
+      "executor": "T0",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "budget-router",
+      "kind": "tool",
+      "path": "tools/lib/budget.mjs",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "T0",
+      "upstream_source": "pstack",
+      "upstream_decision": "extend"
+    },
+    {
+      "id": "checkpoint-resume",
+      "kind": "playbook",
+      "path": "playbooks/checkpoint-resume.md",
+      "routes": ["feature", "bug-fix", "refactor", "performance", "autonomous-run", "program-orchestration"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "model-routing",
+      "kind": "playbook",
+      "path": "playbooks/model-routing.md",
+      "routes": ["*"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend"
+    },
+    {
+      "id": "execution-routing",
+      "kind": "playbook",
+      "path": "playbooks/execution-routing.md",
+      "routes": ["*"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "spec-kit",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "adapter-claude",
+      "kind": "adapter",
+      "path": "adapters/claude/README.md",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "host",
+      "upstream_source": "superpowers",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "adapter-agy",
+      "kind": "adapter",
+      "path": "adapters/agy/README.md",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "host",
+      "upstream_source": "superpowers",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "adapter-codex",
+      "kind": "adapter",
+      "path": "adapters/codex/README.md",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "host",
+      "upstream_source": "superpowers",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "adapter-opencode",
+      "kind": "adapter",
+      "path": "adapters/opencode/README.md",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "host",
+      "upstream_source": "superpowers",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "adapter-matrix",
+      "kind": "reference",
+      "path": "adapters/MATRIX.md",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "host",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend"
+    },
+    {
+      "id": "adapter-cursor",
+      "kind": "reference",
+      "path": "adapters/cursor/README.md",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "host",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "exclude"
+    },
+    {
+      "id": "checkpoint",
+      "kind": "reference",
+      "path": "playbooks/checkpoint-resume.md",
+      "routes": ["feature", "bug-fix", "refactor", "autonomous-run", "program-orchestration"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "session-pickup",
+      "kind": "reference",
+      "path": "playbooks/checkpoint-resume.md",
+      "routes": ["feature", "bug-fix", "refactor", "autonomous-run", "program-orchestration"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "recall",
+      "kind": "reference",
+      "path": "tools/lib/context-compiler.mjs",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "T0",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "guard-context",
+      "kind": "reference",
+      "path": "playbooks/execution-routing.md",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "budget-management",
+      "kind": "reference",
+      "path": "playbooks/model-routing.md",
+      "routes": ["*"],
+      "rigor_min": "verified",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend"
     }
   ]
 }
