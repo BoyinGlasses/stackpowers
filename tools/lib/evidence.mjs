@@ -324,12 +324,15 @@ export function checkFreshness({
     return { fresh: true, justified: false, mismatches: [], code: null };
   }
 
-  // Check explicit equivalence justification (must not be self-approved by contract owner or receipt actor)
+  // Check explicit equivalence justification (must not be self-approved by contract owner or receipt actor,
+  // and must NEVER bypass a contract_id mismatch)
+  const hasContractIdMismatch = mismatches.some((m) => m.field === 'contract_id');
   const eq = receipt?.equivalence_justification;
   const contractOwner = resolveContractOwner(contract);
   const approvedBy = isNonEmptyString(eq?.approved_by) ? eq.approved_by.trim() : null;
   const actor = isNonEmptyString(receipt?.actor) ? receipt.actor.trim() : null;
   const hasJustification =
+    !hasContractIdMismatch &&
     eq &&
     typeof eq === 'object' &&
     isNonEmptyString(eq.reason) &&
