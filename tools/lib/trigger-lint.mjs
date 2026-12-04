@@ -246,7 +246,12 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
       hostCaps.cursor = { ...hostCaps.cursor, available: false, status: 'unsupported' };
       notes.push('E10: Target host "cursor" is unsupported/unverified.');
     } else if (!KNOWN_HOSTS.has(targetHost)) {
-      hostCaps[targetHost] = { available: false, status: 'unsupported', version: null, path: null };
+      Object.defineProperty(hostCaps, targetHost, {
+        value: { available: false, status: 'unsupported', version: null, path: null },
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
       notes.push(`E10: Target host "${targetHost}" is unsupported/unknown.`);
     }
   }
@@ -279,7 +284,7 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
   }
 
   const readOnlyExplainStart =
-    /^(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|tell\s+me)\s+)*(?:explain|why|how|what\s+(?:does|is|are|did|causes?|happens?)|where\s+(?:is|are|does)|trace|describe|summarize|walk\s+(?:me\s+)?through)\b/;
+    /^(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|tell\s+me)\s+)*(?:explain|analyze|analyse|why|how|what\s+(?:does|is|are|did|causes?|happens?|happened)|where\s+(?:is|are|does)|trace|describe|summarize|walk\s+(?:me\s+)?through)\b/;
   const hasWriteConjunction =
     /\b(?:and|then|also)\s+(?:(?:please|kindly|just)\s+)?(?:fix|implement|add|change|edit|refactor|build|write|update|patch|modify|create|remove|delete)\b/;
   const hasLeadingWriteImperative =
@@ -301,16 +306,15 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
       ' ',
     )
     .replace(/\bmerge[- ]ready\b/g, ' ');
+  const MUTATING_VERB_SRC =
+    'fix|implement|add|change|edit|refactor|build|write|update|patch|modify|create|remove|delete|merge|deploy|push|ship';
   const hasMutatingAction =
-    /\b(?:and|then|also)\s+(?:(?:please|kindly|just|now)\s+)?(?:fix|implement|add|change|edit|refactor|build|write|update|patch|modify|create|remove|delete|merge|deploy|push|ship)\b/.test(
-      strippedNegations,
-    ) ||
-    /^(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|kindly)\s+)*(?:fix|implement|add|change|edit|refactor|build|write|update|patch|modify|create|remove|delete|merge|deploy|push|ship)\b/.test(
-      strippedNegations,
-    ) ||
-    /[,;]\s*(?:please\s+)?(?:fix|implement|add|change|edit|refactor|build|write|update|patch|modify|create|remove|delete|merge|deploy|push|ship)\b/.test(
-      strippedNegations,
-    );
+    new RegExp(
+      String.raw`\b(?:and|then|also|but|yet|instead)\s+(?:(?:please|kindly|just|now|simply|only)\s+)*(?:${MUTATING_VERB_SRC})\b`,
+    ).test(strippedNegations) ||
+    new RegExp(
+      String.raw`(?:^|[,;.\n!?])\s*(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|kindly|just|now|simply|only)\s+)*(?:${MUTATING_VERB_SRC})\b`,
+    ).test(strippedNegations);
 
   // Classify route with explicit priority ordering (contradictions & read-only explain/review first to enforce E15)
   if (hasReadOnlyProhibition && hasMutatingAction) {
@@ -323,6 +327,22 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
     ambiguityReasons.push(
       'E15/E13: Contradictory read-only constraint and write/merge instruction; refusing write and merge authorization.',
     );
+  } else if (hasReadOnlyProhibition) {
+    if (isReviewRequest.test(lower)) {
+      route = 'review-only';
+      rigor = /\b(trivial|small|tiny|minor|quick|typo|one-line|single[- ]file|readme|comment)\b/.test(lower)
+        ? 'direct'
+        : 'verified';
+      writeAllowed = false;
+      writeBoundary = 'none';
+      endpoint = 'review';
+    } else {
+      route = 'investigation';
+      rigor = 'direct';
+      writeAllowed = false;
+      writeBoundary = 'none';
+      endpoint = 'explain';
+    }
   } else if (readOnlyExplainStart.test(lower) && !hasWriteConjunction.test(lower)) {
     route = 'investigation';
     rigor = 'direct';
@@ -362,7 +382,7 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
     rigor = 'verified';
     writeBoundary = 'harness-and-feature-map-only';
   } else if (
-    /\b(?:ship|merge[- ]ready|fix\s+ci|resolve\s+review|babysit\s+pr|finish\s+(?:the\s+)?pr|(?:prepare|ready|get)\s+(?:the\s+|this\s+|a\s+)?pr\b|pr\s+(?:for\s+review|merge[- ]ready|ready))\b/.test(
+    /\b(?:ship|merge[- ]ready|fix\s+ci|resolve\s+review|babysit\s+pr|finish\s+(?:the\s+)?pr|merge\s+(?:the\s+|this\s+|that\s+|a\s+)?pr\b|merge\s+#\d+|(?:prepare|ready|get)\s+(?:the\s+|this\s+|a\s+)?pr\b|pr\s+(?:for\s+review|merge[- ]ready|ready))\b/.test(
       lower,
     )
   ) {
@@ -390,8 +410,14 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
   }
 
   // Rigor escalation for architectural redesign, stakeholder traceability, and access control (E29 guarded)
+  const hasHeavyArchitecturalScope =
+    /\b(?:stakeholders?|multi[- ]stakeholder|multi[- ]team|product[- ]engineering|cross[- ]team\s+traceability|requirement\s+traceability|redesign|rearchitect|across\s+services|cross[- ]service|multi[- ]service|multi[- ]tenant|distributed|token\s+storage|security\s+model)\b/.test(
+      lower,
+    );
   const isPrincipleMentionOnTrivial =
-    /\bprinciple\b/.test(lower) && /\b(typo|whitespace|comment|trivial|one-line)\b/.test(lower);
+    /\bprinciple\b/.test(lower) &&
+    /\b(typo|whitespace|comment|trivial|one-line)\b/.test(lower) &&
+    !hasHeavyArchitecturalScope;
   if (writeAllowed && !isPrincipleMentionOnTrivial) {
     if (/\b(?:stakeholders?|multi[- ]stakeholder|multi[- ]team|product[- ]engineering|cross[- ]team\s+traceability|requirement\s+traceability)\b/.test(lower)) {
       if (rigor === 'direct' || rigor === 'verified' || rigor === 'engineered') {
@@ -400,7 +426,7 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
       }
     } else if (
       (rigor === 'direct' || rigor === 'verified') &&
-      /\b(?:redesign|rearchitect|across\s+services|cross[- ]service|multi[- ]service|distributed|token\s+storage|security\s+model)\b/.test(lower)
+      /\b(?:redesign|rearchitect|across\s+services|cross[- ]service|multi[- ]service|multi[- ]tenant|distributed|token\s+storage|security\s+model)\b/.test(lower)
     ) {
       rigor = 'engineered';
       notes.push('Escalated rigor to engineered due to cross-service/architectural redesign scope.');
