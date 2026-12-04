@@ -153,7 +153,7 @@ function main() {
 
   try {
     if (cmd === 'validate') {
-      const rootDir = typeof flags.root === 'string' ? flags.root : DEFAULT_ROOT;
+      const rootDir = requireNonEmptyFlag(flags, 'root', jsonMode, 'validate') || DEFAULT_ROOT;
       const strict = Boolean(flags.strict);
       const res = validateBundle({ rootDir, strict });
       emit(res, jsonMode, [
@@ -169,7 +169,7 @@ function main() {
         emit({ ok: false, error: 'route-preflight requires --prompt <text>' }, jsonMode, ['Error: --prompt <text> is required']);
         process.exit(2);
       }
-      const rootDir = typeof flags.root === 'string' ? flags.root : DEFAULT_ROOT;
+      const rootDir = requireNonEmptyFlag(flags, 'root', jsonMode, 'route-preflight') || DEFAULT_ROOT;
       const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'route-preflight');
       const host = requireNonEmptyFlag(flags, 'host', jsonMode, 'route-preflight');
       const res = routePreflight({ prompt: flags.prompt, repoDir, rootDir, host });
@@ -249,12 +249,13 @@ function main() {
           emit({ ok: false, error: 'evidence check-freshness requires --receipt <path>' }, jsonMode, ['Error: --receipt <path> is required']);
           process.exit(2);
         }
+        const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'evidence check-freshness');
         const receipt = readJsonFile(flags.receipt);
         const contract = typeof flags.contract === 'string' ? readJsonFile(flags.contract) : null;
         const res = checkFreshness({
           receipt,
           contract,
-          repoDir: typeof flags.repo === 'string' ? flags.repo : null,
+          repoDir,
           headSha: typeof flags.head === 'string' ? flags.head : null,
           verifierPath: typeof flags['verifier-path'] === 'string' ? flags['verifier-path'] : null,
           verifierRevision: typeof flags['verifier-rev'] === 'string' ? flags['verifier-rev'] : null,
@@ -299,6 +300,7 @@ function main() {
         ]);
         process.exit(2);
       }
+      const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'gate evaluate');
       const contract = readJsonFile(flags.contract);
       const receipt = readJsonFile(flags.receipt);
       const diffText = typeof flags.diff === 'string' ? fs.readFileSync(path.resolve(flags.diff), 'utf8') : null;
@@ -306,14 +308,12 @@ function main() {
       const baseDir =
         typeof flags['base-dir'] === 'string'
           ? path.resolve(flags['base-dir'])
-          : typeof flags.repo === 'string'
-            ? path.resolve(flags.repo)
-            : path.dirname(path.resolve(flags.receipt));
+          : repoDir || path.dirname(path.resolve(flags.receipt));
 
       const res = evaluateGate({
         contract,
         receipt,
-        repoDir: typeof flags.repo === 'string' ? flags.repo : null,
+        repoDir,
         headSha: typeof flags.head === 'string' ? flags.head : null,
         verifierPath: typeof flags['verifier-path'] === 'string' ? flags['verifier-path'] : null,
         verifierRevision: typeof flags['verifier-rev'] === 'string' ? flags['verifier-rev'] : null,
@@ -372,9 +372,16 @@ function main() {
         diffText = fs.readFileSync(diffAbs, 'utf8');
       }
 
+      const resolvedContractAbs = path.resolve(contractArg);
+      const contractParent = path.dirname(resolvedContractAbs);
+      const fallbackRepoDir =
+        path.basename(contractParent) === '.stackpowers'
+          ? path.dirname(contractParent)
+          : contractParent;
+
       const res = reviewScope({
         contract,
-        repoDir: repoDir || path.dirname(path.resolve(contractArg)),
+        repoDir: repoDir || fallbackRepoDir,
         base,
         head,
         diffText,
