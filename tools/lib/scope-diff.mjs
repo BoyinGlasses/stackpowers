@@ -171,7 +171,7 @@ const TRUTHY_RETURN_VAL_SRC = String.raw`(?:true|!0|!false|!!1|!!true|1|Boolean\
 const UNCONDITIONAL_ALLOW_RE = new RegExp(
   String.raw`\breturn\s+${TRUTHY_RETURN_VAL_SRC}(?:\s*;|\s*$|\s*\})|=>\s*(?:\{\s*return\s+${TRUTHY_RETURN_VAL_SRC}\s*;?\s*\}|${TRUTHY_RETURN_VAL_SRC}(?:\s*;|\s*$|\s*\}))`,
 );
-const CONST_ATOM_SRC = String.raw`(?:!+\s*)?(?:true|false|null|undefined|NaN|Infinity|0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\d+(?:_\d+)*(?:\.\d+(?:_\d+)*)?|'[^']*'|"[^"]*")`;
+const CONST_ATOM_SRC = String.raw`(?:(?:typeof|void)\s+|!+\s*)*(?:true|false|null|undefined|NaN|Infinity|0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\d+(?:_\d+)*(?:\.\d+(?:_\d+)*)?|'[^']*'|"[^"]*")`;
 const CONST_CMP_RE = new RegExp(
   String.raw`(^|[=(!?,:&|\s])(${CONST_ATOM_SRC}\s*(?:===|!==|==|!=)\s*${CONST_ATOM_SRC})(?=$|[);,:\s&|])`,
   'g',
@@ -183,12 +183,12 @@ function isConstantOnlyExpr(expr) {
   const withoutLiterals = s
     .replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`$\\])*`/g, ' ')
     .replace(/\b(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\d+(?:_\d+)*(?:\.\d+(?:_\d+)*)?(?:[eE][+-]?\d+)?)\b/g, ' ')
-    .replace(/\b(?:true|false|null|undefined|NaN|Infinity|Boolean)\b/g, ' ');
+    .replace(/\b(?:true|false|null|undefined|NaN|Infinity|Boolean|typeof|void)\b/g, ' ');
   return !/[A-Za-z_$]/.test(withoutLiterals);
 }
 
-function stripVacuousIfsAndConstComparisons(line) {
-  let s = String(line || '');
+function stripVacuousIfsAndConstComparisons(text) {
+  let s = String(text || '');
   let out = '';
   let i = 0;
   while (i < s.length) {
@@ -197,10 +197,31 @@ function stripVacuousIfsAndConstComparisons(line) {
     if (m && (i === 0 || !/[A-Za-z0-9_$.]/.test(s[i - 1]))) {
       const openIdx = i + m[0].length - 1;
       const balanced = readBalancedParens(s, openIdx);
-      if (balanced && isConstantOnlyExpr(balanced.content)) {
-        out += ' ';
-        i = balanced.endIdx + 1;
-        continue;
+      if (balanced) {
+        const afterParen = s.slice(balanced.endIdx + 1);
+        const emptyBlockMatch = afterParen.match(/^\s*\{/);
+        if (emptyBlockMatch) {
+          const braceOpenIdx = balanced.endIdx + 1 + emptyBlockMatch[0].length - 1;
+          const brace = readBalancedBraces(s, braceOpenIdx);
+          if (brace && /^[\s;]*$/.test(brace.content)) {
+            const afterBrace = s.slice(brace.endIdx + 1);
+            if (!/^\s*else\b/.test(afterBrace)) {
+              out += ' ';
+              i = brace.endIdx + 1;
+              continue;
+            }
+          }
+        } else if (/^\s*;/.test(afterParen) && !/^\s*;\s*else\b/.test(afterParen)) {
+          const semiIdx = balanced.endIdx + 1 + afterParen.indexOf(';');
+          out += ' ';
+          i = semiIdx + 1;
+          continue;
+        }
+        if (isConstantOnlyExpr(balanced.content)) {
+          out += ' ';
+          i = balanced.endIdx + 1;
+          continue;
+        }
       }
     }
     out += s[i];
@@ -215,7 +236,8 @@ function stripVacuousIfsAndConstComparisons(line) {
 }
 
 function hasRealGuardInLines(lines) {
-  return lines.some((l) => GUARD_RE.test(stripVacuousIfsAndConstComparisons(l)));
+  const joined = Array.isArray(lines) ? lines.join('\n') : String(lines || '');
+  return GUARD_RE.test(stripVacuousIfsAndConstComparisons(joined));
 }
 
 function hasUnconditionalAllowInLines(lines) {
