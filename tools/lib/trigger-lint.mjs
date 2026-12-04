@@ -313,24 +313,29 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
   const STRICT_PROHIBITION_LEADER_SRC =
     `(?:(?:do\\s+not|don't|dont|never)\\s+${POST_NEG_ADV_SRC}(?:allow|permit|let)(?:\\s+${COORD_ALLOW_SUBJECT_SRC}(?:\\s+to)?)?|${MODAL_AGENT_PROHIBITION_SRC}|do\\s+not|don't|dont|never|without|no|refus(?:e|ing)(?:\\s+to)?|forbid(?:ding)?|prohibit(?:ing)?|disallow(?:ing)?|refrain(?:ing)?\\s+from|avoid(?:ing)?)`;
   const FULL_NEGATION_LEADER_SRC = `(?:${STRICT_PROHIBITION_LEADER_SRC}|not)`;
+  const MOD_FORBIDDEN_VERB_SRC =
+    '(?:fix(?:ing|ed|es)?|implement(?:ing|ed|s)?|add(?:ing|ed|s)?|chang(?:e|ing|ed|es)|edit(?:ing|ed|s)?|refactor(?:ing|ed|s)?|build(?:ing|s)?|writ(?:e|ing|es)|updat(?:e|ing|ed|es)|patch(?:ing|ed|es)?|modif(?:y|ying|ied|ies)|creat(?:e|ing|ed|es)|remov(?:e|ing|ed|es)|delet(?:e|ing|ed|es)|merg(?:e|ing|ed|es)|deploy(?:ing|ed|s)?|push(?:ing|ed|es)?|ship(?:ping|ped|s)?|touch(?:ing|ed|es)?|overwrit(?:e|ing|es)|rebas(?:e|ing|ed|es)|squash(?:ing|ed|es)?|simplif(?:y|ying|ied|ies)|clean(?:ing|ed|s)?|restructur(?:e|ing|ed|es)|renam(?:e|ing|ed|es)|extract(?:ing|ed|s)?|explain(?:ing|ed|s)?|review(?:ing|ed|s)?|audit(?:ing|ed|s)?|check(?:ing|ed|s)?|inspect(?:ing|ed|s)?|analy[sz](?:e|ing|ed|es)|describ(?:e|ing|ed|es)|summariz(?:e|ing|ed|es)|verif(?:y|ying|ied|ies)|please|kindly|just|now|simply|only|also|then|auto[- ]?merg(?:e|ing))';
+  const NON_VERB_MOD_SRC = `(?!(?:${MOD_FORBIDDEN_VERB_SRC})\\b)[a-z0-9_-]+`;
+  const MOD_SEP_SRC = '(?:\\s*,\\s*(?:(?:or|and)\\s+)?|\\s+(?:or|and)\\s+)';
+  const OBJ_MOD_PREFIX_SRC = `(?:[a-z0-9_-]+${MOD_SEP_SRC}(?:${NON_VERB_MOD_SRC}${MOD_SEP_SRC}){0,2}(?:${NON_VERB_MOD_SRC}\\s+)?|[a-z0-9_-]+\\s+)?`;
   const GENERIC_WRITE_OBJ_SRC =
-    '(?:(?:(?:any|all|some|none)\\s+of\\s+(?:the\\s+|these\\s+|those\\s+)?)?(?:any\\s+|all\\s+|the\\s+|this\\s+|these\\s+|those\\s+|existing\\s+|other\\s+|unrelated\\s+)*(?:(?:codebase|dirs?|directories|repo|repository|disk|anything|everything|source|docs?|readme|(?:[a-z0-9_-]+(?:\\s*,\\s*(?:(?:or|and)\\s+)?|\\s+(?:or|and)\\s+)){0,3}(?:[a-z0-9_-]+\\s+)?(?:files?|tests?|code|config(?:uration)?|routes?|modules?|scripts?|functions?|lines?|schemas?|templates?|adapters?|helpers?|handlers?)|(?:[a-z]:[\\\\/])?[a-z0-9_.-]+(?:[\\\\/][a-z0-9_.-]*)+|(?:[a-z]:[\\\\/])?[a-z0-9_./-]+\\.[a-z0-9]{1,6}|\\.[a-z0-9][a-z0-9_.-]*)\\b|(?:[a-z]:(?:[\\\\/][a-z0-9_.-]*)*[\\\\/]|[a-z0-9_.-]+(?:[\\\\/][a-z0-9_.-]*)*[\\\\/])(?=$|[\\s,;.:\n!?—–)\\]])|"[^"\\n]+"|\'[^\'\\n]+\'|`[^`\\n]+`))';
+    `(?:(?:(?:any|all|some|none)\\s+of\\s+(?:the\\s+|these\\s+|those\\s+)?)?(?:any\\s+|all\\s+|the\\s+|this\\s+|these\\s+|those\\s+|existing\\s+|other\\s+|unrelated\\s+)*(?:(?:codebase|dirs?|directories|repo|repository|disk|anything|everything|source|docs?|readme|${OBJ_MOD_PREFIX_SRC}(?:files?|tests?|code|config(?:uration)?|routes?|modules?|scripts?|functions?|lines?|schemas?|templates?|adapters?|helpers?|handlers?)|(?:[a-z]:[\\\\/])?[a-z0-9_.-]+(?:[\\\\/][a-z0-9_.-]*)+|(?:[a-z]:[\\\\/])?[a-z0-9_./-]+\\.[a-z0-9]{1,6}|\\.[a-z0-9][a-z0-9_.-]*)\\b|(?:[a-z]:(?:[\\\\/][a-z0-9_.-]*)*[\\\\/]|[a-z0-9_.-]+(?:[\\\\/][a-z0-9_.-]*)*[\\\\/])(?=$|[\\s,;.:\n!?—–)\\]])|"[^"\\n]+"|'[^'\\n]+'|` + '`[^`\\n]+`))';
   const ALL_REPO_MUTATE_VERBS =
     '(?:edit(?:ing)?|modif(?:y|ying)|chang(?:e|ing)|touch(?:ing)?|writ(?:e|ing)|updat(?:e|ing)|patch(?:ing)?|delet(?:e|ing)|remov(?:e|ing)|refactor(?:ing)?|overwrit(?:e|ing))';
+  const SHIP_VERB_SRC =
+    '(?:(?:auto[- ]?)?merg(?:e|ing)|deploy(?:ing)?|push(?:ing)?|ship(?:ping)?|rebas(?:e|ing)|squash(?:ing)?)';
   const COORD_REPO_MUTATE_PHRASE_SRC =
-    `(?:${ALL_REPO_MUTATE_VERBS})(?:(?:\\s*,\\s*(?:(?:or|and)\\s+)?|\\s+(?:or|and)\\s+|\\s*\\/\\s*)${POST_NEG_ADV_SRC}(?:${ALL_REPO_MUTATE_VERBS}))+\\s+(?:to\\s+)?${GENERIC_WRITE_OBJ_SRC}`;
+    `(?:(?:${ALL_REPO_MUTATE_VERBS}|${SHIP_VERB_SRC})(?:\\s*,\\s*(?:or\\s+)?|\\s+(?:or|and)\\s+|\\s*\\/\\s*)${POST_NEG_ADV_SRC})*(?:${ALL_REPO_MUTATE_VERBS})(?:(?:\\s*,\\s*(?:(?:or|and)\\s+)?|\\s+(?:or|and)\\s+|\\s*\\/\\s*)${POST_NEG_ADV_SRC}(?:${ALL_REPO_MUTATE_VERBS}))*\\s+(?:to\\s+)?${GENERIC_WRITE_OBJ_SRC}`;
   const SINGLE_EXTENDED_MUTATE_PHRASE_SRC =
     `(?:updat(?:e|ing)|patch(?:ing)?|delet(?:e|ing)|remov(?:e|ing)|refactor(?:ing)?|overwrit(?:e|ing))\\s+${GENERIC_WRITE_OBJ_SRC}`;
   const REPO_MUTATE_PHRASE_SRC =
     `(?:${COORD_REPO_MUTATE_PHRASE_SRC}|${SINGLE_EXTENDED_MUTATE_PHRASE_SRC})`;
   const WRITE_TARGET_SRC =
     `(?:${REPO_MUTATE_PHRASE_SRC}|(?:edits?|changes?|modifications?|writ(?:e|ing)|edit(?:ing)?|modif(?:y|ying)|chang(?:e|ing)|touch(?:ing)?)\\b)`;
-  const SHIP_VERB_SRC =
-    '(?:(?:auto[- ]?)?merg(?:e|ing)|deploy(?:ing)?|push(?:ing)?|ship(?:ping)?|rebas(?:e|ing)|squash(?:ing)?)';
   const COORD_PRE_MERGE_SRC =
-    `(?:(?:${SHIP_VERB_SRC}|${ALL_REPO_MUTATE_VERBS})(?:\\s*,\\s*(?:or\\s+)?|\\s+(?:or|and)\\s+))*`;
+    `(?:(?:${SHIP_VERB_SRC}|${ALL_REPO_MUTATE_VERBS})(?:\\s*,\\s*(?:or\\s+)?|\\s+(?:or|and)\\s+)|(?:${SHIP_VERB_SRC}|${ALL_REPO_MUTATE_VERBS})\\s*,\\s*(?:${SHIP_VERB_SRC}|${ALL_REPO_MUTATE_VERBS})(?:\\s*,\\s*(?:or|and)\\s+|\\s+(?:or|and)\\s+))*`;
   const COORD_SHIP_PHRASE_SRC =
-    `(?:${SHIP_VERB_SRC}(?:\\s*,\\s*(?:or\\s+)?|\\s+(?:or|and)\\s+))*${SHIP_VERB_SRC}\\b(?:\\s+(?:to\\s+)?${GENERIC_WRITE_OBJ_SRC})?`;
+    `(?:${SHIP_VERB_SRC}(?:\\s*,\\s*(?:or\\s+)?|\\s+(?:or|and)\\s+)|(?:${SHIP_VERB_SRC}\\s*,\\s*)+${SHIP_VERB_SRC}\\s*,\\s*(?:or|and)\\s+)*${SHIP_VERB_SRC}\\b(?:\\s+(?:to\\s+)?${GENERIC_WRITE_OBJ_SRC})?`;
   const MUTATE_OR_SHIP_TARGET_SRC =
     `(?:${REPO_MUTATE_PHRASE_SRC}|${COORD_SHIP_PHRASE_SRC}|(?:edits?|changes?|modifications?|edit(?:ing)?|modif(?:y|ying)|writ(?:e|ing)|chang(?:e|ing)|touch(?:ing)?)\\b(?:\\s+(?:to\\s+)?${GENERIC_WRITE_OBJ_SRC})?)`;
   const ZERO_NOUN_SRC =
