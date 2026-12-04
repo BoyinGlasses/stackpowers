@@ -175,6 +175,776 @@
         "detect test weakening",
         "attack-the-premise check"
       ]
+    },
+    {
+      "id": "frame-task",
+      "kind": "skill",
+      "path": "skills/frame-task/SKILL.md",
+      "routes": ["investigation", "bug-fix", "feature", "refactor", "performance", "autonomous-run", "program-orchestration"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "superpowers",
+      "upstream_decision": "merge",
+      "activation_cues": [
+        "clarify ambiguity",
+        "capture immutable intent",
+        "write task contract",
+        "define non-goals"
+      ],
+      "skip_when": [
+        "Trivial direct edit with unambiguous 1:1 target"
+      ],
+      "outputs": [
+        "durable contract",
+        "non_goals",
+        "acceptance criteria"
+      ]
+    },
+    {
+      "id": "design-architecture",
+      "kind": "skill",
+      "path": "skills/design-architecture/SKILL.md",
+      "routes": ["feature", "refactor", "performance", "program-orchestration"],
+      "rigor_min": "engineered",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "merge",
+      "activation_cues": [
+        "deep modules",
+        "vertical slices",
+        "architecture spike",
+        "replan or drift analysis"
+      ],
+      "skip_when": [
+        "Trivial direct edit or straightforward single-module change"
+      ],
+      "outputs": [
+        "module boundaries",
+        "slice decomposition",
+        "drift check"
+      ]
+    },
+    {
+      "id": "design-verification",
+      "kind": "skill",
+      "path": "skills/design-verification/SKILL.md",
+      "routes": ["bug-fix", "feature", "refactor", "performance", "verifier-maintenance", "autonomous-run"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve",
+      "activation_cues": [
+        "feature map",
+        "create or maintain verifier",
+        "negative control calibration",
+        "14-field evidence receipt"
+      ],
+      "skip_when": [
+        "Read-only explanation without proof change"
+      ],
+      "outputs": [
+        "feature-map",
+        "calibrated verifier",
+        "evidence receipt"
+      ]
+    },
+    {
+      "id": "execute-work",
+      "kind": "skill",
+      "path": "skills/execute-work/SKILL.md",
+      "routes": ["bug-fix", "feature", "refactor", "performance", "verifier-maintenance", "pr-finishing", "autonomous-run"],
+      "rigor_min": "direct",
+      "executor": "adaptive",
+      "upstream_source": "superpowers",
+      "upstream_decision": "merge",
+      "activation_cues": [
+        "TDD cycle",
+        "root-cause debugging",
+        "2-failure premise check",
+        "worktree isolation",
+        "safe refactoring"
+      ],
+      "skip_when": [
+        "Read-only investigation or review-only route"
+      ],
+      "outputs": [
+        "minimal patch",
+        "regression test"
+      ]
+    },
+    {
+      "id": "review-work",
+      "kind": "skill",
+      "path": "skills/review-work/SKILL.md",
+      "routes": ["bug-fix", "feature", "refactor", "performance", "verifier-maintenance", "review-only", "pr-finishing"],
+      "rigor_min": "direct",
+      "executor": "adaptive",
+      "upstream_source": "superpowers",
+      "upstream_decision": "merge",
+      "activation_cues": [
+        "review PR or diff",
+        "Missing Extra Misunderstood",
+        "blast radius",
+        "deslop",
+        "receiving or requesting review"
+      ],
+      "skip_when": [
+        "Trivial direct edit with no unrequested layers"
+      ],
+      "outputs": [
+        "per-lens verdicts",
+        "deferred-work entries"
+      ]
+    },
+    {
+      "id": "architecture-spike",
+      "kind": "playbook",
+      "path": "playbooks/architecture-spike.md",
+      "routes": ["feature", "refactor", "performance"],
+      "rigor_min": "engineered",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "merge"
+    },
+    {
+      "id": "test-driven-development",
+      "kind": "playbook",
+      "path": "playbooks/test-driven-development.md",
+      "routes": ["bug-fix", "feature", "refactor"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "superpowers",
+      "upstream_decision": "merge"
+    },
+    {
+      "id": "systematic-debugging",
+      "kind": "playbook",
+      "path": "playbooks/systematic-debugging.md",
+      "routes": ["bug-fix", "feature", "refactor", "performance"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "superpowers",
+      "upstream_decision": "merge"
+    },
+    {
+      "id": "create-verifier",
+      "kind": "playbook",
+      "path": "playbooks/create-verifier.md",
+      "routes": ["feature", "bug-fix", "performance", "verifier-maintenance"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "inherit"
+    },
+    {
+      "id": "maintain-verifier",
+      "kind": "playbook",
+      "path": "playbooks/maintain-verifier.md",
+      "routes": ["refactor", "verifier-maintenance"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "inherit"
+    },
+    {
+      "id": "formal-verification",
+      "kind": "playbook",
+      "path": "playbooks/formal-verification.md",
+      "routes": ["feature", "refactor", "verifier-maintenance"],
+      "rigor_min": "engineered",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "blast-radius",
+      "kind": "playbook",
+      "path": "playbooks/blast-radius.md",
+      "routes": ["feature", "refactor", "performance", "review-only", "pr-finishing"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "deslop",
+      "kind": "playbook",
+      "path": "playbooks/deslop.md",
+      "routes": ["feature", "refactor", "review-only", "pr-finishing"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "compare-solutions",
+      "kind": "playbook",
+      "path": "playbooks/compare-solutions.md",
+      "routes": ["feature", "refactor", "performance"],
+      "rigor_min": "engineered",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "route-investigation",
+      "kind": "playbook",
+      "path": "playbooks/route-investigation.md",
+      "routes": ["investigation"],
+      "rigor_min": "direct",
+      "executor": "adaptive",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend"
+    },
+    {
+      "id": "route-bug-fix",
+      "kind": "playbook",
+      "path": "playbooks/route-bug-fix.md",
+      "routes": ["bug-fix"],
+      "rigor_min": "direct",
+      "executor": "adaptive",
+      "upstream_source": "superpowers",
+      "upstream_decision": "merge"
+    },
+    {
+      "id": "route-feature",
+      "kind": "playbook",
+      "path": "playbooks/route-feature.md",
+      "routes": ["feature"],
+      "rigor_min": "direct",
+      "executor": "adaptive",
+      "upstream_source": "superpowers",
+      "upstream_decision": "merge"
+    },
+    {
+      "id": "route-refactor",
+      "kind": "playbook",
+      "path": "playbooks/route-refactor.md",
+      "routes": ["refactor"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "matt-pocock",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "route-performance",
+      "kind": "playbook",
+      "path": "playbooks/route-performance.md",
+      "routes": ["performance"],
+      "rigor_min": "engineered",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "route-verifier-maintenance",
+      "kind": "playbook",
+      "path": "playbooks/route-verifier-maintenance.md",
+      "routes": ["verifier-maintenance"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "inherit"
+    },
+    {
+      "id": "route-review-only",
+      "kind": "playbook",
+      "path": "playbooks/route-review-only.md",
+      "routes": ["review-only"],
+      "rigor_min": "direct",
+      "executor": "adaptive",
+      "upstream_source": "bmad",
+      "upstream_decision": "merge"
+    },
+    {
+      "id": "laziness-protocol",
+      "kind": "principle",
+      "path": "principles/laziness-protocol.md",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "inherit"
+    },
+    {
+      "id": "subtract-before-add",
+      "kind": "principle",
+      "path": "principles/subtract-before-add.md",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "foundational-thinking",
+      "kind": "principle",
+      "path": "principles/foundational-thinking.md",
+      "routes": ["feature", "refactor", "performance"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "model-the-domain",
+      "kind": "principle",
+      "path": "principles/model-the-domain.md",
+      "routes": ["feature", "refactor", "verifier-maintenance"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "attack-the-premise",
+      "kind": "principle",
+      "path": "principles/attack-the-premise.md",
+      "routes": ["bug-fix", "feature", "refactor", "performance", "verifier-maintenance"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "inherit"
+    },
+    {
+      "id": "build-the-lever",
+      "kind": "principle",
+      "path": "principles/build-the-lever.md",
+      "routes": ["feature", "refactor", "verifier-maintenance", "workflow-eval"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "inherit"
+    },
+    {
+      "id": "prove-it-works",
+      "kind": "principle",
+      "path": "principles/prove-it-works.md",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "merge"
+    },
+    {
+      "id": "test-behavior",
+      "kind": "principle",
+      "path": "principles/test-behavior.md",
+      "routes": ["bug-fix", "feature", "refactor", "verifier-maintenance"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "inherit"
+    },
+    {
+      "id": "verifiable-units",
+      "kind": "principle",
+      "path": "principles/verifiable-units.md",
+      "routes": ["feature", "refactor", "program-orchestration"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "matt-pocock",
+      "upstream_decision": "merge"
+    },
+    {
+      "id": "explain-the-number",
+      "kind": "principle",
+      "path": "principles/explain-the-number.md",
+      "routes": ["performance", "workflow-eval"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "context-discipline",
+      "kind": "principle",
+      "path": "principles/context-discipline.md",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "merge"
+    },
+    {
+      "id": "encode-lessons",
+      "kind": "principle",
+      "path": "principles/encode-lessons.md",
+      "routes": ["bug-fix", "verifier-maintenance", "workflow-eval"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "merge"
+    },
+    {
+      "id": "cross-cutting-policies",
+      "kind": "reference",
+      "path": "principles/policies.md",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "adaptive",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "merge"
+    },
+    {
+      "id": "intent-alignment",
+      "kind": "lens",
+      "path": "lenses/intent-alignment.md",
+      "routes": ["bug-fix", "feature", "refactor", "review-only", "pr-finishing"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "bmad",
+      "upstream_decision": "merge"
+    },
+    {
+      "id": "scope-integrity",
+      "kind": "lens",
+      "path": "lenses/scope-integrity.md",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "adaptive",
+      "upstream_source": "superpowers",
+      "upstream_decision": "merge"
+    },
+    {
+      "id": "correctness",
+      "kind": "lens",
+      "path": "lenses/correctness.md",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "adaptive",
+      "upstream_source": "bmad",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "lens-architecture",
+      "kind": "lens",
+      "path": "lenses/architecture.md",
+      "routes": ["feature", "refactor", "review-only", "pr-finishing"],
+      "rigor_min": "engineered",
+      "executor": "adaptive",
+      "upstream_source": "matt-pocock",
+      "upstream_decision": "merge"
+    },
+    {
+      "id": "verification-gap",
+      "kind": "lens",
+      "path": "lenses/verification-gap.md",
+      "routes": ["bug-fix", "feature", "refactor", "verifier-maintenance", "review-only", "pr-finishing"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "bmad",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "regression-blast-radius",
+      "kind": "lens",
+      "path": "lenses/regression-blast-radius.md",
+      "routes": ["bug-fix", "feature", "refactor", "performance", "review-only", "pr-finishing"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "merge"
+    },
+    {
+      "id": "security",
+      "kind": "lens",
+      "path": "lenses/security.md",
+      "routes": ["feature", "refactor", "review-only", "pr-finishing"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "bmad",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "performance",
+      "kind": "lens",
+      "path": "lenses/performance.md",
+      "routes": ["performance", "feature", "refactor", "review-only"],
+      "rigor_min": "engineered",
+      "executor": "adaptive",
+      "upstream_source": "bmad",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "simplicity",
+      "kind": "lens",
+      "path": "lenses/simplicity.md",
+      "routes": ["bug-fix", "feature", "refactor", "review-only", "pr-finishing"],
+      "rigor_min": "direct",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "merge"
+    },
+    {
+      "id": "orchestrator",
+      "kind": "role",
+      "path": "roles/orchestrator.md",
+      "routes": ["program-orchestration", "autonomous-run", "feature"],
+      "rigor_min": "orchestrated",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "merge"
+    },
+    {
+      "id": "architect",
+      "kind": "role",
+      "path": "roles/architect.md",
+      "routes": ["feature", "refactor", "performance"],
+      "rigor_min": "engineered",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "merge"
+    },
+    {
+      "id": "worker-owner",
+      "kind": "role",
+      "path": "roles/worker-owner.md",
+      "routes": ["bug-fix", "feature", "refactor", "performance", "pr-finishing"],
+      "rigor_min": "direct",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "merge"
+    },
+    {
+      "id": "verifier",
+      "kind": "role",
+      "path": "roles/verifier.md",
+      "routes": ["bug-fix", "feature", "refactor", "performance", "verifier-maintenance", "pr-finishing"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "reviewer",
+      "kind": "role",
+      "path": "roles/reviewer.md",
+      "routes": ["bug-fix", "feature", "refactor", "performance", "verifier-maintenance", "review-only", "pr-finishing"],
+      "rigor_min": "direct",
+      "executor": "adaptive",
+      "upstream_source": "superpowers",
+      "upstream_decision": "merge"
+    },
+    {
+      "id": "integration",
+      "kind": "role",
+      "path": "roles/integration.md",
+      "routes": ["pr-finishing", "program-orchestration"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "evaluator",
+      "kind": "role",
+      "path": "roles/evaluator.md",
+      "routes": ["workflow-eval"],
+      "rigor_min": "engineered",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "brainstorming",
+      "kind": "reference",
+      "path": "skills/frame-task/SKILL.md",
+      "routes": ["feature", "refactor", "performance", "program-orchestration"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "superpowers",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "requirement-validation",
+      "kind": "reference",
+      "path": "skills/frame-task/SKILL.md",
+      "routes": ["feature", "performance", "program-orchestration"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "spec-kit",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "architecture",
+      "kind": "reference",
+      "path": "skills/design-architecture/SKILL.md",
+      "routes": ["feature", "refactor", "performance"],
+      "rigor_min": "engineered",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "merge"
+    },
+    {
+      "id": "prototype",
+      "kind": "reference",
+      "path": "playbooks/architecture-spike.md",
+      "routes": ["feature", "refactor", "performance"],
+      "rigor_min": "engineered",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "inherit"
+    },
+    {
+      "id": "arena",
+      "kind": "reference",
+      "path": "playbooks/compare-solutions.md",
+      "routes": ["feature", "performance"],
+      "rigor_min": "engineered",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "decompose",
+      "kind": "reference",
+      "path": "skills/design-architecture/SKILL.md",
+      "routes": ["feature", "refactor", "program-orchestration"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "matt-pocock",
+      "upstream_decision": "merge"
+    },
+    {
+      "id": "replan",
+      "kind": "reference",
+      "path": "skills/design-architecture/SKILL.md",
+      "routes": ["feature", "refactor", "program-orchestration"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "superpowers",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "traceability",
+      "kind": "reference",
+      "path": "skills/design-architecture/SKILL.md",
+      "routes": ["program-orchestration"],
+      "rigor_min": "product-engineering",
+      "executor": "adaptive",
+      "upstream_source": "spec-kit",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "convergence",
+      "kind": "reference",
+      "path": "skills/design-architecture/SKILL.md",
+      "routes": ["feature", "program-orchestration"],
+      "rigor_min": "engineered",
+      "executor": "adaptive",
+      "upstream_source": "spec-kit",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "consistency-and-drift-analysis",
+      "kind": "reference",
+      "path": "skills/design-architecture/SKILL.md",
+      "routes": ["refactor", "verifier-maintenance", "program-orchestration"],
+      "rigor_min": "engineered",
+      "executor": "adaptive",
+      "upstream_source": "spec-kit",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "root-cause-analysis",
+      "kind": "reference",
+      "path": "playbooks/systematic-debugging.md",
+      "routes": ["bug-fix", "performance"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "superpowers",
+      "upstream_decision": "merge"
+    },
+    {
+      "id": "refactoring",
+      "kind": "reference",
+      "path": "playbooks/route-refactor.md",
+      "routes": ["refactor"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "matt-pocock",
+      "upstream_decision": "merge"
+    },
+    {
+      "id": "git-worktrees",
+      "kind": "reference",
+      "path": "skills/execute-work/SKILL.md",
+      "routes": ["feature", "refactor", "program-orchestration"],
+      "rigor_min": "verified",
+      "executor": "host",
+      "upstream_source": "superpowers",
+      "upstream_decision": "inherit"
+    },
+    {
+      "id": "subagent-development",
+      "kind": "reference",
+      "path": "skills/execute-work/SKILL.md",
+      "routes": ["feature", "refactor", "program-orchestration"],
+      "rigor_min": "engineered",
+      "executor": "host",
+      "upstream_source": "superpowers",
+      "upstream_decision": "merge"
+    },
+    {
+      "id": "scope-review",
+      "kind": "reference",
+      "path": "skills/review-work/SKILL.md",
+      "routes": ["bug-fix", "feature", "refactor", "review-only", "pr-finishing"],
+      "rigor_min": "direct",
+      "executor": "adaptive",
+      "upstream_source": "superpowers",
+      "upstream_decision": "merge"
+    },
+    {
+      "id": "interrogate",
+      "kind": "reference",
+      "path": "skills/review-work/SKILL.md",
+      "routes": ["bug-fix", "feature", "review-only"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "architecture-review",
+      "kind": "reference",
+      "path": "lenses/architecture.md",
+      "routes": ["feature", "refactor", "review-only"],
+      "rigor_min": "engineered",
+      "executor": "adaptive",
+      "upstream_source": "matt-pocock",
+      "upstream_decision": "merge"
+    },
+    {
+      "id": "receiving-review",
+      "kind": "reference",
+      "path": "skills/review-work/SKILL.md",
+      "routes": ["bug-fix", "feature", "refactor", "pr-finishing"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "superpowers",
+      "upstream_decision": "inherit"
+    },
+    {
+      "id": "requesting-review",
+      "kind": "reference",
+      "path": "skills/review-work/SKILL.md",
+      "routes": ["bug-fix", "feature", "refactor", "pr-finishing"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "superpowers",
+      "upstream_decision": "inherit"
+    },
+    {
+      "id": "deferred-work",
+      "kind": "reference",
+      "path": "templates/deferred-work.md",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "adaptive",
+      "upstream_source": "bmad",
+      "upstream_decision": "improve"
     }
   ]
 }
