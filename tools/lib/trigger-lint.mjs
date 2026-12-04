@@ -27,6 +27,40 @@ export function tokenizeText(text) {
   return tokens;
 }
 
+export function parseSkillFrontmatter(markdown) {
+  const match = markdown.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
+  if (!match) {
+    return { hasFrontmatter: false, keys: [], frontmatter: {}, body: markdown };
+  }
+
+  const raw = match[1];
+  const body = match[2];
+  const keys = [];
+  const frontmatter = {};
+  let lastKey = null;
+
+  for (const rawLine of raw.split('\n')) {
+    const line = rawLine.replace(/\r$/, '');
+    if (!line.trim() || line.trim().startsWith('#')) continue;
+    const colonIdx = line.indexOf(':');
+    if (colonIdx > 0 && !/^\s/.test(line)) {
+      const key = line.slice(0, colonIdx).trim();
+      const value = line.slice(colonIdx + 1).trim();
+      keys.push(key);
+      frontmatter[key] = /^(>[+-]?|\|[+-]?)$/.test(value) ? '' : value;
+      lastKey = key;
+    } else if (lastKey !== null && /^\s/.test(line)) {
+      frontmatter[lastKey] = `${frontmatter[lastKey]} ${line.trim()}`.trim();
+    }
+  }
+
+  for (const key of Object.keys(frontmatter)) {
+    frontmatter[key] = frontmatter[key].replace(/^(["'])([\s\S]*)\1$/, '$2');
+  }
+
+  return { hasFrontmatter: true, keys, frontmatter, body };
+}
+
 function readSkillDescriptions(rootDir) {
   const skillsDir = path.join(rootDir, 'skills');
   const entries = [];
@@ -37,17 +71,10 @@ function readSkillDescriptions(rootDir) {
     const skillPath = path.join(skillsDir, dir.name, 'SKILL.md');
     if (!fs.existsSync(skillPath)) continue;
     const raw = fs.readFileSync(skillPath, 'utf8');
-    const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
-    if (!match) continue;
-    let name = dir.name;
-    let description = '';
-    for (const line of match[1].split('\n')) {
-      const clean = line.replace(/\r$/, '');
-      const mName = clean.match(/^name:\s*(.+)$/);
-      if (mName) name = mName[1].trim().replace(/^["']|["']$/g, '');
-      const mDesc = clean.match(/^description:\s*(.+)$/);
-      if (mDesc) description = mDesc[1].trim().replace(/^["']|["']$/g, '');
-    }
+    const parsed = parseSkillFrontmatter(raw);
+    if (!parsed.hasFrontmatter) continue;
+    const name = parsed.frontmatter.name || dir.name;
+    const description = parsed.frontmatter.description || '';
     entries.push({ id: name, path: `skills/${dir.name}/SKILL.md`, text: description });
   }
   return entries;

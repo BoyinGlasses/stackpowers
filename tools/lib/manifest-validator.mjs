@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { lintSkillTriggers } from './trigger-lint.mjs';
+import { lintSkillTriggers, parseSkillFrontmatter } from './trigger-lint.mjs';
+
+export { parseSkillFrontmatter };
 
 const REQUIRED_FILES = [
   'LICENSE',
@@ -42,40 +44,6 @@ const VALID_EXECUTORS = new Set(['T0', 'T1', 'T2', 'T3', 'T4', 'adaptive', 'host
 const VALID_DECISIONS = new Set(['inherit', 'merge', 'improve', 'replace', 'exclude', 'extend']);
 const UNSAFE_HOOK_RE = /\b(bash|sh|python3?|jq|bun)\b/i;
 const ANTIGRAVITY_RULE_MAX_BYTES = 24000;
-
-export function parseSkillFrontmatter(markdown) {
-  const match = markdown.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
-  if (!match) {
-    return { hasFrontmatter: false, keys: [], frontmatter: {}, body: markdown };
-  }
-
-  const raw = match[1];
-  const body = match[2];
-  const keys = [];
-  const frontmatter = {};
-  let lastKey = null;
-
-  for (const rawLine of raw.split('\n')) {
-    const line = rawLine.replace(/\r$/, '');
-    if (!line.trim() || line.trim().startsWith('#')) continue;
-    const colonIdx = line.indexOf(':');
-    if (colonIdx > 0 && !/^\s/.test(line)) {
-      const key = line.slice(0, colonIdx).trim();
-      const value = line.slice(colonIdx + 1).trim();
-      keys.push(key);
-      frontmatter[key] = /^(>[+-]?|\|[+-]?)$/.test(value) ? '' : value;
-      lastKey = key;
-    } else if (lastKey !== null && /^\s/.test(line)) {
-      frontmatter[lastKey] = `${frontmatter[lastKey]} ${line.trim()}`.trim();
-    }
-  }
-
-  for (const key of Object.keys(frontmatter)) {
-    frontmatter[key] = frontmatter[key].replace(/^(["'])([\s\S]*)\1$/, '$2');
-  }
-
-  return { hasFrontmatter: true, keys, frontmatter, body };
-}
 
 function readPngDimensions(filePath) {
   const buf = fs.readFileSync(filePath);
