@@ -951,12 +951,89 @@ function findConsumersOfExport(repoDir, changedFileRel, symbol) {
 function extractDeclaredIdentifiers(lines) {
   const { text } = stripJsCommentsFromLines(lines);
   const ids = new Set();
-  const declRe =
-    /(?:^|\n)[ \t]*(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function\*?\s+|class\s+|(?:const|let|var)\s+)([A-Za-z_$][\w$]*)\b/g;
+
+  const fnClassRe =
+    /(?:^|\n)[ \t]*(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function\*?\s+|class\s+)([A-Za-z_$][\w$]*)\b/g;
   let m;
-  while ((m = declRe.exec(text)) !== null) {
+  while ((m = fnClassRe.exec(text)) !== null) {
     ids.add(m[1]);
   }
+
+  const varDeclRe = /(?:^|[;\n])[ \t]*(?:export\s+)?(?:const|let|var)\s+/g;
+  while ((m = varDeclRe.exec(text)) !== null) {
+    let i = m.index + m[0].length;
+    let parenDepth = 0;
+    let bracketDepth = 0;
+    let braceDepth = 0;
+    let quote = null;
+    let expectIdent = true;
+    let lastNonWs = '';
+
+    while (i < text.length) {
+      const ch = text[i];
+      if (quote) {
+        if (ch === '\\') {
+          i += 2;
+          continue;
+        }
+        if (ch === quote) quote = null;
+        i++;
+        continue;
+      }
+      if (ch === "'" || ch === '"' || ch === '`') {
+        quote = ch;
+        expectIdent = false;
+        lastNonWs = ch;
+        i++;
+        continue;
+      }
+      if (expectIdent && parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
+        while (i < text.length && /[ \t\r\n]/.test(text[i])) i++;
+        const idMatch = text.slice(i).match(/^([A-Za-z_$][\w$]*)/);
+        if (idMatch) {
+          ids.add(idMatch[1]);
+          i += idMatch[1].length;
+          expectIdent = false;
+          lastNonWs = idMatch[1].slice(-1);
+          continue;
+        }
+        expectIdent = false;
+        continue;
+      }
+      if (ch === '(') parenDepth++;
+      else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+      else if (ch === '[') bracketDepth++;
+      else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+      else if (ch === '{') braceDepth++;
+      else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
+      else if (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
+        if (ch === ';') break;
+        if (ch === ',') {
+          expectIdent = true;
+          lastNonWs = ',';
+          i++;
+          continue;
+        }
+        if (ch === '\n' && lastNonWs !== ',' && lastNonWs !== '=') break;
+      }
+      if (!/[ \t\r\n]/.test(ch)) lastNonWs = ch;
+      i++;
+    }
+  }
+
+  const OBJ_KEYWORDS = new Set([
+    'if', 'for', 'while', 'switch', 'catch', 'with', 'function',
+    'return', 'throw', 'new', 'typeof', 'delete', 'void', 'case', 'default',
+  ]);
+  const objMethodRe = /(?:^|[,{\n])[ \t]*(?:async\s+)?([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*\{/g;
+  while ((m = objMethodRe.exec(text)) !== null) {
+    if (!OBJ_KEYWORDS.has(m[1])) ids.add(m[1]);
+  }
+  const objPropRe = /(?:^|[,{\n])[ \t]*([A-Za-z_$][\w$]*)\s*:/g;
+  while ((m = objPropRe.exec(text)) !== null) {
+    if (!OBJ_KEYWORDS.has(m[1])) ids.add(m[1]);
+  }
+
   return [...ids];
 }
 
