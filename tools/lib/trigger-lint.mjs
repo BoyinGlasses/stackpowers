@@ -298,21 +298,30 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
 
   const SCOPE_NOUN_MOD_SRC =
     '(?:(?:any|all|the|this|existing)\\s+)?(?:(?:source\\s+code|existing\\s+code|code|files?|repo|repository|source)\\s+)?';
+  const descriptiveClauseStripped = lower.replace(
+    new RegExp(
+      String.raw`\b(?:that|which|who|where|when|if|while)\s+(?:(?:they|it|these|those|(?:the|a|an)\s+[a-z0-9_-]+|[a-z0-9_-]+s)\s+)?(?:do\s+not|don't|dont|never|refuse(?:\s+to)?)\s+(?:mak(?:e|ing)\s+(?:any\s+)?)?${SCOPE_NOUN_MOD_SRC}(?:edits?|changes?|modifications?|writ(?:e|ing)|edit(?:ing)?|modif(?:y|ying)|chang(?:e|ing)|touch(?:ing)?)\b`,
+      'g',
+    ),
+    ' ',
+  );
+  const ZERO_NOUN_SRC =
+    '(?:(?:any|all|the|this|existing)\\s+)?(?:(?:source\\s+code|existing\\s+code|code)\\s+(?:edits?|changes?|modifications?|writ(?:e|ing)|edit(?:ing)?|modif(?:y|ying)|touch(?:ing)?)|(?:(?:files?|repo|repository|source)\\s+)?(?:edits?|modifications?|writ(?:e|ing)|edit(?:ing)?|modif(?:y|ying)|touch(?:ing)?))';
   const hasReadOnlyProhibition =
     new RegExp(
-      String.raw`\b(?:(?:do\s+not|don't|dont)\s+allow(?:\s+any)?|do\s+not|don't|dont|never|without|no|refuse(?:\s+to)?|forbid|refrain\s+from|avoid|(?:with|mak(?:e|ing))\s+zero)\s+(?:mak(?:e|ing)\s+(?:any\s+)?)?${SCOPE_NOUN_MOD_SRC}(?:edits?|changes?|modifications?|writ(?:e|ing)|edit(?:ing)?|modif(?:y|ying)|chang(?:e|ing)|touch(?:ing)?)\b|\bzero\s+${SCOPE_NOUN_MOD_SRC}(?:edits?|modifications?|writ(?:e|ing)|edit(?:ing)?|modif(?:y|ying)|touch(?:ing)?)\b|\bleave\s+(?:all\s+|the\s+|existing\s+)?(?:files?|code|repo|repository|everything)\s+untouched\b|\bread[- ]only\b`,
-    ).test(lower);
+      String.raw`\b(?:(?:do\s+not|don't|dont)\s+allow(?:\s+any)?|do\s+not|don't|dont|never|without|no|refuse(?:\s+to)?|forbid|refrain\s+from|avoid)\s+(?:mak(?:e|ing)\s+(?:any\s+)?)?${SCOPE_NOUN_MOD_SRC}(?:edits?|changes?|modifications?|writ(?:e|ing)|edit(?:ing)?|modif(?:y|ying)|chang(?:e|ing)|touch(?:ing)?)\b|\b(?:(?:with|mak(?:e|ing))\s+)?zero\s+${ZERO_NOUN_SRC}\b|\bleave\s+(?:all\s+|the\s+|existing\s+)?(?:files?|code|repo|repository|everything)\s+untouched\b|\bread[- ]only\b`,
+    ).test(descriptiveClauseStripped);
   const strippedNegations = lower
     .replace(
       new RegExp(
-        String.raw`\b(?:(?:do\s+not|don't|dont)\s+allow(?:\s+any)?|do\s+not|don't|dont|never|without|no|not|refuse(?:\s+to)?|forbid|refrain\s+from|avoid|(?:with|mak(?:e|ing))\s+zero)\s+(?:auto[- ]?)?(?:mak(?:e|ing)\s+(?:any\s+)?)?${SCOPE_NOUN_MOD_SRC}(?:edits?|changes?|modifications?|edit(?:ing)?|modif(?:y|ying)|writ(?:e|ing)|chang(?:e|ing)|touch(?:ing)?|merge|deploy|push|ship)(?:\s+(?:any\s+|all\s+|the\s+|this\s+|existing\s+)*(?:files?|source\s+code|code|repo|repository|anything|everything))?\b`,
+        String.raw`\b(?:(?:do\s+not|don't|dont)\s+allow(?:\s+any)?|do\s+not|don't|dont|never|without|no|not|refuse(?:\s+to)?|forbid|refrain\s+from|avoid)\s+(?:auto[- ]?)?(?:mak(?:e|ing)\s+(?:any\s+)?)?${SCOPE_NOUN_MOD_SRC}(?:edits?|changes?|modifications?|edit(?:ing)?|modif(?:y|ying)|writ(?:e|ing)|chang(?:e|ing)|touch(?:ing)?|merge|deploy|push|ship)(?:\s+(?:any\s+|all\s+|the\s+|this\s+|existing\s+)*(?:files?|source\s+code|code|repo|repository|anything|everything))?\b`,
         'g',
       ),
       ' ',
     )
     .replace(
       new RegExp(
-        String.raw`\bzero\s+${SCOPE_NOUN_MOD_SRC}(?:edits?|modifications?|edit(?:ing)?|modif(?:y|ying)|writ(?:e|ing)|touch(?:ing)?)(?:\s+(?:any\s+|all\s+|the\s+|this\s+|existing\s+)*(?:files?|source\s+code|code|repo|repository|anything|everything))?\b`,
+        String.raw`\b(?:(?:with|mak(?:e|ing))\s+)?zero\s+${ZERO_NOUN_SRC}(?:\s+(?:any\s+|all\s+|the\s+|this\s+|existing\s+)*(?:files?|source\s+code|code|repo|repository|anything|everything))?\b`,
         'g',
       ),
       ' ',
