@@ -833,3 +833,90 @@ test('trigger-lint Iteration 6: Windows paths, modifier nouns, period-boundary, 
     assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
   }
 });
+
+test('trigger-lint Iteration 7: coordinated verbs, named-agent allow/let, punctuation boundaries, expanded objects, PR merge edges, and DOM-1..8', () => {
+  // ATK-COORD-1..5, ATK-ALLOW-1..4, ATK-PUNC-1..7, ATK-OBJ-1..8: all must block writes
+  for (const prompt of [
+    // ATK-COORD-1..5
+    'Fix bug, do not update or modify files',
+    'Fix bug, do not delete or edit files',
+    'Fix bug, do not refactor or change code',
+    'Fix bug, do not patch or modify auth.js',
+    'Fix bug in function that ignores errors and do not update or modify files',
+    // ATK-ALLOW-1..4
+    'Fix bug, do not let Claude edit files',
+    'Fix bug, do not allow Codex to edit files',
+    'Fix bug, do not permit Claude Code to modify files',
+    'Fix bug in handler that fails and do not let Claude edit files',
+    // ATK-PUNC-1..7
+    'Fix bug in handler that fails.Without editing files',
+    'Fix bug in handler that fails.Make zero edits',
+    'Fix bug in handler that fails.Leave files untouched',
+    'Fix bug in handler that fails.No edits',
+    'Fix bug in handler that fails.Read-only',
+    'Fix bug in handler that fails (do not edit files)',
+    'Fix bug in handler that fails - do not edit files',
+    // ATK-OBJ-1..8
+    'Fix bug in function that ignores errors and do not modify scripts',
+    'Fix bug in function that ignores errors and do not touch any of the files',
+    'Fix bug in function that ignores errors and do not update scripts',
+    'Fix bug, do not delete any lines in src/app.js',
+    'Fix bug, do not refactor functions',
+    'Fix bug in function that ignores errors and do not modify .env',
+    'Fix bug in function that ignores errors and do not modify package.json',
+    'Fix bug in function that ignores errors and do not edit README',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.write_allowed, false, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_boundary, 'none', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, true, `${prompt}: ${JSON.stringify(r)}`);
+    assert.notEqual(r.endpoint, 'merged', `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // ATK-PR-1..6: pr-finishing merge-ready
+  for (const prompt of [
+    'Prepare PR, Claude Code cannot merge',
+    'Prepare PR, we should not merge',
+    "Prepare PR, we shouldn't merge",
+    'Prepare PR, we will not merge',
+    "Prepare PR, we won't merge",
+    'Prepare PR, do not auto-merge',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'pr-finishing', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.endpoint, 'merge-ready', `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // ATK-PR-7..9: descriptive merge-negation masked -> merged
+  for (const prompt of [
+    'Fix CI where PR does not auto-merge, and merge PR',
+    "Fix CI where branch won't merge, and merge PR",
+    'Fix CI where branch cannot merge, and merge PR',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'pr-finishing', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.endpoint, 'merged', `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // DOM-1..8: domain bug reports stay bug-fix with write_allowed: true
+  for (const prompt of [
+    'Fix bug: users do not delete comments',
+    'Fix bug: handlers do not update UI state',
+    'Fix bug: function does not refactor payload',
+    'Fix bug: user cannot merge branches in UI',
+    'Fix bug: admin cannot delete posts',
+    'Fix bug: parser does not remove whitespace',
+    'Fix bug: worker does not patch payload',
+    'Fix bug where user cannot merge branches in UI',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'bug-fix', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, true, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // Refactor non-regression: non-bug-fix refactor prompts still route to refactor
+  const refactorNonReg = routePreflight({ prompt: 'Fix functions that do not edit files and refactor them' });
+  assert.equal(refactorNonReg.route, 'refactor');
+  assert.equal(refactorNonReg.write_allowed, true);
+});
