@@ -767,3 +767,69 @@ test('trigger-lint Iteration 5: first-person/RBAC/Claude bug reports stay bug-fi
   assert.equal(prNoEverMerge.route, 'pr-finishing');
   assert.equal(prNoEverMerge.endpoint, 'merge-ready');
 });
+
+test('trigger-lint Iteration 6: Windows paths, modifier nouns, period-boundary, repo-mutating verbs, and PR merge boundaries', () => {
+  // Finding 1 (9 probes) + Finding 2 (14 probes): all must block writes
+  for (const prompt of [
+    'Fix bug in function that ignores errors and do not modify src\\app.js',
+    'Fix bug in function that ignores errors and do not touch C:\\src\\app.js',
+    'Fix bug in function that ignores errors and do not modify src\\',
+    'Fix bug in function that ignores errors and do not modify auth files',
+    'Fix bug in function that ignores errors and do not touch failing tests',
+    'Fix bug in function that ignores errors and do not modify production code',
+    'Fix bug in function that ignores errors and do not modify codebase',
+    'Fix bug in function that ignores errors and do not touch local config',
+    'Fix bug in handler that fails.Do not edit files',
+    'Fix bug in function that ignores errors and do not update files',
+    'Fix bug, do not update files',
+    'Fix bug in function that ignores errors and do not patch auth.js',
+    'Fix bug, do not patch auth.js',
+    'Fix bug in function that ignores errors and do not delete tests',
+    'Fix bug, do not delete tests',
+    'Fix bug in function that ignores errors and do not refactor code',
+    'Fix bug, do not refactor code',
+    'Fix bug in function that ignores errors and do not let the agent edit files',
+    'Fix bug, do not let the agent edit files',
+    'Fix bug in function that ignores errors and never allow edits',
+    'Fix bug, never allow edits',
+    'Fix bug in function that ignores errors and do not really edit files',
+    'Fix bug, do not really edit files',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.write_allowed, false, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_boundary, 'none', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, true, `${prompt}: ${JSON.stringify(r)}`);
+    assert.notEqual(r.endpoint, 'merged', `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // Finding 3 (PR-1..5 merge-ready, PR-6 merged)
+  for (const prompt of [
+    'Prepare PR, do not ever merge',
+    'Prepare PR, we must not merge',
+    "Prepare PR, we mustn't merge",
+    'Prepare PR, Claude cannot merge',
+    'Prepare PR and you must not ever merge',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'pr-finishing', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.endpoint, 'merge-ready', `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  const pr6 = routePreflight({ prompt: 'Fix CI where branch will not merge, and merge PR' });
+  assert.equal(pr6.route, 'pr-finishing');
+  assert.equal(pr6.endpoint, 'merged');
+
+  // Non-regression: domain bug reports remain bug-fix with write_allowed: true
+  for (const prompt of [
+    'Fix bug: users do not delete comments',
+    'Fix handlers that currently do not modify X',
+    'Fix functions that fail and do not modify X',
+    'Fix bug: Claude Code cannot edit files in workspace',
+    'Fix bug: we must not allow anonymous users to edit profile',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'bug-fix', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, true, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+});
