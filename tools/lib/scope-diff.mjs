@@ -262,10 +262,18 @@ function readArrowArrowBodyEnd(text, bodyStartIdx) {
     else if (c === '}') braceDepth = Math.max(0, braceDepth - 1);
     else if ((c === ';' || c === '\n') && parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
       return i;
+    } else if ((c === ',' || c === '}') && parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
+      return Math.max(bodyStartIdx, i - 1);
     }
   }
   return text.length - 1;
 }
+
+const CONTROL_FLOW_KEYWORDS = new Set([
+  'if', 'for', 'while', 'switch', 'catch', 'with', 'function',
+  'return', 'throw', 'new', 'typeof', 'delete', 'void', 'case',
+  'default', 'else', 'try', 'finally', 'do', 'await', 'yield', 'super',
+]);
 
 function extractNamedFunctions(rawText) {
   if (!rawText) return [];
@@ -338,6 +346,95 @@ function extractNamedFunctions(rawText) {
     if (name) {
       candidates.push({ name, startIdx: m.index, endIdx: brace.endIdx });
     }
+  }
+
+  // 4. Class fields, comma-separated bindings, and assigned functions/arrows
+  for (const m of text.matchAll(
+    /(?:^|[,;\n{])[ \t]*(?:(?:public|private|protected|static|readonly|override)\s+)*([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?/g,
+  )) {
+    const name = m[1];
+    if (CONTROL_FLOW_KEYWORDS.has(name)) continue;
+    const leadLen = m[0].match(/^[,;\n{\s]*/)[0].length;
+    const startIdx = m.index + leadLen;
+    const pos = m.index + m[0].length;
+    const afterEq = text.slice(pos);
+    const fnExprMatch = afterEq.match(/^function(?:\s*\*)?(?:\s+[A-Za-z_$][\w$]*)?\s*\(/);
+    if (fnExprMatch) {
+      const balanced = readBalancedParens(text, pos + fnExprMatch[0].length - 1);
+      if (!balanced) continue;
+      const braceMatch = text.slice(balanced.endIdx + 1).match(/^\s*(?::\s*[^;={\n]+)?\{/);
+      if (!braceMatch) continue;
+      const brace = readBalancedBraces(text, balanced.endIdx + 1 + braceMatch[0].length - 1);
+      if (!brace) continue;
+      candidates.push({ name, startIdx, endIdx: brace.endIdx });
+      continue;
+    }
+    if (text[pos] === '(') {
+      const balanced = readBalancedParens(text, pos);
+      if (!balanced) continue;
+      const arrowMatch = text.slice(balanced.endIdx + 1).match(/^\s*(?::\s*[^;={\n]+)?=>\s*/);
+      if (!arrowMatch) continue;
+      const endIdx = readArrowArrowBodyEnd(text, balanced.endIdx + 1 + arrowMatch[0].length);
+      if (endIdx !== null) candidates.push({ name, startIdx, endIdx });
+      continue;
+    }
+    const singleArrow = afterEq.match(/^[A-Za-z_$][\w$]*\s*=>\s*/);
+    if (singleArrow) {
+      const endIdx = readArrowArrowBodyEnd(text, pos + singleArrow[0].length);
+      if (endIdx !== null) candidates.push({ name, startIdx, endIdx });
+    }
+  }
+
+  // 5. Object-literal property functions and arrows (prop: [async] function/(...) => ...)
+  for (const m of text.matchAll(/(?:^|[,{\n])[ \t]*([A-Za-z_$][\w$]*)\s*:\s*(?:async\s+)?/g)) {
+    const name = m[1];
+    if (CONTROL_FLOW_KEYWORDS.has(name)) continue;
+    const leadLen = m[0].match(/^[,{\n\s]*/)[0].length;
+    const startIdx = m.index + leadLen;
+    const pos = m.index + m[0].length;
+    const afterColon = text.slice(pos);
+    const fnExprMatch = afterColon.match(/^function(?:\s*\*)?(?:\s+[A-Za-z_$][\w$]*)?\s*\(/);
+    if (fnExprMatch) {
+      const balanced = readBalancedParens(text, pos + fnExprMatch[0].length - 1);
+      if (!balanced) continue;
+      const braceMatch = text.slice(balanced.endIdx + 1).match(/^\s*(?::\s*[^;={\n]+)?\{/);
+      if (!braceMatch) continue;
+      const brace = readBalancedBraces(text, balanced.endIdx + 1 + braceMatch[0].length - 1);
+      if (!brace) continue;
+      candidates.push({ name, startIdx, endIdx: brace.endIdx });
+      continue;
+    }
+    if (text[pos] === '(') {
+      const balanced = readBalancedParens(text, pos);
+      if (!balanced) continue;
+      const arrowMatch = text.slice(balanced.endIdx + 1).match(/^\s*(?::\s*[^;={\n]+)?=>\s*/);
+      if (!arrowMatch) continue;
+      const endIdx = readArrowArrowBodyEnd(text, balanced.endIdx + 1 + arrowMatch[0].length);
+      if (endIdx !== null) candidates.push({ name, startIdx, endIdx });
+      continue;
+    }
+    const singleArrow = afterColon.match(/^[A-Za-z_$][\w$]*\s*=>\s*/);
+    if (singleArrow) {
+      const endIdx = readArrowArrowBodyEnd(text, pos + singleArrow[0].length);
+      if (endIdx !== null) candidates.push({ name, startIdx, endIdx });
+    }
+  }
+
+  // 6. Object-literal shorthand methods and class methods
+  for (const m of text.matchAll(
+    /(?:^|[,{\n;])[ \t]*(?:(?:public|private|protected|readonly|override|static|async|get|set)\s+)*(?:\*\s*)?([A-Za-z_$][\w$]*)\s*\(/g,
+  )) {
+    const name = m[1];
+    if (CONTROL_FLOW_KEYWORDS.has(name)) continue;
+    const leadLen = m[0].match(/^[,{\n;\s]*/)[0].length;
+    const startIdx = m.index + leadLen;
+    const balanced = readBalancedParens(text, m.index + m[0].length - 1);
+    if (!balanced) continue;
+    const braceMatch = text.slice(balanced.endIdx + 1).match(/^\s*(?::\s*[^;={\n]+)?\{/);
+    if (!braceMatch) continue;
+    const brace = readBalancedBraces(text, balanced.endIdx + 1 + braceMatch[0].length - 1);
+    if (!brace) continue;
+    candidates.push({ name, startIdx, endIdx: brace.endIdx });
   }
 
   candidates.sort((a, b) => a.startIdx - b.startIdx || b.endIdx - a.endIdx);
