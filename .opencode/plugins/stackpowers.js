@@ -113,7 +113,7 @@ export const isChildSession = async (fetchSession, sessionID) => {
       throw new Error('Invalid session identity');
     }
     if (session.parentID != null) {
-      if (typeof session.parentID !== 'string' || session.parentID.length === 0) {
+      if (typeof session.parentID !== 'string' || session.parentID.trim().length === 0) {
         throw new Error('Invalid parentID');
       }
       isChild = true;
@@ -143,7 +143,7 @@ export const StackpowersPlugin = async ({ client } = {}) => {
       const bootstrap = getBootstrapContent(V1_MAPPING);
       if (!bootstrap || !output?.messages?.length) return;
       const firstUser = output.messages.find((m) => m?.info?.role === 'user');
-      if (!firstUser || !Array.isArray(firstUser.parts) || !firstUser.parts.length) return;
+      if (!firstUser || !Array.isArray(firstUser.parts)) return;
 
       if (firstUser.parts.some((p) => p?.type === 'text' && typeof p.text === 'string' && p.text.startsWith(BOOTSTRAP_MARKER))) {
         return;
