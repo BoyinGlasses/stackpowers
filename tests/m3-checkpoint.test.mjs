@@ -1931,3 +1931,82 @@ test('trigger-lint Iteration 14a: objectless mutates, relative branch-6 ship/mut
     assert.ok(dt < 5000, `Iteration 14a ReDoS n=4000 took ${dt.toFixed(1)}ms`);
   }
 });
+
+test('trigger-lint Iteration 14b: outcome-causation gerunds in active refactor, noun-modifier heads, and O(n) ReDoS checks', () => {
+  // Medium #3: without <gerund> ... <symptom> and for fixing|resolving|stopping|catching|handling <symptom>
+  for (const prompt of [
+    'Fix bug and refactor auth without throwing errors',
+    'Fix bug and refactor auth without causing errors',
+    'Fix bug and refactor auth without breaking returns',
+    'Fix bug and refactor auth without introducing errors',
+    'Fix bug and refactor auth without throwing any new errors',
+    'Fix bug and refactor auth without causing parser errors',
+    'Fix bug and refactor auth without any new errors',
+    'Fix bug and refactor auth for fixing errors',
+    'Fix bug and refactor auth for resolving errors',
+    'Fix bug and refactor auth for stopping crashes',
+    'Fix bug and refactor auth for catching errors',
+    'Fix bug and refactor auth for handling errors',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'refactor', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, true, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // Medium #3 guardrails: lock crashes and error handling crashes stay bug-fix
+  for (const prompt of [
+    'Fix bug and clean up handler without lock crashes',
+    'Fix bug where login fails and clean up error handling crashes',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'bug-fix', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, true, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // Low #4: helpers, adapters, configs, templates, endpoints (+ singular helper|adapter|template|endpoint)
+  for (const head of [
+    'helpers',
+    'helper',
+    'adapters',
+    'adapter',
+    'configs',
+    'templates',
+    'template',
+    'endpoints',
+    'endpoint',
+  ]) {
+    const prompt = `Explain (read-only) update ${head}`;
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'investigation', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.rigor, 'direct', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, false, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // Low #4 guardrails: singular update config and update files keep clarification_needed: true
+  for (const prompt of [
+    'Explain (read-only) update config',
+    'Explain (read-only) update files',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'investigation', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, false, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, true, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // O(n) ReDoS checks at n=4000 for without/for gerund chains and noun-modifier chain
+  for (const [buildPrompt, expectedRoute, expectedWrite] of [
+    [(n) => `Fix bug and refactor auth ${'without throwing '.repeat(n)}errors`, 'refactor', true],
+    [(n) => `Fix bug and refactor auth ${'for fixing '.repeat(n)}errors`, 'refactor', true],
+    [(n) => `Explain (read-only) ${'update '.repeat(n)}configs`, 'investigation', false],
+  ]) {
+    const t0 = performance.now();
+    const r = routePreflight({ prompt: buildPrompt(4000) });
+    const dt = performance.now() - t0;
+    assert.equal(r.route, expectedRoute);
+    assert.equal(r.write_allowed, expectedWrite);
+    assert.ok(dt < 5000, `Iteration 14b ReDoS n=4000 took ${dt.toFixed(1)}ms`);
+  }
+});
