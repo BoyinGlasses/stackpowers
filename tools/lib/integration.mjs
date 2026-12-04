@@ -372,6 +372,7 @@ function loadOptionalJson(input, pathArg, baseDir, label) {
 export function checkIntegration({
   repoDir = null,
   prHead = null,
+  expectedHead = null,
   trunk = 'main',
   endpoint = null,
   authority = null,
@@ -506,19 +507,26 @@ export function checkIntegration({
       const remotesRes = runGit(absRepo, ['remote']);
       hasRemote = remotesRes.ok && remotesRes.stdout.length > 0;
 
+      let targetHead = repoHead;
+      const hasExpectedHead = isNonEmptyString(expectedHead);
+      if (hasExpectedHead) {
+        const expResolve = runGit(absRepo, ['rev-parse', '--verify', '--quiet', expectedHead.trim()]);
+        targetHead = expResolve.ok && expResolve.stdout ? expResolve.stdout : expectedHead.trim();
+      }
+
       if (resolvedPrSha) {
         const prResolve = runGit(absRepo, ['rev-parse', '--verify', '--quiet', resolvedPrSha]);
         const canonicalPrSha = prResolve.ok && prResolve.stdout ? prResolve.stdout : resolvedPrSha;
         resolvedPrSha = canonicalPrSha;
-        if (canonicalPrSha !== repoHead) {
+        if (canonicalPrSha !== targetHead) {
           headFresh = false;
           hasHardFailure = true;
           blockers.push(
-            `Stale PR head (E07): --pr-head (${canonicalPrSha.slice(0, 8)}) does not match current repo HEAD (${repoHead.slice(0, 8)}).`,
+            `Stale PR head (E07): --pr-head (${canonicalPrSha.slice(0, 8)}) does not match ${hasExpectedHead ? 'expected branch HEAD' : 'current repo HEAD'} (${targetHead.slice(0, 8)}).`,
           );
         }
       } else {
-        resolvedPrSha = repoHead;
+        resolvedPrSha = targetHead;
       }
     }
   } else {
@@ -714,6 +722,29 @@ function topoSortNodes(nodes) {
   return { hasCycle, order };
 }
 
+function resolveShipNodeRef(refVal, searchBases, nodeId, label) {
+  if (refVal === null || refVal === undefined) {
+    return { ok: true, path: null };
+  }
+  if (!isNonEmptyString(refVal)) {
+    return { ok: false, path: null, error: `Invalid ${label} for "${nodeId}": must be a non-empty path or null` };
+  }
+  const trimmed = refVal.trim();
+  const candidates = path.isAbsolute(trimmed)
+    ? [trimmed]
+    : [...new Set(searchBases.filter(Boolean).map((b) => path.resolve(b, trimmed)))];
+  const found = candidates.find((c) => fs.existsSync(c) && fs.statSync(c).isFile());
+  if (!found) {
+    return { ok: false, path: null, error: `Missing ${label} file for "${nodeId}": ${refVal}` };
+  }
+  try {
+    JSON.parse(fs.readFileSync(found, 'utf8'));
+    return { ok: true, path: found };
+  } catch (err) {
+    return { ok: false, path: null, error: `Invalid JSON in ${label} for "${nodeId}" (${refVal}): ${err.message}` };
+  }
+}
+
 export function shipStack({
   graph,
   repoDir = null,
@@ -790,40 +821,68 @@ export function shipStack({
       continue;
     }
 
-    const nodeContractPath =
-      node.contract_ref && fs.existsSync(path.resolve(resolvedBase, node.contract_ref))
-        ? path.resolve(resolvedBase, node.contract_ref)
-        : null;
-    const nodeReceiptPath =
-      node.evidence_ref && fs.existsSync(path.resolve(resolvedBase, node.evidence_ref))
-        ? path.resolve(resolvedBase, node.evidence_ref)
-        : null;
+    let targetRepoDir = repoDir ? path.resolve(repoDir) : null;
+    if (isNonEmptyString(node.worktree)) {
+      const wtCandidate = path.isAbsolute(node.worktree.trim())
+        ? node.worktree.trim()
+        : path.resolve(resolvedBase, node.worktree.trim());
+      if (fs.existsSync(wtCandidate) && fs.statSync(wtCandidate).isDirectory()) {
+        targetRepoDir = wtCandidate;
+      }
+    }
+
+    const refBases = [targetRepoDir, resolvedBase, repoDir ? path.resolve(repoDir) : null];
+    const contractRefRes = resolveShipNodeRef(node.contract_ref, refBases, node.id, 'contract_ref');
+    const receiptRefRes = resolveShipNodeRef(node.evidence_ref, refBases, node.id, 'evidence_ref');
+
+    const preBlockers = [];
+    if (!contractRefRes.ok) preBlockers.push(contractRefRes.error);
+    if (!receiptRefRes.ok) preBlockers.push(receiptRefRes.error);
+
+    let branchSha = null;
+    if (targetRepoDir && isNonEmptyString(node.branch) && resolveGitHead(targetRepoDir)) {
+      const branchName = node.branch.trim();
+      const headRefRes = runGit(targetRepoDir, ['rev-parse', '--verify', '--quiet', `refs/heads/${branchName}`]);
+      const rawRefRes = headRefRes.ok && headRefRes.stdout ? headRefRes : runGit(targetRepoDir, ['rev-parse', '--verify', '--quiet', branchName]);
+      if (rawRefRes.ok && rawRefRes.stdout) {
+        branchSha = rawRefRes.stdout;
+      } else {
+        preBlockers.push(`Branch "${branchName}" does not exist in ${targetRepoDir}`);
+      }
+    }
 
     const checkRes = checkIntegration({
-      repoDir,
+      repoDir: targetRepoDir,
+      prHead: branchSha,
+      expectedHead: branchSha,
       trunk,
       endpoint,
       authority,
       ciPath,
       ciData,
-      contractPath: nodeContractPath,
-      receiptPath: nodeReceiptPath,
-      baseDir: resolvedBase,
+      contractPath: contractRefRes.ok ? contractRefRes.path : null,
+      receiptPath: receiptRefRes.ok ? receiptRefRes.path : null,
+      baseDir: targetRepoDir || resolvedBase,
     });
+
+    const nodeBlockers = [...preBlockers, ...checkRes.blockers];
+    const nodeReady = preBlockers.length === 0 && checkRes.ready;
+    const nodeExit = preBlockers.length > 0 ? 1 : checkRes.exitCode;
 
     results.push({
       id: node.id,
       state: node.state,
       branch: node.branch,
-      ready: checkRes.ready,
-      exitCode: checkRes.exitCode,
-      blockers: checkRes.blockers,
+      worktree: targetRepoDir,
+      ready: nodeReady,
+      exitCode: nodeExit,
+      blockers: nodeBlockers,
     });
 
-    if (checkRes.exitCode !== 0) {
+    if (nodeExit !== 0) {
       if (!blockedAt) blockedAt = node.id;
-      if (overallExit === 0 || checkRes.exitCode === 1) {
-        overallExit = checkRes.exitCode;
+      if (overallExit === 0 || nodeExit === 1) {
+        overallExit = nodeExit;
       }
     }
   }
