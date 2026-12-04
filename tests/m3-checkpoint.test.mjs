@@ -630,3 +630,84 @@ test('serializeCheckpointMarkdown and parseCheckpointMarkdown roundtrip multilin
   assert.equal(validateCheckpoint(objParsed).valid, true);
   assert.deepEqual(objParsed, objBudgetOriginal);
 });
+
+test('trigger-lint Iteration 4: -ing participial prohibitions and trailing and <prohibition> clauses block writes without breaking descriptive bug reports', () => {
+  for (const prompt of [
+    'Fix bug that returns zero changes and do not edit files',
+    'Fix bug in handler that handles auth and do not edit files',
+    'Refactor auth while tests pass and do not edit config',
+    'Check auth.js when parser returns zero changes and do not edit files',
+    'Fix bug when API outputs zero changes and never write to disk',
+    'Fix bug when API returns zero changes or zero edits and do not edit files',
+    'Fix bug when handlers do not modify X and also prohibit any edits',
+    'Fix functions that do not modify X and prohibit editing Y',
+    'Fix bug where API does not modify X and you must not edit Y',
+    'Fix bug in function that ignores errors and never modify config',
+    'Merge PR #42 while prohibiting any edits',
+    'Merge PR #42 while forbidding any changes',
+    'Inspect repo while avoiding any edits',
+    'Inspect repo while disallowing any edits',
+    'Inspect repo while prohibiting any changes',
+    'Inspect repo while forbidding any edits',
+    'Inspect repo while refusing to edit files',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.write_allowed, false, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_boundary, 'none', `${prompt}: ${JSON.stringify(r)}`);
+    assert.notEqual(r.endpoint, 'merged', `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  for (const prompt of [
+    'Fix functions that fail and do not modify X',
+    'Fix handlers that currently do not modify X',
+    'Fix bug when handlers fail and do not modify X',
+    'Fix bug when API responds with zero changes or zero edits',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'bug-fix', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, true, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+});
+
+test('serializeCheckpointMarkdown and parseCheckpointMarkdown roundtrip JSON-like budget strings, backticked contract_id, and empty list items', () => {
+  const original = makeCheckpoint({
+    goal_intent: {
+      goal: 'g',
+      original_intent: 'i',
+      contract_id: 'id`with`tick',
+      contract_revision: 2,
+    },
+    non_goals_authority: {
+      non_goals: ['a', ''],
+      invariants: [''],
+      authority: 'auth',
+    },
+    budget_next_step: {
+      remaining_budget: '{"tokens": 100}',
+      authorized_next_step: 'next',
+    },
+  });
+
+  const md = serializeCheckpointMarkdown(original);
+  const parsed = parseCheckpointMarkdown(md);
+  assert.equal(validateCheckpoint(parsed).valid, true);
+  assert.equal(typeof parsed.budget_next_step.remaining_budget, 'string');
+  assert.deepEqual(parsed, original);
+
+  const quotedBudget = makeCheckpoint({
+    goal_intent: {
+      goal: 'g',
+      original_intent: 'i',
+      contract_id: 'id\\n`tick`',
+      contract_revision: 1,
+    },
+    budget_next_step: {
+      remaining_budget: '"100 tokens"',
+      authorized_next_step: 'next',
+    },
+  });
+  const parsedQuoted = parseCheckpointMarkdown(serializeCheckpointMarkdown(quotedBudget));
+  assert.equal(validateCheckpoint(parsedQuoted).valid, true);
+  assert.deepEqual(parsedQuoted, quotedBudget);
+});
