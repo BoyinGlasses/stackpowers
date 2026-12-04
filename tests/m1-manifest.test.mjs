@@ -44,6 +44,7 @@ function makeTempBundleCopy(label) {
     'skills',
     'registry',
     'schemas',
+    'templates',
     'bin',
     'tools',
   ];
@@ -162,4 +163,83 @@ test('live host validators (claude & agy) succeed when binaries exist', () => {
     }
   })();
   assert.equal(agyRes.status, 0, agyRes.out);
+});
+
+test('Hardening: sp validate rejects broken marketplace sources, broken rules links, powershell/pwsh hooks, and invalid templates', () => {
+  const tmpDir = makeTempBundleCopy('hardening-validate');
+  try {
+    // 1. Broken .claude-plugin/marketplace.json local source
+    const claudeMktPath = path.join(tmpDir, '.claude-plugin', 'marketplace.json');
+    const claudeMkt = JSON.parse(fs.readFileSync(claudeMktPath, 'utf8'));
+    claudeMkt.plugins[0].source = './nonexistent-plugin-dir';
+    fs.writeFileSync(claudeMktPath, JSON.stringify(claudeMkt, null, 2));
+
+    // 2. Broken .agents/plugins/marketplace.json local source
+    const codexMktPath = path.join(tmpDir, '.agents', 'plugins', 'marketplace.json');
+    const codexMkt = JSON.parse(fs.readFileSync(codexMktPath, 'utf8'));
+    codexMkt.plugins[0].source = { source: 'url', url: './nonexistent-codex-plugin' };
+    fs.writeFileSync(codexMktPath, JSON.stringify(codexMkt, null, 2));
+
+    // 3. Broken markdown link in rules/stackpowers.md
+    fs.appendFileSync(path.join(tmpDir, 'rules', 'stackpowers.md'), '\n- [Ghost](../skills/ghost/SKILL.md)\n');
+
+    // 4. powershell and pwsh hook commands
+    fs.writeFileSync(
+      path.join(tmpDir, 'hooks', 'hooks.json'),
+      JSON.stringify({
+        hooks: {
+          SessionStart: [
+            { matcher: 'startup', hooks: [{ type: 'command', command: 'powershell -Command "node hooks/session-start.mjs"' }] },
+          ],
+        },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'hooks.json'),
+      JSON.stringify({
+        'stackpowers-session-start': {
+          SessionStart: [{ command: 'pwsh -c "node hooks/session-start.mjs"' }],
+        },
+      }),
+    );
+
+    // 5. Invalid template schema alignment in templates/contract.json
+    const tplContractPath = path.join(tmpDir, 'templates', 'contract.json');
+    const tplContract = JSON.parse(fs.readFileSync(tplContractPath, 'utf8'));
+    delete tplContract.acceptance;
+    tplContract.endpoint = 'invalid-endpoint';
+    fs.writeFileSync(tplContractPath, JSON.stringify(tplContract, null, 2));
+
+    const res = runSp(['validate', '--root', tmpDir, '--json']);
+    assert.equal(res.status, 1);
+    const parsed = JSON.parse(res.stdout);
+    const errors = parsed.errors;
+
+    assert.ok(
+      errors.some((e) => e.code === 'E23_BROKEN_MARKETPLACE_SOURCE' && e.file === '.claude-plugin/marketplace.json'),
+      'Expected broken .claude-plugin/marketplace.json source error',
+    );
+    assert.ok(
+      errors.some((e) => e.code === 'E23_BROKEN_MARKETPLACE_SOURCE' && e.file === '.agents/plugins/marketplace.json'),
+      'Expected broken .agents/plugins/marketplace.json source error',
+    );
+    assert.ok(
+      errors.some((e) => e.code === 'E23_BROKEN_MD_LINK' && e.file === 'rules/stackpowers.md'),
+      'Expected broken markdown link in rules/stackpowers.md',
+    );
+    assert.ok(
+      errors.some((e) => e.code === 'HOOK_UNSAFE_SHELL' && e.file === 'hooks/hooks.json'),
+      'Expected powershell rejection in hooks/hooks.json',
+    );
+    assert.ok(
+      errors.some((e) => e.code === 'HOOK_UNSAFE_SHELL' && e.file === 'hooks.json'),
+      'Expected pwsh rejection in hooks.json',
+    );
+    assert.ok(
+      errors.some((e) => e.code === 'TEMPLATE_SCHEMA_INVALID' && e.file === 'templates/contract.json'),
+      'Expected TEMPLATE_SCHEMA_INVALID for templates/contract.json',
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
