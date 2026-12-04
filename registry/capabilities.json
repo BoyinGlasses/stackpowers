@@ -113,7 +113,9 @@
         "deterministic CLI",
         "sp validate",
         "sp evidence",
-        "sp gate"
+        "sp gate",
+        "sp scope",
+        "sp verify"
       ]
     },
     {
@@ -174,6 +176,36 @@
         "evaluate acceptance gate",
         "detect test weakening",
         "attack-the-premise check"
+      ]
+    },
+    {
+      "id": "scope-diff",
+      "kind": "tool",
+      "path": "tools/lib/scope-diff.mjs",
+      "routes": ["bug-fix", "feature", "refactor", "performance", "review-only", "pr-finishing"],
+      "rigor_min": "direct",
+      "executor": "T0",
+      "upstream_source": "pstack",
+      "upstream_decision": "extend",
+      "activation_cues": [
+        "sp scope review",
+        "Missing Extra Misunderstood",
+        "blast radius and deferred work"
+      ]
+    },
+    {
+      "id": "verifier-runner",
+      "kind": "tool",
+      "path": "tools/lib/verifier-runner.mjs",
+      "routes": ["bug-fix", "feature", "refactor", "performance", "verifier-maintenance", "pr-finishing", "autonomous-run"],
+      "rigor_min": "verified",
+      "executor": "T0",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve",
+      "activation_cues": [
+        "sp verify run",
+        "negative control calibration",
+        "emit 14-field evidence receipt"
       ]
     },
     {
