@@ -27,7 +27,6 @@ import {
   postMergeAudit,
   shipStack,
 } from '../tools/lib/integration.mjs';
-import { listEvals, runEvals } from '../tools/lib/eval-runner.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1141,6 +1140,7 @@ async function main() {
         process.exit(2);
       }
 
+      const { listEvals, runEvals } = await import('../tools/lib/eval-runner.mjs');
       const rootArg = requireNonEmptyFlag(flags, 'root', jsonMode, `eval ${sub}`);
       const rootDir = rootArg ? path.resolve(rootArg) : DEFAULT_ROOT;
       const tier = flags.tier !== undefined ? requireNonEmptyFlag(flags, 'tier', jsonMode, `eval ${sub}`) : 'all';
