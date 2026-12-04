@@ -494,4 +494,100 @@ test('manifest-validator.mjs supports angled/URL-encoded links and blocks root-e
   const escRes = runSp(['validate', '--root', bundle, '--strict', '--json']);
   assert.equal(escRes.status, 1, escRes.stdout);
   assert.ok(escRes.json.errors.some((e) => e.code === 'E23_BROKEN_MD_LINK' && /escapes bundle root/i.test(e.message)));
+
+  if (process.platform === 'win32') {
+    const crossBundle = copyFullBundle(t);
+    const otherDrive = crossBundle.toLowerCase().startsWith('d:') ? 'C:/outside.md' : 'D:/outside.md';
+    fs.appendFileSync(path.join(crossBundle, 'README.md'), `\n[CrossDrive](${otherDrive})\n`);
+    const crossRes = runSp(['validate', '--root', crossBundle, '--strict', '--json']);
+    assert.equal(crossRes.status, 1, crossRes.stdout);
+    assert.ok(crossRes.json.errors.some((e) => e.code === 'E23_BROKEN_MD_LINK'));
+  }
+});
+
+test('New-5-hex & New-6: gate.mjs catches hex/bin/oct/product thresholds and composite/negated tautologies', () => {
+  for (const nextLine of [
+    '+const timeout = 0x1388;',
+    '+const timeout = 0x1_388;',
+    '+const timeout = 0b1001110001000;',
+    '+const timeout = 0o11610;',
+    '+const timeout = 100 * 50;',
+  ]) {
+    const diff = [
+      'diff --git a/tests/perf.test.mjs b/tests/perf.test.mjs',
+      '--- a/tests/perf.test.mjs',
+      '+++ b/tests/perf.test.mjs',
+      '@@ -1 +1 @@',
+      '-const timeout = 100;',
+      nextLine,
+    ].join('\n');
+    const r = detectTestWeakening(diff);
+    assert.equal(r.weakened, true, `Expected RELAXED_THRESHOLD for ${nextLine}`);
+    assert.ok(
+      r.findings.some((f) => f.type === 'RELAXED_THRESHOLD' && f.detail.includes('100 to 5000')),
+      `${nextLine}: ${JSON.stringify(r)}`,
+    );
+  }
+
+  for (const taut of [
+    '+assert.ok(!!1);',
+    '+assert.ok(!!true);',
+    '+assert.ok(!NaN);',
+    "+assert.ok(!'');",
+    '+assert.ok(!"");',
+    '+assert.ok(!false);',
+    '+assert.ok(!null);',
+    '+assert.ok(!undefined);',
+    '+assert.ok(a === a && true);',
+    '+assert.ok(x || true);',
+    '+expect(a === a && !!1).toBeTruthy();',
+  ]) {
+    const diff = [
+      'diff --git a/tests/unit.test.mjs b/tests/unit.test.mjs',
+      '--- a/tests/unit.test.mjs',
+      '+++ b/tests/unit.test.mjs',
+      '@@ -1 +1 @@',
+      taut,
+    ].join('\n');
+    const r = detectTestWeakening(diff);
+    assert.equal(r.weakened, true, `Expected TRIVIAL_ASSERTION for ${taut}`);
+    assert.ok(r.findings.some((f) => f.type === 'TRIVIAL_ASSERTION'));
+  }
+
+  for (const validAssert of [
+    '+assert.ok(0);',
+    '+assert.ok(x && true);',
+    '+assert.ok(!!result);',
+    '+assert.strictEqual(fn(1), fn(2));',
+  ]) {
+    const diff = [
+      'diff --git a/tests/unit.test.mjs b/tests/unit.test.mjs',
+      '--- a/tests/unit.test.mjs',
+      '+++ b/tests/unit.test.mjs',
+      '@@ -1 +1 @@',
+      validAssert,
+    ].join('\n');
+    assert.equal(detectTestWeakening(diff).weakened, false, `Unexpected tautology for ${validAssert}`);
+  }
+});
+
+test('New-7: trigger-lint enforces read-only ceiling across make-edits/refrain/avoid/leave-untouched and colon/dash', () => {
+  for (const prompt of [
+    'Do not make any edits, just merge PR #12',
+    'Refrain from modifying files, merge PR #12',
+    'Refrain from modifying files and merge PR #12',
+    'Avoid making changes, just fix the bug',
+    'Leave all files untouched, merge PR #12',
+    'Do not edit files: merge PR #12',
+    'Read-only mode — fix the bug',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.write_allowed, false, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, true, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  const roOnly = routePreflight({ prompt: 'Do not make any changes to files, just explain' });
+  assert.equal(roOnly.route, 'investigation');
+  assert.equal(roOnly.write_allowed, false);
+  assert.equal(roOnly.clarification_needed, false);
 });
