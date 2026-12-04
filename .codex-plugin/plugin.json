@@ -1,0 +1,40 @@
+{
+  "name": "stackpowers",
+  "version": "0.1.0",
+  "description": "Adaptive, verification-first agentic engineering plugin framework",
+  "author": {
+    "name": "BoyinGlasses",
+    "url": "https://github.com/BoyinGlasses"
+  },
+  "homepage": "https://github.com/BoyinGlasses/stackpowers",
+  "repository": "https://github.com/BoyinGlasses/stackpowers",
+  "license": "MIT",
+  "keywords": [
+    "stackpowers",
+    "verification",
+    "engineering",
+    "workflows"
+  ],
+  "skills": "./skills/",
+  "hooks": {},
+  "interface": {
+    "displayName": "Stackpowers",
+    "shortDescription": "Adaptive, verification-first engineering plugin framework",
+    "longDescription": "Disciplined adaptive routing, real product-path verification, scope integrity, and evidence-gated completion for coding agents.",
+    "developerName": "BoyinGlasses",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Interactive",
+      "Read",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "Use stackpowers to fix a failing test and verify the real CLI path",
+      "Review this diff against the task contract for scope creep and missing proof"
+    ],
+    "websiteURL": "https://github.com/BoyinGlasses/stackpowers",
+    "brandColor": "#F59E0B",
+    "logo": "./assets/icon.png",
+    "screenshots": []
+  }
+}
