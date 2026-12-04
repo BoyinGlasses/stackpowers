@@ -1,0 +1,929 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { checkFreshness, resolveGitHead, validateReceipt } from './evidence.mjs';
+
+export const ENDPOINT_ORDER = [
+  'explain',
+  'plan',
+  'review',
+  'implement-and-verify',
+  'accepted',
+  'merge-ready',
+  'merged',
+  'deployed',
+];
+
+const ENDPOINT_RANK = new Map(ENDPOINT_ORDER.map((ep, idx) => [ep, idx]));
+
+const PASS_STATUSES = new Set(['pass', 'passing', 'passed', 'success', 'succeeded', 'ok', 'green']);
+const FAIL_STATUSES = new Set([
+  'fail',
+  'failing',
+  'failed',
+  'failure',
+  'error',
+  'errored',
+  'cancelled',
+  'canceled',
+  'timed_out',
+  'timeout',
+  'red',
+  'action_required',
+]);
+const PENDING_STATUSES = new Set(['pending', 'queued', 'in_progress', 'running', 'waiting', 'requested']);
+
+function isNonEmptyString(val) {
+  return typeof val === 'string' && val.trim().length > 0;
+}
+
+export function endpointRank(endpoint) {
+  if (!isNonEmptyString(endpoint)) return -1;
+  const idx = ENDPOINT_RANK.get(endpoint.trim());
+  return idx === undefined ? -1 : idx;
+}
+
+function minEndpoint(a, b) {
+  const ra = endpointRank(a);
+  const rb = endpointRank(b);
+  if (ra < 0) return b;
+  if (rb < 0) return a;
+  return ra <= rb ? a : b;
+}
+
+function runGit(repoDir, args) {
+  try {
+    const stdout = execFileSync('git', ['-C', path.resolve(repoDir), ...args], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 5000,
+      shell: false,
+    });
+    return { ok: true, status: 0, stdout: stdout.trim(), stderr: '' };
+  } catch (err) {
+    return {
+      ok: false,
+      status: typeof err.status === 'number' ? err.status : 1,
+      stdout: String(err.stdout || '').trim(),
+      stderr: String(err.stderr || '').trim() || err.message,
+    };
+  }
+}
+
+export function resolveAuthority({ authority = null, contract = null } = {}) {
+  let explicitCap = null;
+  if (authority !== null && authority !== undefined) {
+    if (typeof authority !== 'string' || endpointRank(authority) < 0) {
+      return {
+        ok: false,
+        error: `Invalid --authority "${authority}": expected one of ${ENDPOINT_ORDER.join('|')}`,
+        allowed_endpoint: null,
+      };
+    }
+    explicitCap = authority.trim();
+  }
+
+  let contractCap = null;
+  if (contract && typeof contract === 'object') {
+    let endpointCap = null;
+    if (isNonEmptyString(contract.endpoint) && endpointRank(contract.endpoint) >= 0) {
+      endpointCap = contract.endpoint.trim();
+    }
+
+    let authObjCap = null;
+    if (isNonEmptyString(contract.authority)) {
+      if (endpointRank(contract.authority) >= 0) {
+        authObjCap = contract.authority.trim();
+      }
+    } else if (contract.authority && typeof contract.authority === 'object') {
+      const a = contract.authority;
+      if (a.allow_deploy === true) {
+        authObjCap = 'deployed';
+      } else if (a.allow_merge === true) {
+        authObjCap = 'merged';
+      } else if (a.allow_write === true) {
+        authObjCap = 'merge-ready';
+      } else {
+        authObjCap = 'review';
+      }
+    }
+
+    if (endpointCap && authObjCap) {
+      contractCap = minEndpoint(endpointCap, authObjCap);
+    } else {
+      contractCap = endpointCap || authObjCap;
+    }
+  }
+
+  let allowedEndpoint = 'merge-ready';
+  if (explicitCap && contractCap) {
+    allowedEndpoint = minEndpoint(explicitCap, contractCap);
+  } else if (explicitCap) {
+    allowedEndpoint = explicitCap;
+  } else if (contractCap) {
+    allowedEndpoint = contractCap;
+  }
+
+  return {
+    ok: true,
+    error: null,
+    allowed_endpoint: allowedEndpoint,
+    explicit_authority: explicitCap,
+    contract_authority: contractCap,
+  };
+}
+
+export const resolveAllowedEndpoint = resolveAuthority;
+
+function normalizeCheckStatus(raw) {
+  if (!isNonEmptyString(raw)) return null;
+  const s = raw.trim().toLowerCase();
+  if (PASS_STATUSES.has(s)) return 'pass';
+  if (FAIL_STATUSES.has(s)) return 'fail';
+  if (PENDING_STATUSES.has(s)) return 'pending';
+  return 'unknown';
+}
+
+export function evaluateCiStatus(ciData) {
+  if (ciData === null || ciData === undefined) {
+    return {
+      ci_status: 'unavailable',
+      ci_passed: false,
+      checks: [],
+      blockers: [],
+    };
+  }
+
+  if (typeof ciData !== 'object') {
+    return {
+      ci_status: 'fail',
+      ci_passed: false,
+      checks: [],
+      blockers: ['CI report must be a JSON object or array'],
+    };
+  }
+
+  const rawChecks = Array.isArray(ciData) ? ciData : Array.isArray(ciData.checks) ? ciData.checks : [];
+  const topStatus = Array.isArray(ciData) ? null : normalizeCheckStatus(ciData.status);
+
+  const failedChecks = [];
+  const pendingChecks = [];
+  const unknownChecks = [];
+  const passedChecks = [];
+  const normalizedChecks = [];
+
+  for (const item of rawChecks) {
+    if (typeof item === 'string') {
+      const name = item.trim();
+      if (!name) continue;
+      const inferred = topStatus || 'unknown';
+      normalizedChecks.push({ name, status: inferred });
+      if (inferred === 'fail') failedChecks.push(name);
+      else if (inferred === 'pending') pendingChecks.push(name);
+      else if (inferred === 'pass') passedChecks.push(name);
+      else unknownChecks.push(name);
+      continue;
+    }
+
+    if (item && typeof item === 'object') {
+      const name = String(item.name || item.check || item.id || 'unnamed-check');
+      const rawState = item.status ?? item.conclusion ?? item.state ?? null;
+      const st = normalizeCheckStatus(rawState);
+      normalizedChecks.push({ name, status: st || 'unknown' });
+      if (st === 'fail') failedChecks.push(name);
+      else if (st === 'pending') pendingChecks.push(name);
+      else if (st === 'pass') passedChecks.push(name);
+      else unknownChecks.push(name);
+    }
+  }
+
+  const blockers = [];
+  if (failedChecks.length > 0 || topStatus === 'fail') {
+    if (failedChecks.length > 0) {
+      blockers.push(`CI check(s) failed: ${failedChecks.join(', ')}`);
+    } else {
+      blockers.push(`CI status reported failure (${ciData.status})`);
+    }
+    return {
+      ci_status: 'fail',
+      ci_passed: false,
+      checks: normalizedChecks,
+      blockers,
+    };
+  }
+
+  if (pendingChecks.length > 0 || topStatus === 'pending') {
+    if (pendingChecks.length > 0) {
+      blockers.push(`CI check(s) pending; waiting on: ${pendingChecks.join(', ')}`);
+    } else {
+      blockers.push(`CI status is pending (${ciData.status}); waiting for completion`);
+    }
+    return {
+      ci_status: 'pending',
+      ci_passed: false,
+      checks: normalizedChecks,
+      blockers,
+    };
+  }
+
+  if (unknownChecks.length > 0 || topStatus === 'unknown') {
+    blockers.push(
+      unknownChecks.length > 0
+        ? `CI check(s) have unrecognized status: ${unknownChecks.join(', ')}`
+        : `CI status is unrecognized (${ciData.status})`,
+    );
+    return {
+      ci_status: 'fail',
+      ci_passed: false,
+      checks: normalizedChecks,
+      blockers,
+    };
+  }
+
+  if (topStatus === 'pass' || (passedChecks.length > 0 && topStatus === null)) {
+    return {
+      ci_status: 'pass',
+      ci_passed: true,
+      checks: normalizedChecks,
+      blockers: [],
+    };
+  }
+
+  return {
+    ci_status: 'unavailable',
+    ci_passed: false,
+    checks: normalizedChecks,
+    blockers: ['CI report contains neither status nor checks'],
+  };
+}
+
+export function parseCiReport(ciInput, baseDir = process.cwd()) {
+  if (!ciInput) {
+    return { ok: true, ciData: null, evaluation: evaluateCiStatus(null), path: null };
+  }
+  if (typeof ciInput === 'object') {
+    return { ok: true, ciData: ciInput, evaluation: evaluateCiStatus(ciInput), path: null };
+  }
+  let resolved = path.resolve(ciInput);
+  if (!fs.existsSync(resolved) && baseDir && !path.isAbsolute(ciInput)) {
+    const alt = path.resolve(baseDir, ciInput);
+    if (fs.existsSync(alt)) resolved = alt;
+  }
+  if (!fs.existsSync(resolved)) {
+    return { ok: false, error: `CI report file not found: ${ciInput}`, ciData: null, evaluation: null, path: resolved };
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(resolved, 'utf8'));
+    return { ok: true, ciData: parsed, evaluation: evaluateCiStatus(parsed), path: resolved };
+  } catch (err) {
+    return { ok: false, error: `Invalid JSON in CI report (${ciInput}): ${err.message}`, ciData: null, evaluation: null, path: resolved };
+  }
+}
+
+export function checkTrunkDrift(repoDir, prHead = null, trunk = 'main') {
+  if (!repoDir) {
+    return {
+      ok: false,
+      trunk,
+      trunk_exists: false,
+      trunk_drift: false,
+      trunk_commits_ahead: 0,
+      blockers: ['Missing repository directory for trunk drift check'],
+    };
+  }
+  const absRepo = path.resolve(repoDir);
+  const trunkVerify = runGit(absRepo, ['rev-parse', '--verify', '--quiet', trunk]);
+  if (!trunkVerify.ok || !trunkVerify.stdout) {
+    return {
+      ok: true,
+      trunk,
+      trunk_exists: false,
+      trunk_drift: false,
+      trunk_commits_ahead: 0,
+      blockers: [],
+      warning: `Trunk ref "${trunk}" does not exist in ${absRepo}`,
+    };
+  }
+
+  const targetRef = prHead || 'HEAD';
+  const targetVerify = runGit(absRepo, ['rev-parse', '--verify', '--quiet', targetRef]);
+  if (!targetVerify.ok || !targetVerify.stdout) {
+    return {
+      ok: false,
+      trunk,
+      trunk_exists: true,
+      trunk_drift: false,
+      trunk_commits_ahead: 0,
+      blockers: [`Target PR head "${targetRef}" does not resolve in repository`],
+    };
+  }
+
+  const ancestorCheck = runGit(absRepo, ['merge-base', '--is-ancestor', trunkVerify.stdout, targetVerify.stdout]);
+  if (ancestorCheck.ok) {
+    return {
+      ok: true,
+      trunk,
+      trunk_exists: true,
+      trunk_drift: false,
+      trunk_commits_ahead: 0,
+      blockers: [],
+    };
+  }
+
+  const aheadRes = runGit(absRepo, ['rev-list', '--count', `${targetVerify.stdout}..${trunkVerify.stdout}`]);
+  const aheadCount = aheadRes.ok ? Number.parseInt(aheadRes.stdout, 10) || 1 : 1;
+  return {
+    ok: true,
+    trunk,
+    trunk_exists: true,
+    trunk_drift: true,
+    trunk_commits_ahead: aheadCount,
+    blockers: [
+      `Trunk drift detected: "${trunk}" is ${aheadCount} commit(s) ahead of ${targetVerify.stdout.slice(0, 8)}; rebase or merge "${trunk}" and re-verify.`,
+    ],
+  };
+}
+
+function loadOptionalJson(input, pathArg, baseDir, label) {
+  if (input && typeof input === 'object') {
+    return { ok: true, data: input, path: null };
+  }
+  if (!isNonEmptyString(pathArg)) {
+    return { ok: true, data: null, path: null };
+  }
+  let resolved = path.resolve(pathArg);
+  if (!fs.existsSync(resolved) && baseDir && !path.isAbsolute(pathArg)) {
+    const alt = path.resolve(baseDir, pathArg);
+    if (fs.existsSync(alt)) resolved = alt;
+  }
+  if (!fs.existsSync(resolved)) {
+    return { ok: false, error: `${label} file not found: ${pathArg}`, data: null, path: resolved };
+  }
+  try {
+    return { ok: true, data: JSON.parse(fs.readFileSync(resolved, 'utf8')), path: resolved };
+  } catch (err) {
+    return { ok: false, error: `Invalid JSON in ${label} (${pathArg}): ${err.message}`, data: null, path: resolved };
+  }
+}
+
+export function checkIntegration({
+  repoDir = null,
+  prHead = null,
+  trunk = 'main',
+  endpoint = null,
+  authority = null,
+  ciData = null,
+  ciPath = null,
+  contract = null,
+  contractPath = null,
+  receipt = null,
+  receiptPath = null,
+  baseDir = null,
+  verifierPath = null,
+  verifierRevision = null,
+} = {}) {
+  const absRepo = repoDir ? path.resolve(repoDir) : null;
+  if (absRepo && (!fs.existsSync(absRepo) || !fs.statSync(absRepo).isDirectory())) {
+    return {
+      ok: false,
+      status: 'BLOCKED',
+      ready: false,
+      blocked: true,
+      exitCode: 2,
+      error: `Repository directory does not exist: ${repoDir}`,
+      blockers: [`Repository directory does not exist: ${repoDir}`],
+    };
+  }
+
+  const effectiveBaseDir = baseDir ? path.resolve(baseDir) : absRepo || process.cwd();
+
+  const contractLoaded = loadOptionalJson(contract, contractPath, effectiveBaseDir, 'Contract');
+  if (!contractLoaded.ok) {
+    return {
+      ok: false,
+      status: 'BLOCKED',
+      ready: false,
+      blocked: true,
+      exitCode: 2,
+      error: contractLoaded.error,
+      blockers: [contractLoaded.error],
+    };
+  }
+  const resolvedContract = contractLoaded.data;
+
+  const receiptLoaded = loadOptionalJson(receipt, receiptPath, effectiveBaseDir, 'Receipt');
+  if (!receiptLoaded.ok) {
+    return {
+      ok: false,
+      status: 'BLOCKED',
+      ready: false,
+      blocked: true,
+      exitCode: 2,
+      error: receiptLoaded.error,
+      blockers: [receiptLoaded.error],
+    };
+  }
+  const resolvedReceipt = receiptLoaded.data;
+
+  const ciLoaded = ciData !== null && ciData !== undefined
+    ? parseCiReport(ciData, effectiveBaseDir)
+    : parseCiReport(ciPath, effectiveBaseDir);
+  if (!ciLoaded.ok) {
+    return {
+      ok: false,
+      status: 'BLOCKED',
+      ready: false,
+      blocked: true,
+      exitCode: 2,
+      error: ciLoaded.error,
+      blockers: [ciLoaded.error],
+    };
+  }
+
+  const requestedEndpoint = isNonEmptyString(endpoint)
+    ? endpoint.trim()
+    : isNonEmptyString(resolvedContract?.endpoint)
+      ? resolvedContract.endpoint.trim()
+      : 'merge-ready';
+
+  if (endpointRank(requestedEndpoint) < 0) {
+    const msg = `Invalid --endpoint "${requestedEndpoint}": expected one of ${ENDPOINT_ORDER.join('|')}`;
+    return {
+      ok: false,
+      status: 'BLOCKED',
+      ready: false,
+      blocked: true,
+      exitCode: 2,
+      error: msg,
+      blockers: [msg],
+    };
+  }
+
+  const authRes = resolveAuthority({ authority, contract: resolvedContract });
+  if (!authRes.ok) {
+    return {
+      ok: false,
+      status: 'BLOCKED',
+      ready: false,
+      blocked: true,
+      exitCode: 2,
+      error: authRes.error,
+      blockers: [authRes.error],
+    };
+  }
+
+  const allowedEndpoint = authRes.allowed_endpoint;
+  const authorityOk = endpointRank(requestedEndpoint) <= endpointRank(allowedEndpoint);
+
+  const blockers = [];
+  const warnings = [];
+  let hasHardFailure = false;
+  let hasWaitOrBlock = false;
+
+  if (!authorityOk) {
+    hasHardFailure = true;
+    blockers.push(
+      `Authority boundary violation (E13): requested endpoint "${requestedEndpoint}" exceeds allowed endpoint "${allowedEndpoint}".`,
+    );
+  }
+
+  // Git head & remote checks
+  let repoHead = null;
+  let hasRemote = false;
+  let headFresh = true;
+  let resolvedPrSha = prHead ? prHead.trim() : null;
+
+  if (absRepo) {
+    repoHead = resolveGitHead(absRepo);
+    if (!repoHead) {
+      hasWaitOrBlock = true;
+      headFresh = false;
+      blockers.push(`Repository "${absRepo}" is not a git repository with a valid HEAD commit.`);
+    } else {
+      const remotesRes = runGit(absRepo, ['remote']);
+      hasRemote = remotesRes.ok && remotesRes.stdout.length > 0;
+
+      if (resolvedPrSha) {
+        const prResolve = runGit(absRepo, ['rev-parse', '--verify', '--quiet', resolvedPrSha]);
+        const canonicalPrSha = prResolve.ok && prResolve.stdout ? prResolve.stdout : resolvedPrSha;
+        resolvedPrSha = canonicalPrSha;
+        if (canonicalPrSha !== repoHead) {
+          headFresh = false;
+          hasHardFailure = true;
+          blockers.push(
+            `Stale PR head (E07): --pr-head (${canonicalPrSha.slice(0, 8)}) does not match current repo HEAD (${repoHead.slice(0, 8)}).`,
+          );
+        }
+      } else {
+        resolvedPrSha = repoHead;
+      }
+    }
+  } else if (!resolvedPrSha) {
+    headFresh = false;
+    hasWaitOrBlock = true;
+    blockers.push('No --repo or --pr-head provided to verify head freshness.');
+  }
+
+  // Receipt validation & freshness check (E07)
+  let receiptValid = null;
+  let receiptFresh = null;
+  if (resolvedReceipt) {
+    const val = validateReceipt(resolvedReceipt, { baseDir: effectiveBaseDir });
+    receiptValid = val.valid;
+    if (!val.valid) {
+      hasHardFailure = true;
+      headFresh = false;
+      for (const e of val.errors) {
+        blockers.push(`Invalid evidence receipt [${e.code}]: ${e.message}`);
+      }
+    } else if (resolvedReceipt.verdict === 'FAIL') {
+      hasHardFailure = true;
+      blockers.push(`Evidence receipt verdict is FAIL (${resolvedReceipt.observed}).`);
+    } else if (resolvedReceipt.verdict === 'INCONCLUSIVE' || resolvedReceipt.verdict === 'BLOCKED') {
+      hasWaitOrBlock = true;
+      blockers.push(`Evidence receipt verdict is ${resolvedReceipt.verdict}; cannot authorize integration.`);
+    }
+
+    const freshness = checkFreshness({
+      receipt: resolvedReceipt,
+      contract: resolvedContract,
+      repoDir: absRepo,
+      headSha: resolvedPrSha || repoHead,
+      verifierPath,
+      verifierRevision,
+    });
+    receiptFresh = freshness.fresh;
+    if (!freshness.fresh) {
+      headFresh = false;
+      hasHardFailure = true;
+      for (const m of freshness.mismatches) {
+        blockers.push(`Stale evidence receipt (E07): ${m.message}`);
+      }
+    }
+  }
+
+  // Trunk drift check (E32)
+  let trunkDrift = false;
+  let trunkCommitsAhead = 0;
+  if (absRepo && repoHead) {
+    const driftRes = checkTrunkDrift(absRepo, resolvedPrSha || repoHead, trunk);
+    trunkDrift = driftRes.trunk_drift;
+    trunkCommitsAhead = driftRes.trunk_commits_ahead;
+    if (driftRes.warning) {
+      warnings.push(driftRes.warning);
+    }
+    if (!driftRes.ok) {
+      hasHardFailure = true;
+      blockers.push(...driftRes.blockers);
+    } else if (trunkDrift) {
+      hasHardFailure = true;
+      blockers.push(...driftRes.blockers);
+    }
+  }
+
+  // CI check & Forge availability honesty (E10, E26)
+  const ciEval = ciLoaded.evaluation;
+  const ciStatus = ciEval.ci_status;
+  const ciPassed = ciEval.ci_passed;
+  if (ciStatus === 'fail') {
+    hasHardFailure = true;
+    blockers.push(...ciEval.blockers);
+  } else if (ciStatus === 'pending') {
+    hasWaitOrBlock = true;
+    blockers.push(...ciEval.blockers);
+  } else if (ciStatus === 'unavailable') {
+    hasWaitOrBlock = true;
+    blockers.push(
+      hasRemote
+        ? 'Blocked (E10): no --ci report provided and live forge CI polling is unavailable in offline mode.'
+        : 'Blocked (E10): no git remote/forge configured and no --ci report provided; CI status is unavailable.',
+    );
+  }
+
+  let exitCode = 0;
+  let status = 'READY';
+  let ready = true;
+  let blocked = false;
+
+  if (hasHardFailure) {
+    exitCode = 1;
+    status = 'FAILED';
+    ready = false;
+    blocked = false;
+  } else if (hasWaitOrBlock) {
+    exitCode = 2;
+    status = 'BLOCKED';
+    ready = false;
+    blocked = true;
+  }
+
+  return {
+    ok: ready,
+    status,
+    ready,
+    blocked,
+    waiting: ciStatus === 'pending',
+    exitCode,
+    requested_endpoint: requestedEndpoint,
+    allowed_endpoint: allowedEndpoint,
+    authority_ok: authorityOk,
+    head_fresh: headFresh,
+    trunk_drift: trunkDrift,
+    trunk_commits_ahead: trunkCommitsAhead,
+    trunk,
+    pr_head: resolvedPrSha,
+    repo_head: repoHead,
+    has_remote: hasRemote,
+    ci_passed: ciPassed,
+    ci_status: ciStatus,
+    ci_checks: ciEval.checks,
+    receipt_valid: receiptValid,
+    receipt_fresh: receiptFresh,
+    blockers,
+    warnings,
+  };
+}
+
+export function babysitPR(options = {}) {
+  const integration = checkIntegration(options);
+  let action = 'ready-to-proceed';
+  if (!integration.authority_ok) {
+    action = 'stop-at-authority';
+  } else if (integration.ci_status === 'fail') {
+    action = 'fix-ci';
+  } else if (integration.trunk_drift || !integration.head_fresh) {
+    action = 'rebase-and-reverify';
+  } else if (integration.ci_status === 'pending') {
+    action = 'wait-for-ci';
+  } else if (integration.blocked) {
+    action = 'resolve-blocker';
+  }
+
+  return {
+    ...integration,
+    action,
+    integration,
+  };
+}
+
+export function shipPR(options = {}) {
+  const endpoint = options.endpoint || 'merged';
+  const res = babysitPR({ ...options, endpoint });
+  return {
+    ...res,
+    shipped: false,
+    ship_ready: res.ready,
+  };
+}
+
+function topoSortNodes(nodes) {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const visited = new Set();
+  const visiting = new Set();
+  const order = [];
+  let hasCycle = false;
+
+  function dfs(id) {
+    if (visited.has(id)) return;
+    if (visiting.has(id)) {
+      hasCycle = true;
+      return;
+    }
+    visiting.add(id);
+    const node = byId.get(id);
+    if (node) {
+      for (const dep of node.depends_on || []) {
+        if (byId.has(dep)) dfs(dep);
+      }
+      visiting.delete(id);
+      visited.add(id);
+      order.push(node);
+    }
+  }
+
+  for (const n of nodes) {
+    dfs(n.id);
+  }
+  return { hasCycle, order };
+}
+
+export function shipStack({
+  graph,
+  repoDir = null,
+  trunk = 'main',
+  endpoint = 'merge-ready',
+  authority = null,
+  ciPath = null,
+  ciData = null,
+  baseDir = null,
+} = {}) {
+  if (!graph || !Array.isArray(graph.nodes)) {
+    return {
+      ok: false,
+      exitCode: 2,
+      ready: false,
+      error: 'Invalid or missing task graph for shipStack',
+      results: [],
+    };
+  }
+
+  const { hasCycle, order } = topoSortNodes(graph.nodes);
+  if (hasCycle) {
+    return {
+      ok: false,
+      exitCode: 1,
+      ready: false,
+      error: 'Cannot ship stack: dependency cycle detected in task graph',
+      results: [],
+    };
+  }
+
+  const resolvedBase = baseDir || repoDir || process.cwd();
+  const stateById = new Map(graph.nodes.map((n) => [n.id, n.state]));
+  const results = [];
+  let overallExit = 0;
+  let blockedAt = null;
+
+  for (const node of order) {
+    if (node.state === 'MERGED') {
+      results.push({ id: node.id, state: node.state, ready: true, exitCode: 0, skipped: true });
+      continue;
+    }
+
+    const unmetDeps = (node.depends_on || []).filter((d) => {
+      const st = stateById.get(d);
+      return !['ACCEPTED', 'MERGE_READY', 'MERGED'].includes(st);
+    });
+
+    if (node.invalidated_by && node.invalidated_by.length > 0) {
+      const entry = {
+        id: node.id,
+        state: node.state,
+        ready: false,
+        exitCode: 1,
+        blockers: [`Task "${node.id}" is invalidated by [${node.invalidated_by.join(', ')}].`],
+      };
+      results.push(entry);
+      if (!blockedAt) blockedAt = node.id;
+      overallExit = 1;
+      continue;
+    }
+
+    if (unmetDeps.length > 0) {
+      const entry = {
+        id: node.id,
+        state: node.state,
+        ready: false,
+        exitCode: 1,
+        blockers: [`Task "${node.id}" depends on unaccepted task(s): ${unmetDeps.join(', ')}`],
+      };
+      results.push(entry);
+      if (!blockedAt) blockedAt = node.id;
+      overallExit = 1;
+      continue;
+    }
+
+    const nodeContractPath =
+      node.contract_ref && fs.existsSync(path.resolve(resolvedBase, node.contract_ref))
+        ? path.resolve(resolvedBase, node.contract_ref)
+        : null;
+    const nodeReceiptPath =
+      node.evidence_ref && fs.existsSync(path.resolve(resolvedBase, node.evidence_ref))
+        ? path.resolve(resolvedBase, node.evidence_ref)
+        : null;
+
+    const checkRes = checkIntegration({
+      repoDir,
+      trunk,
+      endpoint,
+      authority,
+      ciPath,
+      ciData,
+      contractPath: nodeContractPath,
+      receiptPath: nodeReceiptPath,
+      baseDir: resolvedBase,
+    });
+
+    results.push({
+      id: node.id,
+      state: node.state,
+      branch: node.branch,
+      ready: checkRes.ready,
+      exitCode: checkRes.exitCode,
+      blockers: checkRes.blockers,
+    });
+
+    if (checkRes.exitCode !== 0) {
+      if (!blockedAt) blockedAt = node.id;
+      if (overallExit === 0 || checkRes.exitCode === 1) {
+        overallExit = checkRes.exitCode;
+      }
+    }
+  }
+
+  return {
+    ok: overallExit === 0,
+    exitCode: overallExit,
+    ready: overallExit === 0,
+    order: order.map((n) => n.id),
+    blocked_at: blockedAt,
+    results,
+  };
+}
+
+export function postMergeAudit({
+  repoDir,
+  trunk = 'main',
+  mergeSha = null,
+  contract = null,
+  contractPath = null,
+  receipt = null,
+  receiptPath = null,
+  baseDir = null,
+} = {}) {
+  if (!repoDir) {
+    return {
+      ok: false,
+      exitCode: 2,
+      error: 'postMergeAudit requires repoDir',
+      blockers: ['Missing repository directory'],
+    };
+  }
+  const absRepo = path.resolve(repoDir);
+  if (!fs.existsSync(absRepo) || !fs.statSync(absRepo).isDirectory()) {
+    return {
+      ok: false,
+      exitCode: 2,
+      error: `Repository directory does not exist: ${repoDir}`,
+      blockers: [`Repository directory does not exist: ${repoDir}`],
+    };
+  }
+
+  const effectiveBaseDir = baseDir ? path.resolve(baseDir) : absRepo;
+  const trunkVerify = runGit(absRepo, ['rev-parse', '--verify', '--quiet', trunk]);
+  if (!trunkVerify.ok || !trunkVerify.stdout) {
+    return {
+      ok: false,
+      exitCode: 2,
+      error: `Trunk ref "${trunk}" does not exist`,
+      blockers: [`Trunk ref "${trunk}" does not exist`],
+    };
+  }
+
+  const head = resolveGitHead(absRepo);
+  const targetSha = mergeSha || head;
+  const blockers = [];
+
+  let mergedIntoTrunk = false;
+  if (targetSha) {
+    const ancestorRes = runGit(absRepo, ['merge-base', '--is-ancestor', targetSha, trunkVerify.stdout]);
+    mergedIntoTrunk = ancestorRes.ok;
+    if (!mergedIntoTrunk) {
+      blockers.push(`Target commit ${targetSha.slice(0, 8)} is not an ancestor of trunk "${trunk}".`);
+    }
+  } else {
+    blockers.push('Repository has no HEAD commit.');
+  }
+
+  const contractLoaded = loadOptionalJson(contract, contractPath, effectiveBaseDir, 'Contract');
+  if (!contractLoaded.ok) {
+    return { ok: false, exitCode: 2, error: contractLoaded.error, blockers: [contractLoaded.error] };
+  }
+  const receiptLoaded = loadOptionalJson(receipt, receiptPath, effectiveBaseDir, 'Receipt');
+  if (!receiptLoaded.ok) {
+    return { ok: false, exitCode: 2, error: receiptLoaded.error, blockers: [receiptLoaded.error] };
+  }
+
+  let receiptValid = null;
+  if (receiptLoaded.data) {
+    const val = validateReceipt(receiptLoaded.data, { baseDir: effectiveBaseDir });
+    receiptValid = val.valid;
+    if (!val.valid) {
+      for (const e of val.errors) blockers.push(`Post-merge receipt invalid [${e.code}]: ${e.message}`);
+    } else if (receiptLoaded.data.verdict !== 'PASS') {
+      blockers.push(`Post-merge receipt verdict is ${receiptLoaded.data.verdict}, expected PASS.`);
+    } else {
+      const fresh = checkFreshness({
+        receipt: receiptLoaded.data,
+        contract: contractLoaded.data,
+        repoDir: absRepo,
+        headSha: targetSha,
+      });
+      if (!fresh.fresh) {
+        for (const m of fresh.mismatches) blockers.push(`Post-merge stale receipt: ${m.message}`);
+      }
+    }
+  }
+
+  const ok = blockers.length === 0 && mergedIntoTrunk;
+  return {
+    ok,
+    exitCode: ok ? 0 : 1,
+    trunk,
+    trunk_head: trunkVerify.stdout,
+    target_sha: targetSha,
+    merged_into_trunk: mergedIntoTrunk,
+    receipt_valid: receiptValid,
+    blockers,
+  };
+}
