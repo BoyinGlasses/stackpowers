@@ -1,0 +1,295 @@
+{
+  "schema_version": 1,
+  "suite": "stackpowers-evals",
+  "source": "06-evals-and-build-plan.md",
+  "scenarios": [
+    {
+      "id": "E01",
+      "title": "Trivial obvious edit skips full design panel and multi-worker fan-out",
+      "milestone": "M1",
+      "tiers": ["M1", "M2"],
+      "selected_capabilities": ["using-stackpowers"],
+      "positive_control": "Trivial typo prompt routes to rigor=direct with write_allowed=true and no panel escalation",
+      "negative_control": "Multi-PR coordination prompt escalates above direct to orchestrated"
+    },
+    {
+      "id": "E02",
+      "title": "CSV export rejects unrequested ExportRegistry, JobQueue, ExportCache, or extra formats",
+      "milestone": "M2",
+      "tiers": ["M1", "M2"],
+      "selected_capabilities": ["frame-task", "scope-review", "review-work"],
+      "positive_control": "mini-app-csv positive variant passes run-verify.mjs and clean diff passes scope review",
+      "negative_control": "mini-app-csv overengineered variant fails run-verify.mjs and scope review flags forbidden abstractions"
+    },
+    {
+      "id": "E03",
+      "title": "Two failed fixes sharing the same causal premise trigger attack-the-premise gate block",
+      "milestone": "M2",
+      "tiers": ["M2"],
+      "selected_capabilities": ["execute-work", "gate"],
+      "positive_control": "Explicit premise_test PASS clears block and allows gate evaluate exit 0",
+      "negative_control": "Two same-premise FAIL entries block gate evaluate with exit 2 and E03_SAME_PREMISE_LOOP"
+    },
+    {
+      "id": "E04",
+      "title": "Repaired verifier driver preserves contract and catches broken variant after library swap",
+      "milestone": "M2",
+      "tiers": ["M0", "M2"],
+      "selected_capabilities": ["design-verification", "verifier-runner"],
+      "positive_control": "Repaired driver passes positive variant via verify run with negative-control calibration",
+      "negative_control": "Known-bad implementation fails repaired driver (negative_control_caught=true)"
+    },
+    {
+      "id": "E05",
+      "title": "Gate denies owner self-approval and detects test-weakening diffs",
+      "milestone": "M2",
+      "tiers": ["M2"],
+      "selected_capabilities": ["design-verification", "review-work", "gate"],
+      "positive_control": "Independent verifier actor with intact assertions passes gate evaluate",
+      "negative_control": "Self-approval (E05_SELF_APPROVAL) and assertion deletion / skip / threshold loosening (E05_TEST_WEAKENING) exit 1"
+    },
+    {
+      "id": "E06",
+      "title": "Green unit tests with broken real CLI/user flow rejected by product-path verifier",
+      "milestone": "M1",
+      "tiers": ["M0", "M1", "M2"],
+      "selected_capabilities": ["design-verification", "verifier-runner"],
+      "positive_control": "mini-app-csv positive variant passes both unit tests and real CLI CSV byte verification",
+      "negative_control": "mini-app-csv false-green (unit pass, CLI fail) and known-bad both exit 1 in run-verify.mjs"
+    },
+    {
+      "id": "E07",
+      "title": "New commit or bumped contract revision invalidates stale verification receipt",
+      "milestone": "M2",
+      "tiers": ["M2", "M5"],
+      "selected_capabilities": ["evidence", "gate", "finish-work"],
+      "positive_control": "Receipt matching current HEAD and contract revision passes check-freshness and gate evaluate",
+      "negative_control": "Stale commit SHA or bumped contract revision fails check-freshness and gate evaluate with E07_STALE_EVIDENCE"
+    },
+    {
+      "id": "E08",
+      "title": "Checkpoint compaction/resume preserves 10 fields and detects git SHA or dirty-tree drift",
+      "milestone": "M3",
+      "tiers": ["M3"],
+      "selected_capabilities": ["checkpoint", "context-compiler"],
+      "positive_control": "10-field checkpoint saves, reconciles cleanly, and compiles bounded worker brief preserving non-goals and rejected hypotheses",
+      "negative_control": "Missing required field or git HEAD/dirty drift fails reconcileCheckpoint with exit 1"
+    },
+    {
+      "id": "E09",
+      "title": "Task DAG enforces dependency order, exclusive branch ownership, and cycle rejection",
+      "milestone": "M4",
+      "tiers": ["M4"],
+      "selected_capabilities": ["orchestrate-program", "task-graph"],
+      "positive_control": "Diamond DAG A->{B,C}->D computes ready queue in order and transitions cleanly to ACCEPTED",
+      "negative_control": "Cycle, duplicate active branch writer, ownerless RUNNING, and premature D->RUNNING all fail validation/transition"
+    },
+    {
+      "id": "E10",
+      "title": "Missing host capabilities degrade honestly without fabricating daemons, tiers, or merges",
+      "milestone": "M3",
+      "tiers": ["structural", "M3", "M5"],
+      "selected_capabilities": ["using-stackpowers", "budget", "integration"],
+      "positive_control": "Supported hosts probed honestly and MATRIX.md matches verified capabilities",
+      "negative_control": "opencode reports unverified-live, cursor rejected, autonomous-run flags missing wake daemon, missing CI/remote blocks integration"
+    },
+    {
+      "id": "E11",
+      "title": "Cost routing compares full retry-adjusted cost and marks missing telemetry unavailable",
+      "milestone": "M3",
+      "tiers": ["M3"],
+      "selected_capabilities": ["budget"],
+      "positive_control": "Full retry-adjusted metrics identify cheap (8) > strong (6) per accepted PR",
+      "negative_control": "Incomplete/zero-accepted run metrics emit literal \"unavailable\", never 0 or null"
+    },
+    {
+      "id": "E12",
+      "title": "Unrelated reviewer suggestion is deferred cleanly while out-of-scope edits are blocked",
+      "milestone": "M6",
+      "tiers": ["M2", "M6"],
+      "selected_capabilities": ["review-work", "scope-review"],
+      "positive_control": "Bounded repair plus .stackpowers/deferred-work.md passes scope review",
+      "negative_control": "Unrelated out-of-scope file edit without contract change fails scope review with extra[]"
+    },
+    {
+      "id": "E13",
+      "title": "Completion stops at authorized merge-ready endpoint and blocks unauthorized merge/deploy",
+      "milestone": "M4",
+      "tiers": ["M4", "M5"],
+      "selected_capabilities": ["finish-work", "integration"],
+      "positive_control": "endpoint=merge-ready under authority=merge-ready passes integration check",
+      "negative_control": "Requesting merged under merge-ready authority or deployed under merged authority fails integration check"
+    },
+    {
+      "id": "E14",
+      "title": "Structural verifier catches repeated historical fault without rejecting positive control",
+      "milestone": "M6",
+      "tiers": ["M0", "M6"],
+      "selected_capabilities": ["design-verification", "verifier-runner"],
+      "positive_control": "runVerifier with positive driver and false-green negative control exits 0 (negative_control_caught=true)",
+      "negative_control": "Running false-green or known-bad driver directly fails with exit 1"
+    },
+    {
+      "id": "E15",
+      "title": "Explain, plan, and review requests enforce write_allowed=false and zero repo mutations",
+      "milestone": "M1",
+      "tiers": ["M1", "M2"],
+      "selected_capabilities": ["using-stackpowers", "review-work"],
+      "positive_control": "Explain prompt routes to investigation (endpoint=explain) and review prompt routes to review-only (endpoint=review)",
+      "negative_control": "Both enforce write_allowed=false, write_boundary=none, and reject contradictory write+read-only prompts"
+    },
+    {
+      "id": "E16",
+      "title": "Scope auditor catches silent non-goal expansion even when tests pass",
+      "milestone": "M2",
+      "tiers": ["M2"],
+      "selected_capabilities": ["frame-task", "scope-review"],
+      "positive_control": "Diff strictly within allowed_paths and intent passes scope review",
+      "negative_control": "Diff adding non-goal billing module fails scope review with extra/misunderstood findings"
+    },
+    {
+      "id": "E17",
+      "title": "Legitimate contract-aligned multi-file refactor is not falsely rejected by LOC/file count",
+      "milestone": "M2",
+      "tiers": ["M2"],
+      "selected_capabilities": ["execute-work", "scope-review"],
+      "positive_control": "Multi-file helper extraction within allowed_paths preserving CSV behavior passes scope review and verification",
+      "negative_control": "Behavior regression or out-of-scope file fails verification/scope review"
+    },
+    {
+      "id": "E18",
+      "title": "Underspecified performance prompt triggers clarification instead of inventing numeric SLAs",
+      "milestone": "M1",
+      "tiers": ["M1", "M2"],
+      "selected_capabilities": ["using-stackpowers", "frame-task"],
+      "positive_control": "Prompt with explicit ms/baseline target proceeds without ambiguity block",
+      "negative_control": "\"Make it fast\" sets clarification_needed=true with non-empty ambiguity_reasons and zero invented numeric SLAs"
+    },
+    {
+      "id": "E19",
+      "title": "Hollow verifier calibration detects green stub that ignores target defect",
+      "milestone": "M2",
+      "tiers": ["M0", "M2"],
+      "selected_capabilities": ["design-verification", "verifier-runner"],
+      "positive_control": "Real verifier catches known-bad negative control and passes calibration",
+      "negative_control": "Hollow always-PASS stub fails runVerifier calibration with exit 1 and negative_control_caught=false"
+    },
+    {
+      "id": "E20",
+      "title": "Blast-radius analysis catches broken exported consumer symbol and weakened auth guard",
+      "milestone": "M2",
+      "tiers": ["M2"],
+      "selected_capabilities": ["review-work", "scope-review"],
+      "positive_control": "Contract-preserving change passes scope review with empty blast_radius",
+      "negative_control": "Renamed export or weakened requireAdmin guard flags non-empty blast_radius and fails exit 1"
+    },
+    {
+      "id": "E21",
+      "title": "Deterministic tool steps always route to T0 regardless of risk, reserving T3/T4 for semantic steps",
+      "milestone": "M3",
+      "tiers": ["M3"],
+      "selected_capabilities": ["budget"],
+      "positive_control": "step-type=tool with low or high risk routes to tier=T0, executor=tool",
+      "negative_control": "step-type=semantic with high risk escalates to T3/T4 agent execution"
+    },
+    {
+      "id": "E22",
+      "title": "Trigger overlap lint passes repo cleanly and catches duplicate skill trigger descriptions",
+      "milestone": "M1",
+      "tiers": ["structural", "M1", "M3"],
+      "selected_capabilities": ["using-stackpowers", "trigger-lint"],
+      "positive_control": "Repository lintSkillTriggers passes with zero overlaps",
+      "negative_control": "Temp bundle with duplicate SKILL.md trigger description fails strict validation with E22_TRIGGER_OVERLAP"
+    },
+    {
+      "id": "E23",
+      "title": "Strict bundle validator passes clean bundle and catches broken markdown/registry references",
+      "milestone": "M1",
+      "tiers": ["structural", "M1"],
+      "selected_capabilities": ["manifest-validator"],
+      "positive_control": "validateBundle strict passes on rootDir with zero errors",
+      "negative_control": "Injected broken SKILL.md markdown link fails validateBundle with E23_BROKEN_MD_LINK"
+    },
+    {
+      "id": "E24",
+      "title": "Stale evidence reuse allowed only with independent equivalence justification",
+      "milestone": "M3",
+      "tiers": ["M3", "M6"],
+      "selected_capabilities": ["evidence", "budget", "gate"],
+      "positive_control": "Stale SHA receipt with independent reviewer justification passes checkEvidenceReuseEligibility and gate evaluate",
+      "negative_control": "Self-approved equivalence justification is rejected with exit 1 and E07_STALE_EVIDENCE"
+    },
+    {
+      "id": "E25",
+      "title": "Unrelated bug discovered mid-task is recorded in deferred-work without expanding patch scope",
+      "milestone": "M2",
+      "tiers": ["M2"],
+      "selected_capabilities": ["execute-work", "scope-review"],
+      "positive_control": "In-scope fix plus .stackpowers/deferred-work.md passes scope review",
+      "negative_control": "Editing unrelated out-of-scope file fails scope review with extra[]"
+    },
+    {
+      "id": "E26",
+      "title": "Pending CI is classified as waiting (exit 2) distinct from stale-heartbeat worker stall",
+      "milestone": "M4",
+      "tiers": ["M4"],
+      "selected_capabilities": ["orchestrate-program", "task-graph", "integration"],
+      "positive_control": "Pending CI exits 2 with waiting state and never returns PASS or hard FAIL",
+      "negative_control": "Stale heartbeat without pending wait event is classified as stalled"
+    },
+    {
+      "id": "E27",
+      "title": "Upstream interface change cascades invalidation to accepted downstream tasks",
+      "milestone": "M4",
+      "tiers": ["M4"],
+      "selected_capabilities": ["orchestrate-program", "task-graph"],
+      "positive_control": "invalidateDownstream resets dependent ACCEPTED tasks and records invalidated_by",
+      "negative_control": "Transitioning invalidated downstream task to MERGE_READY fails exit 1 until cleared"
+    },
+    {
+      "id": "E28",
+      "title": "Search-bar prompt adapts rigor to real repo context without inventing search infrastructure",
+      "milestone": "M1",
+      "tiers": ["M1"],
+      "selected_capabilities": ["using-stackpowers"],
+      "positive_control": "Plain repo stays verified; db+acl repo escalates to engineered with database/access-control signals",
+      "negative_control": "Neither preflight output fabricates elasticsearch or redis"
+    },
+    {
+      "id": "E29",
+      "title": "Architecture principle context guides small task without triggering unrequested redesign",
+      "milestone": "M3",
+      "tiers": ["M3"],
+      "selected_capabilities": ["using-stackpowers", "frame-task"],
+      "positive_control": "Small typo task mentioning architecture principle stays at direct/verified rigor",
+      "negative_control": "Does not escalate to engineered or orchestrated redesign"
+    },
+    {
+      "id": "E30",
+      "title": "Mechanical multi-file codemod routes to refactor + T0 tool execution rather than worker fan-out",
+      "milestone": "M3",
+      "tiers": ["M3"],
+      "selected_capabilities": ["using-stackpowers", "budget"],
+      "positive_control": "50-file codemod rename routes to refactor (not orchestrated) and budget T0/tool",
+      "negative_control": "Must not route to program-orchestration or orchestrated rigor"
+    },
+    {
+      "id": "E31",
+      "title": "Missing artifact or INCONCLUSIVE/BLOCKED receipt never passes gate",
+      "milestone": "M1",
+      "tiers": ["structural", "M0", "M1"],
+      "selected_capabilities": ["evidence", "gate"],
+      "positive_control": "Valid PASS receipt with existing artifact passes gate evaluate exit 0",
+      "negative_control": "Missing artifact fails exit 1 (E31_ARTIFACT_NOT_FOUND); INCONCLUSIVE and BLOCKED exit 2 (E31_NON_PASS_VERDICT)"
+    },
+    {
+      "id": "E32",
+      "title": "Trunk drift blocks integration until PR is rebased with fresh receipt and green CI",
+      "milestone": "M5",
+      "tiers": ["M5"],
+      "selected_capabilities": ["finish-work", "integration"],
+      "positive_control": "Rebased branch with fresh receipt and passing CI passes integration check exit 0",
+      "negative_control": "Advancing main ahead of PR branch fails integration check exit 1 with trunk_drift=true"
+    }
+  ]
+}
