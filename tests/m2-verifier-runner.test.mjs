@@ -1,0 +1,177 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '..');
+const SP_CLI = path.join(REPO_ROOT, 'bin', 'sp.mjs');
+
+function runSp(args, cwd = REPO_ROOT) {
+  try {
+    const stdout = execFileSync(process.execPath, [SP_CLI, ...args], {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return { status: 0, stdout, stderr: '', json: JSON.parse(stdout) };
+  } catch (err) {
+    const stdout = String(err.stdout || '');
+    let json = null;
+    try {
+      json = JSON.parse(stdout);
+    } catch {
+      json = null;
+    }
+    return { status: err.status ?? 1, stdout, stderr: String(err.stderr || ''), json };
+  }
+}
+
+test('sp verify run executes isolated mini-app-csv driver with feature-map and writes schema-valid receipt', (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-m2-verify-csv-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  fs.cpSync(path.join(REPO_ROOT, 'fixtures', 'mini-app-csv'), path.join(tmpDir, 'fixtures', 'mini-app-csv'), {
+    recursive: true,
+  });
+  fs.cpSync(path.join(REPO_ROOT, 'tools'), path.join(tmpDir, 'tools'), { recursive: true });
+
+  const driverPath = path.join(tmpDir, 'fixtures', 'mini-app-csv', 'verify', 'run-verify.mjs');
+  const contractPath = path.join(tmpDir, 'fixtures', 'mini-app-csv', 'contract.json');
+  const featureMapPath = path.join(tmpDir, 'fixtures', 'mini-app-csv', 'feature-map.json');
+  const receiptPath = path.join(tmpDir, 'out', 'receipt.json');
+
+  const res = runSp([
+    'verify',
+    'run',
+    '--driver',
+    driverPath,
+    '--contract',
+    contractPath,
+    '--feature-map',
+    featureMapPath,
+    '--out',
+    receiptPath,
+    '--json',
+  ]);
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.equal(res.json.verdict, 'PASS');
+  assert.equal(res.json.receipt_valid, true);
+  assert.ok(fs.existsSync(receiptPath));
+  assert.ok(fs.existsSync(res.json.log_path));
+  assert.deepEqual(res.json.receipt.properties, ['csv-filter-export']);
+
+  const valRes = runSp(['evidence', 'validate', '--receipt', receiptPath, '--base-dir', path.dirname(receiptPath), '--json']);
+  assert.equal(valRes.status, 0, valRes.stdout);
+  assert.equal(valRes.json.pass_eligible, true);
+});
+
+test('E06 & E19: standalone negative control passes when caught and fails when uncaught', (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-m2-verify-neg-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const good = path.join(tmpDir, 'good.mjs');
+  const bad = path.join(tmpDir, 'bad.mjs');
+  const hollowCtrl = path.join(tmpDir, 'hollow-ctrl.mjs');
+  fs.writeFileSync(good, 'process.exit(0);\n');
+  fs.writeFileSync(bad, 'process.exit(1);\n');
+  fs.writeFileSync(hollowCtrl, 'process.exit(0);\n');
+
+  const caughtRes = runSp([
+    'verify',
+    'run',
+    '--driver',
+    good,
+    '--negative-control',
+    bad,
+    '--out',
+    path.join(tmpDir, 'caught', 'receipt.json'),
+    '--json',
+  ]);
+  assert.equal(caughtRes.status, 0, caughtRes.stdout);
+  assert.equal(caughtRes.json.verdict, 'PASS');
+  assert.equal(caughtRes.json.negative_control_caught, true);
+
+  const uncaughtRes = runSp([
+    'verify',
+    'run',
+    '--driver',
+    good,
+    '--negative-control',
+    hollowCtrl,
+    '--out',
+    path.join(tmpDir, 'uncaught', 'receipt.json'),
+    '--json',
+  ]);
+  assert.equal(uncaughtRes.status, 1, uncaughtRes.stdout);
+  assert.equal(uncaughtRes.json.verdict, 'FAIL');
+  assert.equal(uncaughtRes.json.negative_control_caught, false);
+});
+
+test('E04: module-target driver using argv[2] + new URL(..., import.meta.url) catches known-bad module', (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-m2-verify-mod-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  fs.mkdirSync(path.join(tmpDir, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(tmpDir, 'verify'), { recursive: true });
+  fs.writeFileSync(path.join(tmpDir, 'src', 'parser.mjs'), 'export function parse(s) { return s.split(","); }\n');
+  fs.writeFileSync(path.join(tmpDir, 'verify', 'known-bad.mjs'), 'export function parse() { return []; }\n');
+  fs.writeFileSync(
+    path.join(tmpDir, 'verify', 'driver.mjs'),
+    [
+      "import assert from 'node:assert/strict';",
+      "const target = process.argv[2] || '../src/parser.mjs';",
+      "const mod = await import(new URL(target, import.meta.url).href);",
+      "assert.deepEqual(mod.parse('a,b'), ['a', 'b']);",
+      "console.log(JSON.stringify({ verdict: 'PASS' }));",
+    ].join('\n'),
+  );
+
+  const res = runSp([
+    'verify',
+    'run',
+    '--driver',
+    'verify/driver.mjs',
+    '--negative-control',
+    'verify/known-bad.mjs',
+    '--repo',
+    tmpDir,
+    '--json',
+  ]);
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.equal(res.json.verdict, 'PASS');
+  assert.equal(res.json.negative_control_caught, true);
+});
+
+test('E31 & missing driver: failing driver exits 1, INCONCLUSIVE/BLOCKED exits 2, missing driver exits 2', (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-m2-verify-e31-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const failDriver = path.join(tmpDir, 'fail.mjs');
+  const incDriver = path.join(tmpDir, 'inconclusive.mjs');
+  const blkDriver = path.join(tmpDir, 'blocked.mjs');
+  fs.writeFileSync(failDriver, 'process.exit(1);\n');
+  fs.writeFileSync(incDriver, "console.log(JSON.stringify({ verdict: 'INCONCLUSIVE' })); process.exit(0);\n");
+  fs.writeFileSync(blkDriver, "console.log(JSON.stringify({ verdict: 'BLOCKED' })); process.exit(0);\n");
+
+  const failRes = runSp(['verify', 'run', '--driver', failDriver, '--out', path.join(tmpDir, 'f', 'r.json'), '--json']);
+  assert.equal(failRes.status, 1);
+  assert.equal(failRes.json.verdict, 'FAIL');
+
+  const incRes = runSp(['verify', 'run', '--driver', incDriver, '--out', path.join(tmpDir, 'i', 'r.json'), '--json']);
+  assert.equal(incRes.status, 2);
+  assert.equal(incRes.json.verdict, 'INCONCLUSIVE');
+
+  const blkRes = runSp(['verify', 'run', '--driver', blkDriver, '--out', path.join(tmpDir, 'b', 'r.json'), '--json']);
+  assert.equal(blkRes.status, 2);
+  assert.equal(blkRes.json.verdict, 'BLOCKED');
+
+  const missingRes = runSp(['verify', 'run', '--driver', path.join(tmpDir, 'does-not-exist.mjs'), '--json']);
+  assert.equal(missingRes.status, 2);
+  assert.equal(missingRes.json.verdict, 'BLOCKED');
+  assert.match(missingRes.json.error, /not found/i);
+});
