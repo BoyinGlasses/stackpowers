@@ -5,9 +5,9 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import opencodePluginDefault, {
-  BOOTSTRAP_MARKER,
   StackpowersPlugin,
 } from '../index.js';
+import { BOOTSTRAP_MARKER } from '../.opencode/plugins/stackpowers.js';
 import { lintSkillTriggers } from '../tools/lib/trigger-lint.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
