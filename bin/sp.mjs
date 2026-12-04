@@ -11,15 +11,28 @@ import { runVerifier } from '../tools/lib/verifier-runner.mjs';
 import { loadCheckpoint, reconcileCheckpoint, saveCheckpoint } from '../tools/lib/checkpoint.mjs';
 import { compileBrief, recallContext } from '../tools/lib/context-compiler.mjs';
 import { generateBudgetReport, routeBudget } from '../tools/lib/budget.mjs';
+import {
+  computeReadyQueue,
+  detectWaitVsStall,
+  getGraphStatus,
+  invalidateDownstream,
+  listTasks,
+  reconcileGraph,
+  transitionTask,
+  validateTaskGraph,
+} from '../tools/lib/task-graph.mjs';
+import {
+  babysitPR,
+  checkIntegration,
+  postMergeAudit,
+  shipStack,
+} from '../tools/lib/integration.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DEFAULT_ROOT = path.resolve(__dirname, '..');
 
 const FUTURE_COMMANDS = new Set([
-  'task',
-  'graph',
-  'integration',
   'eval',
 ]);
 
@@ -148,7 +161,44 @@ function usageText() {
     '  context recall [--checkpoint <path>] [--contract <path>] [--repo <dir>] [--query <text>] [--section <name>] [--max-bytes <n>] [--json]',
     '  budget route --step-type <tool|semantic> [--risk <low|med|high>] [--host <name>] [--metrics <path>] [--receipt <path>] [--contract <path>] [--repo <dir>] [--head <sha>] [--verifier-path <p>] [--verifier-rev <rev>] [--escalate] [--json]',
     '  budget report [--metrics <path>] [--repo <dir>] [--json]',
+    '  task validate --graph <path> [--repo <dir>] [--json]',
+    '  task ready --graph <path> [--repo <dir>] [--json]',
+    '  task list [--graph <path>] [--repo <dir>] [--json]',
+    '  task transition --graph <path> --id <id> --to <state> [--owner <name>] [--branch <name>] [--worktree <path>] [--evidence <path>] [--receipt <path>] [--contract <path>] [--ci <path>] [--trunk <ref>] [--repo <dir>] [--reason <text>] [--clear-invalidation] [--json]',
+    '  task check-stall --graph <path> [--stale-ms <n>] [--ci <path>] [--now <iso>] [--json]',
+    '  graph validate --graph <path> [--repo <dir>] [--json]',
+    '  graph ready --graph <path> [--repo <dir>] [--json]',
+    '  graph status [--graph <path>] [--repo <dir>] [--stale-ms <n>] [--json]',
+    '  graph invalidate --graph <path> --id <id> [--reason <text>] [--json]',
+    '  graph reconcile --graph <path> [--repo <dir>] [--base-dir <dir>] [--json]',
+    '  integration check --repo <dir> [--pr-head <sha>] [--trunk <ref>] [--endpoint <ep>] [--authority <auth>] [--ci <path>] [--contract <path>] [--receipt <path>] [--base-dir <dir>] [--json]',
+    '  integration babysit --repo <dir> [--pr-head <sha>] [--trunk <ref>] [--endpoint <ep>] [--authority <auth>] [--ci <path>] [--contract <path>] [--receipt <path>] [--base-dir <dir>] [--json]',
+    '  integration ship-stack --graph <path> [--repo <dir>] [--trunk <ref>] [--endpoint <ep>] [--authority <auth>] [--ci <path>] [--base-dir <dir>] [--json]',
+    '  integration audit --repo <dir> [--trunk <ref>] [--merge-sha <sha>] [--contract <path>] [--receipt <path>] [--base-dir <dir>] [--json]',
   ].join('\n');
+}
+
+function resolveGraphArgAndLoad(flags, repoDir, jsonMode, cmdLabel) {
+  const graphArg = requireNonEmptyFlag(flags, 'graph', jsonMode, cmdLabel);
+  const candidate = graphArg
+    ? (path.isAbsolute(graphArg)
+        ? graphArg
+        : fs.existsSync(path.resolve(graphArg))
+          ? path.resolve(graphArg)
+          : repoDir
+            ? path.resolve(repoDir, graphArg)
+            : path.resolve(graphArg))
+    : path.join(repoDir || process.cwd(), '.stackpowers', 'task-graph.json');
+
+  if (!fs.existsSync(candidate)) {
+    const msg = graphArg
+      ? `Task graph file not found: ${graphArg}`
+      : `Task graph file not found: ${candidate} (pass --graph <path>)`;
+    emit({ ok: false, error: msg, graph_file: candidate }, jsonMode, [`Error: ${msg}`]);
+    process.exit(2);
+  }
+  const graph = readJsonFile(candidate, repoDir);
+  return { graph, graphPath: candidate };
 }
 
 function main() {
@@ -774,6 +824,286 @@ function main() {
       }
 
       emit({ ok: false, error: `Unknown budget subcommand: ${sub}` }, jsonMode, [`Unknown budget subcommand: ${sub}`]);
+      process.exit(2);
+    }
+
+    if (cmd === 'task') {
+      if (flags.help) emitCommandHelp('task', jsonMode);
+      if (!sub) {
+        const msg = 'Bare "sp task" requires a subcommand; use validate|ready|list|transition|check-stall.';
+        emit({ ok: false, error: msg, command: 'task' }, jsonMode, [msg]);
+        process.exit(2);
+      }
+
+      const repoDir = resolveOptionalRepoDir(flags, jsonMode, `task ${sub}`);
+
+      if (sub === 'validate') {
+        const { graph } = resolveGraphArgAndLoad(flags, repoDir, jsonMode, 'task validate');
+        const res = validateTaskGraph(graph);
+        emit(res, jsonMode, [
+          `task validate: valid=${res.valid} nodes=${res.node_count} cycle=${res.cycle_detected} conflicts=${res.ownership_conflicts.length}`,
+          ...res.errors.map((e) => `  ERROR [${e.code}] ${e.message}`),
+        ]);
+        process.exit(res.exitCode);
+      }
+
+      if (sub === 'ready') {
+        const { graph } = resolveGraphArgAndLoad(flags, repoDir, jsonMode, 'task ready');
+        const res = computeReadyQueue(graph);
+        emit(res, jsonMode, [
+          `task ready: graph=${res.graph_id || 'unknown'} ready=[${res.ready.join(', ')}]`,
+          ...(res.errors || []).map((e) => `  ERROR [${e.code}] ${e.message}`),
+        ]);
+        process.exit(res.exitCode);
+      }
+
+      if (sub === 'list') {
+        const { graph } = resolveGraphArgAndLoad(flags, repoDir, jsonMode, 'task list');
+        const res = listTasks(graph);
+        emit(res, jsonMode, [
+          `task list: graph=${res.graph_id || 'unknown'} total=${res.node_count} ready=[${res.ready.join(', ')}]`,
+          ...res.tasks.map((t) => `  ${t.id}: state=${t.state} owner=${t.owner || 'none'} branch=${t.branch}`),
+        ]);
+        process.exit(res.exitCode);
+      }
+
+      if (sub === 'transition') {
+        const { graph, graphPath } = resolveGraphArgAndLoad(flags, repoDir, jsonMode, 'task transition');
+        const id = requireNonEmptyFlag(flags, 'id', jsonMode, 'task transition');
+        const to = requireNonEmptyFlag(flags, 'to', jsonMode, 'task transition');
+        if (!id || !to) {
+          const msg = 'task transition requires --id <task-id> and --to <state>';
+          emit({ ok: false, error: msg }, jsonMode, [`Error: ${msg}`]);
+          process.exit(2);
+        }
+        const owner = requireNonEmptyFlag(flags, 'owner', jsonMode, 'task transition');
+        const branch = requireNonEmptyFlag(flags, 'branch', jsonMode, 'task transition');
+        const rawWorktree = flags.worktree !== undefined ? requireNonEmptyFlag(flags, 'worktree', jsonMode, 'task transition') : undefined;
+        const worktree = rawWorktree === undefined ? undefined : rawWorktree === 'null' ? null : rawWorktree;
+        const evidenceRef = requireNonEmptyFlag(flags, 'evidence', jsonMode, 'task transition');
+        const receiptArg = requireNonEmptyFlag(flags, 'receipt', jsonMode, 'task transition');
+        const contractArg = requireNonEmptyFlag(flags, 'contract', jsonMode, 'task transition');
+        const ciArg = requireNonEmptyFlag(flags, 'ci', jsonMode, 'task transition');
+        const trunk = requireNonEmptyFlag(flags, 'trunk', jsonMode, 'task transition') || 'main';
+        const baseDirArg = requireNonEmptyFlag(flags, 'base-dir', jsonMode, 'task transition');
+        const reason = requireNonEmptyFlag(flags, 'reason', jsonMode, 'task transition');
+        const clearInvalidation = parseBooleanFlag(flags['clear-invalidation'], false);
+
+        const res = transitionTask({
+          graph,
+          graphPath,
+          id,
+          to,
+          owner,
+          branch,
+          worktree,
+          evidenceRef,
+          receiptPath: receiptArg,
+          contractPath: contractArg,
+          ciPath: ciArg,
+          trunk,
+          repoDir,
+          baseDir: baseDirArg,
+          reason,
+          clearInvalidation: Boolean(clearInvalidation),
+        });
+        emit(res, jsonMode, [
+          res.ok
+            ? `task transition: ${res.id} ${res.previous_state} -> ${res.state} (saved ${res.graph_file || 'in-memory'})`
+            : `task transition BLOCKED/FAILED (${res.id || id} stays ${res.state || 'unknown'}): ${res.error}`,
+          ...(res.blockers || []).map((b) => `  BLOCKER: ${b}`),
+        ]);
+        process.exit(res.exitCode);
+      }
+
+      if (sub === 'check-stall') {
+        const { graph } = resolveGraphArgAndLoad(flags, repoDir, jsonMode, 'task check-stall');
+        const staleMsArg = requireNonEmptyFlag(flags, 'stale-ms', jsonMode, 'task check-stall');
+        const ciArg = requireNonEmptyFlag(flags, 'ci', jsonMode, 'task check-stall');
+        const nowArg = requireNonEmptyFlag(flags, 'now', jsonMode, 'task check-stall');
+        const ciData = ciArg ? readJsonFile(ciArg, repoDir) : null;
+        const res = detectWaitVsStall(graph, {
+          ciData,
+          stallThresholdMs: staleMsArg ? Number(staleMsArg) : 300000,
+          now: nowArg,
+        });
+        emit(res, jsonMode, [
+          `task check-stall: stalled=${res.stalled.length} waiting=${res.waiting.length} active=${res.active.length}`,
+          ...res.stalled.map((s) => `  STALLED: ${s.id} (owner=${s.owner || 'none'}, age=${s.heartbeat_age_ms}ms)`),
+          ...res.waiting.map((w) => `  WAITING: ${w.id} (${w.reason})`),
+        ]);
+        process.exit(res.exitCode);
+      }
+
+      emit({ ok: false, error: `Unknown task subcommand: ${sub}` }, jsonMode, [`Unknown task subcommand: ${sub}`]);
+      process.exit(2);
+    }
+
+    if (cmd === 'graph') {
+      if (flags.help) emitCommandHelp('graph', jsonMode);
+      if (!sub) {
+        const msg = 'Bare "sp graph" requires a subcommand; use validate|ready|status|invalidate|reconcile.';
+        emit({ ok: false, error: msg, command: 'graph' }, jsonMode, [msg]);
+        process.exit(2);
+      }
+
+      const repoDir = resolveOptionalRepoDir(flags, jsonMode, `graph ${sub}`);
+
+      if (sub === 'validate') {
+        const { graph } = resolveGraphArgAndLoad(flags, repoDir, jsonMode, 'graph validate');
+        const res = validateTaskGraph(graph);
+        emit(res, jsonMode, [
+          `graph validate: valid=${res.valid} nodes=${res.node_count} cycle=${res.cycle_detected} conflicts=${res.ownership_conflicts.length}`,
+          ...res.errors.map((e) => `  ERROR [${e.code}] ${e.message}`),
+        ]);
+        process.exit(res.exitCode);
+      }
+
+      if (sub === 'ready') {
+        const { graph } = resolveGraphArgAndLoad(flags, repoDir, jsonMode, 'graph ready');
+        const res = computeReadyQueue(graph);
+        emit(res, jsonMode, [
+          `graph ready: graph=${res.graph_id || 'unknown'} ready=[${res.ready.join(', ')}]`,
+          ...(res.errors || []).map((e) => `  ERROR [${e.code}] ${e.message}`),
+        ]);
+        process.exit(res.exitCode);
+      }
+
+      if (sub === 'status') {
+        const { graph } = resolveGraphArgAndLoad(flags, repoDir, jsonMode, 'graph status');
+        const staleMsArg = requireNonEmptyFlag(flags, 'stale-ms', jsonMode, 'graph status');
+        const res = getGraphStatus(graph, {
+          stallThresholdMs: staleMsArg ? Number(staleMsArg) : 300000,
+        });
+        emit(res, jsonMode, [
+          `graph status: graph=${res.graph_id || 'unknown'} valid=${res.valid} nodes=${res.node_count} ready=[${res.ready.join(', ')}] stalled=${res.stalled.length} waiting=${res.waiting.length}`,
+          ...res.errors.map((e) => `  ERROR [${e.code}] ${e.message}`),
+        ]);
+        process.exit(res.exitCode);
+      }
+
+      if (sub === 'invalidate') {
+        const { graph, graphPath } = resolveGraphArgAndLoad(flags, repoDir, jsonMode, 'graph invalidate');
+        const id = requireNonEmptyFlag(flags, 'id', jsonMode, 'graph invalidate');
+        if (!id) {
+          const msg = 'graph invalidate requires --id <task-id>';
+          emit({ ok: false, error: msg }, jsonMode, [`Error: ${msg}`]);
+          process.exit(2);
+        }
+        const reason = requireNonEmptyFlag(flags, 'reason', jsonMode, 'graph invalidate');
+        const res = invalidateDownstream({ graph, graphPath, id, reason });
+        emit(res, jsonMode, [
+          res.ok
+            ? `graph invalidate: root=${res.target_id} invalidated=[${res.invalidated.join(', ')}] saved=${res.graph_file}`
+            : `graph invalidate error: ${res.error}`,
+        ]);
+        process.exit(res.exitCode);
+      }
+
+      if (sub === 'reconcile') {
+        const { graph } = resolveGraphArgAndLoad(flags, repoDir, jsonMode, 'graph reconcile');
+        const baseDirArg = requireNonEmptyFlag(flags, 'base-dir', jsonMode, 'graph reconcile');
+        const res = reconcileGraph(graph, { repoDir, baseDir: baseDirArg });
+        emit(res, jsonMode, [
+          `graph reconcile: reconciled=${res.reconciled} drifts=${res.drifts.length}`,
+          ...res.drifts.map((d) => `  DRIFT [${d.code}] ${d.id}: ${d.message}`),
+        ]);
+        process.exit(res.exitCode);
+      }
+
+      emit({ ok: false, error: `Unknown graph subcommand: ${sub}` }, jsonMode, [`Unknown graph subcommand: ${sub}`]);
+      process.exit(2);
+    }
+
+    if (cmd === 'integration') {
+      if (flags.help) emitCommandHelp('integration', jsonMode);
+      if (!sub) {
+        const msg = 'Bare "sp integration" requires a subcommand; use check|babysit|ship-stack|audit.';
+        emit({ ok: false, error: msg, command: 'integration' }, jsonMode, [msg]);
+        process.exit(2);
+      }
+
+      const repoDir = resolveOptionalRepoDir(flags, jsonMode, `integration ${sub}`);
+
+      if (sub === 'check' || sub === 'babysit') {
+        const prHead = requireNonEmptyFlag(flags, 'pr-head', jsonMode, `integration ${sub}`);
+        const trunk = requireNonEmptyFlag(flags, 'trunk', jsonMode, `integration ${sub}`) || 'main';
+        const endpoint = requireNonEmptyFlag(flags, 'endpoint', jsonMode, `integration ${sub}`);
+        const authority = requireNonEmptyFlag(flags, 'authority', jsonMode, `integration ${sub}`);
+        const ciArg = requireNonEmptyFlag(flags, 'ci', jsonMode, `integration ${sub}`);
+        const contractArg = requireNonEmptyFlag(flags, 'contract', jsonMode, `integration ${sub}`);
+        const receiptArg = requireNonEmptyFlag(flags, 'receipt', jsonMode, `integration ${sub}`);
+        const baseDirArg = requireNonEmptyFlag(flags, 'base-dir', jsonMode, `integration ${sub}`);
+        const verifierPath = requireNonEmptyFlag(flags, 'verifier-path', jsonMode, `integration ${sub}`);
+        const verifierRevision = requireNonEmptyFlag(flags, 'verifier-rev', jsonMode, `integration ${sub}`);
+
+        const opts = {
+          repoDir,
+          prHead,
+          trunk,
+          endpoint,
+          authority,
+          ciPath: ciArg,
+          contractPath: contractArg,
+          receiptPath: receiptArg,
+          baseDir: baseDirArg,
+          verifierPath,
+          verifierRevision,
+        };
+        const res = sub === 'babysit' ? babysitPR(opts) : checkIntegration(opts);
+        emit(res, jsonMode, [
+          `integration ${sub}: status=${res.status} ready=${res.ready} endpoint=${res.requested_endpoint || 'n/a'} allowed=${res.allowed_endpoint || 'n/a'} head_fresh=${res.head_fresh} trunk_drift=${res.trunk_drift} ci=${res.ci_status}`,
+          ...(res.blockers || []).map((b) => `  BLOCKER: ${b}`),
+          ...(res.warnings || []).map((w) => `  WARN: ${w}`),
+        ]);
+        process.exit(res.exitCode);
+      }
+
+      if (sub === 'ship-stack') {
+        const { graph } = resolveGraphArgAndLoad(flags, repoDir, jsonMode, 'integration ship-stack');
+        const trunk = requireNonEmptyFlag(flags, 'trunk', jsonMode, 'integration ship-stack') || 'main';
+        const endpoint = requireNonEmptyFlag(flags, 'endpoint', jsonMode, 'integration ship-stack') || 'merge-ready';
+        const authority = requireNonEmptyFlag(flags, 'authority', jsonMode, 'integration ship-stack');
+        const ciArg = requireNonEmptyFlag(flags, 'ci', jsonMode, 'integration ship-stack');
+        const baseDirArg = requireNonEmptyFlag(flags, 'base-dir', jsonMode, 'integration ship-stack');
+        const res = shipStack({
+          graph,
+          repoDir,
+          trunk,
+          endpoint,
+          authority,
+          ciPath: ciArg,
+          baseDir: baseDirArg,
+        });
+        emit(res, jsonMode, [
+          `integration ship-stack: ready=${res.ready} order=[${(res.order || []).join(', ')}]${res.blocked_at ? ` blocked_at=${res.blocked_at}` : ''}`,
+          ...(res.results || []).flatMap((r) => (r.blockers || []).map((b) => `  BLOCKER [${r.id}]: ${b}`)),
+        ]);
+        process.exit(res.exitCode);
+      }
+
+      if (sub === 'audit') {
+        const trunk = requireNonEmptyFlag(flags, 'trunk', jsonMode, 'integration audit') || 'main';
+        const mergeSha = requireNonEmptyFlag(flags, 'merge-sha', jsonMode, 'integration audit');
+        const contractArg = requireNonEmptyFlag(flags, 'contract', jsonMode, 'integration audit');
+        const receiptArg = requireNonEmptyFlag(flags, 'receipt', jsonMode, 'integration audit');
+        const baseDirArg = requireNonEmptyFlag(flags, 'base-dir', jsonMode, 'integration audit');
+        const res = postMergeAudit({
+          repoDir,
+          trunk,
+          mergeSha,
+          contractPath: contractArg,
+          receiptPath: receiptArg,
+          baseDir: baseDirArg,
+        });
+        emit(res, jsonMode, [
+          `integration audit: ok=${res.ok} merged_into_trunk=${res.merged_into_trunk} trunk=${res.trunk}`,
+          ...(res.blockers || []).map((b) => `  BLOCKER: ${b}`),
+        ]);
+        process.exit(res.exitCode);
+      }
+
+      emit({ ok: false, error: `Unknown integration subcommand: ${sub}` }, jsonMode, [`Unknown integration subcommand: ${sub}`]);
       process.exit(2);
     }
 
