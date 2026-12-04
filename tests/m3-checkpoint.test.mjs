@@ -978,3 +978,79 @@ test('trigger-lint Iteration 8a: comma/slash/adverb/noun coordinated verbs, spac
     assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
   }
 });
+
+test('trigger-lint Iteration 8b: CLI flags, empty-paren boundary, coordinated ship negations, PR copula masking, and DOM-3/refactor priority', () => {
+  // CLI-flag non-regression & (v2) paren boundary: read-only explain/review stay write_allowed: false, clarification_needed: false
+  for (const [prompt, expectedRoute] of [
+    ['When using -fix, explain how it works', 'investigation'],
+    ['If -update is passed, explain what happens', 'investigation'],
+    ['When passing -delete, describe the output', 'investigation'],
+    ['If -build fails, explain why', 'investigation'],
+    ['If (v2) update fails, explain why', 'investigation'],
+    ['Explain -fix flag, do not edit files', 'investigation'],
+    ['Review PR -add flag, do not edit files', 'review-only'],
+    ['Read-only check of -patch mode', 'investigation'],
+    ['Analyze -merge behavior without editing files', 'investigation'],
+    ['When using -fix, do not edit files', 'investigation'],
+    ['Explain PR, do not edit files, do not push, deploy, or merge', 'investigation'],
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, expectedRoute, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, false, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_boundary, 'none', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // NEW-PUNC-2: trailing imperative after stripped parenthetical prohibition requires clarification
+  const newPunc2 = routePreflight({ prompt: 'Explain handler that fails (do not edit files) fix it' });
+  assert.equal(newPunc2.route, 'investigation');
+  assert.equal(newPunc2.write_allowed, false);
+  assert.equal(newPunc2.write_boundary, 'none');
+  assert.equal(newPunc2.clarification_needed, true);
+
+  // Coordinated ship negations in pr-finishing keep endpoint merge-ready
+  for (const prompt of [
+    'Prepare PR, do not push or merge',
+    'Prepare PR, never push or merge',
+    'Prepare PR, forbid pushing or merging',
+    'Prepare PR, do not push, deploy, or merge',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'pr-finishing', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.endpoint, 'merge-ready', `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // Independent positive merge clause and copula descriptive negation stay merged
+  for (const prompt of [
+    'Prepare PR, do not push, and merge PR',
+    'Fix CI where PR is not auto-merging, and merge PR',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'pr-finishing', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.endpoint, 'merged', `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // DOM-3 plural & modified variants stay bug-fix with write_allowed: true
+  for (const prompt of [
+    'Fix bugs: function does not refactor payload',
+    'Fix auth bug: function does not refactor payload',
+    'Fix this bug: function does not refactor payload',
+    'Fix bug where function does not refactor payload',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'bug-fix', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, true, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // Compound active refactor prompts preserve refactor priority
+  for (const prompt of [
+    'Fix bug and refactor auth module',
+    'Fix the bug and simplify parser',
+    'Fix a bug and extract helper',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'refactor', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, true, `${prompt}: ${JSON.stringify(r)}`);
+  }
+});
