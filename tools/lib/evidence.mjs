@@ -233,6 +233,20 @@ export function validateReceipt(receipt, { baseDir = process.cwd() } = {}) {
     });
   }
 
+  if (receipt.verdict === 'PASS' && receipt.exit_status !== undefined) {
+    const isNonZeroInt = Number.isInteger(receipt.exit_status) && receipt.exit_status !== 0;
+    const trimmedExit = typeof receipt.exit_status === 'string' ? receipt.exit_status.trim() : '';
+    const isNonZeroNumericStr = /^-?\d+$/.test(trimmedExit) && Number(trimmedExit) !== 0;
+    const isFailureLabelStr = /^(?:fail|failed|error|blocked|inconclusive|non-zero)$/i.test(trimmedExit);
+    if (isNonZeroInt || isNonZeroNumericStr || isFailureLabelStr) {
+      errors.push({
+        code: 'E31_CONTRADICTORY_VERDICT',
+        field: 'verdict',
+        message: `Contradictory receipt: verdict "PASS" cannot have non-zero exit_status (${JSON.stringify(receipt.exit_status)})`,
+      });
+    }
+  }
+
   if (receipt.artifacts !== undefined) {
     if (!Array.isArray(receipt.artifacts)) {
       errors.push({ code: 'E31_BAD_FIELD', field: 'artifacts', message: 'artifacts must be an array of paths' });
