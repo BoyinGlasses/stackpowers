@@ -98,6 +98,26 @@ function requireNonEmptyFlag(flags, name, jsonMode, cmdName) {
   return flags[name].trim();
 }
 
+function parseBooleanFlag(value, defaultValue = false) {
+  if (value === undefined) return defaultValue;
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'string') {
+    const norm = value.trim().toLowerCase();
+    if (norm === 'true' || norm === '1' || norm === 'yes') return true;
+    if (norm === 'false' || norm === '0' || norm === 'no' || norm === '') return false;
+    return null;
+  }
+  return Boolean(value);
+}
+
+function emitCommandHelp(cmd, jsonMode) {
+  const lines = usageText()
+    .split('\n')
+    .filter((l) => l.startsWith('Usage:') || l.includes(`  ${cmd} `));
+  emit({ ok: true, command: cmd, usage: lines.join('\n') }, jsonMode, lines);
+  process.exit(0);
+}
+
 function emit(result, jsonMode, humanLines = []) {
   if (jsonMode) {
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -445,6 +465,7 @@ function main() {
     }
 
     if (cmd === 'checkpoint') {
+      if (flags.help) emitCommandHelp('checkpoint', jsonMode);
       if (!sub) {
         const payload = {
           ok: false,
@@ -528,6 +549,7 @@ function main() {
     }
 
     if (cmd === 'context') {
+      if (flags.help) emitCommandHelp('context', jsonMode);
       if (!sub) {
         const payload = {
           ok: false,
@@ -673,6 +695,7 @@ function main() {
     }
 
     if (cmd === 'budget') {
+      if (flags.help) emitCommandHelp('budget', jsonMode);
       if (!sub) {
         const payload = {
           ok: false,
@@ -708,12 +731,21 @@ function main() {
         const receipt = receiptArg ? readJsonFile(receiptArg, repoDir) : null;
         const contract = contractArg ? readJsonFile(contractArg, repoDir) : null;
         const baseDir = baseDirArg ? path.resolve(baseDirArg) : repoDir || process.cwd();
+        const escalate = parseBooleanFlag(flags.escalate, false);
+        if (escalate === null) {
+          emit(
+            { ok: false, error: `budget route --escalate invalid value "${flags.escalate}": expected true|false` },
+            jsonMode,
+            [`Error: --escalate invalid value "${flags.escalate}": expected true|false`],
+          );
+          process.exit(2);
+        }
 
         const res = routeBudget({
           stepType,
           risk,
           host,
-          escalate: Boolean(flags.escalate),
+          escalate,
           metrics,
           receipt,
           contract,
