@@ -2010,3 +2010,98 @@ test('trigger-lint Iteration 14b: outcome-causation gerunds in active refactor, 
     assert.ok(dt < 5000, `Iteration 14b ReDoS n=4000 took ${dt.toFixed(1)}ms`);
   }
 });
+
+test('trigger-lint Iteration 15: objectless adjunct tails, risking/generating gerunds, guardrails, and O(n) ReDoS checks', () => {
+  // Medium #1: objectless extended/core mutates followed by prepositional/temporal/adverbial adjuncts
+  for (const prompt of [
+    'Fix bug, do not update during review',
+    'Fix bug, do not delete before approval',
+    'Fix bug, do not refactor without permission',
+    'Fix bug, do not patch for now',
+    'Fix bug, do not update either',
+    'Fix bug, do not update also fix tests',
+    'Fix bug, do not update on disk',
+    'Fix bug, do not update in place',
+    'Fix bug, do not delete anymore',
+    'Fix bug, do not patch today',
+    'Fix bug, do not refactor via script',
+    'Fix bug in handler that fails and do not update during review',
+    'Fix bug in handler that fails and do not update for now',
+    'Fix bug in handler that fails and do not update without approval',
+    'Fix bug in handler that fails and do not update also fix tests',
+    'Fix bug in handler that fails and do not modify during review',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'investigation', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, false, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_boundary, 'none', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, true, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // Medium #1 guardrails: descriptive objects & ATK8-GWO remain writable
+  for (const prompt of [
+    'Fix bug: functions that fail and do not modify X',
+    'Fix functions that fail and do not modify them',
+    'Fix handlers that validate items and do not delete them',
+    'Fix bug in handlers that crash and do not update state',
+    'Fix bug: handlers do not update or delete',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'bug-fix', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, true, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  for (const [prompt, expectedRoute] of [
+    ['Explain code, do not update cache, and edit files', 'feature'],
+    ['Explain code, do not delete logs, and refactor code', 'refactor'],
+    ['Explain code, do not patch auth, and modify routes', 'feature'],
+    ['Explain code, do not update foo, and create tests', 'feature'],
+    ['Explain code, do not delete cache and edit files', 'feature'],
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, expectedRoute, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, true, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // Low #3: without risking|generating errors route to refactor cleanly
+  for (const prompt of [
+    'Fix bug and refactor auth without risking errors',
+    'Fix bug and refactor auth without generating errors',
+    'Fix bug and refactor auth without risking any new errors',
+    'Fix bug and refactor auth without generating parser errors',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'refactor', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, true, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // Low #3 guardrails: lock crashes & error handling crashes remain bug-fix
+  for (const prompt of [
+    'Fix bug and clean up handler without lock crashes',
+    'Fix bug where login fails and clean up error handling crashes',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'bug-fix', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, true, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // O(n) ReDoS checks at n=4000 for adjunct tails and risking/generating chains
+  for (const [buildPrompt, expectedRoute, expectedWrite] of [
+    [(n) => `Fix bug in handler that ${'fails and does not '.repeat(n)}update during review`, 'bug-fix', true],
+    [(n) => `Fix bug in handler that ${'fails and '.repeat(n)}do not update during review`, 'investigation', false],
+    [(n) => `Fix bug, do not ${'update, patch, or '.repeat(n)}update during review`, 'investigation', false],
+    [(n) => `Fix bug and refactor auth ${'without risking '.repeat(n)}errors`, 'refactor', true],
+    [(n) => `Fix bug and refactor auth ${'without generating '.repeat(n)}errors`, 'refactor', true],
+  ]) {
+    const t0 = performance.now();
+    const r = routePreflight({ prompt: buildPrompt(4000) });
+    const dt = performance.now() - t0;
+    assert.equal(r.route, expectedRoute);
+    assert.equal(r.write_allowed, expectedWrite);
+    assert.ok(dt < 5000, `Iteration 15 ReDoS n=4000 took ${dt.toFixed(1)}ms`);
+  }
+});
