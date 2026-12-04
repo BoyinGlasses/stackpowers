@@ -21,4 +21,4 @@ Logical coordination role owning task goal, dependency graph, capacity, budget, 
 - Maps to host root session/subagent spawner; if host lacks subagents, wakeups, or model switching, degrade transparently or mark `BLOCKED` (`E10`).
 
 ## Non-Sandbox & Independence Disclaimer
-Role declarations are **not** an OS or security sandbox and **do not prove host permissions or actor independence**; real authority and branch protection live in the host, CI, and forge.
+Role prose is not an OS or security sandbox and does not prove host permissions or actor independence; real authority and branch protection live in the host, CI, and forge.
