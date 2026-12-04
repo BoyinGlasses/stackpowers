@@ -168,7 +168,7 @@ function usageText() {
     '  task check-stall --graph <path> [--stale-ms <n>] [--ci <path>] [--now <iso>] [--json]',
     '  graph validate --graph <path> [--repo <dir>] [--json]',
     '  graph ready --graph <path> [--repo <dir>] [--json]',
-    '  graph status [--graph <path>] [--repo <dir>] [--stale-ms <n>] [--json]',
+    '  graph status [--graph <path>] [--repo <dir>] [--stale-ms <n>] [--ci <path>] [--now <iso>] [--json]',
     '  graph invalidate --graph <path> --id <id> [--reason <text>] [--json]',
     '  graph reconcile --graph <path> [--repo <dir>] [--base-dir <dir>] [--json]',
     '  integration check --repo <dir> [--pr-head <sha>] [--trunk <ref>] [--endpoint <ep>] [--authority <auth>] [--ci <path>] [--contract <path>] [--receipt <path>] [--base-dir <dir>] [--json]',
@@ -929,11 +929,13 @@ function main() {
         const ciData = ciArg ? readJsonFile(ciArg, repoDir) : null;
         const res = detectWaitVsStall(graph, {
           ciData,
-          stallThresholdMs: staleMsArg ? Number(staleMsArg) : 300000,
+          stallThresholdMs: staleMsArg !== null ? Number(staleMsArg) : 300000,
           now: nowArg,
         });
         emit(res, jsonMode, [
-          `task check-stall: stalled=${res.stalled.length} waiting=${res.waiting.length} active=${res.active.length}`,
+          res.error
+            ? `task check-stall error: ${res.error}`
+            : `task check-stall: stalled=${res.stalled.length} waiting=${res.waiting.length} active=${res.active.length}`,
           ...res.stalled.map((s) => `  STALLED: ${s.id} (owner=${s.owner || 'none'}, age=${s.heartbeat_age_ms}ms)`),
           ...res.waiting.map((w) => `  WAITING: ${w.id} (${w.reason})`),
         ]);
@@ -982,11 +984,18 @@ function main() {
       if (sub === 'status') {
         const { graph } = resolveGraphArgAndLoad(flags, repoDir, jsonMode, 'graph status');
         const staleMsArg = requireNonEmptyFlag(flags, 'stale-ms', jsonMode, 'graph status');
+        const ciArg = requireNonEmptyFlag(flags, 'ci', jsonMode, 'graph status');
+        const nowArg = requireNonEmptyFlag(flags, 'now', jsonMode, 'graph status');
+        const ciData = ciArg ? readJsonFile(ciArg, repoDir) : null;
         const res = getGraphStatus(graph, {
-          stallThresholdMs: staleMsArg ? Number(staleMsArg) : 300000,
+          ciData,
+          stallThresholdMs: staleMsArg !== null ? Number(staleMsArg) : 300000,
+          now: nowArg,
         });
         emit(res, jsonMode, [
-          `graph status: graph=${res.graph_id || 'unknown'} valid=${res.valid} nodes=${res.node_count} ready=[${res.ready.join(', ')}] stalled=${res.stalled.length} waiting=${res.waiting.length}`,
+          res.error
+            ? `graph status error: ${res.error}`
+            : `graph status: graph=${res.graph_id || 'unknown'} valid=${res.valid} nodes=${res.node_count} ready=[${res.ready.join(', ')}] stalled=${res.stalled.length} waiting=${res.waiting.length}`,
           ...res.errors.map((e) => `  ERROR [${e.code}] ${e.message}`),
         ]);
         process.exit(res.exitCode);
