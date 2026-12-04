@@ -1102,3 +1102,98 @@ test('trigger-lint Iteration 9a: parenthetical prohibition normalization, functi
   assert.equal(multiSentence.write_allowed, true);
   assert.equal(multiSentence.clarification_needed, false);
 });
+
+test('trigger-lint Iteration 9b: coordinated write-object boundaries, PR ship/edit edges, and Fix bug: vs refactor precision', () => {
+  // ATK8-GWO-1..5: non-head-noun negations never swallow trailing ", and <verb> <target>"
+  for (const [prompt, expectedRoute] of [
+    ['Explain code, do not update cache, and edit files', 'feature'],
+    ['Explain code, do not delete logs, and refactor code', 'refactor'],
+    ['Explain code, do not patch auth, and modify routes', 'feature'],
+    ['Explain code, do not update foo, and create tests', 'feature'],
+    ['Explain code, do not delete cache and edit files', 'feature'],
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, expectedRoute, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, true, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // Head-noun equivalents detect E15 contradiction instead of swallowing ", and <verb> <target>"
+  for (const prompt of [
+    'Explain code, do not update config, and edit files',
+    'Explain code, do not delete tests, and refactor code',
+    'Explain code, do not update files and edit code',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'investigation', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, false, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, true, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // Preserved multi-modifier noun lists & descriptive clauses
+  for (const prompt of [
+    'Fix bug, do not update auth or config files',
+    'Fix bug, do not update auth, user, or config files',
+    'Fix bug, do not update auth, user, and config files',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.write_allowed, false, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, true, `${prompt}: ${JSON.stringify(r)}`);
+  }
+  const roMultiMod = routePreflight({ prompt: 'Explain code, do not update auth, user, and config files' });
+  assert.equal(roMultiMod.route, 'investigation');
+  assert.equal(roMultiMod.write_allowed, false);
+  assert.equal(roMultiMod.clarification_needed, false);
+
+  const descMultiMod = routePreflight({ prompt: 'Fix bug where handlers do not update auth or config files' });
+  assert.equal(descMultiMod.route, 'bug-fix');
+  assert.equal(descMultiMod.write_allowed, true);
+  assert.equal(descMultiMod.clarification_needed, false);
+
+  // ATK8-PR-1 & ATK8-PR-5
+  const prOxford = routePreflight({ prompt: 'Prepare PR, do not push, deploy, and merge' });
+  assert.equal(prOxford.route, 'pr-finishing');
+  assert.equal(prOxford.endpoint, 'merge-ready');
+
+  const prTwoClause = routePreflight({ prompt: 'Prepare PR, do not push, and merge PR' });
+  assert.equal(prTwoClause.route, 'pr-finishing');
+  assert.equal(prTwoClause.endpoint, 'merged');
+
+  const prPushAndEdit = routePreflight({ prompt: 'Explain PR, do not push and edit files' });
+  assert.equal(prPushAndEdit.route, 'investigation');
+  assert.equal(prPushAndEdit.write_allowed, false);
+  assert.equal(prPushAndEdit.clarification_needed, false);
+
+  // ATK8-REF-1..3 & ATK8-REF-6..8 + non-bug-lead negated refactor + rigor preservation
+  for (const prompt of [
+    'Fix bug: function does not parse or refactor payload',
+    'Fix bug: function fails to cleanly refactor payload',
+    'Fix bug: function does not simplify or clean up output',
+    'Fix bug: rename button crashes on click',
+    'Fix the bug: clean up handler crashes on startup',
+    'Fix a bug: extract helper throws TypeError',
+    'Fix bug where rename button crashes on click',
+    'Fix parser that does not parse or refactor payload',
+    'Fix parser that does not cleanly refactor or simplify output',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'bug-fix', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.rigor, 'verified', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, true, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // Compound active refactors & non-or/nor coordination remain refactor
+  for (const prompt of [
+    'Fix bug and refactor auth module',
+    'Fix the bug and simplify parser',
+    'Fix a bug and extract helper',
+    'Fix bug; refactor auth module',
+    'Fix functions that do not edit files and refactor them',
+    'Fix functions that do not pass and refactor them',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'refactor', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, true, `${prompt}: ${JSON.stringify(r)}`);
+  }
+});
