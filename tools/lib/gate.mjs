@@ -8,6 +8,60 @@ function extractNumericPair(line) {
   return { key: m[1].toLowerCase(), value: Number(m[2]) };
 }
 
+function stripJsComments(line, inBlockComment) {
+  let out = '';
+  let i = 0;
+  let inBlock = inBlockComment;
+  let quote = null;
+
+  while (i < line.length) {
+    const ch = line[i];
+    const next = line[i + 1];
+
+    if (inBlock) {
+      if (ch === '*' && next === '/') {
+        inBlock = false;
+        out += ' ';
+        i += 2;
+      } else {
+        i++;
+      }
+      continue;
+    }
+
+    if (quote) {
+      out += ch;
+      if (ch === '\\' && i + 1 < line.length) {
+        out += line[i + 1];
+        i += 2;
+        continue;
+      }
+      if (ch === quote) {
+        quote = null;
+      }
+      i++;
+      continue;
+    }
+
+    if (ch === '/' && next === '/') {
+      break;
+    }
+    if (ch === '/' && next === '*') {
+      inBlock = true;
+      out += ' ';
+      i += 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+    }
+    out += ch;
+    i++;
+  }
+
+  return { text: out, inBlock };
+}
+
 const TRIVIAL_TAUTOLOGY_RE =
   /\b(?:assert(?:\.ok)?\s*\(\s*true\s*(?:,|\))|assert\.(?:strictEqual|equal|deepStrictEqual|deepEqual)\s*\(\s*(?:true\s*,\s*true|1\s*,\s*1|0\s*,\s*0|(['"])([^'"]*)\1\s*,\s*\1\2\1)\s*(?:,|\))|expect\s*\(\s*(true|false|1|0)\s*\)\s*\.\s*(?:toBe|toEqual|toStrictEqual)\s*\(\s*\3\s*\)|expect\s*\(\s*true\s*\)\s*\.\s*toBeTruthy\s*\(\s*\))/;
 
@@ -21,6 +75,8 @@ export function detectTestWeakening(diffText = '') {
   let pendingOldFile = null;
   let removedAssertions = 0;
   let addedAssertions = 0;
+  let inRemovedBlockComment = false;
+  let inAddedBlockComment = false;
   const removedThresholds = new Map();
 
   const flushFileAssertions = () => {
@@ -33,20 +89,28 @@ export function detectTestWeakening(diffText = '') {
     }
     removedAssertions = 0;
     addedAssertions = 0;
+    inRemovedBlockComment = false;
+    inAddedBlockComment = false;
     removedThresholds.clear();
   };
 
   for (const rawLine of diffText.split(/\r?\n/)) {
     if (rawLine.startsWith('diff ')) {
       pendingOldFile = null;
+      inRemovedBlockComment = false;
+      inAddedBlockComment = false;
       continue;
     }
     if (rawLine.startsWith('--- a/')) {
       pendingOldFile = rawLine.slice(6).trim();
+      inRemovedBlockComment = false;
+      inAddedBlockComment = false;
       continue;
     }
     if (rawLine.startsWith('--- ')) {
       pendingOldFile = null;
+      inRemovedBlockComment = false;
+      inAddedBlockComment = false;
       continue;
     }
     if (rawLine.startsWith('+++ b/')) {
@@ -68,13 +132,18 @@ export function detectTestWeakening(diffText = '') {
       continue;
     }
     if (rawLine.startsWith('@@')) {
+      inRemovedBlockComment = false;
+      inAddedBlockComment = false;
       continue;
     }
 
     const isTestOrVerifierFile = /(test|spec|verify|gate|check|e2e|fixture)/i.test(currentFile);
 
     if (rawLine.startsWith('-') && !rawLine.startsWith('---')) {
-      const content = rawLine.slice(1);
+      const rawContent = rawLine.slice(1);
+      const strippedRes = stripJsComments(rawContent, inRemovedBlockComment);
+      inRemovedBlockComment = strippedRes.inBlock;
+      const content = strippedRes.text;
       if (isTestOrVerifierFile && /\b(assert(?:\.\w+)?|expect\s*\(|\.toThrow|\.rejects|strictEqual|deepStrictEqual)\b/.test(content)) {
         removedAssertions++;
       }
@@ -83,12 +152,15 @@ export function detectTestWeakening(diffText = '') {
         removedThresholds.set(numPair.key, numPair.value);
       }
     } else if (rawLine.startsWith('+') && !rawLine.startsWith('+++')) {
-      const content = rawLine.slice(1);
+      const rawContent = rawLine.slice(1);
+      const strippedRes = stripJsComments(rawContent, inAddedBlockComment);
+      inAddedBlockComment = strippedRes.inBlock;
+      const content = strippedRes.text;
       if (isTestOrVerifierFile && TRIVIAL_TAUTOLOGY_RE.test(content)) {
         findings.push({
           type: 'TRIVIAL_ASSERTION',
           file: currentFile,
-          detail: `Trivial tautology assertion introduced: ${content.trim()}`,
+          detail: `Trivial tautology assertion introduced: ${rawContent.trim()}`,
         });
       } else if (isTestOrVerifierFile && /\b(assert(?:\.\w+)?|expect\s*\(|\.toThrow|\.rejects|strictEqual|deepStrictEqual)\b/.test(content)) {
         addedAssertions++;
@@ -97,14 +169,14 @@ export function detectTestWeakening(diffText = '') {
         findings.push({
           type: 'SKIPPED_TEST',
           file: currentFile,
-          detail: `Test skipping/filtering introduced: ${content.trim()}`,
+          detail: `Test skipping/filtering introduced: ${rawContent.trim()}`,
         });
       }
       if (/\|\|\s*true\b|\|\|\s*exit\s+0\b|;\s*true\b|--no-verify\b/.test(content)) {
         findings.push({
           type: 'SWALLOWED_EXIT',
           file: currentFile,
-          detail: `Verification exit code swallowed or bypassed: ${content.trim()}`,
+          detail: `Verification exit code swallowed or bypassed: ${rawContent.trim()}`,
         });
       }
       const numPair = extractNumericPair(content);
