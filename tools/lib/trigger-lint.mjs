@@ -328,20 +328,26 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
   const COORD_V_SAFE_SEP_SRC = `(?:\\s*,\\s*or\\s+|\\s+(?:or|and)\\s+|\\s*\\/\\s*)${POST_NEG_ADV_SRC}`;
   const COORD_V_OXFORD_LIST_SRC =
     `${REPO_OR_SHIP_VERB_SRC}(?:\\s*,\\s*${POST_NEG_ADV_SRC}${REPO_OR_SHIP_VERB_SRC})+(?:\\s*,\\s*(?:or|and)\\s+|\\s+(?:or|and)\\s+)${POST_NEG_ADV_SRC}`;
+  const CORE_WRITE_VERB_SRC =
+    '(?:edit(?:ing)?|modif(?:y|ying)|chang(?:e|ing)|touch(?:ing)?|writ(?:e|ing))';
+  const NON_CORE_REPO_OR_SHIP_VERB_SRC =
+    '(?:updat(?:e|ing)|patch(?:ing)?|delet(?:e|ing)|remov(?:e|ing)|refactor(?:ing)?|overwrit(?:e|ing)|(?:auto[- ]?)?merg(?:e|ing)|deploy(?:ing)?|push(?:ing)?|ship(?:ping)?|rebas(?:e|ing)|squash(?:ing)?)';
   const COORD_REPO_MUTATE_PHRASE_SRC =
     `(?=(?:${SHIP_VERB_SRC}(?:\\s*,\\s*(?:(?:or|and)\\s+)?|\\s+(?:or|and)\\s+|\\s*\\/\\s*)${POST_NEG_ADV_SRC})*${ALL_REPO_MUTATE_VERBS}\\b)(?:${REPO_OR_SHIP_VERB_SRC}${COORD_V_SAFE_SEP_SRC}|${COORD_V_OXFORD_LIST_SRC})*${REPO_OR_SHIP_VERB_SRC}\\s+(?:to\\s+)?${GENERIC_WRITE_OBJ_SRC}`;
+  const COORD_OBJECTLESS_CORE_WRITE_PHRASE_SRC =
+    `(?=(?:${NON_CORE_REPO_OR_SHIP_VERB_SRC}(?:\\s*,\\s*(?:(?:or|and)\\s+)?|\\s+(?:or|and)\\s+|\\s*\\/\\s*)${POST_NEG_ADV_SRC})*${CORE_WRITE_VERB_SRC}\\b)(?:${REPO_OR_SHIP_VERB_SRC}${COORD_V_SAFE_SEP_SRC}|${COORD_V_OXFORD_LIST_SRC})+${REPO_OR_SHIP_VERB_SRC}\\b`;
   const SINGLE_EXTENDED_MUTATE_PHRASE_SRC =
     `(?:updat(?:e|ing)|patch(?:ing)?|delet(?:e|ing)|remov(?:e|ing)|refactor(?:ing)?|overwrit(?:e|ing))\\s+${GENERIC_WRITE_OBJ_SRC}`;
   const REPO_MUTATE_PHRASE_SRC =
     `(?:${COORD_REPO_MUTATE_PHRASE_SRC}|${SINGLE_EXTENDED_MUTATE_PHRASE_SRC})`;
   const WRITE_TARGET_SRC =
-    `(?:${REPO_MUTATE_PHRASE_SRC}|(?:edits?|changes?|modifications?|writ(?:e|ing)|edit(?:ing)?|modif(?:y|ying)|chang(?:e|ing)|touch(?:ing)?)\\b)`;
+    `(?:${REPO_MUTATE_PHRASE_SRC}|${COORD_OBJECTLESS_CORE_WRITE_PHRASE_SRC}|(?:edits?|changes?|modifications?|writ(?:e|ing)|edit(?:ing)?|modif(?:y|ying)|chang(?:e|ing)|touch(?:ing)?)\\b)`;
   const COORD_PRE_MERGE_SRC =
     `(?:${REPO_OR_SHIP_VERB_SRC}(?:\\s*,\\s*or\\s+|\\s+(?:or|and)\\s+)|${REPO_OR_SHIP_VERB_SRC}(?:\\s*,\\s*${REPO_OR_SHIP_VERB_SRC})+(?:\\s*,\\s*(?:or|and)\\s+|\\s+(?:or|and)\\s+))*(?:${REPO_OR_SHIP_VERB_SRC}(?:\\s*,\\s*${REPO_OR_SHIP_VERB_SRC})+\\s*,\\s*)?`;
   const COORD_SHIP_PHRASE_SRC =
     `(?:${SHIP_VERB_SRC}(?:\\s*,\\s*or\\s+|\\s+(?:or|and)\\s+)|${SHIP_VERB_SRC}(?:\\s*,\\s*${SHIP_VERB_SRC})+(?:\\s*,\\s*(?:or|and)\\s+|\\s+(?:or|and)\\s+))*${SHIP_VERB_SRC}\\b(?:\\s+(?:to\\s+)?${GENERIC_WRITE_OBJ_SRC})?`;
   const MUTATE_OR_SHIP_TARGET_SRC =
-    `(?:${REPO_MUTATE_PHRASE_SRC}|${COORD_SHIP_PHRASE_SRC}|(?:edits?|changes?|modifications?|edit(?:ing)?|modif(?:y|ying)|writ(?:e|ing)|chang(?:e|ing)|touch(?:ing)?)\\b(?:\\s+(?:to\\s+)?${GENERIC_WRITE_OBJ_SRC})?)`;
+    `(?:${REPO_MUTATE_PHRASE_SRC}|${COORD_OBJECTLESS_CORE_WRITE_PHRASE_SRC}|${COORD_SHIP_PHRASE_SRC}|(?:edits?|changes?|modifications?|edit(?:ing)?|modif(?:y|ying)|writ(?:e|ing)|chang(?:e|ing)|touch(?:ing)?)\\b(?:\\s+(?:to\\s+)?${GENERIC_WRITE_OBJ_SRC})?)`;
   const ZERO_NOUN_SRC =
     '(?:(?:any|all|the|this|existing)\\s+)?(?:(?:source\\s+code|existing\\s+code|code|files?|repo|repository|source)\\s+)?(?:edits?|changes?|modifications?|writ(?:e|ing)|edit(?:ing)?|modif(?:y|ying)|touch(?:ing)?)';
   const MUTATING_VERB_SRC =
@@ -358,7 +364,7 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
   const REL_STOP_FILLER_SRC = `(?:(?:${POLITE_FILLER_ADV_SRC}|now|simply)\\s+)*`;
   const PAREN_PROHIBITION_LEAD_SRC = `(?:(?:${POLITE_FILLER_ADV_SRC}(?:\\s*,)?\\s+){0,3}(?:do\\s+not|don't|dont|never|no|without|make\\s+zero|making\\s+zero|leave|forbid|forbidding|prohibit|prohibiting|disallow|disallowing|refuse|refusing|avoid|avoiding|refrain|refraining|read[- ]only|${MODAL_AGENT_PROHIBITION_SRC}|(?:${HOST_AGENT_NAME_SRC}|we)\\s+(?:must|should|shall|cannot|can't|do\\s+not|don't|dont|never))\\b)`;
   const REL_STOP_RE = new RegExp(
-    String.raw`\b(?:when|where|while|if|unless|because|although|though)\b|__zero_obs__\s+(?:and|then|also|but|yet|instead)\b|\b(?:and|then|also|but|yet|instead)\s+${REL_STOP_FILLER_SRC}(?:${MUTATING_VERB_SRC}|explain|analyze|analyse|describe|summarize|review|audit|inspect|check|verify)|\b(?:and|or|then|also|but|yet|instead)\s+${REL_STOP_FILLER_SRC}(?:${NON_DONOT_PROHIBITION_SRC}|${AGENT_SUBJECT_SRC}\b)|\b(?:then|also|but|yet|instead)\s+${REL_STOP_FILLER_SRC}(?:do\s+not|don't|dont|not)\b|\b(?:and|or)\s+${REL_STOP_FILLER_SRC}(?:do\s+not|don't|dont)\s+${POST_NEG_ADV_SRC}(?:(?:allow|permit|let)\b|(?:mak(?:e|ing)\s+(?:any\s+)?)?${SCOPE_NOUN_MOD_SRC}(?:edits?|changes?|modifications?|writ(?:e|ing)|edit(?:ing)?)\b|${REPO_MUTATE_PHRASE_SRC}|(?:modif(?:y|ying)|chang(?:e|ing)|touch(?:ing)?)\s+(?:to\s+)?${GENERIC_WRITE_OBJ_SRC})`,
+    String.raw`\b(?:when|where|while|if|unless|because|although|though)\b|__zero_obs__\s+(?:and|then|also|but|yet|instead)\b|\b(?:and|then|also|but|yet|instead)\s+${REL_STOP_FILLER_SRC}(?:${MUTATING_VERB_SRC}|explain|analyze|analyse|describe|summarize|review|audit|inspect|check|verify)|\b(?:and|or|then|also|but|yet|instead)\s+${REL_STOP_FILLER_SRC}(?:${NON_DONOT_PROHIBITION_SRC}|${AGENT_SUBJECT_SRC}\b)|\b(?:then|also|but|yet|instead)\s+${REL_STOP_FILLER_SRC}(?:do\s+not|don't|dont|not)\b|\b(?:and|or)\s+${REL_STOP_FILLER_SRC}(?:do\s+not|don't|dont)\s+${POST_NEG_ADV_SRC}(?:(?:allow|permit|let)\b|(?:mak(?:e|ing)\s+(?:any\s+)?)?${SCOPE_NOUN_MOD_SRC}(?:edits?|changes?|modifications?|writ(?:e|ing)|edit(?:ing)?)\b|${REPO_MUTATE_PHRASE_SRC}|${COORD_OBJECTLESS_CORE_WRITE_PHRASE_SRC}|(?:modif(?:y|ying)|chang(?:e|ing)|touch(?:ing)?)\s+(?:to\s+)?${GENERIC_WRITE_OBJ_SRC})`,
     'i',
   );
   const NEG_CUE_RE =
