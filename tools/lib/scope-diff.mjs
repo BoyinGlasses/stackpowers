@@ -60,16 +60,16 @@ function isExemptStatePath(filePath, contract) {
 
 function globToRegex(pattern) {
   const norm = normalizePosix(pattern);
-  if (norm.endsWith('/')) {
+  if (norm.endsWith('/') && !norm.includes('*')) {
     return new RegExp(`^${escapeRegex(norm)}`);
   }
-  const placeholder = '___GLOBSTAR___';
-  const escaped = norm
-    .replace(/\*\*/g, placeholder)
-    .split('*')
-    .map((part) => part.split(placeholder).map(escapeRegex).join('.*'))
-    .join('[^/]*');
-  return new RegExp(`^${escaped}$`);
+  const body = norm.replace(/\*\*\/|\*\*|\*|[^*]+/g, (tok) => {
+    if (tok === '**/') return '(?:.*/)?';
+    if (tok === '**') return '.*';
+    if (tok === '*') return '[^/]*';
+    return escapeRegex(tok);
+  });
+  return new RegExp(`^${body}$`);
 }
 
 function pathMatchesAllowed(filePath, allowedPatterns) {
@@ -82,6 +82,40 @@ function pathMatchesAllowed(filePath, allowedPatterns) {
     if (!p.includes('*') && norm.startsWith(`${p}/`)) return true;
     return globToRegex(p).test(norm);
   });
+}
+
+function resolveGitWorktreeRoot(dir) {
+  if (!dir) return null;
+  try {
+    const inside = execFileSync('git', ['-C', dir, 'rev-parse', '--is-inside-work-tree'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 5000,
+    }).trim();
+    if (inside !== 'true') return null;
+    const top = execFileSync('git', ['-C', dir, 'rev-parse', '--show-toplevel'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 5000,
+    }).trim();
+    return top ? path.resolve(top) : null;
+  } catch {
+    return null;
+  }
+}
+
+function readGitFileAtRef(repoRoot, ref, relFile) {
+  if (!repoRoot || !ref || !relFile) return null;
+  const norm = normalizePosix(relFile);
+  try {
+    return execFileSync('git', ['-C', repoRoot, 'show', `${ref}:${norm}`], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 5000,
+    });
+  } catch {
+    return null;
+  }
 }
 
 function verifyGitRef(repoDir, ref) {
@@ -214,36 +248,271 @@ function extractDeferredItems(fileRecord, repoDir) {
   return items;
 }
 
-function extractExportsFromLines(lines) {
-  const exportsMap = new Map();
-  for (const line of lines) {
-    const fnMatch = line.match(/\bexport\s+(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)/);
-    if (fnMatch) {
-      const params = fnMatch[2]
-        .split(',')
-        .map((p) => p.trim())
-        .filter(Boolean);
-      exportsMap.set(fnMatch[1], { kind: 'function', arity: params.length });
-      continue;
-    }
-    const declMatch = line.match(/\bexport\s+(?:const|let|var|class)\s+([A-Za-z_$][\w$]*)\b/);
-    if (declMatch) {
-      exportsMap.set(declMatch[1], { kind: 'binding', arity: null });
-      continue;
-    }
-    const braceMatch = line.match(/\bexport\s*\{([^}]+)\}/);
-    if (braceMatch) {
-      for (const spec of braceMatch[1].split(',')) {
-        const trimmed = spec.trim();
-        if (!trimmed) continue;
-        const aliasMatch = trimmed.match(/^[A-Za-z_$][\w$]*\s+as\s+([A-Za-z_$][\w$]*)$/);
-        const name = aliasMatch ? aliasMatch[1] : trimmed.split(/\s+/)[0];
-        if (/^[A-Za-z_$][\w$]*$/.test(name)) {
-          exportsMap.set(name, { kind: 'reexport', arity: null });
+function stripJsCommentsFromLines(lines) {
+  const outLines = [];
+  let inBlock = false;
+  const rawList = Array.isArray(lines) ? lines : String(lines || '').split(/\r?\n/);
+  for (const rawLine of rawList) {
+    const line = String(rawLine || '');
+    let out = '';
+    let i = 0;
+    let quote = null;
+    while (i < line.length) {
+      const ch = line[i];
+      const next = line[i + 1];
+      if (inBlock) {
+        if (ch === '*' && next === '/') {
+          inBlock = false;
+          out += ' ';
+          i += 2;
+        } else {
+          i++;
         }
+        continue;
+      }
+      if (quote) {
+        out += ch;
+        if (ch === '\\' && i + 1 < line.length) {
+          out += line[i + 1];
+          i += 2;
+          continue;
+        }
+        if (ch === quote) quote = null;
+        i++;
+        continue;
+      }
+      if (ch === '/' && next === '/') {
+        break;
+      }
+      if (ch === '/' && next === '*') {
+        inBlock = true;
+        out += ' ';
+        i += 2;
+        continue;
+      }
+      if (ch === "'" || ch === '"' || ch === '`') {
+        quote = ch;
+      }
+      out += ch;
+      i++;
+    }
+    outLines.push(out);
+  }
+  return { lines: outLines, text: outLines.join('\n') };
+}
+
+function readBalancedParens(text, openIdx) {
+  if (!text || text[openIdx] !== '(') return null;
+  let parenDepth = 1;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  let quote = null;
+  for (let i = openIdx + 1; i < text.length; i++) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '(') parenDepth++;
+    else if (ch === ')') {
+      parenDepth--;
+      if (parenDepth === 0) {
+        return { content: text.slice(openIdx + 1, i), endIdx: i };
+      }
+    } else if (ch === '[') bracketDepth++;
+    else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (ch === '{') braceDepth++;
+    else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
+  }
+  return null;
+}
+
+function hasDepthZeroEquals(param) {
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  let quote = null;
+  for (let i = 0; i < param.length; i++) {
+    const ch = param[i];
+    if (quote) {
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '(') parenDepth++;
+    else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+    else if (ch === '[') bracketDepth++;
+    else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (ch === '{') braceDepth++;
+    else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
+    else if (ch === '=' && parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
+      if (param[i + 1] !== '>' && param[i + 1] !== '=' && param[i - 1] !== '!' && param[i - 1] !== '=' && param[i - 1] !== '<' && param[i - 1] !== '>') {
+        return true;
       }
     }
   }
+  return false;
+}
+
+function parseParamList(paramStr) {
+  const raw = String(paramStr || '').trim();
+  if (!raw) return { requiredArity: 0, maxArity: 0 };
+
+  const params = [];
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  let quote = null;
+  let start = 0;
+
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (quote) {
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '(') parenDepth++;
+    else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+    else if (ch === '[') bracketDepth++;
+    else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (ch === '{') braceDepth++;
+    else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
+    else if (ch === ',' && parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
+      const token = raw.slice(start, i).trim();
+      if (token) params.push(token);
+      start = i + 1;
+    }
+  }
+  const tail = raw.slice(start).trim();
+  if (tail) params.push(tail);
+
+  let hasRest = false;
+  let lastRequiredIdx = -1;
+  params.forEach((p, idx) => {
+    if (p.startsWith('...')) {
+      hasRest = true;
+      return;
+    }
+    if (hasDepthZeroEquals(p) || /^[A-Za-z_$][\w$]*\s*\?:/.test(p)) {
+      return;
+    }
+    lastRequiredIdx = idx;
+  });
+
+  return {
+    requiredArity: lastRequiredIdx + 1,
+    maxArity: hasRest ? Infinity : params.length,
+  };
+}
+
+function extractExportsFromLines(lines) {
+  const exportsMap = new Map();
+  const { text } = stripJsCommentsFromLines(lines);
+
+  for (const m of text.matchAll(/\bexport\s+(?:async\s+)?function(?:\s*\*)?\s+([A-Za-z_$][\w$]*)\s*\(/g)) {
+    const parenIdx = m.index + m[0].length - 1;
+    const balanced = readBalancedParens(text, parenIdx);
+    const arity = balanced ? parseParamList(balanced.content) : { requiredArity: null, maxArity: null };
+    exportsMap.set(m[1], { kind: 'function', ...arity });
+  }
+
+  for (const m of text.matchAll(/\bexport\s+default\s+(?:async\s+)?function(?:\s*\*)?(?:\s+([A-Za-z_$][\w$]*))?\s*\(/g)) {
+    const parenIdx = m.index + m[0].length - 1;
+    const balanced = readBalancedParens(text, parenIdx);
+    const arity = balanced ? parseParamList(balanced.content) : { requiredArity: null, maxArity: null };
+    exportsMap.set('default', { kind: 'function', ...arity, defaultName: m[1] || null });
+  }
+
+  for (const m of text.matchAll(/\bexport\s+default\s+class(?:\s+([A-Za-z_$][\w$]*))?\b/g)) {
+    if (!exportsMap.has('default')) {
+      exportsMap.set('default', { kind: 'default', requiredArity: null, maxArity: null, defaultName: m[1] || null });
+    }
+  }
+
+  for (const m of text.matchAll(/\bexport\s+default\s+(?:async\s+)?(?=\(|[A-Za-z_$][\w$]*\s*=>)/g)) {
+    if (exportsMap.has('default')) continue;
+    const afterIdx = m.index + m[0].length;
+    if (text[afterIdx] === '(') {
+      const balanced = readBalancedParens(text, afterIdx);
+      if (balanced && /^\s*=>/.test(text.slice(balanced.endIdx + 1))) {
+        const arity = parseParamList(balanced.content);
+        exportsMap.set('default', { kind: 'function', ...arity, defaultName: null });
+      }
+    } else if (/^[A-Za-z_$][\w$]*\s*=>/.test(text.slice(afterIdx))) {
+      exportsMap.set('default', { kind: 'function', requiredArity: 1, maxArity: 1, defaultName: null });
+    }
+  }
+
+  for (const m of text.matchAll(/\bexport\s+default\b(?:\s+([A-Za-z_$][\w$]*))?/g)) {
+    if (exportsMap.has('default')) continue;
+    const candidate = m[1] && !/^(?:function|class|async)$/.test(m[1]) ? m[1] : null;
+    exportsMap.set('default', { kind: 'default', requiredArity: null, maxArity: null, defaultName: candidate });
+  }
+
+  for (const m of text.matchAll(
+    /\bexport\s+(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:function(?:\s*\*)?\s*)?(?=\(|[A-Za-z_$][\w$]*\s*=>)/g,
+  )) {
+    const name = m[1];
+    const afterIdx = m.index + m[0].length;
+    if (text[afterIdx] === '(') {
+      const balanced = readBalancedParens(text, afterIdx);
+      if (balanced && /^\s*(?:=>|\{)/.test(text.slice(balanced.endIdx + 1))) {
+        const arity = parseParamList(balanced.content);
+        exportsMap.set(name, { kind: 'function', ...arity });
+      }
+    } else if (/^[A-Za-z_$][\w$]*\s*=>/.test(text.slice(afterIdx))) {
+      exportsMap.set(name, { kind: 'function', requiredArity: 1, maxArity: 1 });
+    }
+  }
+
+  for (const m of text.matchAll(/\bexport\s+(?:const|let|var|class)\s+([A-Za-z_$][\w$]*)\b/g)) {
+    if (!exportsMap.has(m[1])) {
+      exportsMap.set(m[1], { kind: 'binding', requiredArity: null, maxArity: null });
+    }
+  }
+
+  for (const m of text.matchAll(/\bexport\s*\{([^}]+)\}/g)) {
+    for (const spec of m[1].split(',')) {
+      const trimmed = spec.trim();
+      if (!trimmed) continue;
+      const aliasMatch = trimmed.match(/^([A-Za-z_$][\w$]*)\s+as\s+([A-Za-z_$][\w$]*)$/);
+      const localName = aliasMatch ? aliasMatch[1] : trimmed.split(/\s+/)[0];
+      const exportedName = aliasMatch ? aliasMatch[2] : localName;
+      if (/^[A-Za-z_$][\w$]*$/.test(exportedName) && !exportsMap.has(exportedName)) {
+        exportsMap.set(exportedName, {
+          kind: 'reexport',
+          requiredArity: null,
+          maxArity: null,
+          localName,
+          ...(exportedName === 'default' ? { defaultName: localName } : {}),
+        });
+      }
+    }
+  }
+
   return exportsMap;
 }
 
@@ -261,26 +530,96 @@ function listCodeFiles(dir, out = []) {
   return out;
 }
 
+function specMatchesTarget(consumerRel, fromSpec, normChanged) {
+  const cleanSpec = String(fromSpec || '').replace(/\\/g, '/').split('?')[0].split('#')[0];
+  const changedNoExt = normChanged.replace(/\.[^.]+$/, '');
+  if (cleanSpec.startsWith('.') || cleanSpec.startsWith('/')) {
+    const baseDir = path.posix.dirname(consumerRel);
+    const resolved = normalizePosix(path.posix.join(baseDir === '.' ? '' : baseDir, cleanSpec));
+    const resolvedNoExt = resolved.replace(/\.[^.]+$/, '');
+    return (
+      resolved === normChanged ||
+      resolvedNoExt === changedNoExt ||
+      `${resolvedNoExt}/index` === changedNoExt
+    );
+  }
+  const changedBase = path.posix.basename(normChanged);
+  const changedStem = changedBase.replace(/\.[^.]+$/, '');
+  return (
+    cleanSpec === normChanged ||
+    cleanSpec === changedNoExt ||
+    cleanSpec.endsWith(`/${changedBase}`) ||
+    cleanSpec.endsWith(`/${changedStem}`)
+  );
+}
+
+function usesNamespaceMember(srcText, nsName, symbol) {
+  const nsEsc = escapeRegex(nsName);
+  if (symbol === 'default') {
+    return new RegExp(String.raw`\b${nsEsc}\s*(?:\.\s*default\b|\[\s*['"]default['"]\s*\]|\()`).test(srcText);
+  }
+  const symEsc = escapeRegex(symbol);
+  if (new RegExp(String.raw`\b${nsEsc}\s*\.\s*${symEsc}\b`).test(srcText)) return true;
+  if (new RegExp(String.raw`\b${nsEsc}\s*\[\s*['"]${symEsc}['"]\s*\]`).test(srcText)) return true;
+  if (new RegExp(String.raw`\{[^}]*\b${symEsc}\b[^}]*\}\s*=\s*${nsEsc}\b`).test(srcText)) return true;
+  return false;
+}
+
 function findConsumersOfExport(repoDir, changedFileRel, symbol) {
   if (!repoDir || !fs.existsSync(repoDir)) return [];
   const normChanged = normalizePosix(changedFileRel);
-  const changedBase = path.posix.basename(normChanged);
-  const changedStem = changedBase.replace(/\.[^.]+$/, '');
   const consumers = [];
 
   for (const absFile of listCodeFiles(repoDir)) {
     const rel = normalizePosix(path.relative(repoDir, absFile));
     if (rel === normChanged) continue;
-    const text = fs.readFileSync(absFile, 'utf8');
-    const importRe = /import\s+(?:\{([^}]+)\}|([A-Za-z_$][\w$]*))\s+from\s+['"]([^'"]+)['"]/g;
+    const text = stripJsCommentsFromLines(fs.readFileSync(absFile, 'utf8').split(/\r?\n/)).text;
+
+    // 1. ESM imports (named, default, combined default + named/ns, namespace, multi-line)
+    const importRe = /\bimport\s+([^;'"]+)\s+from\s+['"]([^'"]+)['"]/g;
     let m;
     while ((m = importRe.exec(text)) !== null) {
-      const importedSpec = m[1] || '';
-      const fromSpec = normalizePosix(m[3]);
-      if (!fromSpec.endsWith(changedBase) && !fromSpec.endsWith(`/${changedStem}`) && !fromSpec.endsWith(changedStem)) {
+      const clause = m[1].trim();
+      const fromSpec = m[2];
+      if (!specMatchesTarget(rel, fromSpec, normChanged)) continue;
+
+      const braceMatch = clause.match(/\{([^}]+)\}/);
+      if (braceMatch) {
+        const names = braceMatch[1]
+          .split(',')
+          .map((s) => s.trim().split(/\s+as\s+/)[0].trim())
+          .filter(Boolean);
+        if (names.includes(symbol)) {
+          consumers.push(rel);
+          continue;
+        }
+      }
+
+      const nsMatch = clause.match(/\*\s+as\s+([A-Za-z_$][\w$]*)/);
+      if (nsMatch && usesNamespaceMember(text, nsMatch[1], symbol)) {
+        consumers.push(rel);
         continue;
       }
-      const names = importedSpec
+
+      if (symbol === 'default') {
+        const defaultClause = clause
+          .replace(/\{[^}]+\}/g, ' ')
+          .replace(/\*\s+as\s+[A-Za-z_$][\w$]*/g, ' ')
+          .replace(/^type\s+/, '');
+        const defaultIdent = defaultClause
+          .split(',')
+          .map((s) => s.trim())
+          .find((s) => /^[A-Za-z_$][\w$]*$/.test(s));
+        if (defaultIdent) {
+          consumers.push(rel);
+        }
+      }
+    }
+
+    // 2. ESM re-exports: export { a, b } from '...' and export * from '...'
+    for (const rm of text.matchAll(/\bexport\s+\{([^}]+)\}\s+from\s+['"]([^'"]+)['"]/g)) {
+      if (!specMatchesTarget(rel, rm[2], normChanged)) continue;
+      const names = rm[1]
         .split(',')
         .map((s) => s.trim().split(/\s+as\s+/)[0].trim())
         .filter(Boolean);
@@ -288,8 +627,90 @@ function findConsumersOfExport(repoDir, changedFileRel, symbol) {
         consumers.push(rel);
       }
     }
+    if (symbol !== 'default') {
+      for (const sm of text.matchAll(/\bexport\s+\*\s+(?:as\s+[A-Za-z_$][\w$]*\s+)?from\s+['"]([^'"]+)['"]/g)) {
+        if (specMatchesTarget(rel, sm[1], normChanged)) {
+          consumers.push(rel);
+        }
+      }
+    }
+
+    // 3. CommonJS require(...) destructuring, namespace binding, member access, and direct call
+    for (const cm of text.matchAll(/\b(?:const|let|var)\s+\{([^}]+)\}\s*=\s*require\s*\(\s*['"]([^'"]+)['"]\s*\)/g)) {
+      if (!specMatchesTarget(rel, cm[2], normChanged)) continue;
+      const names = cm[1]
+        .split(',')
+        .map((s) => s.trim().split(':')[0].split('=')[0].trim())
+        .filter(Boolean);
+      if (names.includes(symbol)) {
+        consumers.push(rel);
+      }
+    }
+    for (const vm of text.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*require\s*\(\s*['"]([^'"]+)['"]\s*\)/g)) {
+      if (!specMatchesTarget(rel, vm[2], normChanged)) continue;
+      if (usesNamespaceMember(text, vm[1], symbol)) {
+        consumers.push(rel);
+      }
+    }
+    for (const dm of text.matchAll(/\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)\s*\.\s*([A-Za-z_$][\w$]*)/g)) {
+      if (specMatchesTarget(rel, dm[1], normChanged) && dm[2] === symbol) {
+        consumers.push(rel);
+      }
+    }
+    for (const bm of text.matchAll(/\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)\s*\[\s*['"]([^'"]+)['"]\s*\]/g)) {
+      if (specMatchesTarget(rel, bm[1], normChanged) && bm[2] === symbol) {
+        consumers.push(rel);
+      }
+    }
+    if (symbol === 'default') {
+      for (const callM of text.matchAll(/\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)\s*\(/g)) {
+        if (specMatchesTarget(rel, callM[1], normChanged)) {
+          consumers.push(rel);
+        }
+      }
+    }
   }
   return [...new Set(consumers)];
+}
+
+function extractDeclaredIdentifiers(lines) {
+  const { text } = stripJsCommentsFromLines(lines);
+  const ids = new Set();
+  const declRe =
+    /(?:^|\n)[ \t]*(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function\*?\s+|class\s+|(?:const|let|var)\s+)([A-Za-z_$][\w$]*)\b/g;
+  let m;
+  while ((m = declRe.exec(text)) !== null) {
+    ids.add(m[1]);
+  }
+  return [...ids];
+}
+
+function splitIdentifierTokens(ident) {
+  const spaced = String(ident || '')
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .replace(/[_-]+/g, ' ');
+  return spaced
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
+function identifierMatchesNonGoalTerm(ident, term) {
+  const normTerm = String(term || '').toLowerCase();
+  const tokens = splitIdentifierTokens(ident);
+  if (tokens.includes(normTerm)) return true;
+  const compactTerm = normTerm.replace(/[-_]/g, '');
+  if (!compactTerm) return false;
+  for (let i = 0; i < tokens.length; i++) {
+    let joined = '';
+    for (let j = i; j < tokens.length; j++) {
+      joined += tokens[j];
+      if (joined === compactTerm) return true;
+      if (joined.length >= compactTerm.length) break;
+    }
+  }
+  return false;
 }
 
 function extractNonGoalTerms(nonGoals = []) {
@@ -355,6 +776,8 @@ export function reviewScope({
       error: `Repository directory does not exist: ${repoDir}`,
     };
   }
+  const gitRoot = resolvedRepo ? resolveGitWorktreeRoot(resolvedRepo) : null;
+  const effectiveRepoRoot = gitRoot || resolvedRepo;
 
   let effectiveBase = base ? String(base).trim() : null;
   let effectiveHead = head ? String(head).trim() : null;
@@ -372,20 +795,20 @@ export function reviewScope({
       };
     }
     if (effectiveBase) {
-      const baseCheck = verifyGitRef(resolvedRepo, effectiveBase);
+      const baseCheck = verifyGitRef(effectiveRepoRoot, effectiveBase);
       if (!baseCheck.ok) {
         return { ok: false, verdict: 'BLOCKED', exitCode: 2, error: baseCheck.error };
       }
     }
     const targetHead = effectiveHead || 'HEAD';
-    const headCheck = verifyGitRef(resolvedRepo, targetHead);
+    const headCheck = verifyGitRef(effectiveRepoRoot, targetHead);
     if (!headCheck.ok) {
       return { ok: false, verdict: 'BLOCKED', exitCode: 2, error: headCheck.error };
     }
     effectiveHead = targetHead;
     const diffArgs = effectiveBase
-      ? ['-C', resolvedRepo, 'diff', '--find-renames', effectiveBase, effectiveHead]
-      : ['-C', resolvedRepo, 'diff', '--find-renames', `${effectiveHead}~1`, effectiveHead];
+      ? ['-C', effectiveRepoRoot, 'diff', '--find-renames', effectiveBase, effectiveHead]
+      : ['-C', effectiveRepoRoot, 'diff', '--find-renames', `${effectiveHead}~1`, effectiveHead];
     try {
       resolvedDiff = execFileSync('git', diffArgs, {
         encoding: 'utf8',
@@ -401,10 +824,10 @@ export function reviewScope({
         error: `git diff failed: ${detail}`,
       };
     }
-  } else if (resolvedRepo && fs.existsSync(path.join(resolvedRepo, '.git'))) {
-    const headCheck = verifyGitRef(resolvedRepo, 'HEAD');
+  } else if (gitRoot) {
+    const headCheck = verifyGitRef(effectiveRepoRoot, 'HEAD');
     if (headCheck.ok) {
-      resolvedDiff = execFileSync('git', ['-C', resolvedRepo, 'diff', '--find-renames', 'HEAD'], {
+      resolvedDiff = execFileSync('git', ['-C', effectiveRepoRoot, 'diff', '--find-renames', 'HEAD'], {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
         timeout: 10000,
@@ -454,7 +877,7 @@ export function reviewScope({
 
   for (const f of parsedFiles) {
     if (isDeferredWorkPath(f.file)) {
-      deferredSuggestions.push(...extractDeferredItems(f, resolvedRepo));
+      deferredSuggestions.push(...extractDeferredItems(f, effectiveRepoRoot));
       continue;
     }
     if (isExemptStatePath(f.file, contract)) {
@@ -483,12 +906,22 @@ export function reviewScope({
       }
     }
 
-    // Check non_goals against newly added files and newly added symbols/exports
+    // Check non_goals against newly added files, exports, and declared identifiers
     const addedExports = extractExportsFromLines(f.addedLines);
-    const addedIdentText = [f.file, ...addedExports.keys()].join(' ');
+    const addedExportNames = [];
+    for (const [sym, info] of addedExports.entries()) {
+      if (sym !== 'default') addedExportNames.push(sym);
+      if (info.defaultName) addedExportNames.push(info.defaultName);
+      if (info.localName) addedExportNames.push(info.localName);
+    }
+    const addedDeclaredIds = extractDeclaredIdentifiers(f.addedLines);
+    const candidateIdents = [...new Set([...addedExportNames, ...addedDeclaredIds])];
+
     for (const term of nonGoalTerms) {
-      const re = new RegExp(`(?:^|[^a-z0-9])${escapeRegex(term)}(?:[^a-z0-9]|$)`, 'i');
-      if (re.test(addedIdentText)) {
+      const fileRe = new RegExp(`(?:^|[^a-z0-9])${escapeRegex(term)}(?:[^a-z0-9]|$)`, 'i');
+      const matchedInFile = fileRe.test(f.file);
+      const matchedInIdents = candidateIdents.some((ident) => identifierMatchesNonGoalTerm(ident, term));
+      if (matchedInFile || matchedInIdents) {
         extra.push({
           type: 'NON_GOAL_VIOLATION',
           term,
@@ -545,7 +978,7 @@ export function reviewScope({
   const requiredPaths = Array.isArray(contract.scope?.required_paths) ? contract.scope.required_paths : [];
   for (const reqPath of requiredPaths) {
     const normReq = normalizePosix(reqPath);
-    const onDisk = resolvedRepo ? fs.existsSync(path.join(resolvedRepo, normReq)) : false;
+    const onDisk = effectiveRepoRoot ? fs.existsSync(path.join(effectiveRepoRoot, normReq)) : false;
     const inDiff = parsedFiles.some((f) => f.file === normReq && f.status !== 'deleted');
     if (!onDisk && !inDiff) {
       missing.push({ type: 'MISSING_REQUIRED_PATH', file: normReq, detail: `Required path missing: ${normReq}` });
@@ -557,30 +990,52 @@ export function reviewScope({
   const thresholdWeakening = weakening.findings.map((finding) => ({ ...finding }));
 
   // 6. E20 Blast radius: broken exported consumer contracts & weakened access-control guards
+  const prevRef = effectiveBase || (effectiveHead ? `${effectiveHead}~1` : 'HEAD');
   for (const f of nonExemptFiles) {
     if (/(test|spec|fixture)/i.test(f.file)) continue;
-    const removedExports = extractExportsFromLines(f.removedLines);
-    const addedExports = extractExportsFromLines(f.addedLines);
+    const oldPath = f.oldFile || f.renameFrom || f.file;
+    const prevText =
+      gitRoot && typeof diffText !== 'string' && f.status !== 'added'
+        ? readGitFileAtRef(effectiveRepoRoot, prevRef, oldPath)
+        : null;
 
-    let currentFileExports = new Map();
-    if (resolvedRepo) {
-      const absChanged = path.join(resolvedRepo, f.file);
-      if (fs.existsSync(absChanged) && fs.statSync(absChanged).isFile()) {
-        currentFileExports = extractExportsFromLines(fs.readFileSync(absChanged, 'utf8').split(/\r?\n/));
+    let currText = null;
+    if (f.status !== 'deleted') {
+      if (gitRoot && typeof diffText !== 'string' && effectiveHead) {
+        currText = readGitFileAtRef(effectiveRepoRoot, effectiveHead, f.file);
+      } else if (effectiveRepoRoot) {
+        const absChanged = path.join(effectiveRepoRoot, f.file);
+        if (fs.existsSync(absChanged) && fs.statSync(absChanged).isFile()) {
+          currText = fs.readFileSync(absChanged, 'utf8');
+        }
       }
     }
 
-    for (const [sym, prevInfo] of removedExports.entries()) {
-      const addedInfo = addedExports.get(sym);
-      const stillExported = Boolean(addedInfo) || currentFileExports.has(sym);
+    const prevExports =
+      prevText !== null ? extractExportsFromLines(prevText.split(/\r?\n/)) : extractExportsFromLines(f.removedLines);
+    const currExports =
+      currText !== null ? extractExportsFromLines(currText.split(/\r?\n/)) : extractExportsFromLines(f.addedLines);
+    const addedDiffExports = extractExportsFromLines(f.addedLines);
+
+    for (const [sym, prevInfo] of prevExports.entries()) {
+      const currInfo = currExports.get(sym);
+      const addedInfo = addedDiffExports.get(sym) || (currText !== null ? currInfo : null);
+      const stillExported =
+        currText !== null ? currExports.has(sym) : Boolean(addedDiffExports.get(sym)) || currExports.has(sym);
       const signatureBroken =
         addedInfo &&
-        prevInfo.arity !== null &&
-        addedInfo.arity !== null &&
-        addedInfo.arity < prevInfo.arity;
+        prevInfo.requiredArity !== null &&
+        addedInfo.requiredArity !== null &&
+        (addedInfo.requiredArity > prevInfo.requiredArity || addedInfo.maxArity < prevInfo.maxArity);
 
       if (!stillExported || signatureBroken) {
-        const consumers = findConsumersOfExport(resolvedRepo, f.file, sym);
+        const consumerSet = new Set(findConsumersOfExport(effectiveRepoRoot, f.file, sym));
+        if (oldPath && oldPath !== f.file) {
+          for (const c of findConsumersOfExport(effectiveRepoRoot, oldPath, sym)) {
+            consumerSet.add(c);
+          }
+        }
+        const consumers = [...consumerSet];
         if (consumers.length > 0) {
           blastRadius.push({
             type: 'BROKEN_CONSUMER_CONTRACT',
@@ -595,20 +1050,34 @@ export function reviewScope({
       }
     }
 
+    const strippedRemoved = stripJsCommentsFromLines(f.removedLines);
+    const strippedAdded = stripJsCommentsFromLines(f.addedLines);
     const isAuthFileOrFn =
       /(auth|acl|perm|role|tenant|guard|admin)/i.test(f.file) ||
       /(require|verify|check|authorize)(?:Admin|Auth|Role|Perm|Access|Tenant)/i.test(
-        [...f.removedLines, ...f.addedLines].join('\n'),
+        `${strippedRemoved.text}\n${strippedAdded.text}`,
       );
     if (isAuthFileOrFn) {
-      const removedHadGuard = f.removedLines.some((l) =>
-        /(throw\s+new\s+Error|!==|===|\.isAdmin\b|\.role\b|if\s*\()/i.test(l),
-      );
-      const addedHasGuard = f.addedLines.some((l) =>
-        /(throw\s+new\s+Error|!==|===|\.isAdmin\b|\.role\b|if\s*\()/i.test(l),
-      );
-      const addedUnconditionalAllow = f.addedLines.some((l) => /\breturn\s+true\s*;/.test(l));
-      if (removedHadGuard && !addedHasGuard && addedUnconditionalAllow) {
+      const GUARD_RE = /(throw\s+new\s+Error|!==|===|\.isAdmin\b|\.role\b|\bif\s*\()/i;
+      const VACUOUS_IF_RE = /\bif\s*\(\s*(?:true|1|!0)\s*\)/gi;
+      const UNCONDITIONAL_ALLOW_RE =
+        /\breturn\s+true\b(?:\s*;|\s*$|\s*\})|=>\s*(?:\{\s*return\s+true\s*;?\s*\}|true\b(?:\s*;|\s*$))/;
+
+      const removedHadGuard = strippedRemoved.lines.some((l) => GUARD_RE.test(l));
+      const addedCodeForGuard = strippedAdded.lines.map((l) => l.replace(VACUOUS_IF_RE, ' '));
+      const addedHasGuard = addedCodeForGuard.some((l) => GUARD_RE.test(l));
+      const addedUnconditionalAllow = strippedAdded.lines.some((l) => UNCONDITIONAL_ALLOW_RE.test(l));
+
+      let diskHasUnconditionalAllowWithoutGuard = false;
+      if (currText !== null) {
+        const currStripped = stripJsCommentsFromLines(currText.split(/\r?\n/));
+        const currCodeForGuard = currStripped.lines.map((l) => l.replace(VACUOUS_IF_RE, ' '));
+        const currHasGuard = currCodeForGuard.some((l) => GUARD_RE.test(l));
+        const currHasAllow = currStripped.lines.some((l) => UNCONDITIONAL_ALLOW_RE.test(l));
+        diskHasUnconditionalAllowWithoutGuard = !currHasGuard && currHasAllow;
+      }
+
+      if (removedHadGuard && !addedHasGuard && (addedUnconditionalAllow || diskHasUnconditionalAllowWithoutGuard)) {
         blastRadius.push({
           type: 'ACCESS_CONTROL_WEAKENED',
           file: f.file,
@@ -648,7 +1117,7 @@ export function reviewScope({
     blast_radius: blastRadius,
     deferred_suggestions: deferredSuggestions,
     contradictions,
-    refactor_fair: true,
+    refactor_fair: !hasFailures,
     changed_files: parsedFiles.map((f) => f.file),
   };
 }
