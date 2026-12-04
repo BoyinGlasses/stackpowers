@@ -243,3 +243,73 @@ test('Hardening: sp validate rejects broken marketplace sources, broken rules li
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Iteration 3 hardening: sp validate rejects cmd/wsl hooks, file marketplace sources, and invalid evidence-receipt template', () => {
+  const tmpDir = makeTempBundleCopy('iter3-validate');
+  try {
+    // 1. cmd.exe and wsl hook commands rejected
+    fs.writeFileSync(
+      path.join(tmpDir, 'hooks', 'hooks.json'),
+      JSON.stringify({
+        hooks: {
+          SessionStart: [
+            { matcher: 'startup', hooks: [{ type: 'command', command: 'cmd.exe /c node hooks/session-start.mjs' }] },
+          ],
+        },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'hooks.json'),
+      JSON.stringify({
+        'stackpowers-session-start': {
+          SessionStart: [{ command: 'wsl node hooks/session-start.mjs' }],
+        },
+      }),
+    );
+
+    // 2. Local marketplace source pointing to a file (not directory) rejected
+    const claudeMktPath = path.join(tmpDir, '.claude-plugin', 'marketplace.json');
+    const claudeMkt = JSON.parse(fs.readFileSync(claudeMktPath, 'utf8'));
+    claudeMkt.plugins[0].source = './README.md';
+    fs.writeFileSync(claudeMktPath, JSON.stringify(claudeMkt, null, 2));
+
+    const codexMktPath = path.join(tmpDir, '.agents', 'plugins', 'marketplace.json');
+    const codexMkt = JSON.parse(fs.readFileSync(codexMktPath, 'utf8'));
+    codexMkt.plugins[0].source = { source: 'url', url: './README.md' };
+    fs.writeFileSync(codexMktPath, JSON.stringify(codexMkt, null, 2));
+
+    // 3. Invalid field types in templates/evidence-receipt.json rejected
+    const tplReceiptPath = path.join(tmpDir, 'templates', 'evidence-receipt.json');
+    const tplReceipt = JSON.parse(fs.readFileSync(tplReceiptPath, 'utf8'));
+    tplReceipt.contract_revision = 'not-an-integer';
+    tplReceipt.properties = [];
+    tplReceipt.verifier = {};
+    tplReceipt.artifacts = [123];
+    fs.writeFileSync(tplReceiptPath, JSON.stringify(tplReceipt, null, 2));
+
+    const res = runSp(['validate', '--root', tmpDir, '--json']);
+    assert.equal(res.status, 1);
+    const errors = JSON.parse(res.stdout).errors;
+
+    assert.ok(errors.some((e) => e.code === 'HOOK_UNSAFE_SHELL' && e.file === 'hooks/hooks.json'));
+    assert.ok(errors.some((e) => e.code === 'HOOK_UNSAFE_SHELL' && e.file === 'hooks.json'));
+    assert.ok(
+      errors.some((e) => e.code === 'E23_BROKEN_MARKETPLACE_SOURCE' && e.file === '.claude-plugin/marketplace.json'),
+    );
+    assert.ok(
+      errors.some((e) => e.code === 'E23_BROKEN_MARKETPLACE_SOURCE' && e.file === '.agents/plugins/marketplace.json'),
+    );
+    assert.ok(
+      errors.some(
+        (e) => e.code === 'TEMPLATE_SCHEMA_INVALID' && e.file === 'templates/evidence-receipt.json' && e.message.includes('contract_revision'),
+      ),
+    );
+    assert.ok(
+      errors.some(
+        (e) => e.code === 'TEMPLATE_SCHEMA_INVALID' && e.file === 'templates/evidence-receipt.json' && e.message.includes('properties'),
+      ),
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
