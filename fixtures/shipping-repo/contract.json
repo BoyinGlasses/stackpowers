@@ -1,0 +1,40 @@
+{
+  "id": "shipping-repo-fixture",
+  "revision": 1,
+  "intent": "Format release tags and summaries cleanly and gate PR shipping at merge-ready unless merge authority is granted.",
+  "goal": "Provide a deterministic shipping fixture with valid contract, unit tests, and CI state reports.",
+  "non_goals": [
+    "external GitHub API calls",
+    "automatic production deployment"
+  ],
+  "invariants": [
+    "Empty version input throws TypeError",
+    "Completion stops at merge-ready unless allow_merge is explicitly granted"
+  ],
+  "acceptance": [
+    "node --test test/unit.test.mjs passes all assertions",
+    "integration check verifies fresh head, zero trunk drift, passing CI, and merge-ready authority"
+  ],
+  "verification": {
+    "strategy": "unit-and-integration-check",
+    "driver": "node --test test/unit.test.mjs",
+    "independent_required": true
+  },
+  "scope": {
+    "rule": "minimal release tag formatting only",
+    "allowed_paths": ["src/ship.mjs", "test/unit.test.mjs"]
+  },
+  "endpoint": "merge-ready",
+  "authority": {
+    "allow_write": true,
+    "allow_merge": false,
+    "allow_deploy": false,
+    "allow_gate_change": false,
+    "owner": "shipping-worker"
+  },
+  "budget": {
+    "max_retries": 2,
+    "stop_on_blocked": true
+  },
+  "owner": "shipping-worker"
+}

@@ -1,0 +1,7 @@
+{
+  "status": "failing",
+  "checks": [
+    { "name": "unit-tests", "status": "fail" },
+    { "name": "lint", "status": "pass" }
+  ]
+}

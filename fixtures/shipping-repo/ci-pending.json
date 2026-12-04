@@ -1,0 +1,7 @@
+{
+  "status": "pending",
+  "checks": [
+    { "name": "ci-build", "status": "pending" },
+    { "name": "lint", "status": "pass" }
+  ]
+}

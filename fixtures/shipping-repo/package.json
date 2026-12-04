@@ -1,0 +1,9 @@
+{
+  "name": "shipping-repo-fixture",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "test": "node --test test/unit.test.mjs"
+  }
+}
