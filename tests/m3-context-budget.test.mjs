@@ -1,0 +1,355 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import {
+  checkEvidenceReuseEligibility,
+  computeCostMetrics,
+  normalizeTelemetry,
+  routeBudget,
+} from '../tools/lib/budget.mjs';
+import { compileBrief, recallContext } from '../tools/lib/context-compiler.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '..');
+const SP_CLI = path.join(REPO_ROOT, 'bin', 'sp.mjs');
+
+function runSp(args, cwd = REPO_ROOT) {
+  try {
+    const stdout = execFileSync(process.execPath, [SP_CLI, ...args], {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return { status: 0, stdout, stderr: '', json: JSON.parse(stdout) };
+  } catch (err) {
+    const stdout = String(err.stdout || '');
+    let json = null;
+    try {
+      json = JSON.parse(stdout);
+    } catch {
+      json = null;
+    }
+    return { status: err.status ?? 1, stdout, stderr: String(err.stderr || ''), json };
+  }
+}
+
+function makeFixtureCheckpoint() {
+  return {
+    goal_intent: {
+      goal: 'Implement CSV escaping with RFC 4180 compliance.',
+      original_intent: 'Preserve quoted commas cleanly.',
+      contract_id: 'csv-01',
+      contract_revision: 1,
+    },
+    non_goals_authority: {
+      non_goals: ['Do not add Redis cache', 'Do not modify auth middleware'],
+      invariants: ['Existing CSV headers preserved'],
+      authority: 'implement-and-verify',
+    },
+    ownership: {
+      owner: 'worker-1',
+      branch: 'feat/csv',
+      worktree: null,
+      artifact_identity: 'abcdef1234567890abcdef1234567890abcdef12',
+    },
+    implementation_status: {
+      implemented: ['src/csv.mjs'],
+      not_implemented: [],
+      stage: 'implemented',
+    },
+    verified_state: {
+      items: [
+        {
+          what: 'csv parser',
+          how: 'node verify.mjs',
+          revision: 'abcdef1234567890abcdef1234567890abcdef12',
+          evidence_pointer: '.stackpowers/runs/r1/receipt.json',
+          verdict: 'PASS',
+        },
+      ],
+    },
+    decisions: [
+      { decision: 'Use Node ESM only', rationale: 'Avoid external runtime deps' },
+    ],
+    rejected_hypotheses: [
+      { hypothesis: 'Naive comma split', attempt: 1, reason: 'Fails on embedded commas' },
+    ],
+    open_blockers: {
+      findings: ['Check CRLF edge case'],
+      blockers: [],
+      waiting_events: [],
+    },
+    budget_next_step: {
+      remaining_budget: '10 steps left',
+      authorized_next_step: 'Run verification suite',
+    },
+    files_to_read: ['src/csv.mjs', 'tests/csv.test.mjs'],
+  };
+}
+
+test('compileBrief preserves E08 invariants and enforces hard multi-byte-safe UTF-8 byte caps', () => {
+  const cp = makeFixtureCheckpoint({
+    goal_intent: {
+      goal: '🚀 Implement Unicode-safe CSV escaping with tiếng Việt & 日本語 test strings.',
+      original_intent: 'Deliver safe UTF-8 CSV escaping.',
+      contract_id: 'unicode-task',
+      contract_revision: 1,
+    },
+  });
+
+  const full = compileBrief({ taskId: 'unicode-task', checkpoint: cp, maxBytes: 2048 });
+  assert.equal(full.ok, true);
+  assert.equal(full.truncated, false);
+  assert.ok(full.byte_count <= 2048);
+  assert.ok(full.brief.includes('Do not add Redis cache'));
+  assert.ok(full.brief.includes('Naive comma split'));
+  assert.ok(full.brief.includes('src/csv.mjs'));
+
+  // Combined --max-bytes and --max-tokens uses Math.min
+  const minCap = compileBrief({ taskId: 'unicode-task', checkpoint: cp, maxBytes: 400, maxTokens: 32 });
+  assert.equal(minCap.ok, true);
+  assert.equal(minCap.max_bytes, 128);
+  assert.ok(Buffer.byteLength(minCap.brief, 'utf8') <= 128);
+
+  // Tiny 64-byte cap with multi-byte UTF-8 characters must not overflow or corrupt surrogates
+  const tiny = compileBrief({ taskId: 'unicode-task', checkpoint: cp, maxBytes: 64 });
+  assert.equal(tiny.ok, true);
+  assert.equal(tiny.truncated, true);
+  assert.ok(tiny.brief.length > 0);
+  assert.ok(Buffer.byteLength(tiny.brief, 'utf8') <= 64);
+  assert.equal(tiny.brief.includes('\uFFFD'), false);
+
+  // Invalid caps rejected with exitCode 2
+  assert.equal(compileBrief({ taskId: 't1', maxBytes: 0 }).exitCode, 2);
+  assert.equal(compileBrief({ taskId: 't1', maxBytes: -10 }).exitCode, 2);
+  assert.equal(compileBrief({ taskId: 't1', maxTokens: 'abc' }).exitCode, 2);
+});
+
+test('recallContext filters by section and query within byte budget', () => {
+  const cp = makeFixtureCheckpoint();
+  const bySection = recallContext({ checkpoint: cp, section: 'rejected_hypotheses', query: 'comma' });
+  assert.equal(bySection.ok, true);
+  assert.equal(bySection.matches.rejected_hypotheses.length, 1);
+  assert.equal(bySection.matches.decisions, undefined);
+
+  const noMatch = recallContext({ checkpoint: cp, section: 'decisions', query: 'nonexistent-xyz' });
+  assert.equal(noMatch.ok, true);
+  assert.equal(noMatch.matches.decisions.length, 0);
+
+  const badSection = recallContext({ checkpoint: cp, section: 'unknown-sec' });
+  assert.equal(badSection.ok, false);
+  assert.equal(badSection.exitCode, 2);
+});
+
+test('routeBudget routes tool steps to T0 across all risks (E21) and semantic steps to T1-T4', () => {
+  for (const risk of ['low', 'med', 'high']) {
+    const toolRoute = routeBudget({ stepType: 'tool', risk });
+    assert.equal(toolRoute.ok, true);
+    assert.equal(toolRoute.tier, 'T0');
+    assert.equal(toolRoute.executor, 'tool');
+    assert.equal(toolRoute.model_required, false);
+    assert.strictEqual(toolRoute.cost_per_accepted_pr, 'unavailable');
+  }
+
+  assert.equal(routeBudget({ stepType: 'semantic', risk: 'low' }).tier, 'T1');
+  assert.equal(routeBudget({ stepType: 'semantic', risk: 'med' }).tier, 'T2');
+  assert.equal(routeBudget({ stepType: 'semantic', risk: 'high' }).tier, 'T3');
+  assert.equal(routeBudget({ stepType: 'semantic', risk: 'high', escalate: true }).tier, 'T4');
+});
+
+test('normalizeTelemetry and computeCostMetrics strictly report unavailable for missing/negative/zero-accepted inputs and handle E11 shapes', () => {
+  const emptyTel = normalizeTelemetry({ duration_ms: 15, tokens_in: null, cost_usd: -1 });
+  assert.strictEqual(emptyTel.duration_ms, 15);
+  assert.strictEqual(emptyTel.tokens_in, 'unavailable');
+  assert.strictEqual(emptyTel.tokens_out, 'unavailable');
+  assert.strictEqual(emptyTel.cost_usd, 'unavailable');
+  assert.strictEqual(emptyTel.retries, 'unavailable');
+
+  // Stage breakdown + separate human effort without unit mixing
+  const stageCost = computeCostMetrics({
+    coord: 0.5,
+    impl: 2.0,
+    verify: 0.5,
+    review: 0.5,
+    repair: 0.5,
+    accepted: 2,
+    human_minutes: 12,
+  });
+  assert.equal(stageCost.cost_per_accepted_pr, 2);
+  assert.equal(stageCost.human_effort.human_minutes, 12);
+
+  // Zero accepted -> strictly unavailable (never 0 or Infinity)
+  const zeroAccepted = computeCostMetrics({
+    coord: 1,
+    impl: 1,
+    verify: 1,
+    review: 1,
+    repair: 1,
+    accepted: 0,
+  });
+  assert.strictEqual(zeroAccepted.cost_per_accepted_pr, 'unavailable');
+
+  // E11 comparisons map: cheap (1*8=8) vs strong (3*2=6)
+  const comp = computeCostMetrics({
+    comparisons: {
+      cheap: { unit_cost: 1, calls: 8, accepted_prs: 1 },
+      strong: { unit_cost: 3, calls: 2, accepted_prs: 1 },
+    },
+  });
+  assert.equal(comp.comparison.cheap_total_cost, 8);
+  assert.equal(comp.comparison.strong_total_cost, 6);
+  assert.equal(comp.comparison.recommended, 'strong');
+  assert.equal(comp.cost_per_accepted_pr, 7);
+
+  // Candidates retry-adjusted cost
+  const cand = computeCostMetrics({
+    candidates: [
+      { model: 'cheap', tokens_in: 100, tokens_out: 50, cost_usd: 0.01, retries: 5, accepted: true },
+      { model: 'strong', tokens_in: 100, tokens_out: 50, cost_usd: 0.03, retries: 0, accepted: true },
+    ],
+  });
+  assert.equal(cand.cost_per_accepted_pr, 0.045);
+  assert.equal(cand.metrics.tokens_in, 200);
+  assert.equal(cand.comparison.recommended, 'strong');
+});
+
+test('routeBudget enforces E10 host honesty for cursor, unknown hosts, and opencode', () => {
+  const cursorRes = routeBudget({ stepType: 'semantic', risk: 'high', host: 'cursor' });
+  assert.equal(cursorRes.exitCode, 2);
+  assert.equal(cursorRes.status, 'BLOCKED');
+  assert.equal(cursorRes.unsupported, true);
+  assert.equal(cursorRes.tier, null);
+
+  const unknownRes = routeBudget({ stepType: 'tool', risk: 'low', host: 'unknown-ide' });
+  assert.equal(unknownRes.exitCode, 2);
+  assert.equal(unknownRes.unsupported, true);
+  assert.equal(unknownRes.tier, null);
+
+  const opencodeSem = routeBudget({ stepType: 'semantic', risk: 'med', host: 'opencode' });
+  assert.equal(opencodeSem.exitCode, 2);
+  assert.equal(opencodeSem.status, 'BLOCKED');
+  assert.equal(opencodeSem.host_status, 'unverified-live');
+  assert.equal(opencodeSem.tier, null);
+
+  const opencodeTool = routeBudget({ stepType: 'tool', risk: 'low', host: 'opencode' });
+  assert.equal(opencodeTool.exitCode, 0);
+  assert.equal(opencodeTool.tier, 'T0');
+  assert.equal(opencodeTool.host_status, 'unverified-live');
+});
+
+test('checkEvidenceReuseEligibility enforces E24 freshness, non-self-approval, and verdict rules', (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-m3-e24-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const logFile = path.join(tmpDir, 'verify.log');
+  fs.writeFileSync(logFile, 'PASS\n', 'utf8');
+
+  const contract = { id: 'c1', revision: 1, owner: 'worker-1' };
+  const baseReceipt = {
+    contract_id: 'c1',
+    contract_revision: 1,
+    artifact: { kind: 'git-commit', identity: 'sha-1' },
+    verifier: { id: 'v1', revision: 'vrev-1' },
+    scenario: 'e24',
+    properties: ['p1'],
+    environment: 'node',
+    command: 'node v.mjs',
+    exit_status: 0,
+    expected: 'ok',
+    observed: 'ok',
+    artifacts: ['verify.log'],
+    verdict: 'PASS',
+    actor: 'verifier-1',
+  };
+
+  const freshRes = checkEvidenceReuseEligibility({
+    receipt: baseReceipt,
+    contract,
+    headSha: 'sha-1',
+    verifierRevision: 'vrev-1',
+    baseDir: tmpDir,
+  });
+  assert.equal(freshRes.reusable, true);
+  assert.equal(freshRes.required_tier, 'T0');
+
+  const staleRes = checkEvidenceReuseEligibility({
+    receipt: baseReceipt,
+    contract,
+    headSha: 'sha-2',
+    verifierRevision: 'vrev-1',
+    baseDir: tmpDir,
+  });
+  assert.equal(staleRes.reusable, false);
+  assert.equal(staleRes.required_tier, 'T2');
+
+  const justifiedRes = checkEvidenceReuseEligibility({
+    receipt: {
+      ...baseReceipt,
+      equivalence_justification: { reason: 'Docs-only change after sha-1', approved_by: 'reviewer-2' },
+    },
+    contract,
+    headSha: 'sha-2',
+    verifierRevision: 'vrev-1',
+    baseDir: tmpDir,
+  });
+  assert.equal(justifiedRes.reusable, true);
+  assert.equal(justifiedRes.justified, true);
+  assert.equal(justifiedRes.required_tier, 'T0');
+
+  const selfApprovedRes = checkEvidenceReuseEligibility({
+    receipt: {
+      ...baseReceipt,
+      equivalence_justification: { reason: 'Trust me', approved_by: 'worker-1' },
+    },
+    contract,
+    headSha: 'sha-2',
+    verifierRevision: 'vrev-1',
+    baseDir: tmpDir,
+  });
+  assert.equal(selfApprovedRes.reusable, false);
+
+  const failVerdictRes = checkEvidenceReuseEligibility({
+    receipt: { ...baseReceipt, verdict: 'FAIL', exit_status: 1 },
+    contract,
+    headSha: 'sha-1',
+    verifierRevision: 'vrev-1',
+    baseDir: tmpDir,
+  });
+  assert.equal(failVerdictRes.reusable, false);
+});
+
+test('sp CLI context, budget, and bare-flag guards return clean exit codes without UNIMPLEMENTED', (t) => {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-m3-cli-'));
+  t.after(() => fs.rmSync(workDir, { recursive: true, force: true }));
+
+  // Minimal context compile without --checkpoint (T1-F15-02)
+  const outBrief = path.join(workDir, 'brief.md');
+  const ctxMin = runSp(['context', 'compile', '--task', 'task-1', '--out', outBrief, '--json']);
+  assert.equal(ctxMin.status, 0);
+  assert.equal(ctxMin.json.ok, true);
+  assert.notEqual(ctxMin.json.status, 'UNIMPLEMENTED');
+  assert.equal(fs.existsSync(outBrief), true);
+
+  // Bare/missing flags -> exit 2
+  assert.equal(runSp(['checkpoint', '--json']).status, 2);
+  assert.equal(runSp(['context', '--json']).status, 2);
+  assert.equal(runSp(['budget', '--json']).status, 2);
+  assert.equal(runSp(['context', 'compile', '--json']).status, 2);
+  assert.equal(runSp(['context', 'compile', '--task', 't1', '--max-bytes', '0', '--json']).status, 2);
+  assert.equal(runSp(['context', 'compile', '--task', 't1', '--checkpoint', path.join(workDir, 'nope.json'), '--json']).status, 2);
+  assert.equal(runSp(['budget', 'route', '--json']).status, 2);
+  assert.equal(runSp(['budget', 'route', '--step-type', 'tool', '--risk', '--json']).status, 2);
+
+  // budget report with metrics
+  const metricsPath = path.join(workDir, 'metrics.json');
+  fs.writeFileSync(metricsPath, JSON.stringify({ duration_ms: 42 }), 'utf8');
+  const rep = runSp(['budget', 'report', '--metrics', metricsPath, '--json']);
+  assert.equal(rep.status, 0);
+  assert.strictEqual(rep.json.cost_per_accepted_pr, 'unavailable');
+  assert.strictEqual(rep.json.metrics.tokens_in, 'unavailable');
+  assert.strictEqual(rep.json.metrics.duration_ms, 42);
+});
