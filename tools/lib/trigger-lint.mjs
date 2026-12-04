@@ -483,7 +483,7 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
       if (remainder !== '') return full;
       const after = str.slice(offset + full.length);
       const isNounModifierPhrase = new RegExp(
-        String.raw`^\s*(?:(?:just|only|simply|now|please)\s+)?(?:${MUTATING_VERB_SRC})(?:\s*\/\s*(?:${MUTATING_VERB_SRC}))*\s+(?:behavio(?:u)?rs?|flows?|logic|modes?|handling|semantics|mechanisms?|strateg(?:y|ies)|lifecycles?|paths?|steps?|checks?|code|diffs?|pipelines?|operations?|rules?|changes?|handlers?|functions?|methods?|routes?|tests?|scripts?|schemas?|modules?)\b`,
+        String.raw`^\s*(?:(?:just|only|simply|now|please)\s+)?(?:${MUTATING_VERB_SRC})(?:\s*\/\s*(?:${MUTATING_VERB_SRC}))*\s+(?:behavio(?:u)?rs?|flows?|logic|modes?|handling|semantics|mechanisms?|strateg(?:y|ies)|lifecycles?|paths?|steps?|checks?|code|diffs?|pipelines?|operations?|rules?|changes?|handlers?|functions?|methods?|routes?|tests?|scripts?|schemas?|modules?|helpers?|adapters?|configs|templates?|endpoints?)\b`,
       ).test(after);
       return isNounModifierPhrase ? ' ' : '; ';
     })
