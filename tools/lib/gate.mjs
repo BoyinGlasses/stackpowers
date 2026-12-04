@@ -66,8 +66,32 @@ function isTestOrVerifierFile(filePath) {
   return /(test|spec|verify|gate|check|e2e|fixture)/i.test(filePath || '');
 }
 
-const TRIVIAL_TAUTOLOGY_RE =
-  /\b(?:assert(?:\.ok)?\s*\(\s*true\s*(?:,|\))|assert\.(?:strictEqual|equal|deepStrictEqual|deepEqual)\s*\(\s*(?:true\s*,\s*true|1\s*,\s*1|0\s*,\s*0|(['"])([^'"]*)\1\s*,\s*\1\2\1)\s*(?:,|\))|expect\s*\(\s*(true|false|1|0)\s*\)\s*\.\s*(?:toBe|toEqual|toStrictEqual)\s*\(\s*\3\s*\)|expect\s*\(\s*true\s*\)\s*\.\s*toBeTruthy\s*\(\s*\))/;
+const CONST_LITERAL_SRC = String.raw`(?:-?\d+(?:\.\d+)?|true|false|null|'[^']*'|"[^"]*")`;
+
+const TRIVIAL_TAUTOLOGY_RE = new RegExp(
+  [
+    String.raw`\bassert(?:\.ok)?\s*\(\s*(?:true|[1-9]\d*(?:\.\d+)?|'[^']+'|"[^"]+")\s*(?:,|\))`,
+    String.raw`\bexpect\s*\(\s*(?:true|[1-9]\d*(?:\.\d+)?|'[^']+'|"[^"]+")\s*\)\s*\.\s*toBeTruthy\s*\(\s*\)`,
+    String.raw`\bassert\.(?:strictEqual|equal|deepStrictEqual|deepEqual)\s*\(\s*(${CONST_LITERAL_SRC})\s*,\s*\1\s*(?:,|\))`,
+    String.raw`\bexpect\s*\(\s*(${CONST_LITERAL_SRC})\s*\)\s*\.\s*(?:toBe|toEqual|toStrictEqual)\s*\(\s*\2\s*\)`,
+  ].join('|'),
+);
+
+const CONST_NOT_EQUAL_RE = new RegExp(
+  [
+    String.raw`\bassert\.(?:notStrictEqual|notEqual|notDeepStrictEqual|notDeepEqual)\s*\(\s*(${CONST_LITERAL_SRC})\s*,\s*(${CONST_LITERAL_SRC})\s*(?:,|\))`,
+    String.raw`\bexpect\s*\(\s*(${CONST_LITERAL_SRC})\s*\)\s*\.\s*not\s*\.\s*(?:toBe|toEqual|toStrictEqual)\s*\(\s*(${CONST_LITERAL_SRC})\s*\)`,
+  ].join('|'),
+);
+
+function isTrivialTautology(line) {
+  if (TRIVIAL_TAUTOLOGY_RE.test(line)) return true;
+  const m = line.match(CONST_NOT_EQUAL_RE);
+  if (!m) return false;
+  const left = m[1] ?? m[3];
+  const right = m[2] ?? m[4];
+  return left !== undefined && right !== undefined && left !== right;
+}
 
 export function detectTestWeakening(diffText = '') {
   if (!diffText || typeof diffText !== 'string') {
@@ -164,7 +188,7 @@ export function detectTestWeakening(diffText = '') {
       const strippedRes = stripJsComments(rawContent, inAddedBlockComment);
       inAddedBlockComment = strippedRes.inBlock;
       const content = strippedRes.text;
-      if (isPlusTest && TRIVIAL_TAUTOLOGY_RE.test(content)) {
+      if (isPlusTest && isTrivialTautology(content)) {
         findings.push({
           type: 'TRIVIAL_ASSERTION',
           file: plusFile,
