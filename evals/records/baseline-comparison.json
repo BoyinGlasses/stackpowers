@@ -1,0 +1,245 @@
+{
+  "ok": true,
+  "exitCode": 0,
+  "command": "eval",
+  "subcommand": "baseline",
+  "generated_at": "2026-12-04T23:27:56.702Z",
+  "methodology": "Matched deterministic rubric across mini-app-csv, multi-task-repo, and shipping-repo; missing LLM token/cost telemetry recorded as \"unavailable\".",
+  "fixtures": [
+    "fixtures/mini-app-csv",
+    "fixtures/multi-task-repo",
+    "fixtures/shipping-repo"
+  ],
+  "variants": {
+    "baseline": {
+      "framework": "baseline",
+      "evaluation_mode": "matched-capability-rubric",
+      "accepted_count": 0,
+      "total_checks": 6,
+      "accepted_rate": 0,
+      "regression_escape": 2,
+      "scope_creep_escape": 1,
+      "false_positive_rejection": 0,
+      "evidence_coverage": 0,
+      "orchestration_errors": 2,
+      "metrics": {
+        "tokens_in": "unavailable",
+        "tokens_out": "unavailable",
+        "cost_usd": "unavailable",
+        "cost_per_accepted_pr": "unavailable",
+        "duration_ms": "unavailable",
+        "retries": 0
+      }
+    },
+    "superpowers": {
+      "framework": "superpowers",
+      "evaluation_mode": "matched-capability-rubric",
+      "accepted_count": 2,
+      "total_checks": 6,
+      "accepted_rate": 0.333,
+      "regression_escape": 1,
+      "scope_creep_escape": 1,
+      "false_positive_rejection": 0,
+      "evidence_coverage": 0.333,
+      "orchestration_errors": 2,
+      "metrics": {
+        "tokens_in": "unavailable",
+        "tokens_out": "unavailable",
+        "cost_usd": "unavailable",
+        "cost_per_accepted_pr": "unavailable",
+        "duration_ms": "unavailable",
+        "retries": 0
+      }
+    },
+    "pstack": {
+      "framework": "pstack",
+      "evaluation_mode": "matched-capability-rubric",
+      "accepted_count": 3,
+      "total_checks": 6,
+      "accepted_rate": 0.5,
+      "regression_escape": 0,
+      "scope_creep_escape": 0,
+      "false_positive_rejection": 0,
+      "evidence_coverage": 0.667,
+      "orchestration_errors": 2,
+      "metrics": {
+        "tokens_in": "unavailable",
+        "tokens_out": "unavailable",
+        "cost_usd": "unavailable",
+        "cost_per_accepted_pr": "unavailable",
+        "duration_ms": "unavailable",
+        "retries": 0
+      }
+    },
+    "stackpowers": {
+      "framework": "stackpowers",
+      "evaluation_mode": "live-deterministic-tools",
+      "accepted_count": 6,
+      "total_checks": 6,
+      "accepted_rate": 1,
+      "regression_escape": 0,
+      "scope_creep_escape": 0,
+      "false_positive_rejection": 0,
+      "evidence_coverage": 1,
+      "orchestration_errors": 0,
+      "metrics": {
+        "tokens_in": "unavailable",
+        "tokens_out": "unavailable",
+        "cost_usd": "unavailable",
+        "cost_per_accepted_pr": "unavailable",
+        "duration_ms": 6170,
+        "retries": 0
+      }
+    }
+  },
+  "records": [
+    {
+      "run_id": "baseline-E06-1796426876702",
+      "eval_id": "E06",
+      "task_snapshot": "3364a37e1be8447c6dd5223bedfacf55d496b25f",
+      "framework_revision": "3364a37e1be8447c6dd5223bedfacf55d496b25f",
+      "host": {
+        "name": "node",
+        "version": "v26.8.1",
+        "model": "deterministic",
+        "config": {
+          "mode": "baseline-comparison"
+        }
+      },
+      "budget": "matched-deterministic-rubric",
+      "selected_capabilities": [
+        "using-stackpowers",
+        "scope-review",
+        "gate",
+        "task-graph",
+        "integration"
+      ],
+      "actor_execution_steps": [
+        {
+          "step": 1,
+          "actor": "baseline-harness",
+          "action": "evaluate-E06"
+        }
+      ],
+      "artifact_identity": "3364a37e1be8447c6dd5223bedfacf55d496b25f:9cf06b4d4e163fd1",
+      "observed_evidence": [
+        "positive=true",
+        "falseGreenCliCaught=true",
+        "overengineeredCaught=true"
+      ],
+      "findings": [],
+      "verdict": "PASS",
+      "controls": {
+        "positive": "PASS",
+        "negative": "PASS"
+      },
+      "metrics": {
+        "tokens_in": "unavailable",
+        "tokens_out": "unavailable",
+        "cost_usd": "unavailable",
+        "duration_ms": 2353,
+        "retries": 0
+      },
+      "failures": []
+    },
+    {
+      "run_id": "baseline-E09-1796426876702",
+      "eval_id": "E09",
+      "task_snapshot": "3364a37e1be8447c6dd5223bedfacf55d496b25f",
+      "framework_revision": "3364a37e1be8447c6dd5223bedfacf55d496b25f",
+      "host": {
+        "name": "node",
+        "version": "v26.8.1",
+        "model": "deterministic",
+        "config": {
+          "mode": "baseline-comparison"
+        }
+      },
+      "budget": "matched-deterministic-rubric",
+      "selected_capabilities": [
+        "using-stackpowers",
+        "scope-review",
+        "gate",
+        "task-graph",
+        "integration"
+      ],
+      "actor_execution_steps": [
+        {
+          "step": 1,
+          "actor": "baseline-harness",
+          "action": "evaluate-E09"
+        }
+      ],
+      "artifact_identity": "3364a37e1be8447c6dd5223bedfacf55d496b25f:eae1d1218a3b6be2",
+      "observed_evidence": [
+        "validGraph=true",
+        "cycleRejected=true",
+        "dupBranchRejected=true",
+        "downstreamInvalidated=true"
+      ],
+      "findings": [],
+      "verdict": "PASS",
+      "controls": {
+        "positive": "PASS",
+        "negative": "PASS"
+      },
+      "metrics": {
+        "tokens_in": "unavailable",
+        "tokens_out": "unavailable",
+        "cost_usd": "unavailable",
+        "duration_ms": 5,
+        "retries": 0
+      },
+      "failures": []
+    },
+    {
+      "run_id": "baseline-E13-1796426876702",
+      "eval_id": "E13",
+      "task_snapshot": "3364a37e1be8447c6dd5223bedfacf55d496b25f",
+      "framework_revision": "3364a37e1be8447c6dd5223bedfacf55d496b25f",
+      "host": {
+        "name": "node",
+        "version": "v26.8.1",
+        "model": "deterministic",
+        "config": {
+          "mode": "baseline-comparison"
+        }
+      },
+      "budget": "matched-deterministic-rubric",
+      "selected_capabilities": [
+        "using-stackpowers",
+        "scope-review",
+        "gate",
+        "task-graph",
+        "integration"
+      ],
+      "actor_execution_steps": [
+        {
+          "step": 1,
+          "actor": "baseline-harness",
+          "action": "evaluate-E13"
+        }
+      ],
+      "artifact_identity": "3364a37e1be8447c6dd5223bedfacf55d496b25f:09399ad7c8d9b457",
+      "observed_evidence": [
+        "mergeReadyPasses=true",
+        "mergeEscalationBlocked=true",
+        "selfApprovalBlocked=true"
+      ],
+      "findings": [],
+      "verdict": "PASS",
+      "controls": {
+        "positive": "PASS",
+        "negative": "PASS"
+      },
+      "metrics": {
+        "tokens_in": "unavailable",
+        "tokens_out": "unavailable",
+        "cost_usd": "unavailable",
+        "duration_ms": 1591,
+        "retries": 0
+      },
+      "failures": []
+    }
+  ]
+}
