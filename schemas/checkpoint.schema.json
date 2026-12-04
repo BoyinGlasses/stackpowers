@@ -1,0 +1,129 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://stackpowers.dev/schemas/checkpoint.schema.json",
+  "title": "Stackpowers 10-Field Durable Checkpoint",
+  "description": "Durable handoff and recovery state surviving compaction or worker replacement without equating bare claims with verified proof.",
+  "type": "object",
+  "required": [
+    "goal_intent",
+    "non_goals_authority",
+    "ownership",
+    "implementation_status",
+    "verified_state",
+    "decisions",
+    "rejected_hypotheses",
+    "open_blockers",
+    "budget_next_step",
+    "files_to_read"
+  ],
+  "properties": {
+    "goal_intent": {
+      "type": "object",
+      "required": ["goal", "original_intent", "contract_revision"],
+      "properties": {
+        "goal": { "type": "string", "minLength": 1 },
+        "original_intent": { "type": "string", "minLength": 1 },
+        "contract_id": { "type": "string", "minLength": 1 },
+        "contract_revision": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "non_goals_authority": {
+      "type": "object",
+      "required": ["non_goals", "invariants", "authority"],
+      "properties": {
+        "non_goals": { "type": "array", "items": { "type": "string" } },
+        "invariants": { "type": "array", "items": { "type": "string" } },
+        "authority": { "type": "string", "minLength": 1 }
+      }
+    },
+    "ownership": {
+      "type": "object",
+      "required": ["owner", "branch", "artifact_identity"],
+      "properties": {
+        "owner": { "type": "string", "minLength": 1 },
+        "branch": { "type": "string", "minLength": 1 },
+        "worktree": { "type": ["string", "null"] },
+        "artifact_identity": { "type": "string", "minLength": 1 }
+      }
+    },
+    "implementation_status": {
+      "type": "object",
+      "required": ["implemented", "not_implemented", "stage"],
+      "properties": {
+        "implemented": { "type": "array", "items": { "type": "string" } },
+        "not_implemented": { "type": "array", "items": { "type": "string" } },
+        "stage": {
+          "type": "string",
+          "enum": ["proposed", "implemented", "verified", "accepted", "merge-ready", "merged"]
+        }
+      }
+    },
+    "verified_state": {
+      "type": "object",
+      "required": ["items"],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["what", "how", "revision", "evidence_pointer", "verdict"],
+            "properties": {
+              "what": { "type": "string", "minLength": 1 },
+              "how": { "type": "string", "minLength": 1 },
+              "revision": { "type": "string", "minLength": 1 },
+              "evidence_pointer": { "type": "string", "minLength": 1 },
+              "verdict": { "type": "string", "enum": ["PASS", "FAIL", "INCONCLUSIVE", "BLOCKED"] }
+            }
+          }
+        }
+      }
+    },
+    "decisions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["decision", "rationale"],
+        "properties": {
+          "decision": { "type": "string", "minLength": 1 },
+          "rationale": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "rejected_hypotheses": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["hypothesis", "attempt", "reason"],
+        "properties": {
+          "hypothesis": { "type": "string", "minLength": 1 },
+          "attempt": { "type": "integer", "minimum": 1 },
+          "reason": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "open_blockers": {
+      "type": "object",
+      "required": ["findings", "blockers", "waiting_events"],
+      "properties": {
+        "findings": { "type": "array", "items": { "type": "string" } },
+        "blockers": { "type": "array", "items": { "type": "string" } },
+        "waiting_events": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "budget_next_step": {
+      "type": "object",
+      "required": ["remaining_budget", "authorized_next_step"],
+      "properties": {
+        "remaining_budget": {
+          "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "object" }]
+        },
+        "authorized_next_step": { "type": "string", "minLength": 1 }
+      }
+    },
+    "files_to_read": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    }
+  },
+  "additionalProperties": true
+}
