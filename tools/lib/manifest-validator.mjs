@@ -42,7 +42,7 @@ const VALID_KINDS = new Set([
 const VALID_RIGORS = new Set(['direct', 'verified', 'engineered', 'orchestrated', 'product-engineering']);
 const VALID_EXECUTORS = new Set(['T0', 'T1', 'T2', 'T3', 'T4', 'adaptive', 'host']);
 const VALID_DECISIONS = new Set(['inherit', 'merge', 'improve', 'replace', 'exclude', 'extend']);
-const UNSAFE_HOOK_RE = /\b(bash|sh|python3?|jq|bun)\b/i;
+const UNSAFE_HOOK_RE = /\b(bash|sh|python3?|jq|bun|powershell(?:\.exe)?|pwsh(?:\.exe)?)\b/i;
 const ANTIGRAVITY_RULE_MAX_BYTES = 24000;
 
 function readPngDimensions(filePath) {
@@ -100,6 +100,52 @@ function listFilesRecursive(dir, filterFn) {
 function resolveInsideRoot(rootDir, relPath) {
   const cleaned = relPath.replace(/^\.\//, '');
   return path.resolve(rootDir, cleaned);
+}
+
+function checkMarkdownLinks(mdFile, root, checkedPaths, errors) {
+  const mdText = fs.readFileSync(mdFile, 'utf8');
+  const relSource = path.relative(root, mdFile).replace(/\\/g, '/');
+  for (const target of extractMarkdownLinks(mdText)) {
+    const resolved = path.resolve(path.dirname(mdFile), target);
+    checkedPaths.push(`${relSource} -> ${target}`);
+    if (!fs.existsSync(resolved)) {
+      errors.push({
+        code: 'E23_BROKEN_MD_LINK',
+        file: relSource,
+        message: `Broken markdown reference in ${relSource}: ${target}`,
+      });
+    }
+  }
+}
+
+function isRemoteSourceRef(ref) {
+  return /^(https?:\/\/|git@|github:|npm:)/i.test(ref);
+}
+
+function validateMarketplaceSources(market, root, fileLabel, checkedPaths, errors) {
+  if (!market || typeof market !== 'object' || !Array.isArray(market.plugins)) return;
+  for (const plugin of market.plugins) {
+    if (!plugin || typeof plugin !== 'object') continue;
+    const src = plugin.source;
+    const candidate =
+      typeof src === 'string'
+        ? src
+        : src && typeof src === 'object'
+          ? src.path ||
+            (typeof src.url === 'string' && !isRemoteSourceRef(src.url) ? src.url : null)
+          : null;
+    if (typeof candidate === 'string' && candidate.trim() && !isRemoteSourceRef(candidate.trim())) {
+      const trimmed = candidate.trim();
+      checkedPaths.push(`${fileLabel}:${trimmed}`);
+      if (!fs.existsSync(resolveInsideRoot(root, trimmed))) {
+        errors.push({
+          code: 'E23_BROKEN_MARKETPLACE_SOURCE',
+          file: fileLabel,
+          message: `Marketplace plugin "${plugin.name || '?'}" source does not exist on disk: ${trimmed}`,
+        });
+      }
+    }
+  }
 }
 
 function validateHookCommands(commands, fileLabel, errors) {
@@ -162,6 +208,7 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
           message: `rules/${entry.name} is ${size} bytes (max ${ANTIGRAVITY_RULE_MAX_BYTES})`,
         });
       }
+      checkMarkdownLinks(abs, root, checkedPaths, errors);
     }
   }
 
@@ -208,7 +255,10 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
 
   const claudeMarketPath = path.join(root, '.claude-plugin/marketplace.json');
   if (fs.existsSync(claudeMarketPath)) {
-    readJsonSafe(claudeMarketPath, errors, '.claude-plugin/marketplace.json');
+    const cm = readJsonSafe(claudeMarketPath, errors, '.claude-plugin/marketplace.json');
+    if (cm) {
+      validateMarketplaceSources(cm, root, '.claude-plugin/marketplace.json', checkedPaths, errors);
+    }
   }
 
   // Validate Claude hooks/hooks.json
@@ -308,7 +358,10 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
 
   const codexMarketPath = path.join(root, '.agents/plugins/marketplace.json');
   if (fs.existsSync(codexMarketPath)) {
-    readJsonSafe(codexMarketPath, errors, '.agents/plugins/marketplace.json');
+    const xm = readJsonSafe(codexMarketPath, errors, '.agents/plugins/marketplace.json');
+    if (xm) {
+      validateMarketplaceSources(xm, root, '.agents/plugins/marketplace.json', checkedPaths, errors);
+    }
   }
 
   // Validate package.json & OpenCode main
@@ -375,19 +428,7 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
       const skillDirAbs = path.dirname(skillAbs);
       const mdFiles = [skillAbs, ...listFilesRecursive(path.join(skillDirAbs, 'references'), (p) => p.endsWith('.md'))];
       for (const mdFile of mdFiles) {
-        const mdText = fs.readFileSync(mdFile, 'utf8');
-        const relSource = path.relative(root, mdFile).replace(/\\/g, '/');
-        for (const target of extractMarkdownLinks(mdText)) {
-          const resolved = path.resolve(path.dirname(mdFile), target);
-          checkedPaths.push(`${relSource} -> ${target}`);
-          if (!fs.existsSync(resolved)) {
-            errors.push({
-              code: 'E23_BROKEN_MD_LINK',
-              file: relSource,
-              message: `Broken markdown reference in ${relSource}: ${target}`,
-            });
-          }
-        }
+        checkMarkdownLinks(mdFile, root, checkedPaths, errors);
       }
     }
   }
