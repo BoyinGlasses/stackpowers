@@ -1460,3 +1460,83 @@ test('trigger-lint Iteration 11b: simply/now paren fillers, purpose-clause sympt
     assert.equal(r.clarification_needed, true, `${prompt}: ${JSON.stringify(r)}`);
   }
 });
+
+test('trigger-lint Iteration 12a: objectless coordinated ship+mutate prohibitions, comma-and guardrails, and ReDoS guard', () => {
+  // Objectless coordinated ship + extended mutate prohibitions without trailing mutating action
+  for (const [prompt, expectedRoute] of [
+    ['Explain PR, do not push and update', 'investigation'],
+    ['Explain PR, do not push, deploy, and update', 'investigation'],
+    ['Explain PR, do not push and patch', 'investigation'],
+    ['Explain PR, do not push and refactor', 'investigation'],
+    ['Explain PR, do not push and delete', 'investigation'],
+    ['Explain PR, do not push and remove', 'investigation'],
+    ['Explain PR, do not deploy and update', 'investigation'],
+    ['Explain PR, do not update and push', 'investigation'],
+    ['Explain PR, do not push, update, and deploy', 'investigation'],
+    ['Review PR, do not push and update', 'review-only'],
+    ['Explain PR, do not refactor', 'investigation'],
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, expectedRoute, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, false, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_boundary, 'none', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // Contradictory Fix bug + objectless coordinated ship+mutate requires clarification
+  for (const prompt of [
+    'Fix bug, do not push and update',
+    'Fix bug, do not push or update',
+    'Fix bug, do not push and patch',
+    'Fix bug, do not push and refactor',
+    'Fix bug, do not push and delete',
+    'Fix bug, do not push and remove',
+    'Fix bug, do not deploy and update',
+    'Fix bug in handler that fails and do not push and update',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'investigation', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, false, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_boundary, 'none', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, true, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // Guardrails: descriptive bug reports & 2-clause / multi-clause ", and" positive second clauses
+  for (const prompt of [
+    'Fix bug: handlers do not update or delete',
+    'Fix bug: handlers do not update, patch, or delete',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'bug-fix', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, true, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  for (const [prompt, expectedRoute, expectedEndpoint] of [
+    ['Prepare PR, do not push, and edit', 'pr-finishing', 'merge-ready'],
+    ['Prepare PR, do not push, and merge PR', 'pr-finishing', 'merged'],
+    ['Prepare PR, do not push, deploy, and merge, and edit', 'pr-finishing', 'merge-ready'],
+    ['Prepare PR, do not push, deploy, and merge, and edit files', 'pr-finishing', 'merge-ready'],
+    ['Explain PR, do not push, and edit', 'feature', 'implement-and-verify'],
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, expectedRoute, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, true, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.endpoint, expectedEndpoint, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // ReDoS checks on long matching and failing objectless chains
+  for (const [prompt, expectedRoute, expectedWrite] of [
+    [`Explain PR, do not ${'push, '.repeat(30)}deploy, and update`, 'investigation', false],
+    [`Explain PR, do not ${'push, '.repeat(30)}update`, 'investigation', false],
+    [`Explain PR, do not ${'update, '.repeat(30)}foo`, 'investigation', false],
+  ]) {
+    const t0 = performance.now();
+    const r = routePreflight({ prompt });
+    const dt = performance.now() - t0;
+    assert.equal(r.route, expectedRoute);
+    assert.equal(r.write_allowed, expectedWrite);
+    assert.ok(dt < 5000, `Expected <5000ms, got ${dt.toFixed(1)}ms`);
+  }
+});
