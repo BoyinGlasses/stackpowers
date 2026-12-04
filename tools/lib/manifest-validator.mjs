@@ -1,0 +1,546 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { lintSkillTriggers } from './trigger-lint.mjs';
+
+const REQUIRED_FILES = [
+  'LICENSE',
+  'UPSTREAM.md',
+  'README.md',
+  'package.json',
+  'plugin.json',
+  'hooks.json',
+  'rules/stackpowers.md',
+  '.claude-plugin/plugin.json',
+  '.claude-plugin/marketplace.json',
+  'hooks/hooks.json',
+  'hooks/session-start.mjs',
+  '.codex-plugin/plugin.json',
+  '.agents/plugins/marketplace.json',
+  'index.js',
+  '.opencode/plugins/stackpowers.js',
+  'skills/using-stackpowers/SKILL.md',
+  'registry/capabilities.json',
+];
+
+const FORBIDDEN_ROOT_FILES = ['AGENTS.md', 'GEMINI.md', 'CLAUDE.md'];
+const VALID_KINDS = new Set([
+  'meta',
+  'skill',
+  'playbook',
+  'principle',
+  'lens',
+  'role',
+  'reference',
+  'tool',
+  'hook',
+  'adapter',
+  'integration',
+]);
+const VALID_RIGORS = new Set(['direct', 'verified', 'engineered', 'orchestrated', 'product-engineering']);
+const VALID_EXECUTORS = new Set(['T0', 'T1', 'T2', 'T3', 'T4', 'adaptive', 'host']);
+const VALID_DECISIONS = new Set(['inherit', 'merge', 'improve', 'replace', 'exclude', 'extend']);
+const UNSAFE_HOOK_RE = /\b(bash|sh|python3?|jq|bun)\b/i;
+const ANTIGRAVITY_RULE_MAX_BYTES = 24000;
+
+export function parseSkillFrontmatter(markdown) {
+  const match = markdown.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
+  if (!match) {
+    return { hasFrontmatter: false, keys: [], frontmatter: {}, body: markdown };
+  }
+
+  const raw = match[1];
+  const body = match[2];
+  const keys = [];
+  const frontmatter = {};
+  let lastKey = null;
+
+  for (const rawLine of raw.split('\n')) {
+    const line = rawLine.replace(/\r$/, '');
+    if (!line.trim() || line.trim().startsWith('#')) continue;
+    const colonIdx = line.indexOf(':');
+    if (colonIdx > 0 && !/^\s/.test(line)) {
+      const key = line.slice(0, colonIdx).trim();
+      const value = line.slice(colonIdx + 1).trim();
+      keys.push(key);
+      frontmatter[key] = /^(>[+-]?|\|[+-]?)$/.test(value) ? '' : value;
+      lastKey = key;
+    } else if (lastKey !== null && /^\s/.test(line)) {
+      frontmatter[lastKey] = `${frontmatter[lastKey]} ${line.trim()}`.trim();
+    }
+  }
+
+  for (const key of Object.keys(frontmatter)) {
+    frontmatter[key] = frontmatter[key].replace(/^(["'])([\s\S]*)\1$/, '$2');
+  }
+
+  return { hasFrontmatter: true, keys, frontmatter, body };
+}
+
+function readPngDimensions(filePath) {
+  const buf = fs.readFileSync(filePath);
+  if (buf.length < 24) return null;
+  const sig = [137, 80, 78, 71, 13, 10, 26, 10];
+  for (let i = 0; i < 8; i++) {
+    if (buf[i] !== sig[i]) return null;
+  }
+  const type = buf.subarray(12, 16).toString('ascii');
+  if (type !== 'IHDR') return null;
+  return {
+    width: buf.readUInt32BE(16),
+    height: buf.readUInt32BE(20),
+    bytes: buf.length,
+  };
+}
+
+function readJsonSafe(filePath, errors, label) {
+  try {
+    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch (err) {
+    errors.push({ code: 'INVALID_JSON', file: label, message: `Invalid JSON in ${label}: ${err.message}` });
+    return null;
+  }
+}
+
+function extractMarkdownLinks(markdown) {
+  const links = [];
+  const linkRe = /\[[^\]]*\]\(([^)]+)\)/g;
+  let m;
+  while ((m = linkRe.exec(markdown)) !== null) {
+    const rawTarget = m[1].trim().split(/\s+/)[0];
+    if (!rawTarget || /^(https?:|mailto:|#)/i.test(rawTarget)) continue;
+    const targetWithoutAnchor = rawTarget.split('#')[0];
+    if (targetWithoutAnchor) links.push(targetWithoutAnchor);
+  }
+  return links;
+}
+
+function listFilesRecursive(dir, filterFn) {
+  const out = [];
+  if (!fs.existsSync(dir)) return out;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...listFilesRecursive(full, filterFn));
+    } else if (!filterFn || filterFn(full)) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+function resolveInsideRoot(rootDir, relPath) {
+  const cleaned = relPath.replace(/^\.\//, '');
+  return path.resolve(rootDir, cleaned);
+}
+
+function validateHookCommands(commands, fileLabel, errors) {
+  for (const cmd of commands) {
+    if (typeof cmd !== 'string' || !cmd.trim()) {
+      errors.push({ code: 'HOOK_EMPTY_COMMAND', file: fileLabel, message: `Empty hook command in ${fileLabel}` });
+      continue;
+    }
+    if (UNSAFE_HOOK_RE.test(cmd)) {
+      errors.push({
+        code: 'HOOK_UNSAFE_SHELL',
+        file: fileLabel,
+        message: `Unsafe Windows shell dependency in ${fileLabel}: "${cmd}"`,
+      });
+    }
+    if (!/\bnode\b/i.test(cmd)) {
+      errors.push({
+        code: 'HOOK_NOT_NODE',
+        file: fileLabel,
+        message: `Hook command in ${fileLabel} must invoke node directly: "${cmd}"`,
+      });
+    }
+  }
+}
+
+export function validateBundle({ rootDir = process.cwd(), strict = false } = {}) {
+  const root = path.resolve(rootDir);
+  const errors = [];
+  const warnings = [];
+  const checkedPaths = [];
+
+  for (const rel of REQUIRED_FILES) {
+    const abs = path.join(root, rel);
+    checkedPaths.push(rel);
+    if (!fs.existsSync(abs)) {
+      errors.push({ code: 'E23_MISSING_FILE', file: rel, message: `Required file missing: ${rel}` });
+    }
+  }
+
+  for (const forbidden of FORBIDDEN_ROOT_FILES) {
+    if (fs.existsSync(path.join(root, forbidden))) {
+      errors.push({
+        code: 'FORBIDDEN_ROOT_RULE_FILE',
+        file: forbidden,
+        message: `Root ${forbidden} is forbidden (causes Antigravity/Claude validator warnings; use rules/*.md)`,
+      });
+    }
+  }
+
+  const rulesDir = path.join(root, 'rules');
+  if (fs.existsSync(rulesDir)) {
+    for (const entry of fs.readdirSync(rulesDir, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
+      const abs = path.join(rulesDir, entry.name);
+      const size = fs.statSync(abs).size;
+      if (size > ANTIGRAVITY_RULE_MAX_BYTES) {
+        errors.push({
+          code: 'RULE_TOO_LARGE',
+          file: `rules/${entry.name}`,
+          message: `rules/${entry.name} is ${size} bytes (max ${ANTIGRAVITY_RULE_MAX_BYTES})`,
+        });
+      }
+    }
+  }
+
+  const readmePath = path.join(root, 'README.md');
+  if (fs.existsSync(readmePath)) {
+    const readme = fs.readFileSync(readmePath, 'utf8');
+    if (!/\/plugin install\s+stackpowers\s+--marketplace\s+[^\s]+/.test(readme)) {
+      warnings.push({
+        code: 'README_INSTALL_HINT',
+        file: 'README.md',
+        message: 'README.md should include `/plugin install stackpowers --marketplace <owner>/<repo>`',
+      });
+    }
+  }
+
+  // Validate Claude plugin & marketplace
+  const claudePluginPath = path.join(root, '.claude-plugin/plugin.json');
+  if (fs.existsSync(claudePluginPath)) {
+    const cp = readJsonSafe(claudePluginPath, errors, '.claude-plugin/plugin.json');
+    if (cp) {
+      if (!cp.version) {
+        warnings.push({ code: 'CLAUDE_VERSION_MISSING', file: '.claude-plugin/plugin.json', message: 'Missing version' });
+      }
+      if (!cp.icon) {
+        errors.push({ code: 'E23_ICON_MISSING', file: '.claude-plugin/plugin.json', message: 'Missing icon field' });
+      } else {
+        const iconAbs = resolveInsideRoot(root, cp.icon);
+        checkedPaths.push(cp.icon);
+        if (!fs.existsSync(iconAbs)) {
+          errors.push({ code: 'E23_MISSING_ICON', file: cp.icon, message: `Claude icon missing: ${cp.icon}` });
+        } else if (cp.icon.toLowerCase().endsWith('.png')) {
+          const dims = readPngDimensions(iconAbs);
+          if (!dims || dims.width !== dims.height || dims.width < 512 || dims.width > 2048 || dims.bytes >= 2 * 1024 * 1024) {
+            errors.push({
+              code: 'INVALID_ICON_DIMS',
+              file: cp.icon,
+              message: `Icon ${cp.icon} must be square 512-2048px PNG <2MB`,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  const claudeMarketPath = path.join(root, '.claude-plugin/marketplace.json');
+  if (fs.existsSync(claudeMarketPath)) {
+    readJsonSafe(claudeMarketPath, errors, '.claude-plugin/marketplace.json');
+  }
+
+  // Validate Claude hooks/hooks.json
+  const claudeHooksPath = path.join(root, 'hooks/hooks.json');
+  if (fs.existsSync(claudeHooksPath)) {
+    const ch = readJsonSafe(claudeHooksPath, errors, 'hooks/hooks.json');
+    if (ch) {
+      const cmds = [];
+      for (const group of Object.values(ch.hooks || {})) {
+        for (const item of Array.isArray(group) ? group : []) {
+          for (const h of Array.isArray(item.hooks) ? item.hooks : []) {
+            if (h.command) cmds.push(h.command);
+          }
+        }
+      }
+      validateHookCommands(cmds, 'hooks/hooks.json', errors);
+      if (!cmds.some((c) => c.includes('session-start.mjs'))) {
+        errors.push({
+          code: 'E23_HOOK_TARGET',
+          file: 'hooks/hooks.json',
+          message: 'hooks/hooks.json does not reference hooks/session-start.mjs',
+        });
+      }
+    }
+  }
+
+  // Validate Antigravity plugin.json & hooks.json
+  const agyPluginPath = path.join(root, 'plugin.json');
+  if (fs.existsSync(agyPluginPath)) {
+    const ap = readJsonSafe(agyPluginPath, errors, 'plugin.json');
+    if (ap) {
+      if (typeof ap.description !== 'string' || ap.description.length > 160) {
+        errors.push({
+          code: 'AGY_DESC_LENGTH',
+          file: 'plugin.json',
+          message: 'Antigravity plugin.json description must be <= 160 chars',
+        });
+      }
+      if (!ap.logo || !fs.existsSync(resolveInsideRoot(root, ap.logo))) {
+        errors.push({
+          code: 'E23_AGY_LOGO',
+          file: 'plugin.json',
+          message: `Antigravity logo missing on disk: ${ap.logo}`,
+        });
+      }
+    }
+  }
+
+  const agyHooksPath = path.join(root, 'hooks.json');
+  if (fs.existsSync(agyHooksPath)) {
+    const ah = readJsonSafe(agyHooksPath, errors, 'hooks.json');
+    if (ah) {
+      if (Object.prototype.hasOwnProperty.call(ah, 'hooks')) {
+        errors.push({
+          code: 'AGY_HOOK_TOPLEVEL',
+          file: 'hooks.json',
+          message: 'Antigravity root hooks.json must use a named hook group, not top-level "hooks"',
+        });
+      }
+      const cmds = [];
+      for (const group of Object.values(ah)) {
+        if (!group || typeof group !== 'object') continue;
+        for (const entries of Object.values(group)) {
+          for (const entry of Array.isArray(entries) ? entries : []) {
+            if (entry.command) cmds.push(entry.command);
+          }
+        }
+      }
+      validateHookCommands(cmds, 'hooks.json', errors);
+    }
+  }
+
+  // Validate Codex manifests
+  const codexPluginPath = path.join(root, '.codex-plugin/plugin.json');
+  if (fs.existsSync(codexPluginPath)) {
+    const xp = readJsonSafe(codexPluginPath, errors, '.codex-plugin/plugin.json');
+    if (xp) {
+      if (!xp.hooks || typeof xp.hooks !== 'object' || Array.isArray(xp.hooks) || Object.keys(xp.hooks).length !== 0) {
+        errors.push({
+          code: 'CODEX_HOOKS_NOT_EMPTY_OBJECT',
+          file: '.codex-plugin/plugin.json',
+          message: '.codex-plugin/plugin.json must explicitly set "hooks": {}',
+        });
+      }
+      for (const ref of [xp.skills, xp.interface?.logo, xp.interface?.composerIcon].filter(Boolean)) {
+        checkedPaths.push(ref);
+        if (!fs.existsSync(resolveInsideRoot(root, ref))) {
+          errors.push({
+            code: 'E23_CODEX_PATH',
+            file: '.codex-plugin/plugin.json',
+            message: `Codex manifest path missing on disk: ${ref}`,
+          });
+        }
+      }
+    }
+  }
+
+  const codexMarketPath = path.join(root, '.agents/plugins/marketplace.json');
+  if (fs.existsSync(codexMarketPath)) {
+    readJsonSafe(codexMarketPath, errors, '.agents/plugins/marketplace.json');
+  }
+
+  // Validate package.json & OpenCode main
+  const pkgPath = path.join(root, 'package.json');
+  if (fs.existsSync(pkgPath)) {
+    const pkg = readJsonSafe(pkgPath, errors, 'package.json');
+    if (pkg) {
+      if (pkg.type !== 'module') {
+        errors.push({ code: 'PKG_NOT_ESM', file: 'package.json', message: 'package.json must set "type": "module"' });
+      }
+      if (pkg.dependencies && Object.keys(pkg.dependencies).length > 0) {
+        errors.push({
+          code: 'PKG_NONZERO_DEPS',
+          file: 'package.json',
+          message: 'Stackpowers M1 requires zero runtime dependencies',
+        });
+      }
+      if (pkg.main && !fs.existsSync(resolveInsideRoot(root, pkg.main))) {
+        errors.push({ code: 'E23_PKG_MAIN', file: 'package.json', message: `package.json main missing: ${pkg.main}` });
+      }
+      for (const binPath of Object.values(pkg.bin || {})) {
+        if (!fs.existsSync(resolveInsideRoot(root, binPath))) {
+          errors.push({ code: 'E23_PKG_BIN', file: 'package.json', message: `package.json bin missing: ${binPath}` });
+        }
+      }
+    }
+  }
+
+  // Validate all skills/*/SKILL.md frontmatter + markdown links
+  const skillsDir = path.join(root, 'skills');
+  let skillsCount = 0;
+  if (fs.existsSync(skillsDir)) {
+    for (const entry of fs.readdirSync(skillsDir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+      const skillRel = `skills/${entry.name}/SKILL.md`;
+      const skillAbs = path.join(root, skillRel);
+      if (!fs.existsSync(skillAbs)) {
+        errors.push({ code: 'E23_SKILL_MD_MISSING', file: skillRel, message: `Missing ${skillRel}` });
+        continue;
+      }
+      skillsCount++;
+      const md = fs.readFileSync(skillAbs, 'utf8');
+      const parsed = parseSkillFrontmatter(md);
+      if (!parsed.hasFrontmatter) {
+        errors.push({ code: 'SKILL_NO_FRONTMATTER', file: skillRel, message: `${skillRel} missing YAML frontmatter` });
+      } else {
+        const extraKeys = parsed.keys.filter((k) => k !== 'name' && k !== 'description');
+        if (extraKeys.length > 0) {
+          errors.push({
+            code: 'SKILL_FORBIDDEN_FRONTMATTER_KEYS',
+            file: skillRel,
+            message: `${skillRel} has unsupported frontmatter keys (${extraKeys.join(', ')}); only name and description are allowed`,
+          });
+        }
+        if (!parsed.frontmatter.name || !parsed.frontmatter.description) {
+          errors.push({
+            code: 'SKILL_MISSING_REQUIRED_KEYS',
+            file: skillRel,
+            message: `${skillRel} frontmatter requires non-empty name and description`,
+          });
+        }
+      }
+
+      const skillDirAbs = path.dirname(skillAbs);
+      const mdFiles = [skillAbs, ...listFilesRecursive(path.join(skillDirAbs, 'references'), (p) => p.endsWith('.md'))];
+      for (const mdFile of mdFiles) {
+        const mdText = fs.readFileSync(mdFile, 'utf8');
+        const relSource = path.relative(root, mdFile).replace(/\\/g, '/');
+        for (const target of extractMarkdownLinks(mdText)) {
+          const resolved = path.resolve(path.dirname(mdFile), target);
+          checkedPaths.push(`${relSource} -> ${target}`);
+          if (!fs.existsSync(resolved)) {
+            errors.push({
+              code: 'E23_BROKEN_MD_LINK',
+              file: relSource,
+              message: `Broken markdown reference in ${relSource}: ${target}`,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  // Validate registry/capabilities.json against schema rules & disk existence
+  const regPath = path.join(root, 'registry/capabilities.json');
+  let capabilitiesCount = 0;
+  if (fs.existsSync(regPath)) {
+    const reg = readJsonSafe(regPath, errors, 'registry/capabilities.json');
+    if (reg) {
+      if (typeof reg.version !== 'string' || !reg.version.trim()) {
+        errors.push({ code: 'REG_VERSION', file: 'registry/capabilities.json', message: 'Missing registry version' });
+      }
+      if (!Array.isArray(reg.capabilities) || reg.capabilities.length === 0) {
+        errors.push({
+          code: 'REG_EMPTY',
+          file: 'registry/capabilities.json',
+          message: 'registry/capabilities.json must contain non-empty capabilities array',
+        });
+      } else {
+        const seenIds = new Set();
+        for (const cap of reg.capabilities) {
+          capabilitiesCount++;
+          const required = ['id', 'kind', 'path', 'routes', 'rigor_min', 'executor', 'upstream_source', 'upstream_decision'];
+          for (const reqKey of required) {
+            if (cap[reqKey] === undefined || cap[reqKey] === null || cap[reqKey] === '') {
+              errors.push({
+                code: 'REG_MISSING_FIELD',
+                file: 'registry/capabilities.json',
+                message: `Capability "${cap.id || '?'}" missing required field "${reqKey}"`,
+              });
+            }
+          }
+          if (cap.id) {
+            if (!/^[a-z0-9][a-z0-9._-]*$/.test(cap.id)) {
+              errors.push({ code: 'REG_BAD_ID', file: 'registry/capabilities.json', message: `Invalid capability id: ${cap.id}` });
+            }
+            if (seenIds.has(cap.id)) {
+              errors.push({ code: 'REG_DUPLICATE_ID', file: 'registry/capabilities.json', message: `Duplicate capability id: ${cap.id}` });
+            }
+            seenIds.add(cap.id);
+          }
+          if (cap.kind && !VALID_KINDS.has(cap.kind)) {
+            errors.push({ code: 'REG_BAD_KIND', file: 'registry/capabilities.json', message: `Invalid kind "${cap.kind}" on ${cap.id}` });
+          }
+          if (cap.rigor_min && !VALID_RIGORS.has(cap.rigor_min)) {
+            errors.push({ code: 'REG_BAD_RIGOR', file: 'registry/capabilities.json', message: `Invalid rigor_min "${cap.rigor_min}" on ${cap.id}` });
+          }
+          if (cap.executor && !VALID_EXECUTORS.has(cap.executor)) {
+            errors.push({ code: 'REG_BAD_EXECUTOR', file: 'registry/capabilities.json', message: `Invalid executor "${cap.executor}" on ${cap.id}` });
+          }
+          if (cap.upstream_decision && !VALID_DECISIONS.has(cap.upstream_decision)) {
+            errors.push({
+              code: 'REG_BAD_DECISION',
+              file: 'registry/capabilities.json',
+              message: `Invalid upstream_decision "${cap.upstream_decision}" on ${cap.id}`,
+            });
+          }
+          if (!Array.isArray(cap.routes) || cap.routes.length === 0) {
+            errors.push({ code: 'REG_BAD_ROUTES', file: 'registry/capabilities.json', message: `routes must be non-empty array on ${cap.id}` });
+          }
+          if (cap.path) {
+            checkedPaths.push(cap.path);
+            if (!fs.existsSync(resolveInsideRoot(root, cap.path))) {
+              errors.push({
+                code: 'E23_BROKEN_CAPABILITY_PATH',
+                file: 'registry/capabilities.json',
+                message: `Capability "${cap.id}" path does not exist on disk: ${cap.path}`,
+              });
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Validate schemas/*.schema.json parse cleanly
+  const schemasDir = path.join(root, 'schemas');
+  if (fs.existsSync(schemasDir)) {
+    for (const f of fs.readdirSync(schemasDir)) {
+      if (f.endsWith('.json')) {
+        readJsonSafe(path.join(schemasDir, f), errors, `schemas/${f}`);
+      }
+    }
+  }
+
+  // Run trigger overlap lint
+  const lint = lintSkillTriggers({ rootDir: root });
+  for (const overlap of lint.overlaps) {
+    warnings.push({
+      code: 'E22_TRIGGER_OVERLAP',
+      file: 'skills/',
+      message: `High lexical trigger overlap (${overlap.jaccard.toFixed(2)}) between ${overlap.a} and ${overlap.b}: [${overlap.sharedTokens.join(', ')}]`,
+    });
+  }
+
+  // Syntax check JS/MJS entrypoints
+  for (const jsRel of ['bin/sp.mjs', 'hooks/session-start.mjs', 'index.js', '.opencode/plugins/stackpowers.js']) {
+    const abs = path.join(root, jsRel);
+    if (fs.existsSync(abs)) {
+      try {
+        execFileSync(process.execPath, ['--check', abs], { stdio: 'pipe' });
+      } catch (err) {
+        errors.push({
+          code: 'SYNTAX_ERROR',
+          file: jsRel,
+          message: `Node syntax check failed for ${jsRel}: ${err.stderr?.toString() || err.message}`,
+        });
+      }
+    }
+  }
+
+  const valid = errors.length === 0 && (!strict || warnings.length === 0);
+  return {
+    valid,
+    strict,
+    root,
+    errors,
+    warnings,
+    checkedCount: checkedPaths.length,
+    skillsCount,
+    capabilitiesCount,
+  };
+}
