@@ -288,3 +288,61 @@ test('Hardening: multiline E22 YAML, polite/noun read-only routes, 50% metric, e
   assert.equal(emptyV2Event.messages[0].content.length, 1);
   assert.ok(emptyV2Event.messages[0].content[0].text.startsWith(BOOTSTRAP_MARKER));
 });
+
+test('Iteration 3 hardening: E15 explain/review read-only routes, write conjunctions, whitespace parentID, and V1 empty parts', async () => {
+  // 1. Explain prompts for eval/orchestrate/autonomous loop stay read-only investigation
+  for (const prompt of [
+    'Can you explain how eval works?',
+    'explain how orchestrate works',
+    'explain how the autonomous loop works',
+  ]) {
+    const res = routePreflight({ prompt });
+    assert.equal(res.route, 'investigation', `Expected investigation for "${prompt}", got ${res.route}`);
+    assert.equal(res.write_allowed, false, `Expected write_allowed: false for "${prompt}"`);
+  }
+
+  // 2. Review prompts mentioning refactor/bug fix as noun objects stay review-only
+  for (const prompt of [
+    'could you review the refactor?',
+    'review the bug fix',
+    'please review this PR',
+  ]) {
+    const res = routePreflight({ prompt });
+    assert.equal(res.route, 'review-only', `Expected review-only for "${prompt}", got ${res.route}`);
+    assert.equal(res.write_allowed, false, `Expected write_allowed: false for "${prompt}"`);
+  }
+
+  // 3. Explicit write conjunctions (including polite filler) still permit writes
+  const politeWrite = routePreflight({ prompt: 'explain how to fix X and please implement it' });
+  assert.equal(politeWrite.write_allowed, true);
+  const reviewAndFix = routePreflight({ prompt: 'review this PR and fix the edge case' });
+  assert.equal(reviewAndFix.write_allowed, true);
+  assert.notEqual(reviewAndFix.route, 'review-only');
+
+  // 4. Whitespace-only parentID never falsely caches as child session
+  let wsFetches = 0;
+  const wsSessionId = `ws-parent-${Date.now()}`;
+  const fetchWs = async (id) => {
+    wsFetches++;
+    return { data: { id, parentID: '   ' } };
+  };
+  assert.equal(await isChildSession(fetchWs, wsSessionId), false);
+  assert.equal(await isChildSession(fetchWs, wsSessionId), false);
+  assert.equal(wsFetches, 2, 'Invalid whitespace parentID must not cache isChild: true');
+
+  // 5. OpenCode V1 injects bootstrap even when firstUser.parts is empty []
+  const v1 = await StackpowersPlugin({
+    client: {
+      session: {
+        get: async ({ path: p }) => ({ data: { id: p.id, parentID: null } }),
+      },
+    },
+  });
+  const emptyV1Out = {
+    messages: [{ info: { role: 'user', sessionID: `v1-empty-${Date.now()}` }, parts: [] }],
+  };
+  await v1['experimental.chat.messages.transform']({}, emptyV1Out);
+  assert.equal(emptyV1Out.messages[0].parts.length, 1);
+  assert.equal(emptyV1Out.messages[0].parts[0].type, 'text');
+  assert.ok(emptyV1Out.messages[0].parts[0].text.startsWith(BOOTSTRAP_MARKER));
+});
