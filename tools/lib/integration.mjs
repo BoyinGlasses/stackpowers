@@ -521,10 +521,14 @@ export function checkIntegration({
         resolvedPrSha = repoHead;
       }
     }
-  } else if (!resolvedPrSha) {
+  } else {
     headFresh = false;
     hasWaitOrBlock = true;
-    blockers.push('No --repo or --pr-head provided to verify head freshness.');
+    blockers.push(
+      resolvedPrSha
+        ? 'No --repo provided to verify --pr-head freshness against repository HEAD.'
+        : 'No --repo or --pr-head provided to verify head freshness.',
+    );
   }
 
   // Receipt validation & freshness check (E07)
