@@ -8,6 +8,9 @@ function extractNumericPair(line) {
   return { key: m[1].toLowerCase(), value: Number(m[2]) };
 }
 
+const TRIVIAL_TAUTOLOGY_RE =
+  /\b(?:assert(?:\.ok)?\s*\(\s*true\s*(?:,|\))|assert\.(?:strictEqual|equal|deepStrictEqual|deepEqual)\s*\(\s*(?:true\s*,\s*true|1\s*,\s*1|0\s*,\s*0|(['"])([^'"]*)\1\s*,\s*\1\2\1)\s*(?:,|\))|expect\s*\(\s*(true|false|1|0)\s*\)\s*\.\s*(?:toBe|toEqual|toStrictEqual)\s*\(\s*\3\s*\)|expect\s*\(\s*true\s*\)\s*\.\s*toBeTruthy\s*\(\s*\))/;
+
 export function detectTestWeakening(diffText = '') {
   if (!diffText || typeof diffText !== 'string') {
     return { weakened: false, findings: [] };
@@ -15,6 +18,7 @@ export function detectTestWeakening(diffText = '') {
 
   const findings = [];
   let currentFile = 'unknown';
+  let pendingOldFile = null;
   let removedAssertions = 0;
   let addedAssertions = 0;
   const removedThresholds = new Map();
@@ -33,16 +37,41 @@ export function detectTestWeakening(diffText = '') {
   };
 
   for (const rawLine of diffText.split(/\r?\n/)) {
+    if (rawLine.startsWith('diff ')) {
+      pendingOldFile = null;
+      continue;
+    }
+    if (rawLine.startsWith('--- a/')) {
+      pendingOldFile = rawLine.slice(6).trim();
+      continue;
+    }
+    if (rawLine.startsWith('--- ')) {
+      pendingOldFile = null;
+      continue;
+    }
     if (rawLine.startsWith('+++ b/')) {
       flushFileAssertions();
       currentFile = rawLine.slice(6).trim();
+      pendingOldFile = null;
       continue;
     }
-    if (rawLine.startsWith('--- ') || rawLine.startsWith('@@') || rawLine.startsWith('diff ')) {
+    if (rawLine.startsWith('+++ /dev/null')) {
+      flushFileAssertions();
+      currentFile = pendingOldFile || 'unknown';
+      pendingOldFile = null;
+      continue;
+    }
+    if (rawLine.startsWith('+++ ')) {
+      flushFileAssertions();
+      currentFile = rawLine.slice(4).trim();
+      pendingOldFile = null;
+      continue;
+    }
+    if (rawLine.startsWith('@@')) {
       continue;
     }
 
-    const isTestOrVerifierFile = /(test|spec|verify|gate|check)/i.test(currentFile);
+    const isTestOrVerifierFile = /(test|spec|verify|gate|check|e2e|fixture)/i.test(currentFile);
 
     if (rawLine.startsWith('-') && !rawLine.startsWith('---')) {
       const content = rawLine.slice(1);
@@ -55,7 +84,13 @@ export function detectTestWeakening(diffText = '') {
       }
     } else if (rawLine.startsWith('+') && !rawLine.startsWith('+++')) {
       const content = rawLine.slice(1);
-      if (isTestOrVerifierFile && /\b(assert(?:\.\w+)?|expect\s*\(|\.toThrow|\.rejects|strictEqual|deepStrictEqual)\b/.test(content)) {
+      if (isTestOrVerifierFile && TRIVIAL_TAUTOLOGY_RE.test(content)) {
+        findings.push({
+          type: 'TRIVIAL_ASSERTION',
+          file: currentFile,
+          detail: `Trivial tautology assertion introduced: ${content.trim()}`,
+        });
+      } else if (isTestOrVerifierFile && /\b(assert(?:\.\w+)?|expect\s*\(|\.toThrow|\.rejects|strictEqual|deepStrictEqual)\b/.test(content)) {
         addedAssertions++;
       }
       if (/\b(?:it|test|describe)\.(?:skip|only)\b|\b(?:xit|xtest|xdescribe)\s*\(|skip\s*:\s*true/.test(content)) {
