@@ -100,7 +100,9 @@ function extractMarkdownLinks(markdown) {
   const linkRe = /\[[^\]]*\]\(([^)]+)\)/g;
   let m;
   while ((m = linkRe.exec(markdown)) !== null) {
-    const rawTarget = m[1].trim().split(/\s+/)[0];
+    const rawInner = m[1].trim();
+    const angleMatch = rawInner.match(/^<([^>]+)>/);
+    const rawTarget = angleMatch ? angleMatch[1].trim() : rawInner.split(/\s+/)[0];
     if (!rawTarget || /^(https?:|mailto:|#)/i.test(rawTarget)) continue;
     const targetWithoutAnchor = rawTarget.split('#')[0];
     if (targetWithoutAnchor) links.push(targetWithoutAnchor);
@@ -127,12 +129,42 @@ function resolveInsideRoot(rootDir, relPath) {
   return path.resolve(rootDir, cleaned);
 }
 
-function checkMarkdownLinks(mdFile, root, checkedPaths, errors) {
+function isEscapingRelative(rel) {
+  return rel === '..' || rel.startsWith(`..${path.sep}`) || rel.startsWith('../') || path.isAbsolute(rel);
+}
+
+function isPathInsideRoot(rootDir, rootReal, candidateAbs) {
+  const relLex = path.relative(rootDir, candidateAbs);
+  if (isEscapingRelative(relLex)) return false;
+  if (!fs.existsSync(candidateAbs)) return true;
+  const relReal = path.relative(rootReal, fs.realpathSync(candidateAbs));
+  return !isEscapingRelative(relReal);
+}
+
+function checkMarkdownLinks(mdFile, root, checkedPaths, errors, rootReal = fs.existsSync(root) ? fs.realpathSync(root) : root) {
   const mdText = fs.readFileSync(mdFile, 'utf8');
   const relSource = path.relative(root, mdFile).replace(/\\/g, '/');
   for (const target of extractMarkdownLinks(mdText)) {
-    const resolved = path.resolve(path.dirname(mdFile), target);
+    const resolvedRaw = path.resolve(path.dirname(mdFile), target);
+    let decoded = target;
+    try {
+      decoded = decodeURIComponent(target);
+    } catch {
+      decoded = target;
+    }
+    const resolvedDecoded = path.resolve(path.dirname(mdFile), decoded);
+    const resolved = fs.existsSync(resolvedDecoded) ? resolvedDecoded : resolvedRaw;
     checkedPaths.push(`${relSource} -> ${target}`);
+
+    if (!isPathInsideRoot(root, rootReal, resolvedRaw) || !isPathInsideRoot(root, rootReal, resolved)) {
+      errors.push({
+        code: 'E23_BROKEN_MD_LINK',
+        file: relSource,
+        message: `Markdown reference escapes bundle root in ${relSource}: ${target}`,
+      });
+      continue;
+    }
+
     if (!fs.existsSync(resolved)) {
       errors.push({
         code: 'E23_BROKEN_MD_LINK',
@@ -147,7 +179,7 @@ function isRemoteSourceRef(ref) {
   return /^(https?:\/\/|git@|github:|npm:)/i.test(ref);
 }
 
-function validateMarketplaceSources(market, root, fileLabel, checkedPaths, errors) {
+function validateMarketplaceSources(market, root, rootReal, fileLabel, checkedPaths, errors) {
   if (!market || typeof market !== 'object' || !Array.isArray(market.plugins)) return;
   for (const plugin of market.plugins) {
     if (!plugin || typeof plugin !== 'object') continue;
@@ -163,7 +195,7 @@ function validateMarketplaceSources(market, root, fileLabel, checkedPaths, error
       const trimmed = candidate.trim();
       checkedPaths.push(`${fileLabel}:${trimmed}`);
       const resolved = resolveInsideRoot(root, trimmed);
-      if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+      if (!isPathInsideRoot(root, rootReal, resolved) || !fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
         errors.push({
           code: 'E23_BROKEN_MARKETPLACE_SOURCE',
           file: fileLabel,
@@ -199,6 +231,7 @@ function validateHookCommands(commands, fileLabel, errors) {
 
 export function validateBundle({ rootDir = process.cwd(), strict = false } = {}) {
   const root = path.resolve(rootDir);
+  const rootReal = fs.existsSync(root) ? fs.realpathSync(root) : root;
   const errors = [];
   const warnings = [];
   const checkedPaths = [];
@@ -234,13 +267,13 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
           message: `rules/${entry.name} is ${size} bytes (max ${ANTIGRAVITY_RULE_MAX_BYTES})`,
         });
       }
-      checkMarkdownLinks(abs, root, checkedPaths, errors);
+      checkMarkdownLinks(abs, root, checkedPaths, errors, rootReal);
     }
   }
 
   const readmePath = path.join(root, 'README.md');
   if (fs.existsSync(readmePath)) {
-    checkMarkdownLinks(readmePath, root, checkedPaths, errors);
+    checkMarkdownLinks(readmePath, root, checkedPaths, errors, rootReal);
     const readme = fs.readFileSync(readmePath, 'utf8');
     if (!/\/plugin install\s+stackpowers\s+--marketplace\s+[^\s]+/.test(readme)) {
       warnings.push({
@@ -253,7 +286,7 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
 
   const upstreamPath = path.join(root, 'UPSTREAM.md');
   if (fs.existsSync(upstreamPath)) {
-    checkMarkdownLinks(upstreamPath, root, checkedPaths, errors);
+    checkMarkdownLinks(upstreamPath, root, checkedPaths, errors, rootReal);
     const upstreamText = fs.readFileSync(upstreamPath, 'utf8');
     const missingProvenance = [];
     if (!/obra\/superpowers/i.test(upstreamText)) missingProvenance.push('obra/superpowers reference');
@@ -290,7 +323,7 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
       } else {
         const iconAbs = resolveInsideRoot(root, cp.icon);
         checkedPaths.push(cp.icon);
-        if (!fs.existsSync(iconAbs)) {
+        if (!isPathInsideRoot(root, rootReal, iconAbs) || !fs.existsSync(iconAbs)) {
           errors.push({ code: 'E23_MISSING_ICON', file: cp.icon, message: `Claude icon missing: ${cp.icon}` });
         } else if (cp.icon.toLowerCase().endsWith('.png')) {
           const dims = readPngDimensions(iconAbs);
@@ -310,7 +343,7 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
   if (fs.existsSync(claudeMarketPath)) {
     const cm = readJsonSafe(claudeMarketPath, errors, '.claude-plugin/marketplace.json');
     if (cm) {
-      validateMarketplaceSources(cm, root, '.claude-plugin/marketplace.json', checkedPaths, errors);
+      validateMarketplaceSources(cm, root, rootReal, '.claude-plugin/marketplace.json', checkedPaths, errors);
     }
   }
 
@@ -350,7 +383,8 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
           message: 'Antigravity plugin.json description must be <= 160 chars',
         });
       }
-      if (!ap.logo || !fs.existsSync(resolveInsideRoot(root, ap.logo))) {
+      const logoAbs = ap.logo ? resolveInsideRoot(root, ap.logo) : null;
+      if (!logoAbs || !isPathInsideRoot(root, rootReal, logoAbs) || !fs.existsSync(logoAbs)) {
         errors.push({
           code: 'E23_AGY_LOGO',
           file: 'plugin.json',
@@ -398,7 +432,8 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
       }
       for (const ref of [xp.skills, xp.interface?.logo, xp.interface?.composerIcon].filter(Boolean)) {
         checkedPaths.push(ref);
-        if (!fs.existsSync(resolveInsideRoot(root, ref))) {
+        const refAbs = resolveInsideRoot(root, ref);
+        if (!isPathInsideRoot(root, rootReal, refAbs) || !fs.existsSync(refAbs)) {
           errors.push({
             code: 'E23_CODEX_PATH',
             file: '.codex-plugin/plugin.json',
@@ -413,7 +448,7 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
   if (fs.existsSync(codexMarketPath)) {
     const xm = readJsonSafe(codexMarketPath, errors, '.agents/plugins/marketplace.json');
     if (xm) {
-      validateMarketplaceSources(xm, root, '.agents/plugins/marketplace.json', checkedPaths, errors);
+      validateMarketplaceSources(xm, root, rootReal, '.agents/plugins/marketplace.json', checkedPaths, errors);
     }
   }
 
@@ -432,11 +467,15 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
           message: 'Stackpowers M1 requires zero runtime dependencies',
         });
       }
-      if (pkg.main && !fs.existsSync(resolveInsideRoot(root, pkg.main))) {
-        errors.push({ code: 'E23_PKG_MAIN', file: 'package.json', message: `package.json main missing: ${pkg.main}` });
+      if (pkg.main) {
+        const mainAbs = resolveInsideRoot(root, pkg.main);
+        if (!isPathInsideRoot(root, rootReal, mainAbs) || !fs.existsSync(mainAbs)) {
+          errors.push({ code: 'E23_PKG_MAIN', file: 'package.json', message: `package.json main missing: ${pkg.main}` });
+        }
       }
       for (const binPath of Object.values(pkg.bin || {})) {
-        if (!fs.existsSync(resolveInsideRoot(root, binPath))) {
+        const binAbs = resolveInsideRoot(root, binPath);
+        if (!isPathInsideRoot(root, rootReal, binAbs) || !fs.existsSync(binAbs)) {
           errors.push({ code: 'E23_PKG_BIN', file: 'package.json', message: `package.json bin missing: ${binPath}` });
         }
       }
@@ -483,7 +522,7 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
       const skillDirAbs = path.dirname(skillAbs);
       const mdFiles = [skillAbs, ...listFilesRecursive(path.join(skillDirAbs, 'references'), (p) => p.endsWith('.md'))];
       for (const mdFile of mdFiles) {
-        checkMarkdownLinks(mdFile, root, checkedPaths, errors);
+        checkMarkdownLinks(mdFile, root, checkedPaths, errors, rootReal);
       }
     }
   }
@@ -491,7 +530,7 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
   for (const catDir of ['playbooks', 'principles', 'lenses', 'roles']) {
     const catAbs = path.join(root, catDir);
     for (const mdFile of listFilesRecursive(catAbs, (p) => p.endsWith('.md'))) {
-      checkMarkdownLinks(mdFile, root, checkedPaths, errors);
+      checkMarkdownLinks(mdFile, root, checkedPaths, errors, rootReal);
       catalogArtifactsOnDisk.push(path.relative(root, mdFile).replace(/\\/g, '/'));
     }
   }
@@ -573,7 +612,8 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
             const normPath = String(cap.path).replace(/^\.\//, '').replace(/\\/g, '/');
             registeredPaths.add(normPath);
             checkedPaths.push(cap.path);
-            if (!fs.existsSync(resolveInsideRoot(root, cap.path))) {
+            const capAbs = resolveInsideRoot(root, cap.path);
+            if (!isPathInsideRoot(root, rootReal, capAbs) || !fs.existsSync(capAbs)) {
               errors.push({
                 code: 'E23_BROKEN_CAPABILITY_PATH',
                 file: 'registry/capabilities.json',
