@@ -297,14 +297,15 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
     /\b(?:fix|implement|write|edit|refactor|patch)\s+(?:after|before)\s+review(?:ing)?\b/.test(lower);
 
   const hasReadOnlyProhibition =
-    /\b(?:do\s+not|don't|dont|never|without|no)\s+(?:edit(?:ing)?|modif(?:y|ying)|writ(?:e|ing)|chang(?:e|ing)|touch(?:ing)?)\b|\bread[- ]only\b/.test(
+    /\b(?:do\s+not|don't|dont|never|without|no|refrain\s+from|avoid)\s+(?:mak(?:e|ing)\s+(?:any\s+)?)?(?:edits?|changes?|modifications?|writ(?:e|ing)|edit(?:ing)?|modif(?:y|ying)|chang(?:e|ing)|touch(?:ing)?)\b|\bleave\s+(?:all\s+|the\s+|existing\s+)?(?:files?|code|repo|repository|everything)\s+untouched\b|\bread[- ]only\b/.test(
       lower,
     );
   const strippedNegations = lower
     .replace(
-      /\b(?:do\s+not|don't|dont|never|without|no|not|refuse|forbid)\s+(?:auto[- ]?)?(?:edit(?:ing)?|modif(?:y|ying)|writ(?:e|ing)|chang(?:e|ing)|touch(?:ing)?|merge|deploy|push|ship)\b/g,
+      /\b(?:do\s+not|don't|dont|never|without|no|not|refuse(?:\s+to)?|forbid|refrain\s+from|avoid)\s+(?:auto[- ]?)?(?:mak(?:e|ing)\s+(?:any\s+)?)?(?:edits?|changes?|modifications?|edit(?:ing)?|modif(?:y|ying)|writ(?:e|ing)|chang(?:e|ing)|touch(?:ing)?|merge|deploy|push|ship)(?:\s+(?:any\s+|all\s+|the\s+|existing\s+)?(?:files?|code|repo|repository|anything|everything))?\b/g,
       ' ',
     )
+    .replace(/\bleave\s+(?:all\s+|the\s+|existing\s+)?(?:files?|code|repo|repository|everything)\s+untouched\b/g, ' ')
     .replace(/\bmerge[- ]ready\b/g, ' ');
   const MUTATING_VERB_SRC =
     'fix|implement|add|change|edit|refactor|build|write|update|patch|modify|create|remove|delete|merge|deploy|push|ship';
@@ -313,7 +314,7 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
       String.raw`\b(?:and|then|also|but|yet|instead)\s+(?:(?:please|kindly|just|now|simply|only)\s+)*(?:${MUTATING_VERB_SRC})\b`,
     ).test(strippedNegations) ||
     new RegExp(
-      String.raw`(?:^|[,;.\n!?])\s*(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|kindly|just|now|simply|only)\s+)*(?:${MUTATING_VERB_SRC})\b`,
+      String.raw`(?:^|[,;.:\n!?—–])\s*(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|kindly|just|now|simply|only)\s+)*(?:${MUTATING_VERB_SRC})\b`,
     ).test(strippedNegations);
 
   // Classify route with explicit priority ordering (contradictions & read-only explain/review first to enforce E15)
