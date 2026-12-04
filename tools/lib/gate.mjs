@@ -98,6 +98,7 @@ export function checkPremiseLoop(history = []) {
   }
 
   const streakByKey = new Map();
+  let lastTrigger = null;
   for (const entry of history) {
     if (!entry || typeof entry !== 'object') continue;
     const gate = entry.gate || 'default';
@@ -107,6 +108,7 @@ export function checkPremiseLoop(history = []) {
 
     if (entry.type === 'premise_test' || entry.attack_the_premise === true || entry.premise_tested === true) {
       streakByKey.set(key, 0);
+      if (lastTrigger && lastTrigger.key === key) lastTrigger = null;
       continue;
     }
 
@@ -114,19 +116,24 @@ export function checkPremiseLoop(history = []) {
       const next = (streakByKey.get(key) || 0) + 1;
       streakByKey.set(key, next);
       if (next >= 2) {
-        return {
-          blocked: true,
-          code: 'E03',
-          action_required: 'attack-the-premise',
-          gate,
-          premise,
-          failed_attempts: next,
-          message: `Blocked after ${next} failed attempts sharing premise "${premise}" at gate "${gate}"; run a discriminating premise test before another patch.`,
-        };
+        lastTrigger = { key, gate, premise, failed_attempts: next };
       }
     } else if (entry.verdict === 'PASS') {
       streakByKey.set(key, 0);
+      if (lastTrigger && lastTrigger.key === key) lastTrigger = null;
     }
+  }
+
+  if (lastTrigger) {
+    return {
+      blocked: true,
+      code: 'E03',
+      action_required: 'attack-the-premise',
+      gate: lastTrigger.gate,
+      premise: lastTrigger.premise,
+      failed_attempts: lastTrigger.failed_attempts,
+      message: `Blocked after ${lastTrigger.failed_attempts} failed attempts sharing premise "${lastTrigger.premise}" at gate "${lastTrigger.gate}"; run a discriminating premise test before another patch.`,
+    };
   }
 
   return { blocked: false, code: null, action_required: null };
