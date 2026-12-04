@@ -156,6 +156,8 @@ function probeBinary(name) {
 }
 
 export function detectHostCapabilities() {
+  const opencodeProbe = probeBinary('opencode');
+  const cursorProbe = probeBinary('cursor');
   return {
     node: { available: true, version: process.version, path: process.execPath },
     git: probeBinary('git'),
@@ -163,8 +165,8 @@ export function detectHostCapabilities() {
     agy: probeBinary('agy'),
     codex: probeBinary('codex'),
     gh: probeBinary('gh'),
-    opencode: probeBinary('opencode'),
-    cursor: probeBinary('cursor'),
+    opencode: { ...opencodeProbe, status: opencodeProbe.available ? 'live' : 'unverified-live' },
+    cursor: { ...cursorProbe, status: cursorProbe.available ? 'live' : 'unsupported' },
     subagents_via_sp_cli: false,
     background_wake_daemon: false,
   };
@@ -206,7 +208,7 @@ function inspectRepoContext(repoDir) {
       if (/auth|acl|perm|tenant/.test(n) && !context.signals.includes('access-control')) {
         context.signals.push('access-control');
       }
-      if (/db|sql|store|query|index/.test(n) && !context.signals.includes('database')) {
+      if (/db|sql|store|query|indexer|search[-_.]?index|db[-_.]?index/.test(n) && !context.signals.includes('database')) {
         context.signals.push('database');
       }
       if (/api|client|route|server/.test(n) && !context.signals.includes('api-or-ui')) {
@@ -218,7 +220,7 @@ function inspectRepoContext(repoDir) {
   return context;
 }
 
-export function routePreflight({ prompt = '', repoDir = null, rootDir = null } = {}) {
+export function routePreflight({ prompt = '', repoDir = null, rootDir = null, host = null } = {}) {
   const text = String(prompt || '').trim();
   const lower = text.toLowerCase();
   const repoContext = inspectRepoContext(repoDir);
@@ -233,6 +235,21 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null } =
   let clarificationNeeded = false;
   const ambiguityReasons = [];
   const notes = [];
+
+  const KNOWN_HOSTS = new Set(['claude', 'agy', 'codex', 'opencode', 'cursor', 'node']);
+  const targetHost = typeof host === 'string' && host.trim() ? host.trim().toLowerCase() : null;
+  if (targetHost) {
+    if (targetHost === 'opencode') {
+      hostCaps.opencode = { ...hostCaps.opencode, available: false, status: 'unverified-live' };
+      notes.push('E10: Target host "opencode" is unverified-live (static-packaged only; live CLI unavailable).');
+    } else if (targetHost === 'cursor') {
+      hostCaps.cursor = { ...hostCaps.cursor, available: false, status: 'unsupported' };
+      notes.push('E10: Target host "cursor" is unsupported/unverified.');
+    } else if (!KNOWN_HOSTS.has(targetHost)) {
+      hostCaps[targetHost] = { available: false, status: 'unsupported', version: null, path: null };
+      notes.push(`E10: Target host "${targetHost}" is unsupported/unknown.`);
+    }
+  }
 
   if (!text || !/[a-z0-9]/i.test(text)) {
     return {
@@ -251,29 +268,62 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null } =
       ],
       repo_context: repoContext,
       host_capabilities: hostCaps,
+      ...(targetHost ? { target_host: targetHost } : {}),
       trigger_lint: triggerLint,
       notes: [
         'E15: Read-only default on ambiguous/empty prompt; code modifications require clear authorization.',
         'Deterministic preflight only; semantic judgment belongs to the active model.',
+        ...notes,
       ],
     };
   }
 
   const readOnlyExplainStart =
-    /^(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|tell\s+me)\s+)*(?:explain|why|how|what\s+(?:does|is|are|did|causes?)|where\s+(?:is|are|does)|trace|describe|summarize|walk\s+(?:me\s+)?through)\b/;
+    /^(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|tell\s+me)\s+)*(?:explain|why|how|what\s+(?:does|is|are|did|causes?|happens?)|where\s+(?:is|are|does)|trace|describe|summarize|walk\s+(?:me\s+)?through)\b/;
   const hasWriteConjunction =
     /\b(?:and|then|also)\s+(?:(?:please|kindly|just)\s+)?(?:fix|implement|add|change|edit|refactor|build|write|update|patch|modify|create|remove|delete)\b/;
   const hasLeadingWriteImperative =
     /^(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|kindly)\s+)*(?:fix|implement|add|change|edit|refactor|build|write|update|patch|modify|create|remove|delete)\b/;
   const isReviewRequest =
-    /\b(?:review\s+(?:this|the|my|our|pr|diff|code|changes?)|audit\s+(?:this|the|my|our|diff|code|changes?))\b/;
+    /\b(?:review\s+(?:and\s+explain\b|(?:this|these|that|those|the|my|our|a|an|some|all|eval|pr|diff|code|changes?)\b)|audit\s+(?:this|these|that|those|the|my|our|a|an|some|all|pr|diff|code|changes?)\b)/;
   const hasExplicitWriteIntent =
     hasWriteConjunction.test(lower) ||
     hasLeadingWriteImperative.test(lower) ||
     /\b(?:fix|implement|write|edit|refactor|patch)\s+(?:after|before)\s+review(?:ing)?\b/.test(lower);
 
-  // Classify route with explicit priority ordering (read-only explain/review first to enforce E15)
-  if (readOnlyExplainStart.test(lower) && !hasWriteConjunction.test(lower)) {
+  const hasReadOnlyProhibition =
+    /\b(?:do\s+not|don't|dont|never|without|no)\s+(?:edit(?:ing)?|modif(?:y|ying)|writ(?:e|ing)|chang(?:e|ing)|touch(?:ing)?)\b|\bread[- ]only\b/.test(
+      lower,
+    );
+  const strippedNegations = lower
+    .replace(
+      /\b(?:do\s+not|don't|dont|never|without|no|not|refuse|forbid)\s+(?:auto[- ]?)?(?:edit(?:ing)?|modif(?:y|ying)|writ(?:e|ing)|chang(?:e|ing)|touch(?:ing)?|merge|deploy|push|ship)\b/g,
+      ' ',
+    )
+    .replace(/\bmerge[- ]ready\b/g, ' ');
+  const hasMutatingAction =
+    /\b(?:and|then|also)\s+(?:(?:please|kindly|just|now)\s+)?(?:fix|implement|add|change|edit|refactor|build|write|update|patch|modify|create|remove|delete|merge|deploy|push|ship)\b/.test(
+      strippedNegations,
+    ) ||
+    /^(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|kindly)\s+)*(?:fix|implement|add|change|edit|refactor|build|write|update|patch|modify|create|remove|delete|merge|deploy|push|ship)\b/.test(
+      strippedNegations,
+    ) ||
+    /[,;]\s*(?:please\s+)?(?:fix|implement|add|change|edit|refactor|build|write|update|patch|modify|create|remove|delete|merge|deploy|push|ship)\b/.test(
+      strippedNegations,
+    );
+
+  // Classify route with explicit priority ordering (contradictions & read-only explain/review first to enforce E15)
+  if (hasReadOnlyProhibition && hasMutatingAction) {
+    route = isReviewRequest.test(lower) ? 'review-only' : 'investigation';
+    rigor = 'direct';
+    writeAllowed = false;
+    writeBoundary = 'none';
+    endpoint = route === 'review-only' ? 'review' : 'explain';
+    clarificationNeeded = true;
+    ambiguityReasons.push(
+      'E15/E13: Contradictory read-only constraint and write/merge instruction; refusing write and merge authorization.',
+    );
+  } else if (readOnlyExplainStart.test(lower) && !hasWriteConjunction.test(lower)) {
     route = 'investigation';
     rigor = 'direct';
     writeAllowed = false;
@@ -281,7 +331,9 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null } =
     endpoint = 'explain';
   } else if (isReviewRequest.test(lower) && !hasExplicitWriteIntent) {
     route = 'review-only';
-    rigor = 'verified';
+    rigor = /\b(trivial|small|tiny|minor|quick|typo|one-line|single[- ]file|readme|comment)\b/.test(lower)
+      ? 'direct'
+      : 'verified';
     writeAllowed = false;
     writeBoundary = 'none';
     endpoint = 'review';
@@ -290,7 +342,10 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null } =
     rigor = 'engineered';
     writeBoundary = 'eval-artifacts-only';
     endpoint = 'accepted';
-  } else if (/\b(orchestrate|multi-task|task\s+graph|parallel\s+prs|multiple\s+tasks)\b/.test(lower)) {
+  } else if (
+    /\b(orchestrate|multi-task|task\s+graph|parallel\s+prs|multiple\s+tasks|dependent\s+prs|parallel\s+owners)\b/.test(lower) ||
+    /\bcoordinate\s+(?:\d+|multiple|several|parallel|dependent)\s+(?:prs|tasks|branches|worktrees)\b/.test(lower)
+  ) {
     route = 'program-orchestration';
     rigor = 'orchestrated';
     writeBoundary = 'orchestrator-no-worker-code';
@@ -306,10 +361,15 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null } =
     route = 'verifier-maintenance';
     rigor = 'verified';
     writeBoundary = 'harness-and-feature-map-only';
-  } else if (/\b(ship|merge[- ]ready|fix\s+ci|resolve\s+review|babysit\s+pr|finish\s+(the\s+)?pr)\b/.test(lower)) {
+  } else if (
+    /\b(?:ship|merge[- ]ready|fix\s+ci|resolve\s+review|babysit\s+pr|finish\s+(?:the\s+)?pr|(?:prepare|ready|get)\s+(?:the\s+|this\s+|a\s+)?pr\b|pr\s+(?:for\s+review|merge[- ]ready|ready))\b/.test(
+      lower,
+    )
+  ) {
     route = 'pr-finishing';
     rigor = 'verified';
-    endpoint = /\bmerge\b/.test(lower) && !/\bmerge[- ]ready\b/.test(lower) ? 'merged' : 'merge-ready';
+    const mergeForbidden = /\b(?:do\s+not|don't|dont|never|without|no|not|refuse|forbid)\s+(?:auto[- ]?)?merge\b/.test(lower);
+    endpoint = !mergeForbidden && /\bmerge\b/.test(lower) && !/\bmerge[- ]ready\b/.test(lower) ? 'merged' : 'merge-ready';
   } else if (/\b(fast|faster|slow|latency|throughput|memory|optimize|speed\s+up|perf|performance)\b/.test(lower)) {
     route = 'performance';
     rigor = 'engineered';
@@ -327,6 +387,30 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null } =
   } else {
     route = 'feature';
     rigor = /\b(trivial|tiny|small\s+note|comment)\b/.test(lower) ? 'direct' : 'verified';
+  }
+
+  // Rigor escalation for architectural redesign, stakeholder traceability, and access control (E29 guarded)
+  const isPrincipleMentionOnTrivial =
+    /\bprinciple\b/.test(lower) && /\b(typo|whitespace|comment|trivial|one-line)\b/.test(lower);
+  if (writeAllowed && !isPrincipleMentionOnTrivial) {
+    if (/\b(?:stakeholders?|multi[- ]stakeholder|multi[- ]team|product[- ]engineering|cross[- ]team\s+traceability|requirement\s+traceability)\b/.test(lower)) {
+      if (rigor === 'direct' || rigor === 'verified' || rigor === 'engineered') {
+        rigor = 'product-engineering';
+        notes.push('Escalated rigor to product-engineering due to multi-stakeholder/traceability scope.');
+      }
+    } else if (
+      (rigor === 'direct' || rigor === 'verified') &&
+      /\b(?:redesign|rearchitect|across\s+services|cross[- ]service|multi[- ]service|distributed|token\s+storage|security\s+model)\b/.test(lower)
+    ) {
+      rigor = 'engineered';
+      notes.push('Escalated rigor to engineered due to cross-service/architectural redesign scope.');
+    } else if (
+      rigor === 'direct' &&
+      /\b(?:access[- ]control|permission|auth|rbac|acl|security|tenant)\b/.test(lower)
+    ) {
+      rigor = 'verified';
+      notes.push('Escalated rigor out of direct for access-control/security sensitivity.');
+    }
   }
 
   // Context-sensitive routing (E28): search/filter depends on repo context
@@ -360,6 +444,7 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null } =
     ambiguity_reasons: ambiguityReasons,
     repo_context: repoContext,
     host_capabilities: hostCaps,
+    ...(targetHost ? { target_host: targetHost } : {}),
     trigger_lint: triggerLint,
     notes,
   };
