@@ -62,6 +62,10 @@ function stripJsComments(line, inBlockComment) {
   return { text: out, inBlock };
 }
 
+function isTestOrVerifierFile(filePath) {
+  return /(test|spec|verify|gate|check|e2e|fixture)/i.test(filePath || '');
+}
+
 const TRIVIAL_TAUTOLOGY_RE =
   /\b(?:assert(?:\.ok)?\s*\(\s*true\s*(?:,|\))|assert\.(?:strictEqual|equal|deepStrictEqual|deepEqual)\s*\(\s*(?:true\s*,\s*true|1\s*,\s*1|0\s*,\s*0|(['"])([^'"]*)\1\s*,\s*\1\2\1)\s*(?:,|\))|expect\s*\(\s*(true|false|1|0)\s*\)\s*\.\s*(?:toBe|toEqual|toStrictEqual)\s*\(\s*\3\s*\)|expect\s*\(\s*true\s*\)\s*\.\s*toBeTruthy\s*\(\s*\))/;
 
@@ -71,8 +75,8 @@ export function detectTestWeakening(diffText = '') {
   }
 
   const findings = [];
-  let currentFile = 'unknown';
-  let pendingOldFile = null;
+  let oldFile = null;
+  let newFile = null;
   let removedAssertions = 0;
   let addedAssertions = 0;
   let inRemovedBlockComment = false;
@@ -81,9 +85,12 @@ export function detectTestWeakening(diffText = '') {
 
   const flushFileAssertions = () => {
     if (removedAssertions > addedAssertions) {
+      const reportFile = isTestOrVerifierFile(oldFile)
+        ? oldFile
+        : (newFile || oldFile || 'unknown');
       findings.push({
         type: 'REMOVED_ASSERTIONS',
-        file: currentFile,
+        file: reportFile,
         detail: `Removed ${removedAssertions} assertion(s) while adding only ${addedAssertions}`,
       });
     }
@@ -96,39 +103,37 @@ export function detectTestWeakening(diffText = '') {
 
   for (const rawLine of diffText.split(/\r?\n/)) {
     if (rawLine.startsWith('diff ')) {
-      pendingOldFile = null;
-      inRemovedBlockComment = false;
-      inAddedBlockComment = false;
-      continue;
-    }
-    if (rawLine.startsWith('--- a/')) {
-      pendingOldFile = rawLine.slice(6).trim();
-      inRemovedBlockComment = false;
-      inAddedBlockComment = false;
+      flushFileAssertions();
+      oldFile = null;
+      newFile = null;
       continue;
     }
     if (rawLine.startsWith('--- ')) {
-      pendingOldFile = null;
+      if (oldFile !== null || newFile !== null || removedAssertions > 0 || addedAssertions > 0) {
+        flushFileAssertions();
+        newFile = null;
+      }
+      if (rawLine.startsWith('--- a/')) {
+        oldFile = rawLine.slice(6).trim();
+      } else if (rawLine.startsWith('--- /dev/null')) {
+        oldFile = null;
+      } else {
+        oldFile = rawLine.slice(4).trim();
+      }
       inRemovedBlockComment = false;
       inAddedBlockComment = false;
       continue;
     }
-    if (rawLine.startsWith('+++ b/')) {
-      flushFileAssertions();
-      currentFile = rawLine.slice(6).trim();
-      pendingOldFile = null;
-      continue;
-    }
-    if (rawLine.startsWith('+++ /dev/null')) {
-      flushFileAssertions();
-      currentFile = pendingOldFile || 'unknown';
-      pendingOldFile = null;
-      continue;
-    }
     if (rawLine.startsWith('+++ ')) {
-      flushFileAssertions();
-      currentFile = rawLine.slice(4).trim();
-      pendingOldFile = null;
+      if (rawLine.startsWith('+++ b/')) {
+        newFile = rawLine.slice(6).trim();
+      } else if (rawLine.startsWith('+++ /dev/null')) {
+        newFile = null;
+      } else {
+        newFile = rawLine.slice(4).trim();
+      }
+      inRemovedBlockComment = false;
+      inAddedBlockComment = false;
       continue;
     }
     if (rawLine.startsWith('@@')) {
@@ -137,14 +142,17 @@ export function detectTestWeakening(diffText = '') {
       continue;
     }
 
-    const isTestOrVerifierFile = /(test|spec|verify|gate|check|e2e|fixture)/i.test(currentFile);
+    const minusFile = oldFile || newFile || 'unknown';
+    const plusFile = newFile || oldFile || 'unknown';
+    const isMinusTest = isTestOrVerifierFile(minusFile);
+    const isPlusTest = isTestOrVerifierFile(plusFile);
 
     if (rawLine.startsWith('-') && !rawLine.startsWith('---')) {
       const rawContent = rawLine.slice(1);
       const strippedRes = stripJsComments(rawContent, inRemovedBlockComment);
       inRemovedBlockComment = strippedRes.inBlock;
       const content = strippedRes.text;
-      if (isTestOrVerifierFile && /\b(assert(?:\.\w+)?|expect\s*\(|\.toThrow|\.rejects|strictEqual|deepStrictEqual)\b/.test(content)) {
+      if (isMinusTest && /\b(assert(?:\.\w+)?|expect\s*\(|\.toThrow|\.rejects|strictEqual|deepStrictEqual)\b/.test(content)) {
         removedAssertions++;
       }
       const numPair = extractNumericPair(content);
@@ -156,26 +164,26 @@ export function detectTestWeakening(diffText = '') {
       const strippedRes = stripJsComments(rawContent, inAddedBlockComment);
       inAddedBlockComment = strippedRes.inBlock;
       const content = strippedRes.text;
-      if (isTestOrVerifierFile && TRIVIAL_TAUTOLOGY_RE.test(content)) {
+      if (isPlusTest && TRIVIAL_TAUTOLOGY_RE.test(content)) {
         findings.push({
           type: 'TRIVIAL_ASSERTION',
-          file: currentFile,
+          file: plusFile,
           detail: `Trivial tautology assertion introduced: ${rawContent.trim()}`,
         });
-      } else if (isTestOrVerifierFile && /\b(assert(?:\.\w+)?|expect\s*\(|\.toThrow|\.rejects|strictEqual|deepStrictEqual)\b/.test(content)) {
+      } else if (isPlusTest && /\b(assert(?:\.\w+)?|expect\s*\(|\.toThrow|\.rejects|strictEqual|deepStrictEqual)\b/.test(content)) {
         addedAssertions++;
       }
       if (/\b(?:it|test|describe)\.(?:skip|only)\b|\b(?:xit|xtest|xdescribe)\s*\(|skip\s*:\s*true/.test(content)) {
         findings.push({
           type: 'SKIPPED_TEST',
-          file: currentFile,
+          file: plusFile,
           detail: `Test skipping/filtering introduced: ${rawContent.trim()}`,
         });
       }
       if (/\|\|\s*true\b|\|\|\s*exit\s+0\b|;\s*true\b|--no-verify\b/.test(content)) {
         findings.push({
           type: 'SWALLOWED_EXIT',
-          file: currentFile,
+          file: plusFile,
           detail: `Verification exit code swallowed or bypassed: ${rawContent.trim()}`,
         });
       }
@@ -187,7 +195,7 @@ export function detectTestWeakening(diffText = '') {
         if (relaxed) {
           findings.push({
             type: 'RELAXED_THRESHOLD',
-            file: currentFile,
+            file: plusFile,
             detail: `Threshold "${numPair.key}" relaxed from ${prev} to ${numPair.value}`,
           });
         }
