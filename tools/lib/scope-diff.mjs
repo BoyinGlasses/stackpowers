@@ -136,9 +136,234 @@ function verifyGitRef(repoDir, ref) {
   }
 }
 
+function readBalancedBraces(text, openIdx) {
+  if (!text || text[openIdx] !== '{') return null;
+  let braceDepth = 1;
+  let quote = null;
+  for (let i = openIdx + 1; i < text.length; i++) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '{') braceDepth++;
+    else if (ch === '}') {
+      braceDepth--;
+      if (braceDepth === 0) {
+        return { content: text.slice(openIdx + 1, i), endIdx: i };
+      }
+    }
+  }
+  return null;
+}
+
+const GUARD_RE = /(throw\s+new\s+Error|!==|===|\.isAdmin\b|\.role\b|\bif\s*\()/i;
+const TRUTHY_CONST_ARG_SRC = String.raw`(?:true|!0|!false|!!1|!!true|[1-9]\d*(?:\.\d+)?|'[^']+'|"[^"]+"|\[\s*\]|\{\s*\})`;
+const TRUTHY_RETURN_VAL_SRC = String.raw`(?:true|!0|!false|!!1|!!true|1|Boolean\s*\(\s*${TRUTHY_CONST_ARG_SRC}\s*\))`;
+const UNCONDITIONAL_ALLOW_RE = new RegExp(
+  String.raw`\breturn\s+${TRUTHY_RETURN_VAL_SRC}(?:\s*;|\s*$|\s*\})|=>\s*(?:\{\s*return\s+${TRUTHY_RETURN_VAL_SRC}\s*;?\s*\}|${TRUTHY_RETURN_VAL_SRC}(?:\s*;|\s*$|\s*\}))`,
+);
+const CONST_ATOM_SRC = String.raw`(?:!+\s*)?(?:true|false|null|undefined|NaN|Infinity|0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\d+(?:_\d+)*(?:\.\d+(?:_\d+)*)?|'[^']*'|"[^"]*")`;
+const CONST_CMP_RE = new RegExp(
+  String.raw`(^|[=(!?,:&|\s])(${CONST_ATOM_SRC}\s*(?:===|!==|==|!=)\s*${CONST_ATOM_SRC})(?=$|[);,:\s&|])`,
+  'g',
+);
+
+function isConstantOnlyExpr(expr) {
+  const s = String(expr || '').trim();
+  if (!s) return false;
+  const withoutLiterals = s
+    .replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`$\\])*`/g, ' ')
+    .replace(/\b(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\d+(?:_\d+)*(?:\.\d+(?:_\d+)*)?(?:[eE][+-]?\d+)?)\b/g, ' ')
+    .replace(/\b(?:true|false|null|undefined|NaN|Infinity|Boolean)\b/g, ' ');
+  return !/[A-Za-z_$]/.test(withoutLiterals);
+}
+
+function stripVacuousIfsAndConstComparisons(line) {
+  let s = String(line || '');
+  let out = '';
+  let i = 0;
+  while (i < s.length) {
+    const rest = s.slice(i);
+    const m = rest.match(/^\bif\s*\(/);
+    if (m && (i === 0 || !/[A-Za-z0-9_$.]/.test(s[i - 1]))) {
+      const openIdx = i + m[0].length - 1;
+      const balanced = readBalancedParens(s, openIdx);
+      if (balanced && isConstantOnlyExpr(balanced.content)) {
+        out += ' ';
+        i = balanced.endIdx + 1;
+        continue;
+      }
+    }
+    out += s[i];
+    i++;
+  }
+  let prev;
+  do {
+    prev = out;
+    out = out.replace(CONST_CMP_RE, '$1 ');
+  } while (out !== prev);
+  return out;
+}
+
+function hasRealGuardInLines(lines) {
+  return lines.some((l) => GUARD_RE.test(stripVacuousIfsAndConstComparisons(l)));
+}
+
+function hasUnconditionalAllowInLines(lines) {
+  return lines.some((l) => UNCONDITIONAL_ALLOW_RE.test(l));
+}
+
+function lineNumberAt(text, idx) {
+  let line = 1;
+  for (let i = 0; i < idx && i < text.length; i++) {
+    if (text[i] === '\n') line++;
+  }
+  return line;
+}
+
+function readArrowArrowBodyEnd(text, bodyStartIdx) {
+  const ch = text[bodyStartIdx];
+  if (ch === '{') {
+    const brace = readBalancedBraces(text, bodyStartIdx);
+    return brace ? brace.endIdx : null;
+  }
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  let quote = null;
+  for (let i = bodyStartIdx; i < text.length; i++) {
+    const c = text[i];
+    if (quote) {
+      if (c === '\\') {
+        i++;
+        continue;
+      }
+      if (c === quote) quote = null;
+      continue;
+    }
+    if (c === "'" || c === '"' || c === '`') {
+      quote = c;
+      continue;
+    }
+    if (c === '(') parenDepth++;
+    else if (c === ')') parenDepth = Math.max(0, parenDepth - 1);
+    else if (c === '[') bracketDepth++;
+    else if (c === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (c === '{') braceDepth++;
+    else if (c === '}') braceDepth = Math.max(0, braceDepth - 1);
+    else if ((c === ';' || c === '\n') && parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
+      return i;
+    }
+  }
+  return text.length - 1;
+}
+
+function extractNamedFunctions(rawText) {
+  if (!rawText) return [];
+  const { text } = stripJsCommentsFromLines(rawText.split(/\r?\n/));
+  const candidates = [];
+
+  // 1. Variable-assigned functions and arrow functions
+  for (const m of text.matchAll(/\b(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?/g)) {
+    const name = m[1];
+    let pos = m.index + m[0].length;
+    const afterEq = text.slice(pos);
+    const fnExprMatch = afterEq.match(/^function(?:\s*\*)?(?:\s+[A-Za-z_$][\w$]*)?\s*\(/);
+    if (fnExprMatch) {
+      const balanced = readBalancedParens(text, pos + fnExprMatch[0].length - 1);
+      if (!balanced) continue;
+      const braceMatch = text.slice(balanced.endIdx + 1).match(/^\s*(?::\s*[^;={\n]+)?\{/);
+      if (!braceMatch) continue;
+      const brace = readBalancedBraces(text, balanced.endIdx + 1 + braceMatch[0].length - 1);
+      if (!brace) continue;
+      candidates.push({ name, startIdx: m.index, endIdx: brace.endIdx });
+      continue;
+    }
+    if (text[pos] === '(') {
+      const balanced = readBalancedParens(text, pos);
+      if (!balanced) continue;
+      const arrowMatch = text.slice(balanced.endIdx + 1).match(/^\s*(?::\s*[^;={\n]+)?=>\s*/);
+      if (!arrowMatch) continue;
+      const bodyStart = balanced.endIdx + 1 + arrowMatch[0].length;
+      const endIdx = readArrowArrowBodyEnd(text, bodyStart);
+      if (endIdx !== null) candidates.push({ name, startIdx: m.index, endIdx });
+      continue;
+    }
+    const singleArrow = afterEq.match(/^[A-Za-z_$][\w$]*\s*=>\s*/);
+    if (singleArrow) {
+      const bodyStart = pos + singleArrow[0].length;
+      const endIdx = readArrowArrowBodyEnd(text, bodyStart);
+      if (endIdx !== null) candidates.push({ name, startIdx: m.index, endIdx });
+    }
+  }
+
+  // 2. export default arrow function
+  for (const m of text.matchAll(/\bexport\s+default\s+(?:async\s+)?(?=\(|[A-Za-z_$][\w$]*\s*=>)/g)) {
+    const pos = m.index + m[0].length;
+    if (text[pos] === '(') {
+      const balanced = readBalancedParens(text, pos);
+      if (!balanced) continue;
+      const arrowMatch = text.slice(balanced.endIdx + 1).match(/^\s*(?::\s*[^;={\n]+)?=>\s*/);
+      if (!arrowMatch) continue;
+      const endIdx = readArrowArrowBodyEnd(text, balanced.endIdx + 1 + arrowMatch[0].length);
+      if (endIdx !== null) candidates.push({ name: 'default', startIdx: m.index, endIdx });
+    } else {
+      const singleArrow = text.slice(pos).match(/^[A-Za-z_$][\w$]*\s*=>\s*/);
+      if (singleArrow) {
+        const endIdx = readArrowArrowBodyEnd(text, pos + singleArrow[0].length);
+        if (endIdx !== null) candidates.push({ name: 'default', startIdx: m.index, endIdx });
+      }
+    }
+  }
+
+  // 3. function declarations (named or export default anonymous)
+  for (const m of text.matchAll(/\b(?:export\s+(?:default\s+)?)?(?:async\s+)?function(?:\s*\*)?(?:\s+([A-Za-z_$][\w$]*))?\s*\(/g)) {
+    const balanced = readBalancedParens(text, m.index + m[0].length - 1);
+    if (!balanced) continue;
+    const braceMatch = text.slice(balanced.endIdx + 1).match(/^\s*(?::\s*[^;={\n]+)?\{/);
+    if (!braceMatch) continue;
+    const brace = readBalancedBraces(text, balanced.endIdx + 1 + braceMatch[0].length - 1);
+    if (!brace) continue;
+    const isDefault = /\bexport\s+default\b/.test(m[0]);
+    const name = m[1] || (isDefault ? 'default' : null);
+    if (name) {
+      candidates.push({ name, startIdx: m.index, endIdx: brace.endIdx });
+    }
+  }
+
+  candidates.sort((a, b) => a.startIdx - b.startIdx || b.endIdx - a.endIdx);
+  const out = [];
+  let maxEnd = -1;
+  for (const c of candidates) {
+    if (c.startIdx <= maxEnd) continue;
+    maxEnd = c.endIdx;
+    const slice = text.slice(c.startIdx, c.endIdx + 1);
+    out.push({
+      name: c.name,
+      startIdx: c.startIdx,
+      endIdx: c.endIdx,
+      startLine: lineNumberAt(text, c.startIdx),
+      endLine: lineNumberAt(text, c.endIdx),
+      lines: slice.split(/\r?\n/),
+    });
+  }
+  return out;
+}
+
 export function parseUnifiedDiff(diffText = '') {
   const files = [];
   let current = null;
+
+  let currentHunk = null;
 
   const pushCurrent = () => {
     if (!current) return;
@@ -147,6 +372,7 @@ export function parseUnifiedDiff(diffText = '') {
     }
     files.push(current);
     current = null;
+    currentHunk = null;
   };
 
   for (const rawLine of String(diffText || '').split(/\r?\n/)) {
@@ -163,6 +389,7 @@ export function parseUnifiedDiff(diffText = '') {
         renameTo: null,
         addedLines: [],
         removedLines: [],
+        hunks: [],
       };
       continue;
     }
@@ -177,9 +404,22 @@ export function parseUnifiedDiff(diffText = '') {
         renameTo: null,
         addedLines: [],
         removedLines: [],
+        hunks: [],
       };
     }
     if (!current) continue;
+
+    if (rawLine.startsWith('@@')) {
+      const hm = rawLine.match(/^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/);
+      currentHunk = {
+        oldStart: hm ? Number(hm[1]) : 1,
+        newStart: hm ? Number(hm[2]) : 1,
+        addedLines: [],
+        removedLines: [],
+      };
+      current.hunks.push(currentHunk);
+      continue;
+    }
 
     if (rawLine.startsWith('new file mode')) {
       current.status = 'added';
@@ -211,9 +451,13 @@ export function parseUnifiedDiff(diffText = '') {
         current.file = current.newFile;
       }
     } else if (rawLine.startsWith('+') && !rawLine.startsWith('+++')) {
-      current.addedLines.push(rawLine.slice(1));
+      const added = rawLine.slice(1);
+      current.addedLines.push(added);
+      if (currentHunk) currentHunk.addedLines.push(added);
     } else if (rawLine.startsWith('-') && !rawLine.startsWith('---')) {
-      current.removedLines.push(rawLine.slice(1));
+      const removed = rawLine.slice(1);
+      current.removedLines.push(removed);
+      if (currentHunk) currentHunk.removedLines.push(removed);
     }
   }
 
@@ -1058,26 +1302,42 @@ export function reviewScope({
         `${strippedRemoved.text}\n${strippedAdded.text}`,
       );
     if (isAuthFileOrFn) {
-      const GUARD_RE = /(throw\s+new\s+Error|!==|===|\.isAdmin\b|\.role\b|\bif\s*\()/i;
-      const VACUOUS_IF_RE = /\bif\s*\(\s*(?:true|1|!0)\s*\)/gi;
-      const UNCONDITIONAL_ALLOW_RE =
-        /\breturn\s+true\b(?:\s*;|\s*$|\s*\})|=>\s*(?:\{\s*return\s+true\s*;?\s*\}|true\b(?:\s*;|\s*$))/;
+      const removedHadGuard = hasRealGuardInLines(strippedRemoved.lines);
+      const addedHasGuard = hasRealGuardInLines(strippedAdded.lines);
+      const addedUnconditionalAllow = hasUnconditionalAllowInLines(strippedAdded.lines);
 
-      const removedHadGuard = strippedRemoved.lines.some((l) => GUARD_RE.test(l));
-      const addedCodeForGuard = strippedAdded.lines.map((l) => l.replace(VACUOUS_IF_RE, ' '));
-      const addedHasGuard = addedCodeForGuard.some((l) => GUARD_RE.test(l));
-      const addedUnconditionalAllow = strippedAdded.lines.some((l) => UNCONDITIONAL_ALLOW_RE.test(l));
-
-      let diskHasUnconditionalAllowWithoutGuard = false;
-      if (currText !== null) {
-        const currStripped = stripJsCommentsFromLines(currText.split(/\r?\n/));
-        const currCodeForGuard = currStripped.lines.map((l) => l.replace(VACUOUS_IF_RE, ' '));
-        const currHasGuard = currCodeForGuard.some((l) => GUARD_RE.test(l));
-        const currHasAllow = currStripped.lines.some((l) => UNCONDITIONAL_ALLOW_RE.test(l));
-        diskHasUnconditionalAllowWithoutGuard = !currHasGuard && currHasAllow;
+      let enclosingFnWeakened = false;
+      if (currText !== null && removedHadGuard && !addedHasGuard) {
+        const currFns = extractNamedFunctions(currText);
+        const prevFns = prevText !== null ? extractNamedFunctions(prevText) : [];
+        if (prevFns.length > 0 && currFns.length > 0) {
+          const currByName = new Map(currFns.map((fn) => [fn.name, fn]));
+          for (const prevFn of prevFns) {
+            if (!hasRealGuardInLines(prevFn.lines)) continue;
+            const currFn = currByName.get(prevFn.name);
+            if (currFn && !hasRealGuardInLines(currFn.lines) && hasUnconditionalAllowInLines(currFn.lines)) {
+              enclosingFnWeakened = true;
+              break;
+            }
+          }
+        } else if (currFns.length > 0 && Array.isArray(f.hunks) && f.hunks.length > 0) {
+          for (const h of f.hunks) {
+            const hunkRemoved = stripJsCommentsFromLines(h.removedLines).lines;
+            const hunkAdded = stripJsCommentsFromLines(h.addedLines).lines;
+            if (!hasRealGuardInLines(hunkRemoved) || hasRealGuardInLines(hunkAdded)) continue;
+            const enclosing = currFns.find((fn) => h.newStart >= fn.startLine && h.newStart <= fn.endLine);
+            if (enclosing && !hasRealGuardInLines(enclosing.lines) && hasUnconditionalAllowInLines(enclosing.lines)) {
+              enclosingFnWeakened = true;
+              break;
+            }
+          }
+        } else {
+          const currStripped = stripJsCommentsFromLines(currText.split(/\r?\n/));
+          enclosingFnWeakened = !hasRealGuardInLines(currStripped.lines) && hasUnconditionalAllowInLines(currStripped.lines);
+        }
       }
 
-      if (removedHadGuard && !addedHasGuard && (addedUnconditionalAllow || diskHasUnconditionalAllowWithoutGuard)) {
+      if (removedHadGuard && !addedHasGuard && (addedUnconditionalAllow || enclosingFnWeakened)) {
         blastRadius.push({
           type: 'ACCESS_CONTROL_WEAKENED',
           file: f.file,
