@@ -555,3 +555,78 @@ test('serializeCheckpointMarkdown and parseCheckpointMarkdown preserve colons in
   assert.equal(validateCheckpoint(parsed).valid, true);
   assert.deepEqual(parsed, original);
 });
+
+test('serializeCheckpointMarkdown and parseCheckpointMarkdown roundtrip multiline \\n/\\r\\n/\\r, backslashes, and block section spoofing across all 10 sections', () => {
+  const original = makeCheckpoint({
+    goal_intent: {
+      goal: 'Line 1\nLine 2\n',
+      original_intent: '\nIntent 1\r\nIntent 2\rIntent 3',
+      contract_id: 'cp-multi\\n01',
+      contract_revision: 3,
+    },
+    non_goals_authority: {
+      non_goals: ['NG1\nNG2', 'NG3\r\nNG4', 'NG5\rNG6'],
+      invariants: ['Inv1\rInv2', 'Inv3\\nliteral'],
+      authority: 'Auth\n## 5. Verified State\n| fake | fake | a | b | PASS |',
+    },
+    ownership: {
+      owner: 'worker-1\\n2',
+      branch: 'feat/multi\\r\\n',
+      worktree: 'C:\\worktrees\\new\\repo',
+      artifact_identity: '0123456789abcdef0123456789abcdef01234567',
+    },
+    implementation_status: {
+      implemented: ['src/a.mjs\nsrc/b.mjs'],
+      not_implemented: ['src/c.mjs\rsrc/d.mjs'],
+      stage: 'verified',
+    },
+    verified_state: {
+      items: [
+        {
+          what: '\nw1|pipe\\slash\nw2\n',
+          how: 'node verify.mjs\r\n--flag \\n',
+          revision: '0123456789abcdef0123456789abcdef01234567',
+          evidence_pointer: '.stackpowers/runs/r1/receipt.json',
+          verdict: 'PASS',
+        },
+      ],
+    },
+    decisions: [
+      { decision: 'D1\nD2', rationale: 'R1\r\nR2\nliteral\\n and C:\\path\\new' },
+      { decision: 'Use **bold**\nand newline', rationale: '\nR3\rR4\n' },
+    ],
+    rejected_hypotheses: [
+      {
+        hypothesis: 'H1\n`eval()`\r\nC:\\tmp\\new',
+        attempt: 1,
+        reason: 'Re1\nRe2\rRe3',
+      },
+    ],
+    open_blockers: {
+      findings: ['F1\nF2', 'F3\rF4'],
+      blockers: ['B1\r\nB2'],
+      waiting_events: ['W1\rW2'],
+    },
+    budget_next_step: {
+      remaining_budget: '10 calls\r\n2 retries\r1 left',
+      authorized_next_step: 'Step 1\nStep 2\n',
+    },
+    files_to_read: ['src/csv.mjs', 'C:\\repo\\notes\\todo.md', 'docs/a\nb.md'],
+  });
+
+  const md = serializeCheckpointMarkdown(original);
+  assert.equal(md.match(/^## 5\. Verified State$/gm)?.length, 1);
+  const parsed = parseCheckpointMarkdown(md);
+  assert.equal(validateCheckpoint(parsed).valid, true);
+  assert.deepEqual(parsed, original);
+
+  const objBudgetOriginal = makeCheckpoint({
+    budget_next_step: {
+      remaining_budget: { max_retries: 2, note: 'line1\nline2\r\nline3' },
+      authorized_next_step: 'Next\nStep',
+    },
+  });
+  const objParsed = parseCheckpointMarkdown(serializeCheckpointMarkdown(objBudgetOriginal));
+  assert.equal(validateCheckpoint(objParsed).valid, true);
+  assert.deepEqual(objParsed, objBudgetOriginal);
+});
