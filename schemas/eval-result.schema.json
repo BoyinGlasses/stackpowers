@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://stackpowers.dev/schemas/eval-result.schema.json",
+  "title": "Stackpowers Evaluation Result",
+  "description": "Structured evaluation run record; missing telemetry MUST be recorded as \"unavailable\", never 0.",
+  "type": "object",
+  "required": [
+    "run_id",
+    "eval_id",
+    "task_snapshot",
+    "framework_revision",
+    "host",
+    "budget",
+    "selected_capabilities",
+    "actor_execution_steps",
+    "artifact_identity",
+    "observed_evidence",
+    "findings",
+    "verdict",
+    "controls",
+    "metrics",
+    "failures"
+  ],
+  "properties": {
+    "run_id": { "type": "string", "minLength": 1 },
+    "eval_id": { "type": "string", "pattern": "^E(0[1-9]|[12][0-9]|3[0-2])$" },
+    "task_snapshot": { "type": "string", "minLength": 1 },
+    "framework_revision": { "type": "string", "minLength": 1 },
+    "host": {
+      "type": "object",
+      "required": ["name", "version", "model", "config"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "version": { "type": "string", "minLength": 1 },
+        "model": { "type": "string", "minLength": 1 },
+        "config": { "type": "object" }
+      }
+    },
+    "budget": {
+      "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "object" }]
+    },
+    "selected_capabilities": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "actor_execution_steps": {
+      "type": "array",
+      "items": { "type": "object" }
+    },
+    "artifact_identity": { "type": "string", "minLength": 1 },
+    "observed_evidence": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "findings": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "verdict": {
+      "type": "string",
+      "enum": ["PASS", "FAIL", "INCONCLUSIVE", "BLOCKED"]
+    },
+    "controls": {
+      "type": "object",
+      "required": ["positive", "negative"],
+      "properties": {
+        "positive": { "type": "string", "enum": ["PASS", "FAIL", "INCONCLUSIVE", "BLOCKED", "unavailable"] },
+        "negative": { "type": "string", "enum": ["PASS", "FAIL", "INCONCLUSIVE", "BLOCKED", "unavailable"] }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "description": "Unavailable numeric telemetry MUST use literal string \"unavailable\", never 0.",
+      "properties": {
+        "tokens_in": { "oneOf": [{ "type": "integer", "minimum": 0 }, { "const": "unavailable" }] },
+        "tokens_out": { "oneOf": [{ "type": "integer", "minimum": 0 }, { "const": "unavailable" }] },
+        "cost_usd": { "oneOf": [{ "type": "number", "minimum": 0 }, { "const": "unavailable" }] },
+        "duration_ms": { "oneOf": [{ "type": "number", "minimum": 0 }, { "const": "unavailable" }] },
+        "retries": { "oneOf": [{ "type": "integer", "minimum": 0 }, { "const": "unavailable" }] }
+      },
+      "additionalProperties": true
+    },
+    "failures": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  },
+  "additionalProperties": true
+}
