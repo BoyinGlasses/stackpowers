@@ -7,8 +7,8 @@ import { fileURLToPath } from 'node:url';
 import opencodePluginDefault, {
   StackpowersPlugin,
 } from '../index.js';
-import { BOOTSTRAP_MARKER } from '../.opencode/plugins/stackpowers.js';
-import { lintSkillTriggers } from '../tools/lib/trigger-lint.mjs';
+import { BOOTSTRAP_MARKER, isChildSession } from '../.opencode/plugins/stackpowers.js';
+import { lintSkillTriggers, routePreflight } from '../tools/lib/trigger-lint.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -198,4 +198,93 @@ test('E22, E01, E15, E18, E28, E10: route-preflight and trigger-lint classify ac
   } finally {
     fs.rmSync(scratchRoot, { recursive: true, force: true });
   }
+});
+
+test('Hardening: multiline E22 YAML, polite/noun read-only routes, 50% metric, emoji clarification, and OpenCode edge cases', async () => {
+  // 1. Multiline YAML description: > E22 overlap
+  const scratchRoot = path.join(REPO_ROOT, '.stackpowers', 'runs', `test-hardening-${Date.now()}`);
+  try {
+    const bundle = path.join(scratchRoot, 'multiline-e22');
+    fs.mkdirSync(path.join(bundle, 'skills', 's1'), { recursive: true });
+    fs.mkdirSync(path.join(bundle, 'skills', 's2'), { recursive: true });
+    fs.writeFileSync(
+      path.join(bundle, 'skills', 's1', 'SKILL.md'),
+      '---\nname: s1\ndescription: >\n  Debug failing integration tests across distributed services\n  and inspect runtime verification logs.\n---\n',
+    );
+    fs.writeFileSync(
+      path.join(bundle, 'skills', 's2', 'SKILL.md'),
+      '---\nname: s2\ndescription: |\n  Debug failing integration tests across distributed services\n  and inspect runtime verification proofs.\n---\n',
+    );
+    const lint = lintSkillTriggers({ rootDir: bundle });
+    assert.equal(lint.clean, false);
+    assert.equal(lint.overlaps[0].code, 'E22');
+  } finally {
+    fs.rmSync(scratchRoot, { recursive: true, force: true });
+  }
+
+  // 2. Polite read-only and noun 'bug fix' explanation prompts
+  const polite = routePreflight({ prompt: 'Can you explain how X works?' });
+  assert.equal(polite.route, 'investigation');
+  assert.equal(polite.write_allowed, false);
+
+  const nounFix = routePreflight({ prompt: 'explain how the bug fix works' });
+  assert.equal(nounFix.route, 'investigation');
+  assert.equal(nounFix.write_allowed, false);
+
+  // 3. Percentage metric recognized cleanly
+  const perfPct = routePreflight({ prompt: 'make CSV export 50% faster' });
+  assert.equal(perfPct.route, 'performance');
+  assert.equal(perfPct.clarification_needed, false);
+
+  // 4. Emoji-only / non-alnum prompt forces safe read-only clarification
+  const emoji = routePreflight({ prompt: '🔥🔥🔥' });
+  assert.equal(emoji.route, 'investigation');
+  assert.equal(emoji.write_allowed, false);
+  assert.equal(emoji.clarification_needed, true);
+
+  // 5. OpenCode V1 clean part (no stale tool-call fields), parentID: null cached, V2 empty content: []
+  let fetchCount = 0;
+  const nullParentId = `root-null-${Date.now()}`;
+  const fetchNullSession = async (id) => {
+    fetchCount++;
+    return { data: { id, parentID: null } };
+  };
+  assert.equal(await isChildSession(fetchNullSession, nullParentId), false);
+  assert.equal(await isChildSession(fetchNullSession, nullParentId), false);
+  assert.equal(fetchCount, 1, 'parentID: null must be cached after first lookup');
+
+  const v1 = await StackpowersPlugin({
+    client: {
+      session: {
+        get: async ({ path: p }) => ({ data: { id: p.id, parentID: null } }),
+      },
+    },
+  });
+  const toolOut = {
+    messages: [
+      {
+        info: { role: 'user', sessionID: `v1-tool-${Date.now()}` },
+        parts: [{ id: 'part-99', type: 'tool-call', tool: 'bash', state: { status: 'done' } }],
+      },
+    ],
+  };
+  await v1['experimental.chat.messages.transform']({}, toolOut);
+  assert.equal(toolOut.messages[0].parts.length, 2);
+  assert.deepEqual(Object.keys(toolOut.messages[0].parts[0]).sort(), ['text', 'type']);
+
+  const v2Hooks = new Map();
+  await opencodePluginDefault.setup({
+    skill: { transform: async () => {} },
+    session: {
+      hook: async (name, fn) => v2Hooks.set(name, fn),
+      get: async ({ sessionID }) => ({ id: sessionID, parentID: null }),
+    },
+  });
+  const emptyV2Event = {
+    sessionID: `v2-empty-${Date.now()}`,
+    messages: [{ role: 'user', content: [] }],
+  };
+  await v2Hooks.get('context')(emptyV2Event);
+  assert.equal(emptyV2Event.messages[0].content.length, 1);
+  assert.ok(emptyV2Event.messages[0].content[0].text.startsWith(BOOTSTRAP_MARKER));
 });
