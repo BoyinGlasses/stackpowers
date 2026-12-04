@@ -1197,3 +1197,134 @@ test('trigger-lint Iteration 9b: coordinated write-object boundaries, PR ship/ed
     assert.equal(r.write_allowed, true, `${prompt}: ${JSON.stringify(r)}`);
   }
 });
+
+test('trigger-lint Iteration 10a: coordinated ship/mutate Oxford commas, edit+push symmetry, and n=30 ReDoS guard', () => {
+  for (const [prompt, expectedClarification] of [
+    ['Explain PR, do not push, deploy, and edit files', false],
+    ['Explain PR, do not edit and push files', false],
+    ['Explain PR, do not push and edit files', false],
+    ['Explain PR, do not edit, push, and deploy files', false],
+    ['Explain code, do not update, patch, and edit files', false],
+    ['Fix bug, do not edit and push files', true],
+    ['Fix bug, do not push, deploy, and edit files', true],
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'investigation', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, false, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_boundary, 'none', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, expectedClarification, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  for (const [prompt, expectedRoute, expectedEndpoint] of [
+    ['Prepare PR, do not push, and edit files', 'pr-finishing', 'merge-ready'],
+    ['Prepare PR, do not push, and merge PR', 'pr-finishing', 'merged'],
+    ['Explain PR, do not push, and edit files', 'feature', 'implement-and-verify'],
+    ['Explain code, do not update auth, user, and edit files', 'feature', 'implement-and-verify'],
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, expectedRoute, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.rigor, 'verified', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, true, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.endpoint, expectedEndpoint, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  const orEdit = routePreflight({ prompt: 'Explain code, do not update auth, or edit files' });
+  assert.equal(orEdit.route, 'investigation');
+  assert.equal(orEdit.write_allowed, false);
+  assert.equal(orEdit.clarification_needed, false);
+
+  // Bounded n=30 ReDoS timing checks (<5000ms total including host probes; no exponential backtracking)
+  const t1 = performance.now();
+  const redosPr = routePreflight({ prompt: `Prepare PR, do not ${'push, push and '.repeat(30)}foo` });
+  const dt1 = performance.now() - t1;
+  assert.equal(redosPr.route, 'pr-finishing');
+  assert.equal(redosPr.endpoint, 'merge-ready');
+  assert.ok(dt1 < 5000, `Expected <5000ms, got ${dt1.toFixed(1)}ms`);
+
+  const t2 = performance.now();
+  const redosRo = routePreflight({ prompt: `Explain PR, do not ${'push, push, or '.repeat(30)}foo` });
+  const dt2 = performance.now() - t2;
+  assert.equal(redosRo.route, 'investigation');
+  assert.equal(redosRo.write_allowed, false);
+  assert.ok(dt2 < 5000, `Expected <5000ms, got ${dt2.toFixed(1)}ms`);
+});
+
+test('trigger-lint Iteration 10b: polite fillers in parens, noun-modifier (read-only) phrases, nested/punctuated parens, and Fix bug: symptom precision', () => {
+  // Challenge 1: kindly/just/only inside prohibition parens followed by trailing mutation
+  for (const prompt of [
+    'Inspect handler that fails (kindly do not edit files) fix it',
+    'Inspect handler that fails (just do not edit files) fix it',
+    'Inspect handler that fails (only do not edit files) fix it',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'investigation', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, false, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_boundary, 'none', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, true, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  const nonSplitParen = routePreflight({ prompt: 'Explain handler (just like v1) update behavior, do not edit files' });
+  assert.equal(nonSplitParen.route, 'investigation');
+  assert.equal(nonSplitParen.write_allowed, false);
+  assert.equal(nonSplitParen.clarification_needed, false);
+
+  // Challenge 2: noun-modifier (read-only)/(no edits) phrases vs trailing imperatives
+  for (const [prompt, expectedRoute, expectedRigor] of [
+    ['Explain (read-only) update behavior', 'investigation', 'direct'],
+    ['Explain (no edits) patch behavior', 'investigation', 'direct'],
+    ['Review PR (read-only) fix behavior', 'review-only', 'verified'],
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, expectedRoute, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.rigor, expectedRigor, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, false, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // Challenge 2 & 3: trailing imperative and punctuated/nested prohibition parens require clarification
+  for (const prompt of [
+    'Explain (read-only) fix it',
+    'Explain handler that fails (do not edit files.) fix it',
+    'Explain handler that fails (read-only!) fix it',
+    'Explain handler that fails (no edits!) fix it',
+    'Explain handler that fails (do not edit foo() files) fix it',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'investigation', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, false, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_boundary, 'none', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, true, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // Challenge 5: Fix bug: symptom predicates, multi-modifier leads, and multi-word negated refactors
+  for (const prompt of [
+    'Fix bug: save button fails and rename button crashes',
+    'Fix bug: copy and extract throws TypeError',
+    'Fix bug: click save and rename crashes',
+    'Fix bug: drag and clean up fails',
+    'Fix bugs: copy and extract throws TypeError',
+    'Fix critical auth bug: rename button crashes',
+    'Fix crash: rename button fails',
+    'Fix parser that does not handle empty inputs or refactor payload',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'bug-fix', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.rigor, 'verified', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, true, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // Compound active refactors preserved
+  for (const prompt of [
+    'Fix bug and refactor auth module',
+    'Fix bug and rename handler',
+    'Fix bug; refactor auth module',
+    'Fix functions that do not pass and refactor them',
+    'Fix crash and rename button',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'refactor', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, true, `${prompt}: ${JSON.stringify(r)}`);
+  }
+});
