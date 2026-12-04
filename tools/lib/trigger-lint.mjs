@@ -425,16 +425,25 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
         String.raw`\b${FULL_NEGATION_LEADER_SRC}\s+${POST_NEG_ADV_SRC}(?:auto[- ]?)?(?:mak(?:e|ing)\s+(?:any\s+)?)?${SCOPE_NOUN_MOD_SRC}${MUTATE_OR_SHIP_TARGET_SRC}`,
         'g',
       ),
-      ' ',
+      ' __neg_clause__ ',
     )
     .replace(
       new RegExp(
         String.raw`\b(?:(?:with|mak(?:e|ing))\s+)?zero\s+${ZERO_NOUN_SRC}(?:\s+(?:any\s+|all\s+|the\s+|this\s+|existing\s+)*(?:files?|source\s+code|code|repo|repository|anything|everything))?\b`,
         'g',
       ),
-      ' ',
+      ' __neg_clause__ ',
     )
-    .replace(/\bleave\s+(?:all\s+|the\s+|existing\s+)?(?:files?|code|repo|repository|everything)\s+untouched\b/g, ' ')
+    .replace(/\bleave\s+(?:all\s+|the\s+|existing\s+)?(?:files?|code|repo|repository|everything)\s+untouched\b/g, ' __neg_clause__ ')
+    .replace(/\(([^()]*)\)/g, (full, inner) => {
+      if (!/(?:__neg_clause__|\bread[- ]only\b)/.test(inner)) return full;
+      const remainder = inner
+        .replace(/__neg_clause__/g, ' ')
+        .replace(/\b(?:please|kindly|just|only|read[- ]only|and|or)\b/g, ' ')
+        .replace(/[\s,;:]+/g, '');
+      return remainder === '' ? '; ' : full;
+    })
+    .replace(/__neg_clause__/g, ' ')
     .replace(/\bmerge[- ]ready\b/g, ' ');
   const conditionalMainMatch = lower.match(/^(?:if|when|while|whenever|assuming|given)\b[^,;.:\n!?—–]*[,;:]\s*(.+)$/);
   const hasMutatingAction =
@@ -442,7 +451,7 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
       String.raw`\b(?:and|then|also|but|yet|instead)\s+(?:(?:please|kindly|just|now|simply|only)\s+)*(?:${MUTATING_VERB_SRC})\b`,
     ).test(strippedNegations) ||
     new RegExp(
-      String.raw`(?:^|[,;.:\n!?—–]|\s+[-–—]+\s+|\(\s*\))\s*(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|kindly|just|now|simply|only)\s+)*(?:${MUTATING_VERB_SRC})\b`,
+      String.raw`(?:^|[,;.:\n!?—–]|\s+[-–—]+\s+)\s*(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|kindly|just|now|simply|only)\s+)*(?:${MUTATING_VERB_SRC})\b`,
     ).test(strippedNegations);
 
   // Classify route with explicit priority ordering (contradictions & read-only explain/review first to enforce E15)
