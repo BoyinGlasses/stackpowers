@@ -437,7 +437,7 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
       String.raw`\b(?:and|then|also|but|yet|instead)\s+(?:(?:please|kindly|just|now|simply|only)\s+)*(?:${MUTATING_VERB_SRC})\b`,
     ).test(strippedNegations) ||
     new RegExp(
-      String.raw`(?:^|[,;.:\n!?—–]|\s[-–—])\s*(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|kindly|just|now|simply|only)\s+)*(?:${MUTATING_VERB_SRC})\b`,
+      String.raw`(?:^|[,;.:\n!?—–]|\s+[-–—]+\s+|\(\s*\))\s*(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|kindly|just|now|simply|only)\s+)*(?:${MUTATING_VERB_SRC})\b`,
     ).test(strippedNegations);
 
   // Classify route with explicit priority ordering (contradictions & read-only explain/review first to enforce E15)
