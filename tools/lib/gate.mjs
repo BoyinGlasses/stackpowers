@@ -349,7 +349,7 @@ export function evaluateGate({
     if (premiseCheck.blocked) {
       return {
         verdict: 'BLOCKED',
-        exitCode: 1,
+        exitCode: 2,
         action_required: premiseCheck.action_required,
         violations: [
           {

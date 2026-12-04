@@ -370,8 +370,9 @@ test('E05 & E03: gate rejects test weakening, owner self-approval, and 2 same-pr
       workDir,
       '--json',
     ]);
-    assert.equal(e03Res.status, 1);
+    assert.equal(e03Res.status, 2);
     const e03Parsed = JSON.parse(e03Res.stdout);
+    assert.equal(e03Parsed.verdict, 'BLOCKED');
     assert.equal(e03Parsed.action_required, 'attack-the-premise');
     assert.equal(e03Parsed.violations[0].code, 'E03_SAME_PREMISE_LOOP');
 
