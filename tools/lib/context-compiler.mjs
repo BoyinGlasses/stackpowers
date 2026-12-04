@@ -1,0 +1,378 @@
+import { Buffer } from 'node:buffer';
+
+export const DEFAULT_MAX_BYTES = 4096;
+
+export const RECALL_SECTIONS = new Set([
+  'all',
+  'non_goals',
+  'invariants',
+  'decisions',
+  'rejected_hypotheses',
+  'verified_state',
+  'open_blockers',
+  'files_to_read',
+]);
+
+function isNonEmptyString(v) {
+  return typeof v === 'string' && v.trim().length > 0;
+}
+
+function dedupeStrings(items) {
+  const seen = new Set();
+  const out = [];
+  for (const item of items) {
+    if (!isNonEmptyString(item)) continue;
+    const trimmed = item.trim();
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  }
+  return out;
+}
+
+export function truncateUtf8(str, maxBytes) {
+  const input = String(str ?? '');
+  if (maxBytes <= 0) return '';
+  if (Buffer.byteLength(input, 'utf8') <= maxBytes) return input;
+
+  const ellipsis = maxBytes >= 16 ? '...' : '';
+  const limit = maxBytes - Buffer.byteLength(ellipsis, 'utf8');
+  let used = 0;
+  let out = '';
+
+  for (const ch of input) {
+    const chBytes = Buffer.byteLength(ch, 'utf8');
+    if (used + chBytes > limit) break;
+    out += ch;
+    used += chBytes;
+  }
+
+  out = out.trimEnd();
+  if (!out) {
+    // Handle case where first code point exceeds limit (e.g. 4-byte emoji with maxBytes=2)
+    used = 0;
+    for (const ch of input) {
+      const chBytes = Buffer.byteLength(ch, 'utf8');
+      if (used + chBytes > maxBytes) break;
+      out += ch;
+      used += chBytes;
+    }
+    if (!out && maxBytes >= 1) return '.';
+    return out;
+  }
+
+  const candidate = ellipsis ? `${out}${ellipsis}` : out;
+  if (Buffer.byteLength(candidate, 'utf8') <= maxBytes) return candidate;
+  return out;
+}
+
+export function resolveByteBudget(maxBytes = null, maxTokens = null) {
+  let bytesCap = null;
+  let tokensBytesCap = null;
+
+  if (maxBytes !== null && maxBytes !== undefined) {
+    const n = Number(maxBytes);
+    if (!Number.isFinite(n) || n <= 0) {
+      return { ok: false, error: `Invalid --max-bytes value (${maxBytes}): must be a positive number > 0` };
+    }
+    bytesCap = Math.floor(n);
+    if (bytesCap < 1) {
+      return { ok: false, error: `Invalid --max-bytes value (${maxBytes}): must be >= 1` };
+    }
+  }
+
+  if (maxTokens !== null && maxTokens !== undefined) {
+    const t = Number(maxTokens);
+    if (!Number.isFinite(t) || t <= 0) {
+      return { ok: false, error: `Invalid --max-tokens value (${maxTokens}): must be a positive number > 0` };
+    }
+    const tb = Math.floor(t) * 4;
+    if (tb < 1) {
+      return { ok: false, error: `Invalid --max-tokens value (${maxTokens}): must be >= 1` };
+    }
+    tokensBytesCap = tb;
+  }
+
+  if (bytesCap !== null && tokensBytesCap !== null) {
+    return { ok: true, effectiveMaxBytes: Math.min(bytesCap, tokensBytesCap) };
+  }
+  return { ok: true, effectiveMaxBytes: bytesCap ?? tokensBytesCap ?? DEFAULT_MAX_BYTES };
+}
+
+function buildPrioritySections({ taskId, checkpoint, contract, taskGraph }) {
+  const sections = [];
+
+  // 1. Header: Task / Goal / Contract / SHA / Stage
+  const g = checkpoint?.goal_intent || {};
+  const o = checkpoint?.ownership || {};
+  const im = checkpoint?.implementation_status || {};
+  const contractId = g.contract_id || contract?.id || null;
+  const contractRev = g.contract_revision ?? contract?.revision ?? null;
+  const goal = g.goal || contract?.goal || null;
+  const headerLines = [`# Task Brief: ${taskId || contractId || 'task'}`];
+  if (goal) headerLines.push(`Goal: ${goal}`);
+  if (contractId) headerLines.push(`Contract: ${contractId}${contractRev ? `@rev${contractRev}` : ''}`);
+  if (o.artifact_identity) headerLines.push(`Artifact SHA: ${o.artifact_identity}`);
+  if (im.stage) headerLines.push(`Stage: ${im.stage}`);
+
+  if (taskGraph && Array.isArray(taskGraph.nodes) && taskId) {
+    const node = taskGraph.nodes.find((n) => n && n.id === taskId);
+    if (node) {
+      headerLines.push(
+        `DAG Node: state=${node.state || 'unknown'} branch=${node.branch || 'none'} deps=${Array.isArray(node.depends_on) && node.depends_on.length > 0 ? node.depends_on.join(',') : 'none'}`,
+      );
+    }
+  }
+  sections.push({ name: 'header', text: headerLines.join('\n') });
+
+  // 2. Non-Goals & Authority
+  const nonGoals = dedupeStrings([
+    ...(Array.isArray(checkpoint?.non_goals_authority?.non_goals) ? checkpoint.non_goals_authority.non_goals : []),
+    ...(Array.isArray(contract?.non_goals) ? contract.non_goals : []),
+  ]);
+  const authority =
+    checkpoint?.non_goals_authority?.authority ||
+    (typeof contract?.authority === 'string'
+      ? contract.authority
+      : contract?.authority
+        ? JSON.stringify(contract.authority)
+        : null);
+  if (nonGoals.length > 0 || authority) {
+    const lines = ['## Non-Goals & Authority'];
+    if (nonGoals.length > 0) {
+      for (const ng of nonGoals) lines.push(`- Non-Goal: ${ng}`);
+    }
+    if (authority) lines.push(`- Authority: ${authority}`);
+    sections.push({ name: 'non_goals', text: lines.join('\n') });
+  }
+
+  // 3. Files to Read
+  const filesToRead = dedupeStrings([
+    ...(Array.isArray(checkpoint?.files_to_read) ? checkpoint.files_to_read : []),
+    ...(Array.isArray(contract?.scope?.allowed_paths) ? contract.scope.allowed_paths : []),
+  ]);
+  if (filesToRead.length > 0) {
+    const lines = ['## Files to Read', ...filesToRead.map((f) => `- ${f}`)];
+    sections.push({ name: 'files_to_read', text: lines.join('\n') });
+  }
+
+  // 4. Rejected Hypotheses
+  const rejected = Array.isArray(checkpoint?.rejected_hypotheses) ? checkpoint.rejected_hypotheses : [];
+  if (rejected.length > 0) {
+    const lines = [
+      '## Rejected Hypotheses (Do Not Repeat)',
+      ...rejected.map((r) => `- Attempt ${r.attempt} (${r.hypothesis}): ${r.reason}`),
+    ];
+    sections.push({ name: 'rejected_hypotheses', text: lines.join('\n') });
+  }
+
+  // 5. Decisions & Open Blockers
+  const decisions = Array.isArray(checkpoint?.decisions) ? checkpoint.decisions : [];
+  const findings = Array.isArray(checkpoint?.open_blockers?.findings) ? checkpoint.open_blockers.findings : [];
+  const blockers = Array.isArray(checkpoint?.open_blockers?.blockers) ? checkpoint.open_blockers.blockers : [];
+  const waiting = Array.isArray(checkpoint?.open_blockers?.waiting_events) ? checkpoint.open_blockers.waiting_events : [];
+  if (decisions.length > 0 || findings.length > 0 || blockers.length > 0 || waiting.length > 0) {
+    const lines = ['## Decisions & Open Blockers'];
+    for (const d of decisions) lines.push(`- Decision: ${d.decision} — ${d.rationale}`);
+    for (const f of findings) lines.push(`- Finding: ${f}`);
+    for (const b of blockers) lines.push(`- Blocker: ${b}`);
+    for (const w of waiting) lines.push(`- Waiting: ${w}`);
+    sections.push({ name: 'decisions', text: lines.join('\n') });
+  }
+
+  // 6. Verified State & Next Step
+  const verifiedItems = Array.isArray(checkpoint?.verified_state?.items) ? checkpoint.verified_state.items : [];
+  const nextStep = checkpoint?.budget_next_step?.authorized_next_step || null;
+  const remBudget = checkpoint?.budget_next_step?.remaining_budget;
+  if (verifiedItems.length > 0 || nextStep || remBudget) {
+    const lines = ['## Verified State & Next Step'];
+    for (const it of verifiedItems) {
+      lines.push(`- Verified: ${it.what} [${it.verdict}] @ ${it.revision} (${it.evidence_pointer})`);
+    }
+    if (nextStep) lines.push(`- Next Step: ${nextStep}`);
+    if (remBudget) {
+      lines.push(`- Remaining Budget: ${typeof remBudget === 'object' ? JSON.stringify(remBudget) : remBudget}`);
+    }
+    sections.push({ name: 'verified_state', text: lines.join('\n') });
+  }
+
+  // 7. Invariants & Acceptance
+  const invariants = dedupeStrings([
+    ...(Array.isArray(checkpoint?.non_goals_authority?.invariants) ? checkpoint.non_goals_authority.invariants : []),
+    ...(Array.isArray(contract?.invariants) ? contract.invariants : []),
+  ]);
+  const acceptance = dedupeStrings(Array.isArray(contract?.acceptance) ? contract.acceptance : []);
+  if (invariants.length > 0 || acceptance.length > 0) {
+    const lines = ['## Invariants & Acceptance'];
+    for (const inv of invariants) lines.push(`- Invariant: ${inv}`);
+    for (const acc of acceptance) lines.push(`- Acceptance: ${acc}`);
+    sections.push({ name: 'acceptance', text: lines.join('\n') });
+  }
+
+  return { sections, pointers: filesToRead };
+}
+
+export function compileBrief({
+  taskId,
+  checkpoint = null,
+  contract = null,
+  taskGraph = null,
+  maxBytes = null,
+  maxTokens = null,
+} = {}) {
+  if (!isNonEmptyString(taskId)) {
+    return { ok: false, exitCode: 2, error: 'compileBrief requires a non-empty taskId (--task <id>)' };
+  }
+
+  const budgetRes = resolveByteBudget(maxBytes, maxTokens);
+  if (!budgetRes.ok) {
+    return { ok: false, exitCode: 2, error: budgetRes.error };
+  }
+  const effectiveMaxBytes = budgetRes.effectiveMaxBytes;
+
+  const { sections, pointers } = buildPrioritySections({
+    taskId: taskId.trim(),
+    checkpoint,
+    contract,
+    taskGraph,
+  });
+
+  const included = [];
+  const omitted = [];
+  let current = '';
+  let truncated = false;
+
+  for (let i = 0; i < sections.length; i++) {
+    const sec = sections[i];
+    const candidate = current ? `${current}\n\n${sec.text}` : sec.text;
+    if (Buffer.byteLength(candidate, 'utf8') <= effectiveMaxBytes) {
+      current = candidate;
+      included.push(sec.name);
+    } else {
+      truncated = true;
+      if (included.length === 0) {
+        current = truncateUtf8(sec.text, effectiveMaxBytes);
+        included.push(sec.name);
+        for (let j = i + 1; j < sections.length; j++) {
+          omitted.push(sections[j].name);
+        }
+        break;
+      }
+      omitted.push(sec.name);
+    }
+  }
+
+  const byteCount = Buffer.byteLength(current, 'utf8');
+  return {
+    ok: true,
+    exitCode: 0,
+    task_id: taskId.trim(),
+    brief: current,
+    byte_count: byteCount,
+    estimated_tokens: Math.ceil(byteCount / 4),
+    max_bytes: effectiveMaxBytes,
+    truncated,
+    sections_included: included,
+    sections_omitted: omitted,
+    pointers,
+  };
+}
+
+function matchesQuery(item, qLower) {
+  if (!qLower) return true;
+  const text = typeof item === 'string' ? item : JSON.stringify(item);
+  return text.toLowerCase().includes(qLower);
+}
+
+export function recallContext({
+  checkpoint = null,
+  contract = null,
+  query = null,
+  section = 'all',
+  maxBytes = DEFAULT_MAX_BYTES,
+} = {}) {
+  const normalizedSection = isNonEmptyString(section) ? section.trim() : 'all';
+  if (!RECALL_SECTIONS.has(normalizedSection)) {
+    return {
+      ok: false,
+      exitCode: 2,
+      error: `Invalid --section "${normalizedSection}": expected one of ${[...RECALL_SECTIONS].join('|')}`,
+    };
+  }
+
+  const budgetRes = resolveByteBudget(maxBytes, null);
+  if (!budgetRes.ok) {
+    return { ok: false, exitCode: 2, error: budgetRes.error };
+  }
+  const effectiveMaxBytes = budgetRes.effectiveMaxBytes;
+  const qLower = isNonEmptyString(query) ? query.trim().toLowerCase() : null;
+
+  const allData = {
+    non_goals: dedupeStrings([
+      ...(Array.isArray(checkpoint?.non_goals_authority?.non_goals) ? checkpoint.non_goals_authority.non_goals : []),
+      ...(Array.isArray(contract?.non_goals) ? contract.non_goals : []),
+    ]),
+    invariants: dedupeStrings([
+      ...(Array.isArray(checkpoint?.non_goals_authority?.invariants) ? checkpoint.non_goals_authority.invariants : []),
+      ...(Array.isArray(contract?.invariants) ? contract.invariants : []),
+    ]),
+    decisions: Array.isArray(checkpoint?.decisions) ? checkpoint.decisions : [],
+    rejected_hypotheses: Array.isArray(checkpoint?.rejected_hypotheses) ? checkpoint.rejected_hypotheses : [],
+    verified_state: Array.isArray(checkpoint?.verified_state?.items) ? checkpoint.verified_state.items : [],
+    open_blockers: [
+      ...(Array.isArray(checkpoint?.open_blockers?.findings)
+        ? checkpoint.open_blockers.findings.map((v) => ({ kind: 'finding', text: v }))
+        : []),
+      ...(Array.isArray(checkpoint?.open_blockers?.blockers)
+        ? checkpoint.open_blockers.blockers.map((v) => ({ kind: 'blocker', text: v }))
+        : []),
+      ...(Array.isArray(checkpoint?.open_blockers?.waiting_events)
+        ? checkpoint.open_blockers.waiting_events.map((v) => ({ kind: 'waiting_event', text: v }))
+        : []),
+    ],
+    files_to_read: dedupeStrings([
+      ...(Array.isArray(checkpoint?.files_to_read) ? checkpoint.files_to_read : []),
+      ...(Array.isArray(contract?.scope?.allowed_paths) ? contract.scope.allowed_paths : []),
+    ]),
+  };
+
+  const targetKeys = normalizedSection === 'all' ? Object.keys(allData) : [normalizedSection];
+  const matches = {};
+  const summaryLines = [];
+
+  for (const key of targetKeys) {
+    const filtered = allData[key].filter((item) => matchesQuery(item, qLower));
+    matches[key] = filtered;
+    if (filtered.length > 0) {
+      summaryLines.push(`## ${key}`);
+      for (const entry of filtered) {
+        summaryLines.push(`- ${typeof entry === 'string' ? entry : JSON.stringify(entry)}`);
+      }
+    }
+  }
+
+  const rawBrief = summaryLines.length > 0 ? summaryLines.join('\n') : '(no matching context entries)';
+  const truncated = Buffer.byteLength(rawBrief, 'utf8') > effectiveMaxBytes;
+  const brief = truncated ? truncateUtf8(rawBrief, effectiveMaxBytes) : rawBrief;
+  const byteCount = Buffer.byteLength(brief, 'utf8');
+
+  return {
+    ok: true,
+    exitCode: 0,
+    query: isNonEmptyString(query) ? query.trim() : null,
+    section: normalizedSection,
+    matches,
+    brief,
+    byte_count: byteCount,
+    max_bytes: effectiveMaxBytes,
+    truncated,
+    non_goals: matches.non_goals ?? allData.non_goals,
+    invariants: matches.invariants ?? allData.invariants,
+    decisions: matches.decisions ?? allData.decisions,
+    rejected_hypotheses: matches.rejected_hypotheses ?? allData.rejected_hypotheses,
+    verified_state: matches.verified_state ?? allData.verified_state,
+    open_blockers: matches.open_blockers ?? allData.open_blockers,
+    files_to_read: matches.files_to_read ?? allData.files_to_read,
+  };
+}
