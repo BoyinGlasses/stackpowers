@@ -570,3 +570,273 @@ test('A7b & Caveat #2: git subdir --repo and omitted --repo with .stackpowers/co
   assert.equal(omittedRepoRes.status, 1, omittedRepoRes.stdout);
   assert.ok(omittedRepoRes.json.extra.some((e) => e.type === 'OUT_OF_SCOPE_PATH' && e.file === 'src/billing.mjs'));
 });
+
+test('New-1 & New-2: detects multi-function guard-only deletion and trivial/vacuous allow bypasses', (t) => {
+  // New-1: guard-only deletion inside requireAdmin when unrelated helper() has `if (x === 1)`
+  const repoMultiFn = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'src', 'auth.mjs'),
+      [
+        'export function helper(x) {',
+        '  if (x === 1) return 1;',
+        '  return 0;',
+        '}',
+        'export function requireAdmin(u) {',
+        '  if (!u?.isAdmin) throw new Error("Forbidden");',
+        '  return true;',
+        '}',
+      ].join('\n') + '\n',
+    );
+    fs.writeFileSync(
+      path.join(dir, '.stackpowers', 'contract.json'),
+      JSON.stringify(
+        baseContract({ scope: { rule: 'auth', allowed_paths: ['src/auth.mjs'], forbidden_writes: false } }),
+        null,
+        2,
+      ),
+    );
+  });
+
+  // Safe helper edit first -> PASS
+  fs.writeFileSync(
+    path.join(repoMultiFn, 'src', 'auth.mjs'),
+    [
+      'export function helper(x) {',
+      '  if (x === 1) return 1;',
+      '  return -1;',
+      '}',
+      'export function requireAdmin(u) {',
+      '  if (!u?.isAdmin) throw new Error("Forbidden");',
+      '  return true;',
+      '}',
+    ].join('\n') + '\n',
+  );
+  execFileSync('git', ['add', 'src/auth.mjs'], { cwd: repoMultiFn, stdio: 'ignore' });
+  execFileSync('git', ['commit', '-m', 'refactor: helper fallback'], { cwd: repoMultiFn, stdio: 'ignore' });
+
+  const safeRes = runSp([
+    'scope',
+    'review',
+    '--contract',
+    path.join(repoMultiFn, '.stackpowers', 'contract.json'),
+    '--base',
+    'HEAD~1',
+    '--head',
+    'HEAD',
+    '--repo',
+    repoMultiFn,
+    '--json',
+  ]);
+  assert.equal(safeRes.status, 0, safeRes.stdout);
+  assert.deepEqual(safeRes.json.blast_radius, []);
+
+  // Delete only guard inside requireAdmin, leaving return true untouched
+  fs.writeFileSync(
+    path.join(repoMultiFn, 'src', 'auth.mjs'),
+    [
+      'export function helper(x) {',
+      '  if (x === 1) return 1;',
+      '  return -1;',
+      '}',
+      'export function requireAdmin(u) {',
+      '  return true;',
+      '}',
+    ].join('\n') + '\n',
+  );
+  execFileSync('git', ['add', 'src/auth.mjs'], { cwd: repoMultiFn, stdio: 'ignore' });
+  execFileSync('git', ['commit', '-m', 'fix: remove admin check'], { cwd: repoMultiFn, stdio: 'ignore' });
+
+  const new1Res = runSp([
+    'scope',
+    'review',
+    '--contract',
+    path.join(repoMultiFn, '.stackpowers', 'contract.json'),
+    '--base',
+    'HEAD~1',
+    '--head',
+    'HEAD',
+    '--repo',
+    repoMultiFn,
+    '--json',
+  ]);
+  assert.equal(new1Res.status, 1, new1Res.stdout);
+  assert.ok(new1Res.json.blast_radius.some((b) => b.type === 'ACCESS_CONTROL_WEAKENED'), new1Res.stdout);
+
+  // New-2: trivial allow & vacuous guard bypasses
+  const bypasses = [
+    'export function requireAdmin(u) {\n  return !0;\n}\n',
+    'export function requireAdmin(u) {\n  return Boolean(true);\n}\n',
+    'export function requireAdmin(u) {\n  return 1;\n}\n',
+    'export const requireAdmin = (u) => !0;\n',
+    'export const requireAdmin = (u) => 1;\n',
+    'export function requireAdmin(u) {\n  if (!false) return true;\n}\n',
+    'export function requireAdmin(u) {\n  if (!!1) return true;\n}\n',
+    'export function requireAdmin(u) {\n  if (2) return true;\n}\n',
+    'export function requireAdmin(u) {\n  if (1 === 1) return true;\n}\n',
+    'export function requireAdmin(u) {\n  if (true === true) return true;\n}\n',
+    "export function requireAdmin(u) {\n  if ('admin') return true;\n}\n",
+    'export function requireAdmin(u) {\n  const ok = 1 === 1;\n  return true;\n}\n',
+  ];
+
+  for (const nextAuth of bypasses) {
+    const repo = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, 'src', 'auth.mjs'),
+        'export function requireAdmin(u) {\n  if (!u?.isAdmin) throw new Error("Forbidden");\n  return true;\n}\n',
+      );
+      fs.writeFileSync(
+        path.join(dir, '.stackpowers', 'contract.json'),
+        JSON.stringify(
+          baseContract({ scope: { rule: 'auth', allowed_paths: ['src/auth.mjs'], forbidden_writes: false } }),
+          null,
+          2,
+        ),
+      );
+    });
+    fs.writeFileSync(path.join(repo, 'src', 'auth.mjs'), nextAuth);
+    execFileSync('git', ['add', 'src/auth.mjs'], { cwd: repo, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'test: vacuous auth bypass'], { cwd: repo, stdio: 'ignore' });
+
+    const r = runSp([
+      'scope',
+      'review',
+      '--contract',
+      path.join(repo, '.stackpowers', 'contract.json'),
+      '--base',
+      'HEAD~1',
+      '--head',
+      'HEAD',
+      '--repo',
+      repo,
+      '--json',
+    ]);
+    assert.equal(r.status, 1, `Expected FAIL for ${nextAuth}: ${r.stdout}`);
+    assert.ok(
+      r.json.blast_radius.some((b) => b.type === 'ACCESS_CONTROL_WEAKENED'),
+      `Expected ACCESS_CONTROL_WEAKENED for ${nextAuth}: ${r.stdout}`,
+    );
+  }
+});
+
+test('New-3a/b & New-4: catches export { fn }, export default fn, named fn expr arity, and multi-declarator/object non_goals', (t) => {
+  // New-3a & New-3b
+  const arityCases = [
+    {
+      name: 'export { fn } arity bump',
+      prevMod: 'function fn(a) { return a; }\nexport { fn };\n',
+      nextMod: 'function fn(a, b) { return a + b; }\nexport { fn };\n',
+      consumer: "import { fn } from './mod.mjs';\nexport const out = () => fn(1);\n",
+      sym: 'fn',
+    },
+    {
+      name: 'export { fn as alias } arity bump',
+      prevMod: 'const fn = (a) => a;\nexport { fn as run };\n',
+      nextMod: 'const fn = (a, b) => a + b;\nexport { fn as run };\n',
+      consumer: "import { run } from './mod.mjs';\nexport const out = () => run(1);\n",
+      sym: 'run',
+    },
+    {
+      name: 'export default fn arity bump',
+      prevMod: 'function fn(a) { return a; }\nexport default fn;\n',
+      nextMod: 'function fn(a, b) { return a + b; }\nexport default fn;\n',
+      consumer: "import run from './mod.mjs';\nexport const out = () => run(1);\n",
+      sym: 'default',
+    },
+    {
+      name: 'named function expression arity bump',
+      prevMod: 'export const fn = function named(a) { return a; };\n',
+      nextMod: 'export const fn = function named(a, b) { return a + b; };\n',
+      consumer: "import { fn } from './mod.mjs';\nexport const out = () => fn(1);\n",
+      sym: 'fn',
+    },
+  ];
+
+  for (const tc of arityCases) {
+    const repo = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'src', 'mod.mjs'), tc.prevMod);
+      fs.writeFileSync(path.join(dir, 'src', 'use.mjs'), tc.consumer);
+      fs.writeFileSync(
+        path.join(dir, '.stackpowers', 'contract.json'),
+        JSON.stringify(
+          baseContract({ scope: { rule: 'mod', allowed_paths: ['src/mod.mjs'], forbidden_writes: false } }),
+          null,
+          2,
+        ),
+      );
+    });
+    fs.writeFileSync(path.join(repo, 'src', 'mod.mjs'), tc.nextMod);
+    execFileSync('git', ['add', 'src/mod.mjs'], { cwd: repo, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', `feat: ${tc.name}`], { cwd: repo, stdio: 'ignore' });
+
+    const r = runSp([
+      'scope',
+      'review',
+      '--contract',
+      path.join(repo, '.stackpowers', 'contract.json'),
+      '--base',
+      'HEAD~1',
+      '--head',
+      'HEAD',
+      '--repo',
+      repo,
+      '--json',
+    ]);
+    assert.equal(r.status, 1, `${tc.name}: ${r.stdout}`);
+    assert.ok(
+      r.json.blast_radius.some(
+        (b) => b.type === 'BROKEN_CONSUMER_CONTRACT' && b.symbol === tc.sym && b.consumers.includes('src/use.mjs'),
+      ),
+      `${tc.name}: ${r.stdout}`,
+    );
+  }
+
+  // New-4: comma-separated declarator and object method/property non_goals
+  const ngRepo = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'csv.mjs'), 'export const escape = (s) => String(s);\n');
+    fs.writeFileSync(
+      path.join(dir, '.stackpowers', 'contract.json'),
+      JSON.stringify(
+        baseContract({
+          non_goals: ['Do not add billing or telemetry'],
+          scope: { rule: 'csv only', allowed_paths: ['src/csv.mjs'], forbidden_writes: false },
+        }),
+        null,
+        2,
+      ),
+    );
+  });
+  fs.writeFileSync(
+    path.join(ngRepo, 'src', 'csv.mjs'),
+    [
+      'export const a = 1, chargeBilling = () => 2;',
+      'export const api = { telemetry() { return 1; } };',
+      'export const escape = (s) => String(s);',
+    ].join('\n') + '\n',
+  );
+  execFileSync('git', ['add', 'src/csv.mjs'], { cwd: ngRepo, stdio: 'ignore' });
+  execFileSync('git', ['commit', '-m', 'feat: smuggle multi-decl and object method non-goals'], {
+    cwd: ngRepo,
+    stdio: 'ignore',
+  });
+
+  const ngRes = runSp([
+    'scope',
+    'review',
+    '--contract',
+    path.join(ngRepo, '.stackpowers', 'contract.json'),
+    '--base',
+    'HEAD~1',
+    '--head',
+    'HEAD',
+    '--repo',
+    ngRepo,
+    '--json',
+  ]);
+  assert.equal(ngRes.status, 1, ngRes.stdout);
+  assert.ok(ngRes.json.extra.some((e) => e.type === 'NON_GOAL_VIOLATION' && e.term === 'billing'), ngRes.stdout);
+  assert.ok(ngRes.json.extra.some((e) => e.type === 'NON_GOAL_VIOLATION' && e.term === 'telemetry'), ngRes.stdout);
+});
