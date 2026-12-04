@@ -1206,11 +1206,48 @@ export function reconcileCheckpoint({
     }
   }
 
+  const resolveWithRealAncestors = (targetPath) => {
+    const abs = path.resolve(targetPath);
+    if (fs.existsSync(abs)) return fs.realpathSync(abs);
+    const parts = [];
+    let cur = abs;
+    while (!fs.existsSync(cur)) {
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      parts.unshift(path.basename(cur));
+      cur = parent;
+    }
+    const baseReal = fs.existsSync(cur) ? fs.realpathSync(cur) : cur;
+    return path.join(baseReal, ...parts);
+  };
+
+  const repoReal = resolveWithRealAncestors(targetRepo);
+  const isPathInsideRepo = (candidateAbs) => {
+    const targetReal = resolveWithRealAncestors(candidateAbs);
+    const rel = path.relative(repoReal, targetReal);
+    if (!rel) return true;
+    if (rel === '..' || rel.startsWith(`..${path.sep}`) || rel.startsWith('../') || path.isAbsolute(rel)) {
+      return false;
+    }
+    return true;
+  };
+
   const checkBase = baseDir ? path.resolve(baseDir) : targetRepo;
   for (const rel of cp.files_to_read) {
     const resolvedPath = path.isAbsolute(rel) ? path.resolve(rel) : path.resolve(checkBase, rel);
+    const insideRepo = isPathInsideRepo(resolvedPath);
     const exists = fs.existsSync(resolvedPath);
-    artifactChecks.push({ kind: 'files_to_read', path: rel, exists });
+    artifactChecks.push({ kind: 'files_to_read', path: rel, exists, escapes_repo: !insideRepo });
+    if (!insideRepo) {
+      const finding = {
+        code: 'PATH_ESCAPES_REPO',
+        field: 'files_to_read',
+        path: rel,
+        message: `Path in files_to_read escapes repository root: ${rel}`,
+      };
+      warnings.push(finding);
+      if (strict) drift.push(finding);
+    }
     if (!exists) {
       const finding = {
         code: 'MISSING_FILE_TO_READ',
@@ -1227,8 +1264,25 @@ export function reconcileCheckpoint({
     const evPath = path.isAbsolute(item.evidence_pointer)
       ? path.resolve(item.evidence_pointer)
       : path.resolve(checkBase, item.evidence_pointer);
+    const evInsideRepo = isPathInsideRepo(evPath);
     const evExists = fs.existsSync(evPath);
-    artifactChecks.push({ kind: 'evidence_pointer', what: item.what, path: item.evidence_pointer, exists: evExists });
+    artifactChecks.push({
+      kind: 'evidence_pointer',
+      what: item.what,
+      path: item.evidence_pointer,
+      exists: evExists,
+      escapes_repo: !evInsideRepo,
+    });
+    if (!evInsideRepo) {
+      const finding = {
+        code: 'PATH_ESCAPES_REPO',
+        field: 'verified_state.items.evidence_pointer',
+        path: item.evidence_pointer,
+        message: `Evidence pointer escapes repository root: ${item.evidence_pointer}`,
+      };
+      warnings.push(finding);
+      if (strict) drift.push(finding);
+    }
     if (!evExists) {
       const finding = {
         code: 'MISSING_EVIDENCE_POINTER',
