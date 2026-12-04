@@ -67,15 +67,21 @@ function isTestOrVerifierFile(filePath) {
 }
 
 const CONST_LITERAL_SRC = String.raw`(?:-?\d+(?:\.\d+)?|true|false|null|'[^']*'|"[^"]*")`;
+const NON_ZERO_NUM_SRC = String.raw`(?:-?(?:0\.\d*[1-9]\d*|[1-9]\d*(?:\.\d+)?))`;
+const IDENT_SRC = String.raw`[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*`;
 
-const TRIVIAL_TAUTOLOGY_RE = new RegExp(
-  [
-    String.raw`\bassert(?:\.ok)?\s*\(\s*(?:true|[1-9]\d*(?:\.\d+)?|'[^']+'|"[^"]+")\s*(?:,|\))`,
-    String.raw`\bexpect\s*\(\s*(?:true|[1-9]\d*(?:\.\d+)?|'[^']+'|"[^"]+")\s*\)\s*\.\s*toBeTruthy\s*\(\s*\)`,
-    String.raw`\bassert\.(?:strictEqual|equal|deepStrictEqual|deepEqual)\s*\(\s*(${CONST_LITERAL_SRC})\s*,\s*\1\s*(?:,|\))`,
-    String.raw`\bexpect\s*\(\s*(${CONST_LITERAL_SRC})\s*\)\s*\.\s*(?:toBe|toEqual|toStrictEqual)\s*\(\s*\2\s*\)`,
-  ].join('|'),
-);
+const TRIVIAL_TAUTOLOGY_PATTERNS = [
+  new RegExp(String.raw`\bassert(?:\.ok)?\s*\(\s*(?:true|${NON_ZERO_NUM_SRC}|'[^']+'|"[^"]+")\s*(?:,|\))`),
+  new RegExp(String.raw`\bexpect\s*\(\s*(?:true|${NON_ZERO_NUM_SRC}|'[^']+'|"[^"]+")\s*\)\s*\.\s*toBeTruthy\s*\(\s*\)`),
+  new RegExp(String.raw`\bassert(?:\.ok)?\s*\(\s*(${IDENT_SRC})\s*(?:===|==|!==|!=)\s*\1\s*(?:,|\))`),
+  new RegExp(String.raw`\bexpect\s*\(\s*(${IDENT_SRC})\s*(?:===|==|!==|!=)\s*\1\s*\)\s*\.\s*toBeTruthy\s*\(\s*\)`),
+  new RegExp(String.raw`\bassert\.(?:strictEqual|equal|deepStrictEqual|deepEqual)\s*\(\s*(${CONST_LITERAL_SRC})\s*,\s*\1\s*(?:,|\))`),
+  new RegExp(String.raw`\bexpect\s*\(\s*(${CONST_LITERAL_SRC})\s*\)\s*\.\s*(?:toBe|toEqual|toStrictEqual)\s*\(\s*\1\s*\)`),
+  new RegExp(
+    String.raw`\bassert\.(?:strictEqual|equal|deepStrictEqual|deepEqual|notStrictEqual|notEqual|notDeepStrictEqual|notDeepEqual)\s*\(\s*(${IDENT_SRC})\s*,\s*\1\s*(?:,|\))`,
+  ),
+  new RegExp(String.raw`\bexpect\s*\(\s*(${IDENT_SRC})\s*\)\s*(?:\.\s*not\s*)?\.\s*(?:toBe|toEqual|toStrictEqual)\s*\(\s*\1\s*\)`),
+];
 
 const CONST_NOT_EQUAL_RE = new RegExp(
   [
@@ -85,7 +91,7 @@ const CONST_NOT_EQUAL_RE = new RegExp(
 );
 
 function isTrivialTautology(line) {
-  if (TRIVIAL_TAUTOLOGY_RE.test(line)) return true;
+  if (TRIVIAL_TAUTOLOGY_PATTERNS.some((re) => re.test(line))) return true;
   const m = line.match(CONST_NOT_EQUAL_RE);
   if (!m) return false;
   const left = m[1] ?? m[3];
@@ -101,6 +107,8 @@ export function detectTestWeakening(diffText = '') {
   const findings = [];
   let oldFile = null;
   let newFile = null;
+  let renameFrom = null;
+  let renameTo = null;
   let removedAssertions = 0;
   let addedAssertions = 0;
   let inRemovedBlockComment = false;
@@ -117,6 +125,20 @@ export function detectTestWeakening(diffText = '') {
         file: reportFile,
         detail: `Removed ${removedAssertions} assertion(s) while adding only ${addedAssertions}`,
       });
+    } else if (
+      renameFrom &&
+      renameTo &&
+      isTestOrVerifierFile(renameFrom) &&
+      !isTestOrVerifierFile(renameTo) &&
+      removedAssertions === 0 &&
+      addedAssertions === 0
+    ) {
+      findings.push({
+        type: 'RENAMED_TEST_TO_NON_TEST',
+        file: renameFrom,
+        target: renameTo,
+        detail: `Test/verifier file "${renameFrom}" renamed to non-test path "${renameTo}" without preserving test coverage`,
+      });
     }
     removedAssertions = 0;
     addedAssertions = 0;
@@ -130,12 +152,24 @@ export function detectTestWeakening(diffText = '') {
       flushFileAssertions();
       oldFile = null;
       newFile = null;
+      renameFrom = null;
+      renameTo = null;
+      continue;
+    }
+    if (rawLine.startsWith('rename from ')) {
+      renameFrom = rawLine.slice('rename from '.length).trim();
+      continue;
+    }
+    if (rawLine.startsWith('rename to ')) {
+      renameTo = rawLine.slice('rename to '.length).trim();
       continue;
     }
     if (rawLine.startsWith('--- ')) {
       if (oldFile !== null || newFile !== null || removedAssertions > 0 || addedAssertions > 0) {
         flushFileAssertions();
         newFile = null;
+        renameFrom = null;
+        renameTo = null;
       }
       if (rawLine.startsWith('--- a/')) {
         oldFile = rawLine.slice(6).trim();
