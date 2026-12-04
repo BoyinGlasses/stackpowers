@@ -1,0 +1,30 @@
+{
+  "graph_id": "multi-task-cycle-variant",
+  "contract_ref": "contract.json",
+  "nodes": [
+    {
+      "id": "A",
+      "title": "Cyclic node A",
+      "state": "PENDING",
+      "owner": null,
+      "branch": "feat/a",
+      "worktree": null,
+      "depends_on": ["B"],
+      "contract_ref": "contract.json",
+      "evidence_ref": null,
+      "invalidated_by": []
+    },
+    {
+      "id": "B",
+      "title": "Cyclic node B",
+      "state": "PENDING",
+      "owner": null,
+      "branch": "feat/b",
+      "worktree": null,
+      "depends_on": ["A"],
+      "contract_ref": "contract.json",
+      "evidence_ref": null,
+      "invalidated_by": []
+    }
+  ]
+}

@@ -1,0 +1,54 @@
+{
+  "graph_id": "multi-task-dag-01",
+  "contract_ref": "contract.json",
+  "nodes": [
+    {
+      "id": "A",
+      "title": "Base schema and normalization slice",
+      "state": "READY",
+      "owner": null,
+      "branch": "feat/base",
+      "worktree": null,
+      "depends_on": [],
+      "contract_ref": "contract.json",
+      "evidence_ref": null,
+      "invalidated_by": []
+    },
+    {
+      "id": "B",
+      "title": "Left transform slice",
+      "state": "PENDING",
+      "owner": null,
+      "branch": "feat/left",
+      "worktree": null,
+      "depends_on": ["A"],
+      "contract_ref": "contract.json",
+      "evidence_ref": null,
+      "invalidated_by": []
+    },
+    {
+      "id": "C",
+      "title": "Right transform slice",
+      "state": "PENDING",
+      "owner": null,
+      "branch": "feat/right",
+      "worktree": null,
+      "depends_on": ["A"],
+      "contract_ref": "contract.json",
+      "evidence_ref": null,
+      "invalidated_by": []
+    },
+    {
+      "id": "D",
+      "title": "Integration join slice",
+      "state": "PENDING",
+      "owner": null,
+      "branch": "feat/join",
+      "worktree": null,
+      "depends_on": ["B", "C"],
+      "contract_ref": "contract.json",
+      "evidence_ref": null,
+      "invalidated_by": []
+    }
+  ]
+}

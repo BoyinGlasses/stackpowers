@@ -1,0 +1,18 @@
+{
+  "graph_id": "multi-task-ownerless-variant",
+  "contract_ref": "contract.json",
+  "nodes": [
+    {
+      "id": "A",
+      "title": "Ownerless running slice",
+      "state": "RUNNING",
+      "owner": null,
+      "branch": "feat/a",
+      "worktree": null,
+      "depends_on": [],
+      "contract_ref": "contract.json",
+      "evidence_ref": null,
+      "invalidated_by": []
+    }
+  ]
+}

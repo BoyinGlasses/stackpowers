@@ -1,0 +1,40 @@
+{
+  "id": "multi-task-repo-fixture",
+  "revision": 1,
+  "intent": "Coordinate four independent slices (base, left, right, join) across a dependency-gated DAG with branch ownership locks.",
+  "goal": "Provide a deterministic multi-task fixture exercising ready queue, ownership conflicts, cycles, and upstream invalidation.",
+  "non_goals": [
+    "external agent runtime",
+    "shared mutable global state"
+  ],
+  "invariants": [
+    "Each active task owns a distinct branch",
+    "Join slice D cannot start until B and C are accepted"
+  ],
+  "acceptance": [
+    "node --test test/unit.test.mjs passes all assertions",
+    "task-graph.json validates cleanly while negative variants fail validation"
+  ],
+  "verification": {
+    "strategy": "unit-and-dag-validation",
+    "driver": "node --test test/unit.test.mjs",
+    "independent_required": true
+  },
+  "scope": {
+    "rule": "four slice modules plus unit test and DAG fixtures",
+    "allowed_paths": ["src/base.mjs", "src/left.mjs", "src/right.mjs", "src/join.mjs", "test/unit.test.mjs"]
+  },
+  "endpoint": "merge-ready",
+  "authority": {
+    "allow_write": true,
+    "allow_merge": false,
+    "allow_deploy": false,
+    "allow_gate_change": false,
+    "owner": "orchestrator"
+  },
+  "budget": {
+    "max_retries": 2,
+    "stop_on_blocked": true
+  },
+  "owner": "orchestrator"
+}

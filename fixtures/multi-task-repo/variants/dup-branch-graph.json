@@ -1,0 +1,30 @@
+{
+  "graph_id": "multi-task-dup-branch-variant",
+  "contract_ref": "contract.json",
+  "nodes": [
+    {
+      "id": "A",
+      "title": "Writer A",
+      "state": "RUNNING",
+      "owner": "worker-a",
+      "branch": "feat/shared",
+      "worktree": null,
+      "depends_on": [],
+      "contract_ref": "contract.json",
+      "evidence_ref": null,
+      "invalidated_by": []
+    },
+    {
+      "id": "B",
+      "title": "Writer B",
+      "state": "RUNNING",
+      "owner": "worker-b",
+      "branch": "feat/shared",
+      "worktree": null,
+      "depends_on": [],
+      "contract_ref": "contract.json",
+      "evidence_ref": null,
+      "invalidated_by": []
+    }
+  ]
+}
