@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://stackpowers.dev/schemas/task-graph.schema.json",
+  "title": "Stackpowers Task Graph DAG",
+  "description": "Dependency-aware DAG for multi-task orchestration with branch/worktree ownership locks and upstream invalidation tracking.",
+  "type": "object",
+  "required": ["graph_id", "contract_ref", "nodes"],
+  "properties": {
+    "graph_id": { "type": "string", "minLength": 1 },
+    "contract_ref": { "type": "string", "minLength": 1 },
+    "updated_at": { "type": "string" },
+    "nodes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "state",
+          "owner",
+          "branch",
+          "worktree",
+          "depends_on",
+          "contract_ref",
+          "evidence_ref",
+          "invalidated_by"
+        ],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "title": { "type": "string", "minLength": 1 },
+          "state": {
+            "type": "string",
+            "enum": [
+              "PENDING",
+              "READY",
+              "RUNNING",
+              "VERIFYING",
+              "ACCEPTED",
+              "MERGE_READY",
+              "MERGED",
+              "NEEDS_FIX",
+              "BLOCKED",
+              "NEEDS_DECISION"
+            ]
+          },
+          "owner": { "type": ["string", "null"] },
+          "branch": { "type": "string", "minLength": 1 },
+          "worktree": { "type": ["string", "null"] },
+          "depends_on": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "contract_ref": { "type": "string", "minLength": 1 },
+          "evidence_ref": { "type": ["string", "null"] },
+          "invalidated_by": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          }
+        },
+        "additionalProperties": true
+      }
+    }
+  },
+  "additionalProperties": true
+}
