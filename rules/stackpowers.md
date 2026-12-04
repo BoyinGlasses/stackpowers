@@ -1,3 +1,7 @@
+---
+trigger: always_on
+---
+
 # Stackpowers Core Rules
 
 1. **Adaptive Entrypoint (`using-stackpowers`):** Route natural-language engineering requests through `using-stackpowers`. Choose the smallest sufficient route and rigor mode (`direct`, `verified`, `engineered`, `orchestrated`, `product-engineering`) instead of forcing heavy SDLC ceremony on small edits.
