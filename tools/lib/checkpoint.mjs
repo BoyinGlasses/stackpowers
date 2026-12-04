@@ -394,7 +394,7 @@ export function validateCheckpoint(checkpoint) {
 function formatInlineList(arr) {
   if (!Array.isArray(arr) || arr.length === 0) return '(none)';
   if (
-    arr.some((item) => item.includes('; ') || item.includes('\n')) ||
+    arr.some((item) => item.includes('; ') || /[\r\n]/.test(item)) ||
     arr[0].trim().startsWith('[') ||
     (arr.length === 1 && arr[0].trim() === '(none)')
   ) {
@@ -420,6 +420,21 @@ function parseInlineList(raw) {
   return [s];
 }
 
+function escInlineText(val) {
+  return String(val ?? '')
+    .replace(/\\/g, '\\\\')
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n');
+}
+
+function unescInlineText(val) {
+  return String(val ?? '').replace(/\\([\\rn])/g, (_, ch) => {
+    if (ch === 'r') return '\r';
+    if (ch === 'n') return '\n';
+    return '\\';
+  });
+}
+
 function stripTicks(val) {
   const s = (val || '').trim();
   if (s.startsWith('`') && s.endsWith('`') && s.length >= 2) {
@@ -429,7 +444,7 @@ function stripTicks(val) {
 }
 
 function escCell(val) {
-  return String(val ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+  return escInlineText(val).replace(/\|/g, '\\|');
 }
 
 function splitTableRow(line) {
@@ -439,17 +454,30 @@ function splitTableRow(line) {
   const cells = [];
   let cur = '';
   for (let i = 0; i < inner.length; i++) {
-    if (inner[i] === '\\' && inner[i + 1] === '|') {
-      cur += '|';
+    if (inner[i] === '\\' && i + 1 < inner.length) {
+      const next = inner[i + 1];
+      if (next === '|') {
+        cur += '|';
+        i++;
+        continue;
+      }
+      if (next === '\\') {
+        cur += '\\\\';
+        i++;
+        continue;
+      }
+      cur += `\\${next}`;
       i++;
-    } else if (inner[i] === '|') {
-      cells.push(cur.trim());
+      continue;
+    }
+    if (inner[i] === '|') {
+      cells.push(unescInlineText(cur.trim()));
       cur = '';
     } else {
       cur += inner[i];
     }
   }
-  cells.push(cur.trim());
+  cells.push(unescInlineText(cur.trim()));
   return cells;
 }
 
@@ -465,29 +493,29 @@ export function serializeCheckpointMarkdown(checkpoint) {
   const b = checkpoint.budget_next_step || {};
   const files = checkpoint.files_to_read || [];
 
-  const contractIdStr = g.contract_id ? `\`${g.contract_id}\`` : '`(none)`';
+  const contractIdStr = g.contract_id ? `\`${escInlineText(g.contract_id)}\`` : '`(none)`';
   const remainingBudgetStr = isPlainObject(b.remaining_budget)
     ? JSON.stringify(b.remaining_budget)
-    : String(b.remaining_budget ?? '');
+    : escInlineText(b.remaining_budget ?? '');
 
   const lines = [
     '# Stackpowers Checkpoint',
     '',
     '## 1. Goal / Original Intent / Contract Revision',
-    `- **Goal:** ${g.goal ?? ''}`,
-    `- **Original Intent:** ${g.original_intent ?? ''}`,
+    `- **Goal:** ${escInlineText(g.goal ?? '')}`,
+    `- **Original Intent:** ${escInlineText(g.original_intent ?? '')}`,
     `- **Contract ID / Revision:** ${contractIdStr} (rev \`${g.contract_revision ?? 1}\`)`,
     '',
     '## 2. Non-Goals, Invariants & Current Authority',
     `- **Non-Goals:** ${formatInlineList(ng.non_goals)}`,
     `- **Invariants:** ${formatInlineList(ng.invariants)}`,
-    `- **Authority:** ${ng.authority ?? ''}`,
+    `- **Authority:** ${escInlineText(ng.authority ?? '')}`,
     '',
     '## 3. Task Owner, Branch, Worktree & Artifact Identity',
-    `- **Owner:** \`${o.owner ?? ''}\``,
-    `- **Branch:** \`${o.branch ?? ''}\``,
-    `- **Worktree:** \`${o.worktree ? o.worktree : 'none'}\``,
-    `- **Artifact Identity:** \`${o.artifact_identity ?? ''}\``,
+    `- **Owner:** \`${escInlineText(o.owner ?? '')}\``,
+    `- **Branch:** \`${escInlineText(o.branch ?? '')}\``,
+    `- **Worktree:** \`${o.worktree ? escInlineText(o.worktree) : 'none'}\``,
+    `- **Artifact Identity:** \`${escInlineText(o.artifact_identity ?? '')}\``,
     '',
     '## 4. Implementation Status',
     `- **Stage:** \`${im.stage ?? 'proposed'}\``,
@@ -508,8 +536,8 @@ export function serializeCheckpointMarkdown(checkpoint) {
     ...(decisions.length > 0
       ? decisions.map((d) =>
           String(d.decision).includes('**')
-            ? `- ${JSON.stringify(d.decision)}: ${d.rationale}`
-            : `- **${d.decision}**: ${d.rationale}`,
+            ? `- ${JSON.stringify(d.decision)}: ${escInlineText(d.rationale)}`
+            : `- **${escInlineText(d.decision)}**: ${escInlineText(d.rationale)}`,
         )
       : ['- (none)']),
     '',
@@ -517,7 +545,7 @@ export function serializeCheckpointMarkdown(checkpoint) {
     ...(rejected.length > 0
       ? rejected.map(
           (r) =>
-            `- Attempt \`${r.attempt}\` (\`${String(r.hypothesis ?? '').replace(/\\/g, '\\\\').replace(/`/g, '\\`')}\`): ${r.reason}`,
+            `- Attempt \`${r.attempt}\` (\`${escInlineText(r.hypothesis ?? '').replace(/`/g, '\\`')}\`): ${escInlineText(r.reason)}`,
         )
       : ['- (none)']),
     '',
@@ -528,10 +556,10 @@ export function serializeCheckpointMarkdown(checkpoint) {
     '',
     '## 9. Remaining Budget & Authorized Next Step',
     `- **Remaining Budget:** ${remainingBudgetStr}`,
-    `- **Authorized Next Step:** ${b.authorized_next_step ?? ''}`,
+    `- **Authorized Next Step:** ${escInlineText(b.authorized_next_step ?? '')}`,
     '',
     '## 10. Files & Evidence to Read When Needed',
-    ...(files.length > 0 ? files.map((f) => `- \`${f}\``) : ['- (none)']),
+    ...(files.length > 0 ? files.map((f) => `- \`${escInlineText(f)}\``) : ['- (none)']),
     '',
   ];
 
@@ -581,7 +609,8 @@ export function parseCheckpointMarkdown(markdown) {
 
   const readProseField = (secNum, label) => {
     const val = readField(secNum, label);
-    return Array.isArray(val) ? val.join(' ').trim() : String(val || '').trim();
+    const raw = Array.isArray(val) ? val.join(' ').trim() : String(val || '').trim();
+    return unescInlineText(raw);
   };
 
   const contractRaw = readField(1, 'Contract ID / Revision');
@@ -592,7 +621,7 @@ export function parseCheckpointMarkdown(markdown) {
     contract_revision: contractMatch ? Number(contractMatch[2]) : 1,
   };
   if (contractMatch && contractMatch[1] !== '(none)') {
-    goalIntent.contract_id = contractMatch[1];
+    goalIntent.contract_id = unescInlineText(contractMatch[1]);
   }
 
   const nonGoalsAuthority = {
@@ -601,12 +630,12 @@ export function parseCheckpointMarkdown(markdown) {
     authority: readProseField(2, 'Authority'),
   };
 
-  const rawWorktree = stripTicks(readField(3, 'Worktree'));
+  const rawWorktree = unescInlineText(stripTicks(readField(3, 'Worktree')));
   const ownership = {
-    owner: stripTicks(readField(3, 'Owner')),
-    branch: stripTicks(readField(3, 'Branch')),
+    owner: unescInlineText(stripTicks(readField(3, 'Owner'))),
+    branch: unescInlineText(stripTicks(readField(3, 'Branch'))),
     worktree: !rawWorktree || rawWorktree === 'none' || rawWorktree === 'null' ? null : rawWorktree,
-    artifact_identity: stripTicks(readField(3, 'Artifact Identity')),
+    artifact_identity: unescInlineText(stripTicks(readField(3, 'Artifact Identity'))),
   };
 
   const implementationStatus = {
@@ -636,8 +665,8 @@ export function parseCheckpointMarkdown(markdown) {
     const boldMatch = m[1].match(/^\*\*(.+?)\*\*:\s*(.+)$/);
     if (boldMatch) {
       decisions.push({
-        decision: boldMatch[1],
-        rationale: boldMatch[2].trim(),
+        decision: unescInlineText(boldMatch[1]),
+        rationale: unescInlineText(boldMatch[2].trim()),
       });
       continue;
     }
@@ -646,7 +675,7 @@ export function parseCheckpointMarkdown(markdown) {
       try {
         decisions.push({
           decision: JSON.parse(quotedMatch[1]),
-          rationale: quotedMatch[2].trim(),
+          rationale: unescInlineText(quotedMatch[2].trim()),
         });
         continue;
       } catch {
@@ -656,8 +685,8 @@ export function parseCheckpointMarkdown(markdown) {
     const colonIdx = m[1].indexOf(': ');
     if (colonIdx > 0) {
       decisions.push({
-        decision: m[1].slice(0, colonIdx),
-        rationale: m[1].slice(colonIdx + 2).trim(),
+        decision: unescInlineText(m[1].slice(0, colonIdx)),
+        rationale: unescInlineText(m[1].slice(colonIdx + 2).trim()),
       });
     }
   }
@@ -670,8 +699,12 @@ export function parseCheckpointMarkdown(markdown) {
     if (escapedTickMatch) {
       rejectedHypotheses.push({
         attempt: Number(escapedTickMatch[1]),
-        hypothesis: escapedTickMatch[2].replace(/\\(.)/g, '$1'),
-        reason: escapedTickMatch[3].trim(),
+        hypothesis: escapedTickMatch[2].replace(/\\(.)/g, (_, ch) => {
+          if (ch === 'r') return '\r';
+          if (ch === 'n') return '\n';
+          return ch;
+        }),
+        reason: unescInlineText(escapedTickMatch[3].trim()),
       });
       continue;
     }
@@ -682,7 +715,7 @@ export function parseCheckpointMarkdown(markdown) {
       rejectedHypotheses.push({
         attempt: Number(hit[1]),
         hypothesis: hit[2],
-        reason: hit[3].trim(),
+        reason: unescInlineText(hit[3].trim()),
       });
     }
   }
@@ -694,13 +727,13 @@ export function parseCheckpointMarkdown(markdown) {
   };
 
   const rawBudget = String(readField(9, 'Remaining Budget') || '').trim();
-  let remainingBudget = rawBudget;
+  let remainingBudget = unescInlineText(rawBudget);
   if (rawBudget.startsWith('{')) {
     try {
       const parsed = JSON.parse(rawBudget);
       if (isPlainObject(parsed)) remainingBudget = parsed;
     } catch {
-      // keep string
+      // keep unescaped string
     }
   }
   const budgetNextStep = {
@@ -712,7 +745,7 @@ export function parseCheckpointMarkdown(markdown) {
   for (const line of sections.get(10) || []) {
     const m = line.trim().match(/^-\s+(.+)$/);
     if (!m || m[1] === '(none)') continue;
-    const val = stripTicks(m[1]);
+    const val = unescInlineText(stripTicks(m[1]));
     if (val) filesToRead.push(val);
   }
 
