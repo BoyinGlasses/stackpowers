@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { lintSkillTriggers, parseSkillFrontmatter } from './trigger-lint.mjs';
+import { REQUIRED_RECEIPT_FIELDS, VALID_ARTIFACT_KINDS, VALID_VERDICTS } from './evidence.mjs';
 
 export { parseSkillFrontmatter };
 
@@ -43,6 +44,30 @@ const VALID_RIGORS = new Set(['direct', 'verified', 'engineered', 'orchestrated'
 const VALID_EXECUTORS = new Set(['T0', 'T1', 'T2', 'T3', 'T4', 'adaptive', 'host']);
 const VALID_DECISIONS = new Set(['inherit', 'merge', 'improve', 'replace', 'exclude', 'extend']);
 const UNSAFE_HOOK_RE = /\b(bash|sh|python3?|jq|bun|powershell(?:\.exe)?|pwsh(?:\.exe)?)\b/i;
+const VALID_CONTRACT_ENDPOINTS = new Set([
+  'explain',
+  'plan',
+  'review',
+  'implement-and-verify',
+  'accepted',
+  'merge-ready',
+  'merged',
+  'deployed',
+]);
+const REQUIRED_CONTRACT_FIELDS = [
+  'id',
+  'revision',
+  'intent',
+  'goal',
+  'non_goals',
+  'invariants',
+  'acceptance',
+  'verification',
+  'scope',
+  'endpoint',
+  'authority',
+  'budget',
+];
 const ANTIGRAVITY_RULE_MAX_BYTES = 24000;
 
 function readPngDimensions(filePath) {
@@ -511,6 +536,80 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
     for (const f of fs.readdirSync(schemasDir)) {
       if (f.endsWith('.json')) {
         readJsonSafe(path.join(schemasDir, f), errors, `schemas/${f}`);
+      }
+    }
+  }
+
+  // Validate templates/*.json parse cleanly and align with core schema fields
+  const templatesDir = path.join(root, 'templates');
+  if (fs.existsSync(templatesDir)) {
+    for (const f of fs.readdirSync(templatesDir)) {
+      if (!f.endsWith('.json')) continue;
+      const rel = `templates/${f}`;
+      const tpl = readJsonSafe(path.join(templatesDir, f), errors, rel);
+      if (!tpl || typeof tpl !== 'object' || Array.isArray(tpl)) {
+        if (tpl !== null) {
+          errors.push({ code: 'TEMPLATE_SCHEMA_INVALID', file: rel, message: `${rel} must be a JSON object` });
+        }
+        continue;
+      }
+
+      if (f === 'contract.json') {
+        for (const reqKey of REQUIRED_CONTRACT_FIELDS) {
+          if (tpl[reqKey] === undefined || tpl[reqKey] === null || tpl[reqKey] === '') {
+            errors.push({
+              code: 'TEMPLATE_SCHEMA_INVALID',
+              file: rel,
+              message: `${rel} missing required contract field "${reqKey}"`,
+            });
+          }
+        }
+        if (tpl.revision !== undefined && (!Number.isInteger(tpl.revision) || tpl.revision < 1)) {
+          errors.push({ code: 'TEMPLATE_SCHEMA_INVALID', file: rel, message: `${rel} revision must be integer >= 1` });
+        }
+        if (tpl.endpoint !== undefined && !VALID_CONTRACT_ENDPOINTS.has(tpl.endpoint)) {
+          errors.push({ code: 'TEMPLATE_SCHEMA_INVALID', file: rel, message: `${rel} invalid endpoint "${tpl.endpoint}"` });
+        }
+      } else if (f === 'evidence-receipt.json') {
+        for (const reqKey of REQUIRED_RECEIPT_FIELDS) {
+          if (tpl[reqKey] === undefined || tpl[reqKey] === null || tpl[reqKey] === '') {
+            errors.push({
+              code: 'TEMPLATE_SCHEMA_INVALID',
+              file: rel,
+              message: `${rel} missing required receipt field "${reqKey}"`,
+            });
+          }
+        }
+        if (tpl.artifact && !VALID_ARTIFACT_KINDS.has(tpl.artifact.kind)) {
+          errors.push({
+            code: 'TEMPLATE_SCHEMA_INVALID',
+            file: rel,
+            message: `${rel} invalid artifact.kind "${tpl.artifact.kind}"`,
+          });
+        }
+        if (tpl.verdict !== undefined && !VALID_VERDICTS.has(tpl.verdict)) {
+          errors.push({ code: 'TEMPLATE_SCHEMA_INVALID', file: rel, message: `${rel} invalid verdict "${tpl.verdict}"` });
+        }
+      } else if (f === 'feature-map.json') {
+        if (!tpl.version || !tpl.project || !Array.isArray(tpl.features) || tpl.features.length === 0) {
+          errors.push({
+            code: 'TEMPLATE_SCHEMA_INVALID',
+            file: rel,
+            message: `${rel} requires version, project, and non-empty features[]`,
+          });
+        } else {
+          for (const feat of tpl.features) {
+            for (const reqKey of ['id', 'surface', 'command_or_path', 'verifier_recipe']) {
+              if (!feat || typeof feat !== 'object' || !feat[reqKey]) {
+                errors.push({
+                  code: 'TEMPLATE_SCHEMA_INVALID',
+                  file: rel,
+                  message: `${rel} feature missing required field "${reqKey}"`,
+                });
+              }
+            }
+          }
+        }
       }
     }
   }
