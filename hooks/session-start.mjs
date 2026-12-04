@@ -1,0 +1,120 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const DEFAULT_PLUGIN_ROOT = path.resolve(__dirname, '..');
+
+function writeAndExit(payloadText) {
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    process.exit(0);
+  };
+
+  process.stdout.on('error', (err) => {
+    if (err && (err.code === 'EPIPE' || err.code === 'ERR_STREAM_DESTROYED')) {
+      finish();
+    }
+  });
+
+  const timer = setTimeout(finish, 150);
+  if (typeof timer.unref === 'function') timer.unref();
+
+  try {
+    process.stdout.write(payloadText, () => {
+      clearTimeout(timer);
+      finish();
+    });
+  } catch {
+    clearTimeout(timer);
+    finish();
+  }
+}
+
+export function stripFrontmatter(markdown) {
+  const match = markdown.match(/^---\r?\n[\s\S]*?\r?\n---\r?\n?([\s\S]*)$/);
+  return match ? match[1].trim() : markdown.trim();
+}
+
+export function detectHost(argv = process.argv, env = process.env) {
+  if (argv.includes('--agy') || env.AGY_PLUGIN_ROOT || globalThis.__STACKPOWERS_AGY_HOOK__) {
+    return 'agy';
+  }
+  if (argv.includes('--claude') || env.CLAUDE_PLUGIN_ROOT) {
+    return 'claude';
+  }
+  return 'claude';
+}
+
+export function buildBootstrapText(pluginRoot = DEFAULT_PLUGIN_ROOT) {
+  const skillPath = path.join(pluginRoot, 'skills', 'using-stackpowers', 'SKILL.md');
+  let body = 'Entrypoint skill skills/using-stackpowers/SKILL.md is unavailable.';
+  if (fs.existsSync(skillPath)) {
+    body = stripFrontmatter(fs.readFileSync(skillPath, 'utf8'));
+  }
+
+  return [
+    '<EXTREMELY_IMPORTANT>',
+    'You have Stackpowers.',
+    '',
+    'Below is your `using-stackpowers` adaptive entrypoint. Load references and capabilities on demand for the active route and rigor mode:',
+    '',
+    body,
+    '</EXTREMELY_IMPORTANT>',
+  ].join('\n');
+}
+
+export function buildSessionStartPayload({
+  pluginRoot = DEFAULT_PLUGIN_ROOT,
+  host = detectHost(),
+} = {}) {
+  const contextText = buildBootstrapText(pluginRoot);
+
+  if (host === 'agy') {
+    return {
+      injectSteps: [
+        {
+          systemMessage: {
+            systemMessage: contextText,
+          },
+        },
+      ],
+    };
+  }
+
+  // Claude Code reads both top-level `additional_context` and
+  // `hookSpecificOutput.additionalContext` without deduplication.
+  // Emit ONLY `hookSpecificOutput` for Claude Code.
+  return {
+    hookSpecificOutput: {
+      hookEventName: 'SessionStart',
+      additionalContext: contextText,
+    },
+  };
+}
+
+export function main(argv = process.argv, env = process.env) {
+  const host = detectHost(argv, env);
+  const pluginRoot =
+    host === 'agy'
+      ? env.AGY_PLUGIN_ROOT || env.PLUGIN_ROOT || DEFAULT_PLUGIN_ROOT
+      : env.CLAUDE_PLUGIN_ROOT || DEFAULT_PLUGIN_ROOT;
+
+  try {
+    const payload = buildSessionStartPayload({ pluginRoot, host });
+    writeAndExit(`${JSON.stringify(payload)}\n`);
+  } catch {
+    writeAndExit(host === 'agy' ? '{}\n' : '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":""}}\n');
+  }
+}
+
+const isDirectExecution =
+  typeof process.argv[1] === 'string' &&
+  pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
+
+if (isDirectExecution || globalThis.__STACKPOWERS_AGY_HOOK__) {
+  main();
+}
