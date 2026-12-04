@@ -441,3 +441,206 @@ test('babysitPR, shipPR, shipStack, postMergeAudit, and CLI sp integration subco
   assert.equal(cliHuman.status, 0);
   assert.match(cliHuman.stdout, /integration check: status=READY ready=true/);
 });
+
+test('regression E13/E07/E32: resolveAuthority contradictions, prHead without repo, shipStack missing refs & stacked branch/worktree checks', (t) => {
+  // E13: allow_deploy without allow_merge must not grant deployed; string implement-and-verify maps to accepted
+  const contradictAuth = resolveAuthority({
+    contract: { endpoint: 'deployed', authority: { allow_write: true, allow_merge: false, allow_deploy: true } },
+  });
+  assert.equal(contradictAuth.ok, true);
+  assert.equal(contradictAuth.allowed_endpoint, 'merge-ready');
+
+  const strAuth = resolveAuthority({
+    contract: { endpoint: 'accepted', authority: 'implement-and-verify' },
+  });
+  assert.equal(strAuth.ok, true);
+  assert.equal(strAuth.allowed_endpoint, 'accepted');
+
+  // E07: --pr-head without --repo must report head_fresh: false, blocked: true, exitCode: 2
+  const repoDir = makeTempGitRepo(t, (dir) => {
+    fs.writeFileSync(path.join(dir, 'index.mjs'), 'export const x = 1;\n', 'utf8');
+    fs.writeFileSync(
+      path.join(dir, 'contract.json'),
+      JSON.stringify({ id: 'reg-c1', revision: 1, endpoint: 'deployed', authority: { allow_write: true, allow_merge: false, allow_deploy: true } }),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(dir, 'ci-pass.json'),
+      JSON.stringify({ status: 'pass', checks: [{ name: 'unit', status: 'pass' }] }),
+      'utf8',
+    );
+  });
+
+  const noRepoRes = checkIntegration({
+    prHead: 'totally-unverified-sha',
+    ciPath: path.join(repoDir, 'ci-pass.json'),
+  });
+  assert.equal(noRepoRes.exitCode, 2);
+  assert.equal(noRepoRes.ready, false);
+  assert.equal(noRepoRes.blocked, true);
+  assert.equal(noRepoRes.head_fresh, false);
+
+  // E13 via checkIntegration: deployed blocked when allow_merge is false
+  const deployBlocked = checkIntegration({
+    repoDir,
+    prHead: gitHead(repoDir),
+    endpoint: 'deployed',
+    contractPath: path.join(repoDir, 'contract.json'),
+    ciPath: path.join(repoDir, 'ci-pass.json'),
+  });
+  assert.equal(deployBlocked.exitCode, 1);
+  assert.equal(deployBlocked.authority_ok, false);
+
+  // E07 + E32 in shipStack: missing evidence_ref / contract_ref must fail (exit 1), and branch behind main caught while main checked out
+  execFileSync('git', ['-C', repoDir, 'checkout', '-b', 'feat/behind'], { stdio: 'ignore' });
+  fs.writeFileSync(path.join(repoDir, 'feat.mjs'), 'export const f = 1;\n', 'utf8');
+  gitCommit(repoDir, 'feat: behind commit');
+
+  // Advance main so feat/behind has trunk drift while main is checked out
+  execFileSync('git', ['-C', repoDir, 'checkout', 'main'], { stdio: 'ignore' });
+  fs.writeFileSync(path.join(repoDir, 'trunk.mjs'), 'export const t = 2;\n', 'utf8');
+  gitCommit(repoDir, 'chore: trunk move');
+
+  const brokenRefGraph = {
+    graph_id: 'broken-ref-stack',
+    contract_ref: 'contract.json',
+    nodes: [
+      {
+        id: 'A',
+        title: 'Broken evidence',
+        state: 'ACCEPTED',
+        owner: 'w-a',
+        branch: 'main',
+        worktree: null,
+        depends_on: [],
+        contract_ref: 'contract.json',
+        evidence_ref: '.stackpowers/missing-receipt.json',
+        invalidated_by: [],
+      },
+    ],
+  };
+  const brokenRes = shipStack({
+    graph: brokenRefGraph,
+    repoDir,
+    endpoint: 'merge-ready',
+    authority: 'merge-ready',
+    ciPath: path.join(repoDir, 'ci-pass.json'),
+  });
+  assert.equal(brokenRes.exitCode, 1);
+  assert.equal(brokenRes.ready, false);
+  assert.ok(brokenRes.results[0].blockers.some((b) => /evidence_ref/i.test(b)));
+
+  const missingContractGraph = {
+    graph_id: 'missing-contract-stack',
+    contract_ref: 'missing-contract.json',
+    nodes: [
+      {
+        id: 'A',
+        title: 'Missing contract',
+        state: 'ACCEPTED',
+        owner: 'w-a',
+        branch: 'main',
+        worktree: null,
+        depends_on: [],
+        contract_ref: 'missing-contract.json',
+        evidence_ref: null,
+        invalidated_by: [],
+      },
+    ],
+  };
+  const missingContractRes = shipStack({
+    graph: missingContractGraph,
+    repoDir,
+    endpoint: 'merge-ready',
+    ciPath: path.join(repoDir, 'ci-pass.json'),
+  });
+  assert.equal(missingContractRes.exitCode, 1);
+  assert.equal(missingContractRes.ready, false);
+  assert.ok(missingContractRes.results[0].blockers.some((b) => /contract_ref/i.test(b)));
+
+  const driftStackGraph = {
+    graph_id: 'drift-stack',
+    contract_ref: 'contract.json',
+    nodes: [
+      {
+        id: 'A',
+        title: 'Behind trunk branch',
+        state: 'ACCEPTED',
+        owner: 'w-a',
+        branch: 'feat/behind',
+        worktree: null,
+        depends_on: [],
+        contract_ref: 'contract.json',
+        evidence_ref: null,
+        invalidated_by: [],
+      },
+    ],
+  };
+  const driftRes = shipStack({
+    graph: driftStackGraph,
+    repoDir,
+    trunk: 'main',
+    endpoint: 'merge-ready',
+    authority: 'merge-ready',
+    ciPath: path.join(repoDir, 'ci-pass.json'),
+  });
+  assert.equal(driftRes.exitCode, 1);
+  assert.equal(driftRes.ready, false);
+  assert.ok(driftRes.results[0].blockers.some((b) => /trunk drift/i.test(b)));
+
+  // Worktree resolution in shipStack: separate clean worktree ahead of main passes
+  const wtDir = path.join(path.dirname(repoDir), `${path.basename(repoDir)}-wt`);
+  t.after(() => fs.rmSync(wtDir, { recursive: true, force: true }));
+  execFileSync('git', ['-C', repoDir, 'worktree', 'add', '-b', 'feat/wt', wtDir, 'main'], { stdio: 'ignore' });
+  fs.writeFileSync(path.join(wtDir, 'wt.mjs'), 'export const w = 1;\n', 'utf8');
+  gitCommit(wtDir, 'feat: worktree commit');
+  fs.mkdirSync(path.join(wtDir, '.stackpowers', 'runs', 'wt'), { recursive: true });
+  fs.writeFileSync(path.join(wtDir, '.stackpowers', 'runs', 'wt', 'verify.log'), 'PASS\n', 'utf8');
+  const wtReceipt = createReceipt({
+    contractId: 'reg-c1',
+    contractRevision: 1,
+    repoDir: wtDir,
+    verifierId: 'v-ind',
+    verifierRevision: '1.0.0',
+    scenario: 'wt-ship',
+    properties: ['wt'],
+    command: 'node --test',
+    exitStatus: 0,
+    expected: 'pass',
+    observed: 'pass',
+    artifacts: ['.stackpowers/runs/wt/verify.log'],
+    verdict: 'PASS',
+    actor: 'verifier-ind',
+  });
+  fs.writeFileSync(path.join(wtDir, '.stackpowers', 'runs', 'wt', 'receipt.json'), JSON.stringify(wtReceipt, null, 2), 'utf8');
+
+  const wtGraph = {
+    graph_id: 'wt-stack',
+    contract_ref: 'contract.json',
+    nodes: [
+      {
+        id: 'W',
+        title: 'Worktree node',
+        state: 'ACCEPTED',
+        owner: 'w-wt',
+        branch: 'feat/wt',
+        worktree: wtDir,
+        depends_on: [],
+        contract_ref: 'contract.json',
+        evidence_ref: '.stackpowers/runs/wt/receipt.json',
+        invalidated_by: [],
+      },
+    ],
+  };
+  const wtRes = shipStack({
+    graph: wtGraph,
+    repoDir,
+    trunk: 'main',
+    endpoint: 'merge-ready',
+    authority: 'merge-ready',
+    ciPath: path.join(repoDir, 'ci-pass.json'),
+  });
+  assert.equal(wtRes.exitCode, 0, JSON.stringify(wtRes.results));
+  assert.equal(wtRes.ready, true);
+  assert.equal(wtRes.results[0].worktree, wtDir);
+});
