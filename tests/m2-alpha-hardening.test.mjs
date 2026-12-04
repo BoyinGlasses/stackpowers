@@ -591,3 +591,33 @@ test('New-7: trigger-lint enforces read-only ceiling across make-edits/refrain/a
   assert.equal(roOnly.write_allowed, false);
   assert.equal(roOnly.clarification_needed, false);
 });
+
+test('Iter3-2: trigger-lint enforces read-only ceiling with scope/target noun modifiers', () => {
+  for (const prompt of [
+    'No code changes allowed, merge PR #12',
+    'Do not make code edits, merge PR #12',
+    'Without file changes, merge PR #12',
+    'Do not touch existing code, merge PR #12',
+    'Avoid source code modifications, merge PR #12',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.write_allowed, false, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, true, `${prompt}: ${JSON.stringify(r)}`);
+    assert.notEqual(r.endpoint, 'merged', `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  const roExplain = routePreflight({ prompt: 'No code changes, just explain' });
+  assert.equal(roExplain.route, 'investigation');
+  assert.equal(roExplain.write_allowed, false);
+  assert.equal(roExplain.clarification_needed, false);
+
+  const prPrep = routePreflight({ prompt: 'Prepare PR for review, do not merge' });
+  assert.equal(prPrep.route, 'pr-finishing');
+  assert.equal(prPrep.write_allowed, true);
+  assert.equal(prPrep.endpoint, 'merge-ready');
+
+  const revRo = routePreflight({ prompt: 'Review this diff for regressions, do not edit code' });
+  assert.equal(revRo.route, 'review-only');
+  assert.equal(revRo.write_allowed, false);
+  assert.equal(revRo.clarification_needed, false);
+});
