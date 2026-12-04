@@ -1,0 +1,13 @@
+{
+  "name": "mini-app-csv",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "csv-export": "./bin/csv-export.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/unit.test.mjs",
+    "verify": "node verify/run-verify.mjs"
+  }
+}

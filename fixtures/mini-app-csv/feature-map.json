@@ -1,0 +1,21 @@
+{
+  "version": "1",
+  "project": "mini-app-csv",
+  "features": [
+    {
+      "id": "csv-filter-export",
+      "surface": "cli",
+      "description": "Filter JSON records by key=value and write RFC-4180 CSV with stable column order.",
+      "preconditions": [
+        "Input JSON array of objects"
+      ],
+      "command_or_path": "node bin/csv-export.mjs --input <rows.json> --where <col=val> --out <out.csv>",
+      "observable_state": [
+        "Output CSV file bytes on disk matching RFC-4180 quoting and stable header order",
+        "Exit status 0 on success"
+      ],
+      "verifier_recipe": "node verify/run-verify.mjs --variant positive",
+      "negative_control": "known-bad variant breaks RFC-4180 quoting; false-green variant passes mocked unit test while CLI corrupts output"
+    }
+  ]
+}

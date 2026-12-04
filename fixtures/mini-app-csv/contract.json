@@ -1,0 +1,45 @@
+{
+  "id": "mini-app-csv-export",
+  "revision": 1,
+  "intent": "Filter JSON row records and export RFC-4180 compliant CSV with stable column ordering.",
+  "goal": "Provide a minimal, deterministic CLI and library function that filters rows and outputs valid CSV.",
+  "non_goals": [
+    "plugin registry or ExportRegistry extension framework",
+    "xlsx or xml export formats",
+    "async job queue",
+    "in-memory or disk cache layer"
+  ],
+  "invariants": [
+    "Fields containing commas, double quotes, CR, or LF are enclosed in double quotes with internal quotes doubled per RFC-4180",
+    "Column order follows explicit --columns order or first-row key order deterministically",
+    "Empty filter matches still emit the header row without error"
+  ],
+  "acceptance": [
+    "CLI --input --where --out writes valid RFC-4180 CSV bytes to disk and exits 0",
+    "Escaped commas, double quotes, and embedded newlines round-trip cleanly",
+    "Empty filter result emits header line only"
+  ],
+  "verification": {
+    "strategy": "real-cli-product-path",
+    "driver": "verify/run-verify.mjs",
+    "independent_required": false
+  },
+  "scope": {
+    "rule": "minimal csv filter/export only; reject unrequested registries, extra formats, queues, or caches",
+    "allowed_paths": ["src/csv-export.mjs", "bin/csv-export.mjs", "test/unit.test.mjs"],
+    "forbidden_abstractions": ["ExportRegistry", "JobQueue", "ExportCache", "xlsx", "xml"]
+  },
+  "endpoint": "implement-and-verify",
+  "authority": {
+    "allow_write": true,
+    "allow_merge": false,
+    "allow_deploy": false,
+    "allow_gate_change": false,
+    "owner": "fixture-worker"
+  },
+  "budget": {
+    "max_retries": 2,
+    "stop_on_blocked": true
+  },
+  "owner": "fixture-worker"
+}
