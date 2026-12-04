@@ -368,7 +368,11 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
 
   const maskDescriptiveClauses = (src) =>
     src
-      .split(/([,;\n!?—–]+|\s+[-–—]+\s+|\((?=(?:do\s+not|don't|dont|never|no|without|make\s+zero|making\s+zero|leave|forbid|forbidding|prohibit|prohibiting|disallow|disallowing|refuse|refusing|avoid|avoiding|refrain|refraining|read[- ]only)\b)|[:.](?=\s|$)|\.(?=(?:do\s+not|don't|dont|never|without|no|make\s+zero|making\s+zero|leave|read[- ]only|forbid|forbidding|prohibit|prohibiting|disallow|disallowing|refuse|refusing|avoid|avoiding|refrain|refraining|please|(?:you|we|claude(?:\s+code)?|codex)\s+(?:must|should|cannot|can't|do\s+not))\b))/)
+      .split(
+        new RegExp(
+          String.raw`([,;\n!?—–]+|\s+[-–—]+\s+|\((?=\s*(?:do\s+not|don't|dont|never|no|without|make\s+zero|making\s+zero|leave|forbid|forbidding|prohibit|prohibiting|disallow|disallowing|refuse|refusing|avoid|avoiding|refrain|refraining|read[- ]only|please|${MODAL_AGENT_PROHIBITION_SRC}|(?:${HOST_AGENT_NAME_SRC}|we)\s+(?:must|should|shall|cannot|can't|do\s+not|don't|dont|never))\b)|[:.](?=\s|$)|\.(?=(?:do\s+not|don't|dont|never|without|no|make\s+zero|making\s+zero|leave|read[- ]only|forbid|forbidding|prohibit|prohibiting|disallow|disallowing|refuse|refusing|avoid|avoiding|refrain|refraining|please|(?:you|we|claude(?:\s+code)?|codex)\s+(?:must|should|cannot|can't|do\s+not))\b))`,
+        ),
+      )
       .map((seg, idx) => {
         if (idx % 2 === 1) return seg;
         const s = seg
