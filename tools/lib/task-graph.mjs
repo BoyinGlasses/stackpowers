@@ -475,7 +475,9 @@ export function getGraphStatus(graph, { ciData = null, stallThresholdMs = 300000
   const counts = {};
   for (const st of TASK_STATES) counts[st] = 0;
   for (const n of graph?.nodes || []) {
-    if (counts[n.state] !== undefined) counts[n.state]++;
+    if (n && typeof n.state === 'string' && Object.hasOwn(counts, n.state)) {
+      counts[n.state]++;
+    }
   }
 
   const readyRes = validation.valid ? computeReadyQueue(graph) : { ready: [], blocked: [] };
