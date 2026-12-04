@@ -1,0 +1,26 @@
+# Cursor (`cursor`) Host Adapter Notice
+
+- **Support Status:** `unsupported` / `unverified`
+- **Observed Local CLI Probe:** No Cursor binary, plugin manifest, or runtime hooks installed in this environment (`available: false`, `status: "unsupported"`)
+- **Cross-Host Overview:** [Cross-Host Adapter Capability Matrix](../MATRIX.md)
+
+## Packaging Status
+- No `.cursor-plugin/` manifest or Cursor hook package is shipped or tested in Stackpowers.
+- Per `05-catalog-and-packaging.md`, Stackpowers does not fabricate manifest claims or runtime adapter support for unverified hosts (`E10`, Gate 8).
+
+## 8-Area Capability Mapping (`05-catalog-and-packaging.md`)
+
+| Area | Cursor (`cursor`) Status | Honest `E10` Behavior |
+|---|---|---|
+| **1. Discovery / Activation (`discovery`)** | `unsupported` / `unverified` | No Cursor plugin manifest packaged. |
+| **2. Agent Launch / Messaging (`launch`)** | `unsupported` / `unverified` | `subagents_via_sp_cli: false`; no Cursor runtime available. |
+| **3. Model / Reasoning & Telemetry (`model`)** | `unsupported` / `unverified` | `sp budget route --host cursor --json` exits `2` (`status: "BLOCKED"`, `unsupported: true`, `tier: null`); telemetry stays `"unavailable"`. |
+| **4. Isolation & Git Worktree (`worktree`)** | `unsupported` / `unverified` | Not tested on Cursor. |
+| **5. Checkpoints & Compaction (`checkpoint`)** | `unsupported` / `unverified` | Not tested on Cursor. |
+| **6. Runtime Verification (`verification`)** | `unsupported` / `unverified` | Cursor host verification unavailable; select a supported host (`claude`, `agy`, `codex`) for live execution. |
+| **7. CI / PR Authorization (`ci`)** | `unsupported` / `unverified` | Not tested on Cursor. |
+| **8. Events / Wakeups (`wakeup`)** | `unsupported` / `unverified` | `background_wake_daemon: false`; unattended execution unsupported. |
+
+## CLI Guard & Fallback Behavior (`E10`)
+- [`tools/lib/trigger-lint.mjs`](../../tools/lib/trigger-lint.mjs): `node bin/sp.mjs route-preflight --prompt "fix bug" --host cursor --json` sets `host_capabilities.cursor.available = false` (`status: "unsupported"`) and records an explicit `E10` note.
+- [`tools/lib/budget.mjs`](../../tools/lib/budget.mjs): `node bin/sp.mjs budget route --step-type semantic --risk high --host cursor --json` returns exit `2` with `status: "BLOCKED"`, `unsupported: true`, and `tier: null` instead of fabricating reasoning tiers.
