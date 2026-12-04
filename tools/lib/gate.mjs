@@ -175,15 +175,22 @@ export function checkPremiseLoop(history = []) {
 }
 
 function loadGitDiff(repoDir, diffBase) {
-  if (!repoDir || !diffBase) return '';
+  if (!diffBase || typeof diffBase !== 'string' || !diffBase.trim()) {
+    return { ok: false, diff: '', error: 'Explicit --diff-base must be a non-empty git ref' };
+  }
+  if (!repoDir) {
+    return { ok: false, diff: '', error: `Cannot run git diff ${diffBase}: missing repository directory` };
+  }
   try {
-    return execFileSync('git', ['-C', path.resolve(repoDir), 'diff', diffBase], {
+    const diff = execFileSync('git', ['-C', path.resolve(repoDir), 'diff', diffBase.trim()], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: 5000,
     });
-  } catch {
-    return '';
+    return { ok: true, diff, error: null };
+  } catch (err) {
+    const detail = (err.stderr ? String(err.stderr).trim() : '') || err.message || 'git diff failed';
+    return { ok: false, diff: '', error: `git diff ${diffBase.trim()} failed: ${detail}` };
   }
 }
 
@@ -293,7 +300,27 @@ export function evaluateGate({
   }
 
   // 5. Test/gate-weakening detection in diff (E05)
-  const resolvedDiff = diffText !== null && diffText !== undefined ? diffText : loadGitDiff(repoDir, diffBase);
+  let resolvedDiff = '';
+  if (diffText !== null && diffText !== undefined) {
+    resolvedDiff = diffText;
+  } else if (diffBase !== null && diffBase !== undefined) {
+    const diffRes = loadGitDiff(repoDir || baseDir, diffBase);
+    if (!diffRes.ok) {
+      return {
+        verdict: 'FAIL',
+        exitCode: 1,
+        action_required: 'provide-valid-diff-base',
+        violations: [
+          {
+            code: 'GIT_DIFF_FAILED',
+            diff_base: diffBase,
+            message: diffRes.error,
+          },
+        ],
+      };
+    }
+    resolvedDiff = diffRes.diff;
+  }
   const weakening = detectTestWeakening(resolvedDiff);
   if (weakening.weakened) {
     const allowGateChange =
