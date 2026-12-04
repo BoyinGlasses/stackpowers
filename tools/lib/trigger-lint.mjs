@@ -234,7 +234,7 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null } =
   const ambiguityReasons = [];
   const notes = [];
 
-  if (!text) {
+  if (!text || !/[a-z0-9]/i.test(text)) {
     return {
       preflight: true,
       deterministic_preflight_only: true,
@@ -244,13 +244,25 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null } =
       write_boundary: 'none',
       endpoint: 'explain',
       clarification_needed: true,
-      ambiguity_reasons: ['Empty prompt'],
+      ambiguity_reasons: [
+        !text
+          ? 'Empty prompt'
+          : 'Prompt contains no recognizable alphanumeric/word tokens for deterministic routing',
+      ],
       repo_context: repoContext,
       host_capabilities: hostCaps,
       trigger_lint: triggerLint,
-      notes: ['Deterministic preflight only; semantic judgment belongs to the active model.'],
+      notes: [
+        'E15: Read-only default on ambiguous/empty prompt; code modifications require clear authorization.',
+        'Deterministic preflight only; semantic judgment belongs to the active model.',
+      ],
     };
   }
+
+  const readOnlyExplainStart =
+    /^(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|tell\s+me)\s+)*(?:explain|why|how|what\s+(?:does|is|are|did|causes?)|where\s+(?:is|are|does)|trace|describe|summarize|walk\s+(?:me\s+)?through)\b/;
+  const hasWriteConjunction =
+    /\b(?:and|then|also)\s+(?:fix|implement|add|change|edit|refactor|build|write|update|patch|modify|create|remove|delete)\b/;
 
   // Classify route with explicit priority ordering
   if (/\b(eval|hillclimb|benchmark\s+skill|evaluate\s+(skill|agent|workflow))\b/.test(lower)) {
@@ -276,7 +288,7 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null } =
     writeAllowed = false;
     writeBoundary = 'none';
     endpoint = 'review';
-  } else if (/^(explain|why|how|what\s+does|trace|describe|summarize)\b/.test(lower) && !/\b(fix|implement|add|change|edit|refactor|build)\b/.test(lower)) {
+  } else if (readOnlyExplainStart.test(lower) && !hasWriteConjunction.test(lower)) {
     route = 'investigation';
     rigor = 'direct';
     writeAllowed = false;
@@ -293,7 +305,7 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null } =
   } else if (/\b(fast|faster|slow|latency|throughput|memory|optimize|speed\s+up|perf|performance)\b/.test(lower)) {
     route = 'performance';
     rigor = 'engineered';
-    const hasMetric = /\b(\d+\s*(ms|s|sec|mb|gb|kb|rps|qps|%|x)|p95|p99|baseline|benchmark)\b/.test(lower);
+    const hasMetric = /(?:\b\d+(?:\.\d+)?\s*(?:(?:ms|s|sec|mb|gb|kb|rps|qps|x)\b|%)|\b(?:p95|p99|baseline|benchmark)\b)/.test(lower);
     if (!hasMetric) {
       clarificationNeeded = true;
       ambiguityReasons.push('E18: Performance request lacks target metric, threshold, or representative workload/baseline');
