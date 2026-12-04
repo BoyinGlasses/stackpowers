@@ -58,7 +58,17 @@ function runGit(repoDir, args) {
   }
 }
 
-export function probeGitState(repoDir) {
+function parsePorcelainPath(line) {
+  let p = line.slice(3).trim();
+  const arrowIdx = p.indexOf(' -> ');
+  if (arrowIdx !== -1) p = p.slice(arrowIdx + 4).trim();
+  if (p.startsWith('"') && p.endsWith('"') && p.length >= 2) {
+    p = p.slice(1, -1);
+  }
+  return p.replace(/\\/g, '/');
+}
+
+export function probeGitState(repoDir, { ignoreRepoRelPaths = [] } = {}) {
   if (!repoDir) return { isGitRepo: false, head: null, branch: null, dirty: false, dirtyFiles: [] };
   const resolved = path.resolve(repoDir);
   if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
@@ -70,11 +80,12 @@ export function probeGitState(repoDir) {
   }
   const branchRes = runGit(resolved, ['rev-parse', '--abbrev-ref', 'HEAD']);
   const statusRes = runGit(resolved, ['status', '--porcelain']);
+  const ignored = new Set(ignoreRepoRelPaths.map((p) => String(p).replace(/\\/g, '/')));
   const dirtyFiles = statusRes.ok
     ? statusRes.stdout
         .split(/\r?\n/)
         .map((line) => line.replace(/\r$/, ''))
-        .filter((line) => line.length > 0)
+        .filter((line) => line.length > 0 && !ignored.has(parsePorcelainPath(line)))
     : [];
 
   return {
@@ -1059,7 +1070,18 @@ export function reconcileCheckpoint({
 
   const cp = loaded.checkpoint;
   const targetRepo = repoDir ? path.resolve(repoDir) : process.cwd();
-  const git = probeGitState(targetRepo);
+  const ignoreRepoRelPaths = [];
+  try {
+    const repoReal = fs.existsSync(targetRepo) ? fs.realpathSync(targetRepo) : targetRepo;
+    const fileReal = fs.existsSync(loaded.file) ? fs.realpathSync(loaded.file) : path.resolve(loaded.file);
+    const rel = path.relative(repoReal, fileReal).replace(/\\/g, '/');
+    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+      ignoreRepoRelPaths.push(rel);
+    }
+  } catch {
+    // ignore path normalization fallback
+  }
+  const git = probeGitState(targetRepo, { ignoreRepoRelPaths });
   if (!git.isGitRepo) {
     return {
       ok: false,
