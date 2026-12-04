@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { checkFreshness, validateReceipt } from './evidence.mjs';
-import { checkIntegration, endpointRank, resolveAuthority } from './integration.mjs';
+import { checkIntegration, endpointRank, evaluateCiStatus, resolveAuthority } from './integration.mjs';
 
 export const TASK_STATES = [
   'PENDING',
@@ -407,9 +407,35 @@ export function detectWaitVsStall(graph, { ciData = null, stallThresholdMs = 300
     return { ok: false, exitCode: 2, error: 'Invalid graph object', waiting: [], stalled: [], active: [] };
   }
 
-  const nowMs = now ? new Date(now).getTime() : Date.now();
-  const threshold = Number.isFinite(Number(stallThresholdMs)) ? Number(stallThresholdMs) : 300000;
-  const ciPending = Boolean(ciData && typeof ciData === 'object' && String(ciData.status || '').toLowerCase() === 'pending');
+  let nowMs = Date.now();
+  if (now !== null && now !== undefined) {
+    if ((typeof now !== 'string' && typeof now !== 'number' && !(now instanceof Date)) || (typeof now === 'string' && !now.trim())) {
+      return { ok: false, exitCode: 2, error: `Invalid --now timestamp: "${now}"`, waiting: [], stalled: [], active: [] };
+    }
+    nowMs = new Date(now).getTime();
+    if (!Number.isFinite(nowMs)) {
+      return { ok: false, exitCode: 2, error: `Invalid --now timestamp: "${now}"`, waiting: [], stalled: [], active: [] };
+    }
+  }
+
+  let threshold = 300000;
+  if (stallThresholdMs !== null && stallThresholdMs !== undefined) {
+    const parsed = typeof stallThresholdMs === 'string' && stallThresholdMs.trim() === '' ? NaN : Number(stallThresholdMs);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      return {
+        ok: false,
+        exitCode: 2,
+        error: `Invalid --stale-ms threshold "${stallThresholdMs}": expected non-negative finite number`,
+        waiting: [],
+        stalled: [],
+        active: [],
+      };
+    }
+    threshold = parsed;
+  }
+
+  const ciEval = ciData !== null && ciData !== undefined ? evaluateCiStatus(ciData) : null;
+  const ciPending = Boolean(ciEval && ciEval.ci_status === 'pending');
 
   const waiting = [];
   const stalled = [];
@@ -423,17 +449,33 @@ export function detectWaitVsStall(graph, { ciData = null, stallThresholdMs = 300
         classification: 'WAITING',
         stalled: false,
         waiting_on: node.waiting_on || (ciPending ? 'ci' : node.state.toLowerCase()),
-        reason: node.waiting_reason || (ciPending ? 'CI checks pending' : `Waiting in ${node.state}`),
+        reason: node.waiting_reason || (ciPending ? (ciEval.blockers[0] || 'CI checks pending') : `Waiting in ${node.state}`),
       });
       continue;
     }
 
     if (node.state === 'RUNNING' || node.state === 'VERIFYING') {
-      const hbRaw = node.last_heartbeat_at || node.last_heartbeat || node.updated_at || null;
-      const hbMs = hbRaw ? new Date(hbRaw).getTime() : NaN;
-      const ageMs = Number.isFinite(hbMs) ? Math.max(0, nowMs - hbMs) : null;
+      const hbRaw = node.last_heartbeat_at ?? node.last_heartbeat ?? node.updated_at ?? null;
+      const hbMs = isNonEmptyString(hbRaw) || typeof hbRaw === 'number' ? new Date(hbRaw).getTime() : NaN;
+      if (!Number.isFinite(hbMs)) {
+        stalled.push({
+          id: node.id,
+          state: node.state,
+          owner: node.owner,
+          classification: 'STALLED',
+          stalled: true,
+          heartbeat_age_ms: null,
+          stall_threshold_ms: threshold,
+          invalid_heartbeat: hbRaw !== null,
+          reason: hbRaw !== null ? `Invalid heartbeat timestamp "${hbRaw}"` : 'Missing heartbeat timestamp',
+          action_required: 'recover-worker',
+        });
+        continue;
+      }
 
-      if (ageMs !== null && ageMs > threshold) {
+      const ageMs = Math.max(0, nowMs - hbMs);
+
+      if (ageMs > threshold) {
         stalled.push({
           id: node.id,
           state: node.state,
@@ -483,10 +525,13 @@ export function getGraphStatus(graph, { ciData = null, stallThresholdMs = 300000
   const readyRes = validation.valid ? computeReadyQueue(graph) : { ready: [], blocked: [] };
   const stallRes = detectWaitVsStall(graph, { ciData, stallThresholdMs, now });
   const invalidatedNodes = (graph?.nodes || []).filter((n) => Array.isArray(n.invalidated_by) && n.invalidated_by.length > 0).map((n) => n.id);
+  const ok = validation.valid && stallRes.exitCode !== 2;
+  const exitCode = stallRes.exitCode === 2 ? 2 : validation.valid ? 0 : 1;
 
   return {
-    ok: validation.valid,
-    exitCode: validation.valid ? 0 : 1,
+    ok,
+    exitCode,
+    ...(stallRes.error ? { error: stallRes.error } : {}),
     graph_id: graph?.graph_id ?? null,
     contract_ref: graph?.contract_ref ?? null,
     updated_at: graph?.updated_at ?? null,
