@@ -1804,3 +1804,130 @@ test('trigger-lint Iteration 13b: objectless EXTENDED_MUTATE chains, and-also, p
     }
   }
 });
+
+test('trigger-lint Iteration 14a: objectless mutates, relative branch-6 ship/mutate stops, closing delimiters, spaced slash, and O(n) ReDoS checks', () => {
+  // High #1: PR branch-6 ship stops (and/or do not merge [PR])
+  for (const prompt of [
+    'Prepare PR for branch that fails and do not merge, then merge PR',
+    'Prepare PR for branch that fails and do not merge PR, then merge PR',
+    'Prepare PR for branch that fails or do not merge PR, then merge PR',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'pr-finishing', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, true, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.endpoint, 'merge-ready', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // High #1: Objectless single extended/core mutates inside and outside relative clauses
+  for (const prompt of [
+    'Fix bug in handler that fails and do not update',
+    'Fix bug in handler that fails and do not modify',
+    'Fix bug in handler that fails and do not patch',
+    'Fix bug in handler that fails and do not delete',
+    'Fix bug in handler that fails and do not touch',
+    'Fix bug when handlers do not modify X and do not update',
+    'Fix bug, do not update',
+    'Fix bug, do not patch',
+    'Fix bug, do not delete',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'investigation', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, false, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_boundary, 'none', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, true, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  const explainObjectless = routePreflight({ prompt: 'Explain PR, do not update' });
+  assert.equal(explainObjectless.route, 'investigation');
+  assert.equal(explainObjectless.write_allowed, false);
+  assert.equal(explainObjectless.clarification_needed, false);
+
+  // High #1 guardrails: descriptive objects (modify X, them, state) and ATK8-GWO remain writable
+  for (const prompt of [
+    'Fix bug: functions that fail and do not modify X',
+    'Fix functions that fail and do not modify X',
+    'Fix functions that fail and do not modify them',
+    'Fix records that match filter and do not update them',
+    'Fix handlers that validate items and do not delete them',
+    'Fix bug in handlers that crash and do not update state',
+    'Fix bug when handlers fail and do not modify X',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'bug-fix', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, true, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  for (const [prompt, expectedRoute] of [
+    ['Explain code, do not update cache, and edit files', 'feature'],
+    ['Explain code, do not delete cache and edit files', 'feature'],
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, expectedRoute, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, true, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // High #2: Closing delimiters ), ], }, |, > and whitespace-bounded / before prohibitions
+  for (const prompt of [
+    'Fix bug (in auth) do not edit files',
+    'Fix bug [auth] do not edit files',
+    'Fix bug {auth} do not edit files',
+    'Fix bug | do not edit files',
+    'Fix bug > do not edit files',
+    'Fix bug / do not edit files',
+    'Fix bug (in auth) do not update or delete',
+    'Fix bug [auth] do not update or delete',
+    'Fix bug / do not update or delete',
+    'Fix bug, (in auth) do not update or delete',
+    'Fix bug in handler that fails (in auth) do not edit files',
+    'Fix bug in handler that fails [auth] do not edit files',
+    'Fix bug in handler that fails / do not edit files',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'investigation', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, false, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_boundary, 'none', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, true, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  for (const prompt of [
+    'Explain PR (in auth) do not update and delete',
+    'Explain PR / do not update and delete',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'investigation', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, false, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // High #2 guardrails: path tokens (src/do, foo/bar) and descriptive (some) handlers stay writable
+  for (const prompt of [
+    'Fix bug: (some) handlers do not update or delete',
+    'Fix bug in src/do',
+    'Fix bug in foo/bar',
+    'Fix bug in src/avoid/handler.js',
+    'Fix bug in handler that fails (v2) and does not edit files',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'bug-fix', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, true, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // O(n) ReDoS checks at n=4000 for closing delimiters, slash separators, and branch-6 relative stops
+  for (const [buildPrompt, expectedRoute, expectedWrite] of [
+    [(n) => `Fix bug ${'(auth) '.repeat(n)}do not edit files`, 'investigation', false],
+    [(n) => `Fix bug ${'/ '.repeat(n)}do not edit files`, 'investigation', false],
+    [(n) => `Fix bug in handler that ${'fails and does not '.repeat(n)}update`, 'bug-fix', true],
+    [(n) => `Prepare PR for branch that ${'fails and '.repeat(n)}do not merge PR, then merge PR`, 'pr-finishing', true],
+  ]) {
+    const t0 = performance.now();
+    const r = routePreflight({ prompt: buildPrompt(4000) });
+    const dt = performance.now() - t0;
+    assert.equal(r.route, expectedRoute);
+    assert.equal(r.write_allowed, expectedWrite);
+    assert.ok(dt < 5000, `Iteration 14a ReDoS n=4000 took ${dt.toFixed(1)}ms`);
+  }
+});
