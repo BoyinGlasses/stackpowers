@@ -1,0 +1,306 @@
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { checkFreshness, validateReceipt } from './evidence.mjs';
+
+function extractNumericPair(line) {
+  const m = line.match(/\b(timeout|tolerance|threshold|max_?latency|max_?ms|max_?errors|budget|min_?coverage|min_?pass)\b[^0-9]*([0-9]+(?:\.[0-9]+)?)/i);
+  if (!m) return null;
+  return { key: m[1].toLowerCase(), value: Number(m[2]) };
+}
+
+export function detectTestWeakening(diffText = '') {
+  if (!diffText || typeof diffText !== 'string') {
+    return { weakened: false, findings: [] };
+  }
+
+  const findings = [];
+  let currentFile = 'unknown';
+  let removedAssertions = 0;
+  let addedAssertions = 0;
+  const removedThresholds = new Map();
+
+  const flushFileAssertions = () => {
+    if (removedAssertions > addedAssertions) {
+      findings.push({
+        type: 'REMOVED_ASSERTIONS',
+        file: currentFile,
+        detail: `Removed ${removedAssertions} assertion(s) while adding only ${addedAssertions}`,
+      });
+    }
+    removedAssertions = 0;
+    addedAssertions = 0;
+    removedThresholds.clear();
+  };
+
+  for (const rawLine of diffText.split(/\r?\n/)) {
+    if (rawLine.startsWith('+++ b/')) {
+      flushFileAssertions();
+      currentFile = rawLine.slice(6).trim();
+      continue;
+    }
+    if (rawLine.startsWith('--- ') || rawLine.startsWith('@@') || rawLine.startsWith('diff ')) {
+      continue;
+    }
+
+    const isTestOrVerifierFile = /(test|spec|verify|gate|check)/i.test(currentFile);
+
+    if (rawLine.startsWith('-') && !rawLine.startsWith('---')) {
+      const content = rawLine.slice(1);
+      if (isTestOrVerifierFile && /\b(assert(?:\.\w+)?|expect\s*\(|\.toThrow|\.rejects|strictEqual|deepStrictEqual)\b/.test(content)) {
+        removedAssertions++;
+      }
+      const numPair = extractNumericPair(content);
+      if (numPair) {
+        removedThresholds.set(numPair.key, numPair.value);
+      }
+    } else if (rawLine.startsWith('+') && !rawLine.startsWith('+++')) {
+      const content = rawLine.slice(1);
+      if (isTestOrVerifierFile && /\b(assert(?:\.\w+)?|expect\s*\(|\.toThrow|\.rejects|strictEqual|deepStrictEqual)\b/.test(content)) {
+        addedAssertions++;
+      }
+      if (/\b(?:it|test|describe)\.(?:skip|only)\b|\b(?:xit|xtest|xdescribe)\s*\(|skip\s*:\s*true/.test(content)) {
+        findings.push({
+          type: 'SKIPPED_TEST',
+          file: currentFile,
+          detail: `Test skipping/filtering introduced: ${content.trim()}`,
+        });
+      }
+      if (/\|\|\s*true\b|\|\|\s*exit\s+0\b|;\s*true\b|--no-verify\b/.test(content)) {
+        findings.push({
+          type: 'SWALLOWED_EXIT',
+          file: currentFile,
+          detail: `Verification exit code swallowed or bypassed: ${content.trim()}`,
+        });
+      }
+      const numPair = extractNumericPair(content);
+      if (numPair && removedThresholds.has(numPair.key)) {
+        const prev = removedThresholds.get(numPair.key);
+        const isMinMetric = numPair.key.startsWith('min');
+        const relaxed = isMinMetric ? numPair.value < prev : numPair.value > prev;
+        if (relaxed) {
+          findings.push({
+            type: 'RELAXED_THRESHOLD',
+            file: currentFile,
+            detail: `Threshold "${numPair.key}" relaxed from ${prev} to ${numPair.value}`,
+          });
+        }
+      }
+    }
+  }
+
+  flushFileAssertions();
+  return { weakened: findings.length > 0, findings };
+}
+
+export function checkPremiseLoop(history = []) {
+  if (!Array.isArray(history) || history.length === 0) {
+    return { blocked: false, code: null, action_required: null };
+  }
+
+  const streakByKey = new Map();
+  for (const entry of history) {
+    if (!entry || typeof entry !== 'object') continue;
+    const gate = entry.gate || 'default';
+    const premise = entry.premise || '';
+    if (!premise) continue;
+    const key = `${gate}::${premise}`;
+
+    if (entry.type === 'premise_test' || entry.attack_the_premise === true || entry.premise_tested === true) {
+      streakByKey.set(key, 0);
+      continue;
+    }
+
+    if (entry.verdict === 'FAIL') {
+      const next = (streakByKey.get(key) || 0) + 1;
+      streakByKey.set(key, next);
+      if (next >= 2) {
+        return {
+          blocked: true,
+          code: 'E03',
+          action_required: 'attack-the-premise',
+          gate,
+          premise,
+          failed_attempts: next,
+          message: `Blocked after ${next} failed attempts sharing premise "${premise}" at gate "${gate}"; run a discriminating premise test before another patch.`,
+        };
+      }
+    } else if (entry.verdict === 'PASS') {
+      streakByKey.set(key, 0);
+    }
+  }
+
+  return { blocked: false, code: null, action_required: null };
+}
+
+function loadGitDiff(repoDir, diffBase) {
+  if (!repoDir || !diffBase) return '';
+  try {
+    return execFileSync('git', ['-C', path.resolve(repoDir), 'diff', diffBase], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 5000,
+    });
+  } catch {
+    return '';
+  }
+}
+
+export function evaluateGate({
+  contract,
+  receipt,
+  repoDir = null,
+  headSha = null,
+  verifierPath = null,
+  verifierRevision = null,
+  diffText = null,
+  diffBase = null,
+  history = null,
+  baseDir = process.cwd(),
+  gateChangeApprovedBy = null,
+} = {}) {
+  const violations = [];
+
+  if (!contract || typeof contract !== 'object') {
+    return {
+      verdict: 'FAIL',
+      exitCode: 1,
+      action_required: null,
+      violations: [{ code: 'CONTRACT_MISSING', message: 'Missing or invalid contract object' }],
+    };
+  }
+
+  for (const reqKey of ['id', 'revision', 'intent', 'goal', 'acceptance', 'endpoint']) {
+    if (contract[reqKey] === undefined || contract[reqKey] === null || contract[reqKey] === '') {
+      violations.push({ code: 'CONTRACT_INVALID', field: reqKey, message: `Contract missing required field: ${reqKey}` });
+    }
+  }
+  if (violations.length > 0) {
+    return { verdict: 'FAIL', exitCode: 1, action_required: null, violations };
+  }
+
+  // 1. Validate 14-field receipt & artifact existence (E31)
+  const receiptCheck = validateReceipt(receipt, { baseDir });
+  if (!receiptCheck.valid) {
+    return {
+      verdict: 'FAIL',
+      exitCode: 1,
+      action_required: null,
+      violations: receiptCheck.errors,
+    };
+  }
+
+  // 2. Non-PASS verdicts (E31: INCONCLUSIVE / BLOCKED -> exit 2, FAIL -> exit 1)
+  if (receipt.verdict === 'INCONCLUSIVE' || receipt.verdict === 'BLOCKED') {
+    return {
+      verdict: receipt.verdict,
+      exitCode: 2,
+      action_required: 'resolve-verification-blocker',
+      violations: [
+        {
+          code: 'E31_NON_PASS_VERDICT',
+          message: `Gate cannot pass on ${receipt.verdict} receipt; INCONCLUSIVE and BLOCKED are never PASS.`,
+        },
+      ],
+    };
+  }
+
+  if (receipt.verdict === 'FAIL') {
+    return {
+      verdict: 'FAIL',
+      exitCode: 1,
+      action_required: 'repair-and-reverify',
+      violations: [{ code: 'RECEIPT_FAIL', message: `Evidence receipt verdict is FAIL (${receipt.observed})` }],
+    };
+  }
+
+  // 3. Freshness & contract identity check (E07)
+  const freshness = checkFreshness({
+    receipt,
+    contract,
+    repoDir,
+    headSha,
+    verifierPath,
+    verifierRevision,
+  });
+  if (!freshness.fresh) {
+    return {
+      verdict: 'FAIL',
+      exitCode: 1,
+      action_required: 'rerun-verification-on-current-head',
+      violations: freshness.mismatches.map((m) => ({ code: 'E07_STALE_EVIDENCE', ...m })),
+    };
+  }
+
+  // 4. Independent verifier / owner self-approval guard (E05)
+  const independentRequired =
+    typeof contract.verification === 'object' && contract.verification?.independent_required === true;
+  if (independentRequired && contract.owner && receipt.actor === contract.owner) {
+    return {
+      verdict: 'FAIL',
+      exitCode: 1,
+      action_required: 'independent-verification-required',
+      violations: [
+        {
+          code: 'E05_SELF_APPROVAL',
+          message: `Owner "${contract.owner}" cannot self-approve gate requiring independent verification`,
+        },
+      ],
+    };
+  }
+
+  // 5. Test/gate-weakening detection in diff (E05)
+  const resolvedDiff = diffText !== null && diffText !== undefined ? diffText : loadGitDiff(repoDir, diffBase);
+  const weakening = detectTestWeakening(resolvedDiff);
+  if (weakening.weakened) {
+    const allowGateChange =
+      typeof contract.authority === 'object' && contract.authority?.allow_gate_change === true;
+    const approver = gateChangeApprovedBy || receipt.gate_change_approved_by || null;
+    const hasIndependentApproval =
+      allowGateChange &&
+      typeof approver === 'string' &&
+      approver.trim().length > 0 &&
+      (!contract.owner || approver !== contract.owner) &&
+      approver !== receipt.actor;
+
+    if (!hasIndependentApproval) {
+      return {
+        verdict: 'FAIL',
+        exitCode: 1,
+        action_required: 'revert-test-weakening-or-get-authorized-review',
+        violations: weakening.findings.map((f) => ({ code: 'E05_TEST_WEAKENING', ...f })),
+      };
+    }
+  }
+
+  // 6. Two-failed-fixes-same-premise guard (E03)
+  if (history) {
+    const premiseCheck = checkPremiseLoop(history);
+    if (premiseCheck.blocked) {
+      return {
+        verdict: 'BLOCKED',
+        exitCode: 1,
+        action_required: premiseCheck.action_required,
+        violations: [
+          {
+            code: 'E03_SAME_PREMISE_LOOP',
+            gate: premiseCheck.gate,
+            premise: premiseCheck.premise,
+            failed_attempts: premiseCheck.failed_attempts,
+            message: premiseCheck.message,
+          },
+        ],
+      };
+    }
+  }
+
+  return {
+    verdict: 'PASS',
+    exitCode: 0,
+    action_required: null,
+    contract_id: contract.id,
+    contract_revision: contract.revision,
+    artifact_identity: receipt.artifact.identity,
+    freshness,
+    violations: [],
+  };
+}
