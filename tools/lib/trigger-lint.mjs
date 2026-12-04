@@ -298,23 +298,91 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
 
   const SCOPE_NOUN_MOD_SRC =
     '(?:(?:any|all|the|this|existing)\\s+)?(?:(?:source\\s+code|existing\\s+code|code|files?|repo|repository|source)\\s+)?';
-  const descriptiveClauseStripped = lower.replace(
-    new RegExp(
-      String.raw`\b(?:that|which|who|where|when|if|while)\s+(?:(?:they|it|these|those|(?:the|a|an)\s+[a-z0-9_-]+|[a-z0-9_-]+s)\s+)?(?:do\s+not|don't|dont|never|refuse(?:\s+to)?)\s+(?:mak(?:e|ing)\s+(?:any\s+)?)?${SCOPE_NOUN_MOD_SRC}(?:edits?|changes?|modifications?|writ(?:e|ing)|edit(?:ing)?|modif(?:y|ying)|chang(?:e|ing)|touch(?:ing)?)\b`,
-      'g',
-    ),
-    ' ',
-  );
+  const STRICT_PROHIBITION_LEADER_SRC =
+    "(?:(?:do\\s+not|don't|dont)\\s+(?:allow|permit)(?:\\s+(?:any(?:one)?|anybody|us|me|agents?)?(?:\\s+to)?)?|do\\s+not|don't|dont|never|without|no|refuse(?:\\s+to)?|forbid|prohibit|disallow|refrain\\s+from|avoid)";
+  const FULL_NEGATION_LEADER_SRC = `(?:${STRICT_PROHIBITION_LEADER_SRC}|not)`;
+  const WRITE_TARGET_SRC =
+    '(?:edits?|changes?|modifications?|writ(?:e|ing)|edit(?:ing)?|modif(?:y|ying)|chang(?:e|ing)|touch(?:ing)?)';
+  const MUTATE_OR_SHIP_TARGET_SRC =
+    '(?:edits?|changes?|modifications?|edit(?:ing)?|modif(?:y|ying)|writ(?:e|ing)|chang(?:e|ing)|touch(?:ing)?|merg(?:e|ing)|deploy(?:ing)?|push(?:ing)?|ship(?:ping)?)';
   const ZERO_NOUN_SRC =
-    '(?:(?:any|all|the|this|existing)\\s+)?(?:(?:source\\s+code|existing\\s+code|code)\\s+(?:edits?|changes?|modifications?|writ(?:e|ing)|edit(?:ing)?|modif(?:y|ying)|touch(?:ing)?)|(?:(?:files?|repo|repository|source)\\s+)?(?:edits?|modifications?|writ(?:e|ing)|edit(?:ing)?|modif(?:y|ying)|touch(?:ing)?))';
+    '(?:(?:any|all|the|this|existing)\\s+)?(?:(?:source\\s+code|existing\\s+code|code|files?|repo|repository|source)\\s+)?(?:edits?|changes?|modifications?|writ(?:e|ing)|edit(?:ing)?|modif(?:y|ying)|touch(?:ing)?)';
+  const MUTATING_VERB_SRC =
+    'fix|implement|add|change|edit|refactor|build|write|update|patch|modify|create|remove|delete|merge|deploy|push|ship';
+  const REPORTING_VERB_SRC =
+    '(?:responds?|responded|returns?|returned|yields?|yielded|produces?|produced|emits?|emitted|outputs?|shows?|showed|reports?|reported|contains?|contained|includes?|included|receives?|received|generates?|generated|logs?|logged|prints?|printed|finds?|found)';
+
+  const MATRIX_BEFORE_REL_RE =
+    /\b(?:ensure|make\s+sure|be\s+sure|guarantee|verify|confirm|require|request|insist|specify|state|note|remember|promise|check|expect|mean|ask|tell|warn)(?:s|ed|ing)?\s*$|\b(?:so|such|way|manner|mode)\s*$/i;
+  const AGENT_SUBJECT_RE =
+    /^\s*(?:you|we|i|the\s+agent|agents?|the\s+assistant|the\s+model|claude|codex|stackpowers)\b/i;
+  const REL_STOP_RE = new RegExp(
+    String.raw`\b(?:when|where|while|if|unless|because|although|though)\b|\b(?:and|then|also|but|yet|instead)\s+(?:(?:please|kindly|just|now|simply|only)\s+)*(?:${MUTATING_VERB_SRC}|explain|analyze|analyse|describe|summarize|review|audit|inspect|check|verify)\b`,
+    'i',
+  );
+  const NEG_CUE_RE =
+    /\b(?:do\s+not|don't|dont|does\s+not|doesn't|never|refuse|forbid|prohibit|disallow|without|no|zero)\b/i;
+  const REPORTING_ZERO_RE = new RegExp(
+    String.raw`\b${REPORTING_VERB_SRC}\s+(?:with\s+)?zero\s+${ZERO_NOUN_SRC}(?:\s*(?:,|or|and)\s+(?:with\s+)?zero\s+${ZERO_NOUN_SRC})*\b`,
+    'gi',
+  );
+  const SUBORD_STATE_ZERO_RE = new RegExp(
+    String.raw`\b(?:when|where|while|that|which)\b[^,;.:\n!?—–]*?\b(?:has|have|had|gets?|got)\s+(?:with\s+)?zero\s+${ZERO_NOUN_SRC}(?:\s*(?:,|or|and)\s+(?:with\s+)?zero\s+${ZERO_NOUN_SRC})*\b`,
+    'gi',
+  );
+  const ADV_SUBJ_START_RE =
+    /^\s*(?!you\b|we\b|i\b|the\s+agent\b|agents?\b|the\s+assistant\b|the\s+model\b|claude\b|codex\b|stackpowers\b|mak(?:e|ing)\b|zero\b|no\b|not\b|never\b|refus(?:e|ing)\b|forbid(?:ding)?\b|prohibit(?:ing)?\b|avoid(?:ing)?\b|without\b|do(?:ing)?\b)(?:they|it|these|those|(?:the|a|an)\s+[a-z0-9_-]+|[a-z0-9_-]+)\s+(?!ing\b)/i;
+  const FINITE_NEG_WRITE_RE = new RegExp(
+    String.raw`\b(?:do\s+not|don't|dont|does\s+not|doesn't|never|fail(?:s)?\s+to)\s+(?:mak(?:e|ing)\s+(?:any\s+)?)?${SCOPE_NOUN_MOD_SRC}${WRITE_TARGET_SRC}\b`,
+    'i',
+  );
+
+  const maskDescriptiveClauses = (src) =>
+    src
+      .split(/([,;.:\n!?—–]+)/)
+      .map((seg, idx) => {
+        if (idx % 2 === 1) return seg;
+        const s = seg.replace(REPORTING_ZERO_RE, ' ').replace(SUBORD_STATE_ZERO_RE, ' ');
+        let out = '';
+        let pos = 0;
+        const clauseIntroRe = /\b(?:that|which|who|when|where|while)\b/g;
+        let m;
+        while ((m = clauseIntroRe.exec(s)) !== null) {
+          if (m.index < pos) continue;
+          const kw = m[0];
+          const before = s.slice(0, m.index);
+          if (!before.trim()) continue;
+          const afterKw = s.slice(m.index + kw.length);
+          if (kw === 'that' || kw === 'which' || kw === 'who') {
+            if (MATRIX_BEFORE_REL_RE.test(before) || AGENT_SUBJECT_RE.test(afterKw)) continue;
+          } else if (!ADV_SUBJ_START_RE.test(afterKw)) {
+            continue;
+          }
+          const stopMatch = REL_STOP_RE.exec(afterKw);
+          const relEnd = stopMatch ? m.index + kw.length + stopMatch.index : s.length;
+          const span = s.slice(m.index, relEnd);
+          if (kw === 'that' || kw === 'which' || kw === 'who') {
+            if (!NEG_CUE_RE.test(span)) continue;
+          } else if (!FINITE_NEG_WRITE_RE.test(span)) {
+            continue;
+          }
+          out += s.slice(pos, m.index) + ' ';
+          pos = relEnd;
+          clauseIntroRe.lastIndex = pos;
+        }
+        return out + s.slice(pos);
+      })
+      .join('');
+
+  const prohibitionText = maskDescriptiveClauses(lower);
   const hasReadOnlyProhibition =
     new RegExp(
-      String.raw`\b(?:(?:do\s+not|don't|dont)\s+allow(?:\s+any)?|do\s+not|don't|dont|never|without|no|refuse(?:\s+to)?|forbid|refrain\s+from|avoid)\s+(?:mak(?:e|ing)\s+(?:any\s+)?)?${SCOPE_NOUN_MOD_SRC}(?:edits?|changes?|modifications?|writ(?:e|ing)|edit(?:ing)?|modif(?:y|ying)|chang(?:e|ing)|touch(?:ing)?)\b|\b(?:(?:with|mak(?:e|ing))\s+)?zero\s+${ZERO_NOUN_SRC}\b|\bleave\s+(?:all\s+|the\s+|existing\s+)?(?:files?|code|repo|repository|everything)\s+untouched\b|\bread[- ]only\b`,
-    ).test(descriptiveClauseStripped);
-  const strippedNegations = lower
+      String.raw`\b${STRICT_PROHIBITION_LEADER_SRC}\s+(?:mak(?:e|ing)\s+(?:any\s+)?)?${SCOPE_NOUN_MOD_SRC}${WRITE_TARGET_SRC}\b|\b(?:(?:with|mak(?:e|ing))\s+)?zero\s+${ZERO_NOUN_SRC}\b|\bleave\s+(?:all\s+|the\s+|existing\s+)?(?:files?|code|repo|repository|everything)\s+untouched\b|\bread[- ]only\b`,
+    ).test(prohibitionText);
+  const strippedNegations = prohibitionText
     .replace(
       new RegExp(
-        String.raw`\b(?:(?:do\s+not|don't|dont)\s+allow(?:\s+any)?|do\s+not|don't|dont|never|without|no|not|refuse(?:\s+to)?|forbid|refrain\s+from|avoid)\s+(?:auto[- ]?)?(?:mak(?:e|ing)\s+(?:any\s+)?)?${SCOPE_NOUN_MOD_SRC}(?:edits?|changes?|modifications?|edit(?:ing)?|modif(?:y|ying)|writ(?:e|ing)|chang(?:e|ing)|touch(?:ing)?|merge|deploy|push|ship)(?:\s+(?:any\s+|all\s+|the\s+|this\s+|existing\s+)*(?:files?|source\s+code|code|repo|repository|anything|everything))?\b`,
+        String.raw`\b${FULL_NEGATION_LEADER_SRC}\s+(?:auto[- ]?)?(?:mak(?:e|ing)\s+(?:any\s+)?)?${SCOPE_NOUN_MOD_SRC}${MUTATE_OR_SHIP_TARGET_SRC}(?:\s+(?:any\s+|all\s+|the\s+|this\s+|existing\s+)*(?:files?|source\s+code|code|repo|repository|anything|everything))?\b`,
         'g',
       ),
       ' ',
@@ -328,8 +396,7 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
     )
     .replace(/\bleave\s+(?:all\s+|the\s+|existing\s+)?(?:files?|code|repo|repository|everything)\s+untouched\b/g, ' ')
     .replace(/\bmerge[- ]ready\b/g, ' ');
-  const MUTATING_VERB_SRC =
-    'fix|implement|add|change|edit|refactor|build|write|update|patch|modify|create|remove|delete|merge|deploy|push|ship';
+  const conditionalMainMatch = lower.match(/^(?:if|when|while|whenever|assuming|given)\b[^,;.:\n!?—–]*[,;:]\s*(.+)$/);
   const hasMutatingAction =
     new RegExp(
       String.raw`\b(?:and|then|also|but|yet|instead)\s+(?:(?:please|kindly|just|now|simply|only)\s+)*(?:${MUTATING_VERB_SRC})\b`,
@@ -365,7 +432,13 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
       writeBoundary = 'none';
       endpoint = 'explain';
     }
-  } else if (readOnlyExplainStart.test(lower) && !hasWriteConjunction.test(lower)) {
+  } else if (
+    (readOnlyExplainStart.test(lower) && !hasWriteConjunction.test(lower)) ||
+    (conditionalMainMatch &&
+      readOnlyExplainStart.test(conditionalMainMatch[1]) &&
+      !hasWriteConjunction.test(lower) &&
+      !hasMutatingAction)
+  ) {
     route = 'investigation';
     rigor = 'direct';
     writeAllowed = false;
@@ -410,7 +483,9 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
   ) {
     route = 'pr-finishing';
     rigor = 'verified';
-    const mergeForbidden = /\b(?:(?:do\s+not|don't|dont)\s+allow(?:\s+any)?|do\s+not|don't|dont|never|without|no|not|refuse(?:\s+to)?|forbid)\s+(?:auto[- ]?)?merg(?:e|ing)\b/.test(lower);
+    const mergeForbidden = new RegExp(
+      String.raw`\b${FULL_NEGATION_LEADER_SRC}\s+(?:any\s+)?(?:auto[- ]?)?merg(?:e|ing)\b`,
+    ).test(lower);
     endpoint = !mergeForbidden && /\bmerge\b/.test(lower) && !/\bmerge[- ]ready\b/.test(lower) ? 'merged' : 'merge-ready';
   } else if (/\b(fast|faster|slow|latency|throughput|memory|optimize|speed\s+up|perf|performance)\b/.test(lower)) {
     route = 'performance';
