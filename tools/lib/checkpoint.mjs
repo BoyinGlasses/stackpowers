@@ -394,7 +394,7 @@ export function validateCheckpoint(checkpoint) {
 function formatInlineList(arr) {
   if (!Array.isArray(arr) || arr.length === 0) return '(none)';
   if (
-    arr.some((item) => item.includes('; ') || /[\r\n]/.test(item)) ||
+    arr.some((item) => item.includes('; ') || /[\r\n]/.test(item) || item.trim() === '') ||
     arr[0].trim().startsWith('[') ||
     (arr.length === 1 && arr[0].trim() === '(none)')
   ) {
@@ -493,10 +493,15 @@ export function serializeCheckpointMarkdown(checkpoint) {
   const b = checkpoint.budget_next_step || {};
   const files = checkpoint.files_to_read || [];
 
-  const contractIdStr = g.contract_id ? `\`${escInlineText(g.contract_id)}\`` : '`(none)`';
+  const contractIdStr = g.contract_id
+    ? `\`${escInlineText(g.contract_id).replace(/`/g, '\\`')}\``
+    : '`(none)`';
   const remainingBudgetStr = isPlainObject(b.remaining_budget)
     ? JSON.stringify(b.remaining_budget)
-    : escInlineText(b.remaining_budget ?? '');
+    : typeof b.remaining_budget === 'string' &&
+        (b.remaining_budget.trimStart().startsWith('{') || b.remaining_budget.trimStart().startsWith('"'))
+      ? JSON.stringify(b.remaining_budget)
+      : escInlineText(b.remaining_budget ?? '');
 
   const lines = [
     '# Stackpowers Checkpoint',
@@ -613,15 +618,22 @@ export function parseCheckpointMarkdown(markdown) {
     return unescInlineText(raw);
   };
 
-  const contractRaw = readField(1, 'Contract ID / Revision');
-  const contractMatch = String(contractRaw).match(/^`?([^`]+?)`?\s*\(rev\s*`?(\d+)`?\)/i);
+  const contractRaw = String(readField(1, 'Contract ID / Revision'));
+  const escapedContractMatch = contractRaw.match(/^`((?:[^`\\]|\\.)*)`\s*\(rev\s*`?(\d+)`?\)$/i);
+  const contractMatch = escapedContractMatch || contractRaw.match(/^`?([^`]+?)`?\s*\(rev\s*`?(\d+)`?\)/i);
   const goalIntent = {
     goal: readProseField(1, 'Goal'),
     original_intent: readProseField(1, 'Original Intent'),
     contract_revision: contractMatch ? Number(contractMatch[2]) : 1,
   };
   if (contractMatch && contractMatch[1] !== '(none)') {
-    goalIntent.contract_id = unescInlineText(contractMatch[1]);
+    goalIntent.contract_id = escapedContractMatch
+      ? contractMatch[1].replace(/\\(.)/g, (_, ch) => {
+          if (ch === 'r') return '\r';
+          if (ch === 'n') return '\n';
+          return ch;
+        })
+      : unescInlineText(contractMatch[1]);
   }
 
   const nonGoalsAuthority = {
@@ -732,6 +744,13 @@ export function parseCheckpointMarkdown(markdown) {
     try {
       const parsed = JSON.parse(rawBudget);
       if (isPlainObject(parsed)) remainingBudget = parsed;
+    } catch {
+      // keep unescaped string
+    }
+  } else if (rawBudget.startsWith('"')) {
+    try {
+      const parsed = JSON.parse(rawBudget);
+      if (typeof parsed === 'string') remainingBudget = parsed;
     } catch {
       // keep unescaped string
     }
