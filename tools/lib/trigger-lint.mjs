@@ -304,10 +304,14 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
     '(?:claude(?:\\s+code)?|codex|agy|antigravity|opencode|cursor)';
   const AGENT_SUBJECT_SRC =
     '(?:you|the\\s+agent|agents?|the\\s+assistant|the\\s+model|stackpowers)';
+  const SINGLE_ALLOW_SUBJECT_SRC =
+    `(?:any(?:one)?|anybody|us|me|${AGENT_SUBJECT_SRC}|${HOST_AGENT_NAME_SRC})`;
+  const COORD_ALLOW_SUBJECT_SRC =
+    `(?:${SINGLE_ALLOW_SUBJECT_SRC}(?:(?:\\s*,\\s*(?:(?:or|and)\\s+)?|\\s+(?:or|and)\\s+)${SINGLE_ALLOW_SUBJECT_SRC}){0,3})`;
   const MODAL_AGENT_PROHIBITION_SRC =
     `(?:${AGENT_SUBJECT_SRC}\\s+(?:(?:must|should|shall|will|may|can)(?:\\s+not|n't)|cannot|can't|won't))`;
   const STRICT_PROHIBITION_LEADER_SRC =
-    `(?:(?:do\\s+not|don't|dont|never)\\s+${POST_NEG_ADV_SRC}(?:allow|permit|let)(?:\\s+(?:any(?:one)?|anybody|us|me|you|${AGENT_SUBJECT_SRC}|${HOST_AGENT_NAME_SRC})(?:\\s+to)?)?|${MODAL_AGENT_PROHIBITION_SRC}|do\\s+not|don't|dont|never|without|no|refus(?:e|ing)(?:\\s+to)?|forbid(?:ding)?|prohibit(?:ing)?|disallow(?:ing)?|refrain(?:ing)?\\s+from|avoid(?:ing)?)`;
+    `(?:(?:do\\s+not|don't|dont|never)\\s+${POST_NEG_ADV_SRC}(?:allow|permit|let)(?:\\s+${COORD_ALLOW_SUBJECT_SRC}(?:\\s+to)?)?|${MODAL_AGENT_PROHIBITION_SRC}|do\\s+not|don't|dont|never|without|no|refus(?:e|ing)(?:\\s+to)?|forbid(?:ding)?|prohibit(?:ing)?|disallow(?:ing)?|refrain(?:ing)?\\s+from|avoid(?:ing)?)`;
   const FULL_NEGATION_LEADER_SRC = `(?:${STRICT_PROHIBITION_LEADER_SRC}|not)`;
   const GENERIC_WRITE_OBJ_SRC =
     '(?:(?:(?:any|all|some|none)\\s+of\\s+(?:the\\s+|these\\s+|those\\s+)?)?(?:any\\s+|all\\s+|the\\s+|this\\s+|these\\s+|those\\s+|existing\\s+|other\\s+|unrelated\\s+)*(?:(?:codebase|dirs?|directories|repo|repository|disk|anything|everything|source|docs?|readme|(?:[a-z0-9_-]+\\s+)?(?:files?|tests?|code|config(?:uration)?|routes?|modules?|scripts?|functions?|lines?|schemas?|templates?|adapters?|helpers?|handlers?)|(?:[a-z]:[\\\\/])?[a-z0-9_.-]+(?:[\\\\/][a-z0-9_.-]*)+|(?:[a-z]:[\\\\/])?[a-z0-9_./-]+\\.[a-z0-9]{1,6}|\\.[a-z0-9][a-z0-9_.-]*)\\b|(?:[a-z]:(?:[\\\\/][a-z0-9_.-]*)*[\\\\/]|[a-z0-9_.-]+(?:[\\\\/][a-z0-9_.-]*)*[\\\\/])(?=$|[\\s,;.:\n!?—–)\\]])|"[^"\\n]+"|\'[^\'\\n]+\'|`[^`\\n]+`))';
