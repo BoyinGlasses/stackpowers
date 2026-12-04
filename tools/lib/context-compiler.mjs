@@ -245,22 +245,57 @@ export function compileBrief({
 
   for (let i = 0; i < sections.length; i++) {
     const sec = sections[i];
-    const candidate = current ? `${current}\n\n${sec.text}` : sec.text;
+    const sep = current ? '\n\n' : '';
+    const candidate = `${current}${sep}${sec.text}`;
     if (Buffer.byteLength(candidate, 'utf8') <= effectiveMaxBytes) {
       current = candidate;
       included.push(sec.name);
-    } else {
-      truncated = true;
-      if (included.length === 0) {
-        current = truncateUtf8(sec.text, effectiveMaxBytes);
-        included.push(sec.name);
-        for (let j = i + 1; j < sections.length; j++) {
-          omitted.push(sections[j].name);
-        }
-        break;
-      }
-      omitted.push(sec.name);
+      continue;
     }
+
+    truncated = true;
+    if (included.length === 0) {
+      current = truncateUtf8(sec.text, effectiveMaxBytes);
+      included.push(sec.name);
+    } else {
+      const remainingBytes = effectiveMaxBytes - Buffer.byteLength(`${current}${sep}`, 'utf8');
+      if (remainingBytes > 0) {
+        const lines = sec.text.split('\n');
+        let fitted = '';
+        for (const line of lines) {
+          const next = fitted ? `${fitted}\n${line}` : line;
+          if (Buffer.byteLength(next, 'utf8') <= remainingBytes) {
+            fitted = next;
+          } else {
+            break;
+          }
+        }
+        if (fitted && (lines.length === 1 || fitted.includes('\n'))) {
+          current = `${current}${sep}${fitted}`;
+          included.push(sec.name);
+        } else {
+          const minHeaderPlusContent = lines.length > 1 ? Buffer.byteLength(`${lines[0]}\n`, 'utf8') : 0;
+          if (remainingBytes > minHeaderPlusContent) {
+            const prefix = truncateUtf8(sec.text, remainingBytes);
+            if (prefix) {
+              current = `${current}${sep}${prefix}`;
+              included.push(sec.name);
+            } else {
+              omitted.push(sec.name);
+            }
+          } else {
+            omitted.push(sec.name);
+          }
+        }
+      } else {
+        omitted.push(sec.name);
+      }
+    }
+
+    for (let j = i + 1; j < sections.length; j++) {
+      omitted.push(sections[j].name);
+    }
+    break;
   }
 
   const byteCount = Buffer.byteLength(current, 'utf8');
