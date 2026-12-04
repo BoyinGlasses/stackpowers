@@ -561,16 +561,29 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
       const REFACTOR_WORD_SRC =
         '(?:refactor(?:ing)?|simplif(?:y|ying)|clean(?:ing)?\\s+up|restructur(?:e|ing)|renam(?:e|ing)|extract(?:ing)?)';
       const REFACTOR_ADV_SRC = '(?:(?:[a-z]{2,15}ly|at\\s+all)\\s+){0,3}';
-      const COORD_NEG_REFACTOR_PREFIX_SRC = `(?:[a-z0-9_-]+(?:\\s*,\\s*(?:(?:or|nor)\\s+)?|\\s+(?:or|nor)\\s+)${REFACTOR_ADV_SRC}){0,3}`;
+      const NEG_REFACTOR_NONCONJ_WORD_SRC =
+        '(?!(?:and|or|nor|but|yet|then|also|instead|that|which|who|when|where|while)\\b)[a-z0-9_-]+';
+      const NEG_REFACTOR_ITEM_SRC =
+        `(?:${NEG_REFACTOR_NONCONJ_WORD_SRC}(?:\\s+${NEG_REFACTOR_NONCONJ_WORD_SRC}){0,3})`;
+      const COORD_NEG_REFACTOR_PREFIX_SRC =
+        `(?:${NEG_REFACTOR_ITEM_SRC}(?:\\s*,\\s*(?:(?:or|nor)\\s+)?|\\s+(?:or|nor)\\s+)${REFACTOR_ADV_SRC}){0,3}`;
       const NEGATED_REFACTOR_RE = new RegExp(
         String.raw`\b(?:do\s+not|don't|dont|does\s+not|doesn't|did\s+not|didn't|is\s+not|isn't|are\s+not|aren't|was\s+not|wasn't|were\s+not|weren't|must\s+not|mustn't|should\s+not|shouldn't|shall\s+not|will\s+not|won't|would\s+not|wouldn't|cannot|can't|could\s+not|couldn't|never|fail(?:s|ed|ing)?\s+to|without)\s+${REFACTOR_ADV_SRC}${COORD_NEG_REFACTOR_PREFIX_SRC}${REFACTOR_WORD_SRC}(?:(?:\s*,\s*(?:(?:or|nor)\s+)?|\s+(?:or|nor)\s+)${REFACTOR_ADV_SRC}${REFACTOR_WORD_SRC}){0,3}\b`,
         'gi',
       );
       const refactorTestText = lower.replace(NEGATED_REFACTOR_RE, ' ');
-      const BUG_FIX_LEAD_RE =
-        /^(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|kindly)\s+)*fix\s+(?:(?:the|a|an|this|that)\s+)?(?:[a-z0-9_-]+\s+)?bugs?(?:\s*:|\b)/;
-      const ACTIVE_COORD_REFACTOR_RE =
-        /(?:\b(?:and|then|also)\s+|[;.]\s*)(?:(?:please|kindly|just|now|simply|only)\s+)*(?:refactor|simplify|clean\s+up|restructure|rename|extract)\b/;
+      const BUG_LEAD_MOD_SRC =
+        '(?!(?:and|or|then|also|refactor|simplify|clean|restructure|rename|extract)\\b)[a-z0-9_-]+';
+      const BUG_FIX_LEAD_RE = new RegExp(
+        String.raw`^(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|kindly)\s+)*fix\s+(?:(?:the|a|an|this|that)\s+)?(?:${BUG_LEAD_MOD_SRC}\s+){0,3}(?:bugs?(?:\s*:|\b)|(?:crash(?:es)?|errors?|failures?|issues?|regressions?)(?=\s*(?::|where\b)))`,
+      );
+      const SYMPTOM_GUARD_WORD_SRC =
+        '(?!(?:and|or|that|which|who|when|where|while)\\b)[a-z0-9_-]+';
+      const SYMPTOM_PREDICATE_SRC =
+        '(?:throws?|crashes?|fails?|errors?|breaks?|hangs?|freezes?|panics?|loops?|stops?|returns?|is\\s+broken|does\\s+not|doesn\'t|won\'t|can\'t|cannot|never)';
+      const ACTIVE_COORD_REFACTOR_RE = new RegExp(
+        String.raw`(?:\b(?:and|then|also)\s+|[;.]\s*)(?:(?:please|kindly|just|now|simply|only)\s+)*(?:refactor|simplify|clean\s+up|restructure|rename|extract)\b(?!\s+(?:${SYMPTOM_GUARD_WORD_SRC}\s+){0,3}${SYMPTOM_PREDICATE_SRC}\b)`,
+      );
       if (BUG_FIX_LEAD_RE.test(lower) && !ACTIVE_COORD_REFACTOR_RE.test(refactorTestText)) {
         return false;
       }
