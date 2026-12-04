@@ -74,7 +74,10 @@ function resolveHostBinary(name) {
       candidates.push(path.join(home, '.local', 'bin', 'claude.exe'));
     }
     if (name === 'agy' && localAppData) {
-      candidates.push(path.join(localAppData, 'agy', 'bin', 'agy.cmd'));
+      candidates.push(
+        path.join(localAppData, 'agy', 'bin', 'agy.exe'),
+        path.join(localAppData, 'agy', 'bin', 'agy.cmd'),
+      );
     }
   }
   for (const candidate of candidates) {
@@ -210,6 +213,20 @@ test('E10 CLI behavior honestly blocks cursor and opencode semantic routing and 
   assert.equal(cursorBudget.json?.unsupported, true);
   assert.equal(cursorBudget.json?.tier, null);
 
+  const cursorToolBudget = runSp(['budget', 'route', '--step-type', 'tool', '--risk', 'low', '--host', 'cursor', '--json']);
+  assert.equal(cursorToolBudget.status, 2);
+  assert.equal(cursorToolBudget.json?.status, 'BLOCKED');
+  assert.equal(cursorToolBudget.json?.unsupported, true);
+  assert.equal(cursorToolBudget.json?.tier, null);
+
+  const escalateHigh = runSp(['budget', 'route', '--step-type', 'semantic', '--risk', 'high', '--escalate', '--json']);
+  assert.equal(escalateHigh.status, 0);
+  assert.equal(escalateHigh.json?.tier, 'T4');
+
+  const escalateLow = runSp(['budget', 'route', '--step-type', 'semantic', '--risk', 'low', '--escalate', '--json']);
+  assert.equal(escalateLow.status, 0);
+  assert.equal(escalateLow.json?.tier, 'T1');
+
   const opencodeSemantic = runSp(['budget', 'route', '--step-type', 'semantic', '--risk', 'med', '--host', 'opencode', '--json']);
   assert.equal(opencodeSemantic.status, 2);
   assert.equal(opencodeSemantic.json?.status, 'BLOCKED');
@@ -306,9 +323,10 @@ test('Strict sp validate and live host validators (claude, agy) pass on reposito
   assert.equal(claudeJson.success, true);
 
   const agyBin = resolveHostBinary('agy');
+  const useCmd = process.platform === 'win32' && !agyBin.toLowerCase().endsWith('.exe');
   const agyOut = execFileSync(
-    process.platform === 'win32' ? 'cmd.exe' : agyBin,
-    process.platform === 'win32'
+    useCmd ? 'cmd.exe' : agyBin,
+    useCmd
       ? ['/c', agyBin, 'plugin', 'validate', '--json', '.']
       : ['plugin', 'validate', '--json', '.'],
     {
