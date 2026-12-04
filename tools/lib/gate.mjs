@@ -3,9 +3,13 @@ import { execFileSync } from 'node:child_process';
 import { checkFreshness, resolveContractOwner, validateReceipt } from './evidence.mjs';
 
 function extractNumericPair(line) {
-  const m = line.match(/\b(timeout|tolerance|threshold|max_?latency|max_?ms|max_?errors|budget|min_?coverage|min_?pass)\b[^0-9]*([0-9]+(?:\.[0-9]+)?)/i);
+  const m = line.match(
+    /\b(timeout|tolerance|threshold|max_?latency|max_?ms|max_?errors|budget|min_?coverage|min_?pass)\b[^0-9]*([0-9]+(?:_[0-9]+)*(?:\.[0-9]+(?:_[0-9]+)*)?(?:[eE][+-]?[0-9]+(?:_[0-9]+)*)?)/i,
+  );
   if (!m) return null;
-  return { key: m[1].toLowerCase(), value: Number(m[2]) };
+  const value = Number(m[2].replace(/_/g, ''));
+  if (!Number.isFinite(value)) return null;
+  return { key: m[1].toLowerCase(), value };
 }
 
 function stripJsComments(line, inBlockComment) {
@@ -67,12 +71,14 @@ function isTestOrVerifierFile(filePath) {
 }
 
 const CONST_LITERAL_SRC = String.raw`(?:-?\d+(?:\.\d+)?|true|false|null|'[^']*'|"[^"]*")`;
-const NON_ZERO_NUM_SRC = String.raw`(?:-?(?:0\.\d*[1-9]\d*|[1-9]\d*(?:\.\d+)?))`;
+const NON_ZERO_NUM_SRC = String.raw`(?:[+-]?(?:0\.\d*[1-9]\d*|[1-9](?:_?\d)*(?:\.(?:\d+_?)*\d+)?(?:[eE][+-]?\d+)?))`;
+const BACKTICK_TRUTHY_SRC = '`' + String.raw`(?:[^` + '`' + String.raw`\\$]|\\.|(?:\$(?!\{)))+` + '`';
+const TRUTHY_EXPR_SRC = String.raw`(?:true|${NON_ZERO_NUM_SRC}|'[^']+'|"[^"]+"|${BACKTICK_TRUTHY_SRC}|\[\s*[^\]]*\]|\{\s*[^}]*\}|!(?:0\b|false\b|null\b|undefined\b|''|""))`;
 const IDENT_SRC = String.raw`[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*`;
 
 const TRIVIAL_TAUTOLOGY_PATTERNS = [
-  new RegExp(String.raw`\bassert(?:\.ok)?\s*\(\s*(?:true|${NON_ZERO_NUM_SRC}|'[^']+'|"[^"]+")\s*(?:,|\))`),
-  new RegExp(String.raw`\bexpect\s*\(\s*(?:true|${NON_ZERO_NUM_SRC}|'[^']+'|"[^"]+")\s*\)\s*\.\s*toBeTruthy\s*\(\s*\)`),
+  new RegExp(String.raw`\bassert(?:\.ok)?\s*\(\s*${TRUTHY_EXPR_SRC}\s*(?:,|\))`),
+  new RegExp(String.raw`\bexpect\s*\(\s*${TRUTHY_EXPR_SRC}\s*\)\s*\.\s*toBeTruthy\s*\(\s*\)`),
   new RegExp(String.raw`\bassert(?:\.ok)?\s*\(\s*(${IDENT_SRC})\s*(?:===|==|!==|!=)\s*\1\s*(?:,|\))`),
   new RegExp(String.raw`\bexpect\s*\(\s*(${IDENT_SRC})\s*(?:===|==|!==|!=)\s*\1\s*\)\s*\.\s*toBeTruthy\s*\(\s*\)`),
   new RegExp(String.raw`\bassert\.(?:strictEqual|equal|deepStrictEqual|deepEqual)\s*\(\s*(${CONST_LITERAL_SRC})\s*,\s*\1\s*(?:,|\))`),
@@ -90,13 +96,192 @@ const CONST_NOT_EQUAL_RE = new RegExp(
   ].join('|'),
 );
 
+function extractBalancedArgs(str, openParenIdx) {
+  if (str[openParenIdx] !== '(') return null;
+  const args = [];
+  let parenDepth = 1;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  let quote = null;
+  let argStart = openParenIdx + 1;
+
+  for (let i = openParenIdx + 1; i < str.length; i++) {
+    const ch = str[i];
+    if (quote) {
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '(') parenDepth++;
+    else if (ch === ')') {
+      parenDepth--;
+      if (parenDepth === 0) {
+        const tail = str.slice(argStart, i).trim();
+        if (tail || args.length > 0) args.push(tail);
+        return { args, endIdx: i };
+      }
+    } else if (ch === '[') bracketDepth++;
+    else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (ch === '{') braceDepth++;
+    else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
+    else if (ch === ',' && parenDepth === 1 && bracketDepth === 0 && braceDepth === 0) {
+      args.push(str.slice(argStart, i).trim());
+      argStart = i + 1;
+    }
+  }
+  return null;
+}
+
+function normalizeExpr(expr) {
+  const s = String(expr || '').trim();
+  let out = '';
+  let i = 0;
+  let quote = null;
+  while (i < s.length) {
+    const ch = s[i];
+    if (quote) {
+      out += ch;
+      if (ch === '\\' && i + 1 < s.length) {
+        out += s[i + 1];
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      i++;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      const prev = out[out.length - 1] || '';
+      let j = i + 1;
+      while (j < s.length && /\s/.test(s[j])) j++;
+      const next = s[j] || '';
+      if (/[A-Za-z0-9_$]/.test(prev) && /[A-Za-z0-9_$]/.test(next)) {
+        out += ' ';
+      }
+      i = j;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+function isSelfComparisonExpr(expr) {
+  const s = String(expr || '').trim();
+  if (!s) return false;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  let quote = null;
+  const ops = [];
+
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (quote) {
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '(') parenDepth++;
+    else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+    else if (ch === '[') bracketDepth++;
+    else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (ch === '{') braceDepth++;
+    else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
+    else if (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
+      if (s.startsWith('&&', i) || s.startsWith('||', i) || ch === '?') {
+        return false;
+      }
+      if (s.startsWith('===', i) || s.startsWith('!==', i)) {
+        ops.push({ idx: i, len: 3 });
+        i += 2;
+      } else if (s.startsWith('==', i) || s.startsWith('!=', i)) {
+        ops.push({ idx: i, len: 2 });
+        i += 1;
+      }
+    }
+  }
+
+  if (ops.length !== 1) return false;
+  const { idx, len } = ops[0];
+  const lhs = s.slice(0, idx).trim();
+  const rhs = s.slice(idx + len).trim();
+  return Boolean(lhs && rhs && normalizeExpr(lhs) === normalizeExpr(rhs));
+}
+
 function isTrivialTautology(line) {
   if (TRIVIAL_TAUTOLOGY_PATTERNS.some((re) => re.test(line))) return true;
   const m = line.match(CONST_NOT_EQUAL_RE);
-  if (!m) return false;
-  const left = m[1] ?? m[3];
-  const right = m[2] ?? m[4];
-  return left !== undefined && right !== undefined && left !== right;
+  if (m) {
+    const left = m[1] ?? m[3];
+    const right = m[2] ?? m[4];
+    if (left !== undefined && right !== undefined && left !== right) return true;
+  }
+
+  for (const callMatch of line.matchAll(/\bassert(?:\.ok)?\s*\(/g)) {
+    const parsed = extractBalancedArgs(line, callMatch.index + callMatch[0].length - 1);
+    if (parsed && parsed.args.length >= 1 && isSelfComparisonExpr(parsed.args[0])) {
+      return true;
+    }
+  }
+
+  for (const eqMatch of line.matchAll(
+    /\bassert\.(?:strictEqual|equal|deepStrictEqual|deepEqual|notStrictEqual|notEqual|notDeepStrictEqual|notDeepEqual)\s*\(/g,
+  )) {
+    const parsed = extractBalancedArgs(line, eqMatch.index + eqMatch[0].length - 1);
+    if (
+      parsed &&
+      parsed.args.length >= 2 &&
+      parsed.args[0] &&
+      normalizeExpr(parsed.args[0]) === normalizeExpr(parsed.args[1])
+    ) {
+      return true;
+    }
+  }
+
+  for (const expMatch of line.matchAll(/\bexpect\s*\(/g)) {
+    const parsed = extractBalancedArgs(line, expMatch.index + expMatch[0].length - 1);
+    if (!parsed || parsed.args.length !== 1) continue;
+    const rest = line.slice(parsed.endIdx + 1);
+    if (/^\s*\.\s*toBeTruthy\s*\(\s*\)/.test(rest) && isSelfComparisonExpr(parsed.args[0])) {
+      return true;
+    }
+    const matcherMatch = rest.match(/^\s*(?:\.\s*not\s*)?\.\s*(?:toBe|toEqual|toStrictEqual)\s*\(/);
+    if (matcherMatch) {
+      const rhsParsed = extractBalancedArgs(rest, matcherMatch[0].length - 1);
+      if (
+        rhsParsed &&
+        rhsParsed.args.length >= 1 &&
+        parsed.args[0] &&
+        normalizeExpr(parsed.args[0]) === normalizeExpr(rhsParsed.args[0])
+      ) {
+        return true;
+      }
+    }
+  }
+
+  return false;
 }
 
 export function detectTestWeakening(diffText = '') {
@@ -114,8 +299,54 @@ export function detectTestWeakening(diffText = '') {
   let inRemovedBlockComment = false;
   let inAddedBlockComment = false;
   const removedThresholds = new Map();
+  const addedThresholds = new Map();
 
   const flushFileAssertions = () => {
+    const targetThresholdFile = newFile || oldFile || 'unknown';
+    for (const [key, remList] of removedThresholds.entries()) {
+      const addList = addedThresholds.get(key);
+      if (!addList || addList.length === 0) continue;
+
+      const addCounts = new Map();
+      for (const v of addList) {
+        addCounts.set(v, (addCounts.get(v) || 0) + 1);
+      }
+      const remRemaining = [];
+      for (const v of remList) {
+        const cnt = addCounts.get(v) || 0;
+        if (cnt > 0) {
+          addCounts.set(v, cnt - 1);
+        } else {
+          remRemaining.push(v);
+        }
+      }
+      const addRemaining = [];
+      for (const v of addList) {
+        const cnt = addCounts.get(v) || 0;
+        if (cnt > 0) {
+          addRemaining.push(v);
+          addCounts.set(v, cnt - 1);
+        }
+      }
+
+      remRemaining.sort((a, b) => a - b);
+      addRemaining.sort((a, b) => a - b);
+      const pairCount = Math.min(remRemaining.length, addRemaining.length);
+      const isMinMetric = key.startsWith('min');
+      for (let i = 0; i < pairCount; i++) {
+        const prev = remRemaining[i];
+        const nextVal = addRemaining[i];
+        const relaxed = isMinMetric ? nextVal < prev : nextVal > prev;
+        if (relaxed) {
+          findings.push({
+            type: 'RELAXED_THRESHOLD',
+            file: targetThresholdFile,
+            detail: `Threshold "${key}" relaxed from ${prev} to ${nextVal}`,
+          });
+        }
+      }
+    }
+
     if (removedAssertions > addedAssertions) {
       const reportFile = isTestOrVerifierFile(oldFile)
         ? oldFile
@@ -145,6 +376,7 @@ export function detectTestWeakening(diffText = '') {
     inRemovedBlockComment = false;
     inAddedBlockComment = false;
     removedThresholds.clear();
+    addedThresholds.clear();
   };
 
   for (const rawLine of diffText.split(/\r?\n/)) {
@@ -215,7 +447,9 @@ export function detectTestWeakening(diffText = '') {
       }
       const numPair = extractNumericPair(content);
       if (numPair) {
-        removedThresholds.set(numPair.key, numPair.value);
+        const list = removedThresholds.get(numPair.key) || [];
+        list.push(numPair.value);
+        removedThresholds.set(numPair.key, list);
       }
     } else if (rawLine.startsWith('+') && !rawLine.startsWith('+++')) {
       const rawContent = rawLine.slice(1);
@@ -246,17 +480,10 @@ export function detectTestWeakening(diffText = '') {
         });
       }
       const numPair = extractNumericPair(content);
-      if (numPair && removedThresholds.has(numPair.key)) {
-        const prev = removedThresholds.get(numPair.key);
-        const isMinMetric = numPair.key.startsWith('min');
-        const relaxed = isMinMetric ? numPair.value < prev : numPair.value > prev;
-        if (relaxed) {
-          findings.push({
-            type: 'RELAXED_THRESHOLD',
-            file: plusFile,
-            detail: `Threshold "${numPair.key}" relaxed from ${prev} to ${numPair.value}`,
-          });
-        }
+      if (numPair) {
+        const list = addedThresholds.get(numPair.key) || [];
+        list.push(numPair.value);
+        addedThresholds.set(numPair.key, list);
       }
     }
   }
@@ -316,11 +543,15 @@ function loadGitDiff(repoDir, diffBase) {
   if (!diffBase || typeof diffBase !== 'string' || !diffBase.trim()) {
     return { ok: false, diff: '', error: 'Explicit --diff-base must be a non-empty git ref' };
   }
+  const ref = diffBase.trim();
+  if (ref.startsWith('-')) {
+    return { ok: false, diff: '', error: `Invalid --diff-base ref "${ref}": must not start with "-"` };
+  }
   if (!repoDir) {
-    return { ok: false, diff: '', error: `Cannot run git diff ${diffBase}: missing repository directory` };
+    return { ok: false, diff: '', error: `Cannot run git diff ${ref}: missing repository directory` };
   }
   try {
-    const diff = execFileSync('git', ['-C', path.resolve(repoDir), 'diff', diffBase.trim()], {
+    const diff = execFileSync('git', ['-C', path.resolve(repoDir), 'diff', ref, '--'], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: 5000,
@@ -328,7 +559,7 @@ function loadGitDiff(repoDir, diffBase) {
     return { ok: true, diff, error: null };
   } catch (err) {
     const detail = (err.stderr ? String(err.stderr).trim() : '') || err.message || 'git diff failed';
-    return { ok: false, diff: '', error: `git diff ${diffBase.trim()} failed: ${detail}` };
+    return { ok: false, diff: '', error: `git diff ${ref} failed: ${detail}` };
   }
 }
 
