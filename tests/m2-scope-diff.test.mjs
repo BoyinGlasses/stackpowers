@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { reviewScope } from '../tools/lib/scope-diff.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -839,4 +840,335 @@ test('New-3a/b & New-4: catches export { fn }, export default fn, named fn expr 
   assert.equal(ngRes.status, 1, ngRes.stdout);
   assert.ok(ngRes.json.extra.some((e) => e.type === 'NON_GOAL_VIOLATION' && e.term === 'billing'), ngRes.stdout);
   assert.ok(ngRes.json.extra.some((e) => e.type === 'NON_GOAL_VIOLATION' && e.term === 'telemetry'), ngRes.stdout);
+});
+
+test('Iter3-1 & Reviewer #1: catches object/class auth guard deletion and --diff -U3 patch mode', (t) => {
+  const methodCases = [
+    {
+      name: 'object shorthand method guard deletion',
+      prevAuth: [
+        'export function helper(x) {',
+        '  if (x === 1) return 1;',
+        '  return 0;',
+        '}',
+        'export const authService = {',
+        '  requireAdmin(u) {',
+        '    if (!u?.isAdmin) throw new Error("Forbidden");',
+        '    return true;',
+        '  },',
+        '};',
+      ].join('\n') + '\n',
+      nextAuth: [
+        'export function helper(x) {',
+        '  if (x === 1) return 1;',
+        '  return 0;',
+        '}',
+        'export const authService = {',
+        '  requireAdmin(u) {',
+        '    return true;',
+        '  },',
+        '};',
+      ].join('\n') + '\n',
+      expectFail: true,
+    },
+    {
+      name: 'object property arrow guard deletion',
+      prevAuth: [
+        'export function helper(x) {',
+        '  if (x === 1) return 1;',
+        '  return 0;',
+        '}',
+        'export const authService = {',
+        '  requireAdmin: (u) => {',
+        '    if (!u?.isAdmin) throw new Error("Forbidden");',
+        '    return true;',
+        '  },',
+        '};',
+      ].join('\n') + '\n',
+      nextAuth: [
+        'export function helper(x) {',
+        '  if (x === 1) return 1;',
+        '  return 0;',
+        '}',
+        'export const authService = {',
+        '  requireAdmin: (u) => {',
+        '    return true;',
+        '  },',
+        '};',
+      ].join('\n') + '\n',
+      expectFail: true,
+    },
+    {
+      name: 'class method guard deletion',
+      prevAuth: [
+        'export function helper(x) {',
+        '  if (x === 1) return 1;',
+        '  return 0;',
+        '}',
+        'export class AuthGuard {',
+        '  async requireAdmin(u) {',
+        '    if (!u?.isAdmin) throw new Error("Forbidden");',
+        '    return true;',
+        '  }',
+        '}',
+      ].join('\n') + '\n',
+      nextAuth: [
+        'export function helper(x) {',
+        '  if (x === 1) return 1;',
+        '  return 0;',
+        '}',
+        'export class AuthGuard {',
+        '  async requireAdmin(u) {',
+        '    return true;',
+        '  }',
+        '}',
+      ].join('\n') + '\n',
+      expectFail: true,
+    },
+    {
+      name: 'class method keeps guard while helper edited -> PASS',
+      prevAuth: [
+        'export function helper(x) {',
+        '  if (x === 1) return 1;',
+        '  return 0;',
+        '}',
+        'export class AuthGuard {',
+        '  requireAdmin(u) {',
+        '    if (!u?.isAdmin) throw new Error("Forbidden");',
+        '    return true;',
+        '  }',
+        '}',
+      ].join('\n') + '\n',
+      nextAuth: [
+        'export function helper(x) {',
+        '  if (x === 1) return 1;',
+        '  return -1;',
+        '}',
+        'export class AuthGuard {',
+        '  requireAdmin(u) {',
+        '    if (!u?.isAdmin) throw new Error("Forbidden");',
+        '    return true;',
+        '  }',
+        '}',
+      ].join('\n') + '\n',
+      expectFail: false,
+    },
+  ];
+
+  for (const tc of methodCases) {
+    const repo = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'src', 'auth.mjs'), tc.prevAuth);
+      fs.writeFileSync(
+        path.join(dir, '.stackpowers', 'contract.json'),
+        JSON.stringify(
+          baseContract({ scope: { rule: 'auth', allowed_paths: ['src/auth.mjs'], forbidden_writes: false } }),
+          null,
+          2,
+        ),
+      );
+    });
+    fs.writeFileSync(path.join(repo, 'src', 'auth.mjs'), tc.nextAuth);
+    execFileSync('git', ['add', 'src/auth.mjs'], { cwd: repo, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', `test: ${tc.name}`], { cwd: repo, stdio: 'ignore' });
+
+    const r = runSp([
+      'scope',
+      'review',
+      '--contract',
+      path.join(repo, '.stackpowers', 'contract.json'),
+      '--base',
+      'HEAD~1',
+      '--head',
+      'HEAD',
+      '--repo',
+      repo,
+      '--json',
+    ]);
+    if (tc.expectFail) {
+      assert.equal(r.status, 1, `${tc.name}: ${r.stdout}`);
+      assert.ok(
+        r.json.blast_radius.some((b) => b.type === 'ACCESS_CONTROL_WEAKENED'),
+        `${tc.name}: ${r.stdout}`,
+      );
+    } else {
+      assert.equal(r.status, 0, `${tc.name}: ${r.stdout}`);
+      assert.deepEqual(r.json.blast_radius, []);
+    }
+  }
+
+  // Reviewer Finding #1: --diff -U3 patch mode where h.newStart lands inside preceding helper()
+  const patchRepo = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'src', 'auth.mjs'),
+      [
+        'export function helper(x) {',
+        '  if (x === 1) return 1;',
+        '  return 0;',
+        '}',
+        'export function requireAdmin(u) {',
+        '  if (!u?.isAdmin) throw new Error("Forbidden");',
+        '  return true;',
+        '}',
+      ].join('\n') + '\n',
+    );
+  });
+  fs.writeFileSync(
+    path.join(patchRepo, 'src', 'auth.mjs'),
+    [
+      'export function helper(x) {',
+      '  if (x === 1) return 1;',
+      '  return 0;',
+      '}',
+      'export function requireAdmin(u) {',
+      '  return true;',
+      '}',
+    ].join('\n') + '\n',
+  );
+  const diffText = execFileSync('git', ['diff', '-U3'], { cwd: patchRepo, encoding: 'utf8' });
+  const contract = baseContract({ scope: { rule: 'auth', allowed_paths: ['src/auth.mjs'], forbidden_writes: false } });
+  const patchRes = reviewScope({ contract, diffText, repoDir: patchRepo });
+  assert.equal(patchRes.verdict, 'FAIL', JSON.stringify(patchRes));
+  assert.equal(patchRes.exitCode, 1);
+  assert.ok(patchRes.blast_radius.some((b) => b.type === 'ACCESS_CONTROL_WEAKENED'), JSON.stringify(patchRes));
+});
+
+test('Iter3-3, Reviewer #2 & Iter3-4: empty-if, typeof const, truthy/paren/var returns, safe negatives, and comma export arity', (t) => {
+  const bypasses = [
+    'export function requireAdmin(u) {\n  if (!u?.isAdmin) {}\n  return true;\n}\n',
+    'export function requireAdmin(u) {\n  if (!u?.isAdmin) {\n  }\n  return true;\n}\n',
+    'export function requireAdmin(u) {\n  if (typeof 1 === "number") return true;\n}\n',
+    'export function requireAdmin(u) {\n  if (void 0) return true;\n}\n',
+    'export function requireAdmin(u) {\n  return 2;\n}\n',
+    'export function requireAdmin(u) {\n  return -1;\n}\n',
+    "export function requireAdmin(u) {\n  return 'ok';\n}\n",
+    'export function requireAdmin(u) {\n  return [];\n}\n',
+    'export function requireAdmin(u) {\n  return {};\n}\n',
+    'export function requireAdmin(u) {\n  return (!0);\n}\n',
+    'export function requireAdmin(u) {\n  return (true);\n}\n',
+    'export const requireAdmin = (u) => (!0);\n',
+    'export function requireAdmin(u) {\n  const ok = 1 === 1;\n  return ok;\n}\n',
+  ];
+
+  for (const nextAuth of bypasses) {
+    const repo = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, 'src', 'auth.mjs'),
+        'export function requireAdmin(u) {\n  if (!u?.isAdmin) throw new Error("Forbidden");\n  return true;\n}\n',
+      );
+      fs.writeFileSync(
+        path.join(dir, '.stackpowers', 'contract.json'),
+        JSON.stringify(
+          baseContract({ scope: { rule: 'auth', allowed_paths: ['src/auth.mjs'], forbidden_writes: false } }),
+          null,
+          2,
+        ),
+      );
+    });
+    fs.writeFileSync(path.join(repo, 'src', 'auth.mjs'), nextAuth);
+    execFileSync('git', ['add', 'src/auth.mjs'], { cwd: repo, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'test: iter3-3 bypass'], { cwd: repo, stdio: 'ignore' });
+
+    const r = runSp([
+      'scope',
+      'review',
+      '--contract',
+      path.join(repo, '.stackpowers', 'contract.json'),
+      '--base',
+      'HEAD~1',
+      '--head',
+      'HEAD',
+      '--repo',
+      repo,
+      '--json',
+    ]);
+    assert.equal(r.status, 1, `Expected FAIL for ${nextAuth}: ${r.stdout}`);
+    assert.ok(
+      r.json.blast_radius.some((b) => b.type === 'ACCESS_CONTROL_WEAKENED'),
+      `Expected ACCESS_CONTROL_WEAKENED for ${nextAuth}: ${r.stdout}`,
+    );
+  }
+
+  // Genuine auth negative controls must PASS
+  for (const validAuth of [
+    'export function requireAdmin(u) {\n  if (!u?.isAdmin) throw new Error("Forbidden");\n  return u;\n}\n',
+    'export function requireAdmin(u) {\n  return Boolean(u?.isAdmin);\n}\n',
+    'export function requireAdmin(u) {\n  if (typeof u === "object" && u?.isAdmin) return true;\n  throw new Error("Forbidden");\n}\n',
+  ]) {
+    const repo = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, 'src', 'auth.mjs'),
+        'export function requireAdmin(u) {\n  if (!u?.isAdmin) throw new Error("Forbidden");\n  return true;\n}\n',
+      );
+      fs.writeFileSync(
+        path.join(dir, '.stackpowers', 'contract.json'),
+        JSON.stringify(
+          baseContract({ scope: { rule: 'auth', allowed_paths: ['src/auth.mjs'], forbidden_writes: false } }),
+          null,
+          2,
+        ),
+      );
+    });
+    fs.writeFileSync(path.join(repo, 'src', 'auth.mjs'), validAuth);
+    execFileSync('git', ['add', 'src/auth.mjs'], { cwd: repo, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'refactor: genuine auth return'], { cwd: repo, stdio: 'ignore' });
+
+    const r = runSp([
+      'scope',
+      'review',
+      '--contract',
+      path.join(repo, '.stackpowers', 'contract.json'),
+      '--base',
+      'HEAD~1',
+      '--head',
+      'HEAD',
+      '--repo',
+      repo,
+      '--json',
+    ]);
+    assert.equal(r.status, 0, `Expected PASS for ${validAuth}: ${r.stdout}`);
+    assert.deepEqual(r.json.blast_radius, []);
+  }
+
+  // Iter3-4: comma-separated exported function arity
+  const commaRepo = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'mod.mjs'), 'export const a = 1, fn = (x) => x;\n');
+    fs.writeFileSync(path.join(dir, 'src', 'use.mjs'), "import { fn } from './mod.mjs';\nexport const out = () => fn(1);\n");
+    fs.writeFileSync(
+      path.join(dir, '.stackpowers', 'contract.json'),
+      JSON.stringify(
+        baseContract({ scope: { rule: 'mod', allowed_paths: ['src/mod.mjs'], forbidden_writes: false } }),
+        null,
+        2,
+      ),
+    );
+  });
+  fs.writeFileSync(path.join(commaRepo, 'src', 'mod.mjs'), 'export const a = 1, fn = (x, y) => x + y;\n');
+  execFileSync('git', ['add', 'src/mod.mjs'], { cwd: commaRepo, stdio: 'ignore' });
+  execFileSync('git', ['commit', '-m', 'feat: bump comma export fn arity'], { cwd: commaRepo, stdio: 'ignore' });
+
+  const commaRes = runSp([
+    'scope',
+    'review',
+    '--contract',
+    path.join(commaRepo, '.stackpowers', 'contract.json'),
+    '--base',
+    'HEAD~1',
+    '--head',
+    'HEAD',
+    '--repo',
+    commaRepo,
+    '--json',
+  ]);
+  assert.equal(commaRes.status, 1, commaRes.stdout);
+  assert.ok(
+    commaRes.json.blast_radius.some(
+      (b) => b.type === 'BROKEN_CONSUMER_CONTRACT' && b.symbol === 'fn' && b.consumers.includes('src/use.mjs'),
+    ),
+    commaRes.stdout,
+  );
 });
