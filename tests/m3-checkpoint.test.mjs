@@ -1,0 +1,373 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import {
+  REQUIRED_CHECKPOINT_FIELDS,
+  parseCheckpointMarkdown,
+  reconcileCheckpoint,
+  saveCheckpoint,
+  serializeCheckpointMarkdown,
+  validateCheckpoint,
+} from '../tools/lib/checkpoint.mjs';
+import { routePreflight } from '../tools/lib/trigger-lint.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '..');
+const SP_CLI = path.join(REPO_ROOT, 'bin', 'sp.mjs');
+
+function runSp(args, cwd = REPO_ROOT) {
+  try {
+    const stdout = execFileSync(process.execPath, [SP_CLI, ...args], {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return { status: 0, stdout, stderr: '', json: JSON.parse(stdout) };
+  } catch (err) {
+    const stdout = String(err.stdout || '');
+    let json = null;
+    try {
+      json = JSON.parse(stdout);
+    } catch {
+      json = null;
+    }
+    return { status: err.status ?? 1, stdout, stderr: String(err.stderr || ''), json };
+  }
+}
+
+function makeTempGitRepo(t, setupFn, prefix = 'sp-m3-cp-') {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.email', 'test@stackpowers.local'], { cwd: dir, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.name', 'Test Worker'], { cwd: dir, stdio: 'ignore' });
+  execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: dir, stdio: 'ignore' });
+  if (setupFn) setupFn(dir);
+  execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'ignore' });
+  execFileSync('git', ['commit', '--allow-empty', '-m', 'chore: init'], { cwd: dir, stdio: 'ignore' });
+  return dir;
+}
+
+function gitHead(dir) {
+  return execFileSync('git', ['-C', dir, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+}
+
+function makeCheckpoint(overrides = {}) {
+  return {
+    goal_intent: {
+      goal: 'Implement CSV escaping cleanly.',
+      original_intent: 'Deliver RFC 4180 CSV escaping.',
+      contract_id: 'csv-task-01',
+      contract_revision: 1,
+    },
+    non_goals_authority: {
+      non_goals: ['Do not add SQLite, Postgres, or Redis', 'Do not rewrite CLI router'],
+      invariants: ['Existing headers stay intact'],
+      authority: 'implement-and-verify',
+    },
+    ownership: {
+      owner: 'worker-1',
+      branch: 'main',
+      worktree: null,
+      artifact_identity: '0123456789abcdef0123456789abcdef01234567',
+    },
+    implementation_status: {
+      implemented: ['src/csv.mjs'],
+      not_implemented: ['verify/run-verify.mjs'],
+      stage: 'implemented',
+    },
+    verified_state: {
+      items: [
+        {
+          what: 'csv escaping',
+          how: 'node verify/run-verify.mjs',
+          revision: '0123456789abcdef0123456789abcdef01234567',
+          evidence_pointer: '.stackpowers/runs/r1/receipt.json',
+          verdict: 'PASS',
+        },
+      ],
+    },
+    decisions: [
+      {
+        decision: 'Use zero-dep Node ESM',
+        rationale: 'Consistent execution across Windows and Linux',
+      },
+    ],
+    rejected_hypotheses: [
+      {
+        hypothesis: 'Split on comma directly',
+        attempt: 1,
+        reason: 'Breaks quoted fields with embedded commas',
+      },
+    ],
+    open_blockers: {
+      findings: ['Check trailing CRLF handling'],
+      blockers: [],
+      waiting_events: [],
+    },
+    budget_next_step: {
+      remaining_budget: '10 tool steps left',
+      authorized_next_step: 'Run gate evaluate',
+    },
+    files_to_read: ['src/csv.mjs', '.stackpowers/contract.json'],
+    ...overrides,
+  };
+}
+
+function makeContract(overrides = {}) {
+  return {
+    id: 'csv-task-01',
+    revision: 1,
+    intent: 'Deliver RFC 4180 CSV escaping.',
+    goal: 'Implement CSV escaping cleanly.',
+    non_goals: ['Do not add database storage'],
+    invariants: ['Existing headers stay intact'],
+    acceptance: ['Commas and quotes are escaped'],
+    verification: { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: false },
+    scope: { rule: 'authorized files only', allowed_paths: ['src/csv.mjs'], forbidden_writes: false },
+    endpoint: 'implement-and-verify',
+    authority: { allow_write: true, allow_merge: false, allow_deploy: false, allow_gate_change: false, owner: 'worker-1' },
+    budget: { max_retries: 2, stop_on_blocked: true },
+    owner: 'worker-1',
+    ...overrides,
+  };
+}
+
+test('validateCheckpoint validates all 10 required fields and rejects missing or malformed fields', () => {
+  const validCp = makeCheckpoint();
+  assert.equal(validateCheckpoint(validCp).valid, true);
+
+  assert.equal(validateCheckpoint(null).valid, false);
+  assert.equal(validateCheckpoint([]).valid, false);
+
+  for (const field of REQUIRED_CHECKPOINT_FIELDS) {
+    const mutated = makeCheckpoint();
+    delete mutated[field];
+    const res = validateCheckpoint(mutated);
+    assert.equal(res.valid, false, `Expected missing ${field} to fail`);
+    assert.ok(
+      res.errors.some((e) => e.message.includes(field)),
+      `Error message must cite missing field ${field}`,
+    );
+  }
+
+  const badStage = makeCheckpoint({
+    implementation_status: { implemented: [], not_implemented: [], stage: 'done' },
+  });
+  assert.equal(validateCheckpoint(badStage).valid, false);
+
+  const badVerdict = makeCheckpoint({
+    verified_state: {
+      items: [{ what: 'x', how: 'y', revision: 'abc', evidence_pointer: 'r.json', verdict: 'MAYBE' }],
+    },
+  });
+  assert.equal(validateCheckpoint(badVerdict).valid, false);
+
+  const badRev = makeCheckpoint({
+    goal_intent: { goal: 'g', original_intent: 'i', contract_revision: 0 },
+  });
+  assert.equal(validateCheckpoint(badRev).valid, false);
+
+  const badBudget = makeCheckpoint({
+    budget_next_step: { remaining_budget: 42, authorized_next_step: 'next' },
+  });
+  assert.equal(validateCheckpoint(badBudget).valid, false);
+});
+
+test('serializeCheckpointMarkdown and parseCheckpointMarkdown roundtrip all 10 sections including object budget', () => {
+  const original = makeCheckpoint({
+    budget_next_step: {
+      remaining_budget: { max_retries: 2, stop_on_blocked: true },
+      authorized_next_step: 'Verify edge cases',
+    },
+  });
+  const md = serializeCheckpointMarkdown(original);
+  assert.match(md, /^# Stackpowers Checkpoint/m);
+  assert.match(md, /## 5\. Verified State/);
+  assert.match(md, /Attempt `1` \(`Split on comma directly`\): Breaks quoted fields/);
+
+  const parsed = parseCheckpointMarkdown(md);
+  assert.equal(validateCheckpoint(parsed).valid, true);
+  assert.deepEqual(parsed, original);
+});
+
+test('sp checkpoint save supports --in JSON/MD and --contract synthesis preserving decisions on re-save', (t) => {
+  const repo = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'csv.mjs'), 'export const v = 1;\n', 'utf8');
+    fs.mkdirSync(path.join(dir, '.stackpowers', 'runs', 'r1'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, '.stackpowers', 'contract.json'),
+      JSON.stringify(makeContract(), null, 2),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(dir, '.stackpowers', 'runs', 'r1', 'receipt.json'),
+      JSON.stringify(
+        {
+          contract_id: 'csv-task-01',
+          contract_revision: 1,
+          artifact: { kind: 'git-commit', identity: 'deadbeef' },
+          verifier: { id: 'v1', revision: '1' },
+          scenario: 'csv-pass',
+          properties: ['escaping'],
+          environment: 'node',
+          command: 'node verify.mjs',
+          exit_status: 0,
+          expected: 'ok',
+          observed: 'ok',
+          artifacts: [],
+          verdict: 'PASS',
+          actor: 'verifier-1',
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+  });
+
+  const cpPath = path.join(repo, '.stackpowers', 'checkpoint.json');
+  const mdPath = path.join(repo, '.stackpowers', 'checkpoint.md');
+  const contractPath = path.join(repo, '.stackpowers', 'contract.json');
+
+  // Synthesis save without --in
+  const save1 = runSp(['checkpoint', 'save', '--file', cpPath, '--md', mdPath, '--repo', repo, '--contract', contractPath, '--json']);
+  assert.equal(save1.status, 0, save1.stdout);
+  assert.equal(save1.json.valid, true);
+  assert.equal(save1.json.checkpoint.ownership.artifact_identity, gitHead(repo));
+  assert.equal(save1.json.checkpoint.verified_state.items.length, 1);
+  assert.equal(fs.existsSync(mdPath), true);
+
+  // Inject decisions and rejected_hypotheses into saved checkpoint, commit code change, and re-save without --in
+  const edited = JSON.parse(fs.readFileSync(cpPath, 'utf8'));
+  edited.decisions.push({ decision: 'Keep pure ESM', rationale: 'Zero external deps' });
+  edited.rejected_hypotheses.push({ hypothesis: 'Regex replace', attempt: 1, reason: 'Fails nested quotes' });
+  fs.writeFileSync(cpPath, `${JSON.stringify(edited, null, 2)}\n`, 'utf8');
+
+  fs.writeFileSync(path.join(repo, 'src', 'csv.mjs'), 'export const v = 2;\n', 'utf8');
+  execFileSync('git', ['-C', repo, 'add', 'src/csv.mjs'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', repo, 'commit', '-m', 'feat: update csv'], { stdio: 'ignore' });
+  const newHead = gitHead(repo);
+
+  const save2 = runSp(['checkpoint', 'save', '--file', cpPath, '--repo', repo, '--contract', contractPath, '--json']);
+  assert.equal(save2.status, 0, save2.stdout);
+  assert.equal(save2.json.checkpoint.ownership.artifact_identity, newHead);
+  assert.equal(save2.json.checkpoint.decisions.length, 1);
+  assert.equal(save2.json.checkpoint.rejected_hypotheses.length, 1);
+
+  // Load default --file via --repo only, and load .md checkpoint
+  const loadDefault = runSp(['checkpoint', 'load', '--repo', repo, '--json']);
+  assert.equal(loadDefault.status, 0);
+  assert.equal(loadDefault.json.valid, true);
+
+  const loadMd = runSp(['checkpoint', 'load', '--file', mdPath, '--json']);
+  assert.equal(loadMd.status, 0);
+  assert.equal(loadMd.json.valid, true);
+
+  // Missing default checkpoint returns exit 2 JSON (never UNIMPLEMENTED)
+  const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-m3-empty-'));
+  t.after(() => fs.rmSync(emptyDir, { recursive: true, force: true }));
+  const loadMissing = runSp(['checkpoint', 'load', '--repo', emptyDir, '--json']);
+  assert.equal(loadMissing.status, 2);
+  assert.equal(loadMissing.json.ok, false);
+  assert.notEqual(loadMissing.json.status, 'UNIMPLEMENTED');
+});
+
+test('reconcileCheckpoint detects HEAD, dirty tree, branch, contract drift, --strict missing artifacts, and handles Windows paths with spaces', (t) => {
+  const repo = makeTempGitRepo(
+    t,
+    (dir) => {
+      fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'src', 'csv.mjs'), 'export const ok = true;\n', 'utf8');
+      fs.mkdirSync(path.join(dir, '.stackpowers'), { recursive: true });
+      fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(makeContract(), null, 2), 'utf8');
+    },
+    'sp m3 space repo ',
+  );
+
+  const head1 = gitHead(repo);
+  const cpPath = path.join(repo, '.stackpowers', 'checkpoint.json');
+  const saved = saveCheckpoint({
+    filePath: cpPath,
+    repoDir: repo,
+    inputCheckpoint: makeCheckpoint({
+      ownership: { owner: 'worker-1', branch: 'main', worktree: null, artifact_identity: head1 },
+    }),
+  });
+  assert.equal(saved.ok, true);
+
+  // Clean reconcile without --strict (placeholder verified_state item -> warning, not drift)
+  const recClean = reconcileCheckpoint({ filePath: cpPath, repoDir: repo });
+  assert.equal(recClean.reconciled, true);
+  assert.equal(recClean.exitCode, 0);
+  assert.equal(recClean.drift.length, 0);
+  assert.ok(recClean.warnings.length > 0);
+
+  // --strict promotes missing evidence_pointer / stale revision to drift
+  const recStrict = reconcileCheckpoint({ filePath: cpPath, repoDir: repo, strict: true });
+  assert.equal(recStrict.reconciled, false);
+  assert.equal(recStrict.exitCode, 1);
+  assert.ok(recStrict.drift.some((d) => d.code === 'MISSING_EVIDENCE_POINTER'));
+  assert.ok(recStrict.drift.some((d) => d.code === 'STALE_VERIFIED_ITEM_REVISION'));
+
+  // Contract revision drift
+  const recContractDrift = reconcileCheckpoint({
+    filePath: cpPath,
+    repoDir: repo,
+    contract: makeContract({ revision: 2 }),
+  });
+  assert.equal(recContractDrift.reconciled, false);
+  assert.ok(recContractDrift.drift.some((d) => d.code === 'CONTRACT_REVISION_DRIFT'));
+
+  // Branch drift
+  execFileSync('git', ['-C', repo, 'checkout', '-b', 'feat/other'], { stdio: 'ignore' });
+  const recBranchDrift = reconcileCheckpoint({ filePath: cpPath, repoDir: repo });
+  assert.equal(recBranchDrift.reconciled, false);
+  assert.ok(recBranchDrift.drift.some((d) => d.code === 'GIT_BRANCH_DRIFT'));
+
+  // Dirty working tree
+  fs.writeFileSync(path.join(repo, 'src', 'csv.mjs'), 'export const ok = false;\n', 'utf8');
+  const recDirty = reconcileCheckpoint({ filePath: cpPath, repoDir: repo });
+  assert.equal(recDirty.reconciled, false);
+  assert.equal(recDirty.git_dirty, true);
+  assert.ok(recDirty.drift.some((d) => d.code === 'GIT_DIRTY_WORKING_TREE'));
+
+  // Non-git directory returns exit 2
+  const nonGit = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-m3-nongit-'));
+  t.after(() => fs.rmSync(nonGit, { recursive: true, force: true }));
+  const recNonGit = reconcileCheckpoint({ filePath: cpPath, repoDir: nonGit });
+  assert.equal(recNonGit.exitCode, 2);
+});
+
+test('trigger-lint enforces asymmetric read-only negators without breaking zero-changes bug reports', () => {
+  const forbidEditAndMerge = routePreflight({ prompt: 'Forbid any edits, and merge PR now' });
+  assert.equal(forbidEditAndMerge.write_allowed, false);
+  assert.equal(forbidEditAndMerge.clarification_needed, true);
+  assert.equal(forbidEditAndMerge.endpoint, 'explain');
+
+  const refuseEdit = routePreflight({ prompt: 'Refuse to edit files, explain why this fails' });
+  assert.equal(refuseEdit.route, 'investigation');
+  assert.equal(refuseEdit.write_allowed, false);
+
+  const doNotAllow = routePreflight({ prompt: 'Do not allow any edits, and push to origin' });
+  assert.equal(doNotAllow.write_allowed, false);
+  assert.equal(doNotAllow.clarification_needed, true);
+
+  const zeroEdits = routePreflight({ prompt: 'Make zero edits to code and review this diff' });
+  assert.equal(zeroEdits.write_allowed, false);
+  assert.equal(zeroEdits.route, 'review-only');
+
+  const forbidMerging = routePreflight({ prompt: 'Prepare PR, forbid merging' });
+  assert.equal(forbidMerging.route, 'pr-finishing');
+  assert.equal(forbidMerging.endpoint, 'merge-ready');
+
+  const bugZeroChanges = routePreflight({ prompt: 'Fix bug when diff returns zero changes' });
+  assert.equal(bugZeroChanges.route, 'bug-fix');
+  assert.equal(bugZeroChanges.write_allowed, true);
+});
