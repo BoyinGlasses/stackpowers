@@ -314,8 +314,16 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
     `(?:(?:${HOST_AGENT_NAME_SRC}|we)\\s+${PRE_MODAL_ADV_SRC}(?:(?:must|should|shall|will|may)(?:\\s+${PRE_MODAL_ADV_SRC}(?:not|never)|n't)|won't))`;
   const MODAL_AGENT_PROHIBITION_SRC =
     `(?:${AGENT_SUBJECT_SRC}\\s+${PRE_MODAL_ADV_SRC}(?:(?:must|should|shall|will|may|can)(?:\\s+${PRE_MODAL_ADV_SRC}(?:not|never)|n't)|cannot|can't|won't)|${NORMATIVE_HOST_WE_PROHIBITION_SRC})`;
+  const UNCONDITIONAL_PROHIBITION_LEADER_SRC =
+    `(?:${MODAL_AGENT_PROHIBITION_SRC}|without|no|refusing(?:\\s+to)?|forbidding|prohibiting|disallowing|refraining\\s+from|avoiding)`;
+  const SUBJECTLESS_OR_IMPERATIVE_LEADER_SRC =
+    `(?:(?:do\\s+not|don't|dont|never)\\s+${POST_NEG_ADV_SRC}(?:allow|permit|let)(?:\\s+${COORD_ALLOW_SUBJECT_SRC}(?:\\s+to)?)?|do\\s+not|don't|dont|never|refuse(?:\\s+to)?|forbid|prohibit|disallow|refrain\\s+from|avoid)`;
+  const IMPERATIVE_LEADER_PREFIX_SRC =
+    `(?:(?:(?:^|[,;:.\\n!?(\\[—–"'\`]|\\s+-+\\s+)\\s*(?:(?:and|or|but|then|so|yet|instead)\\s+)?|\\b(?:and|or|but|then|so|yet|instead)\\s+)(?:(?:also|please|kindly|just|simply|only|now|still)\\s+){0,4}(?:${AGENT_SUBJECT_SRC}\\s+)?|\\b${AGENT_SUBJECT_SRC}\\s+)`;
   const STRICT_PROHIBITION_LEADER_SRC =
-    `(?:(?:do\\s+not|don't|dont|never)\\s+${POST_NEG_ADV_SRC}(?:allow|permit|let)(?:\\s+${COORD_ALLOW_SUBJECT_SRC}(?:\\s+to)?)?|${MODAL_AGENT_PROHIBITION_SRC}|do\\s+not|don't|dont|never|without|no|refus(?:e|ing)(?:\\s+to)?|forbid(?:ding)?|prohibit(?:ing)?|disallow(?:ing)?|refrain(?:ing)?\\s+from|avoid(?:ing)?)`;
+    `(?:${UNCONDITIONAL_PROHIBITION_LEADER_SRC}|${SUBJECTLESS_OR_IMPERATIVE_LEADER_SRC})`;
+  const GUARDED_STRICT_PROHIBITION_LEADER_SRC =
+    `(?:\\b${UNCONDITIONAL_PROHIBITION_LEADER_SRC}|${IMPERATIVE_LEADER_PREFIX_SRC}${SUBJECTLESS_OR_IMPERATIVE_LEADER_SRC})`;
   const FULL_NEGATION_LEADER_SRC = `(?:${STRICT_PROHIBITION_LEADER_SRC}|not)`;
   const MOD_FORBIDDEN_VERB_SRC =
     '(?:fix(?:ing|ed|es)?|implement(?:ing|ed|s)?|add(?:ing|ed|s)?|chang(?:e|ing|ed|es)|edit(?:ing|ed|s)?|refactor(?:ing|ed|s)?|build(?:ing|s)?|writ(?:e|ing|es)|updat(?:e|ing|ed|es)|patch(?:ing|ed|es)?|modif(?:y|ying|ied|ies)|creat(?:e|ing|ed|es)|remov(?:e|ing|ed|es)|delet(?:e|ing|ed|es)|merg(?:e|ing|ed|es)|deploy(?:ing|ed|s)?|push(?:ing|ed|es)?|ship(?:ping|ped|s)?|touch(?:ing|ed|es)?|overwrit(?:e|ing|es)|rebas(?:e|ing|ed|es)|squash(?:ing|ed|es)?|simplif(?:y|ying|ied|ies)|clean(?:ing|ed|s)?|restructur(?:e|ing|ed|es)|renam(?:e|ing|ed|es)|extract(?:ing|ed|s)?|explain(?:ing|ed|s)?|review(?:ing|ed|s)?|audit(?:ing|ed|s)?|check(?:ing|ed|s)?|inspect(?:ing|ed|s)?|analy[sz](?:e|ing|ed|es)|describ(?:e|ing|ed|es)|summariz(?:e|ing|ed|es)|verif(?:y|ying|ied|ies)|please|kindly|just|now|simply|only|also|then|auto[- ]?merg(?:e|ing))';
@@ -332,34 +340,27 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
   const SHIP_VERB_SRC =
     '(?:(?:auto[- ]?)?merg(?:e|ing)|deploy(?:ing)?|push(?:ing)?|ship(?:ping)?|rebas(?:e|ing)|squash(?:ing)?)';
   const REPO_OR_SHIP_VERB_SRC = `(?:${ALL_REPO_MUTATE_VERBS}|${SHIP_VERB_SRC})`;
-  const NON_CORE_REPO_OR_SHIP_VERB_SRC = `(?:${EXTENDED_MUTATE_VERB_SRC}|${SHIP_VERB_SRC})`;
-  const COORD_V_SAFE_SEP_SRC = `(?:\\s*,\\s*or\\s+|\\s+(?:or|and)\\s+|\\s*\\/\\s*)${POST_NEG_ADV_SRC}`;
+  const COORD_VERB_CONJ_SRC = `(?:or|and(?:\\s+also)?)`;
+  const COORD_V_SAFE_SEP_SRC = `(?:\\s*,\\s*or\\s+|\\s+${COORD_VERB_CONJ_SRC}\\s+|\\s*\\/\\s*)${POST_NEG_ADV_SRC}`;
   const coordPrefix = (v) =>
-    `(?:${v}${COORD_V_SAFE_SEP_SRC}|${v}(?:\\s*,\\s*${POST_NEG_ADV_SRC}${v})+(?:\\s*,\\s*(?:or|and)\\s+|\\s+(?:or|and)\\s+)${POST_NEG_ADV_SRC})`;
+    `(?:${v}${COORD_V_SAFE_SEP_SRC}|${v}(?:\\s*,\\s*${POST_NEG_ADV_SRC}${v})+(?:\\s*,\\s*${COORD_VERB_CONJ_SRC}\\s+|\\s+${COORD_VERB_CONJ_SRC}\\s+)${POST_NEG_ADV_SRC})`;
   const firstTargetInChain = (nonTarget, target, anyVerb) => {
-    const oxTail = `(?:\\s*,\\s*(?:or|and)\\s+|\\s+(?:or|and)\\s+)${POST_NEG_ADV_SRC}${anyVerb}\\b`;
+    const oxTail = `(?:\\s*,\\s*${COORD_VERB_CONJ_SRC}\\s+|\\s+${COORD_VERB_CONJ_SRC}\\s+)${POST_NEG_ADV_SRC}${anyVerb}\\b`;
     return `(?:${coordPrefix(nonTarget)})*(?:${target}\\b|${target}(?:\\s*,\\s*${POST_NEG_ADV_SRC}${anyVerb})+${oxTail}|${nonTarget}(?:\\s*,\\s*${POST_NEG_ADV_SRC}${nonTarget})*\\s*,\\s*${POST_NEG_ADV_SRC}${target}(?:\\s*,\\s*${POST_NEG_ADV_SRC}${anyVerb})*${oxTail})`;
   };
-  const firstMixedInChain = (firstSet, secondSet, anyVerb) => {
-    const firstPrefix = coordPrefix(firstSet);
-    const oxTail = `(?:\\s*,\\s*(?:or|and)\\s+|\\s+(?:or|and)\\s+)${POST_NEG_ADV_SRC}${anyVerb}\\b`;
-    const secondAfterSep = `(?:${secondSet}\\b|${secondSet}(?:\\s*,\\s*${POST_NEG_ADV_SRC}${anyVerb})+${oxTail})`;
-    const secondInsideOxford = `${firstSet}(?:\\s*,\\s*${POST_NEG_ADV_SRC}${firstSet})*\\s*,\\s*${POST_NEG_ADV_SRC}${secondSet}(?:\\s*,\\s*${POST_NEG_ADV_SRC}${anyVerb})*${oxTail}`;
-    return `(?:${firstPrefix})*(?:${firstPrefix}${secondAfterSep}|${secondInsideOxford})`;
-  };
   const COORD_REPO_MUTATE_PHRASE_SRC =
-    `(?=(?:${SHIP_VERB_SRC}(?:\\s*,\\s*(?:(?:or|and)\\s+)?|\\s+(?:or|and)\\s+|\\s*\\/\\s*)${POST_NEG_ADV_SRC})*${ALL_REPO_MUTATE_VERBS}\\b)(?:${coordPrefix(REPO_OR_SHIP_VERB_SRC)})*${REPO_OR_SHIP_VERB_SRC}\\s+(?:to\\s+)?${GENERIC_WRITE_OBJ_SRC}`;
+    `(?=(?:${SHIP_VERB_SRC}(?:\\s*,\\s*(?:${COORD_VERB_CONJ_SRC}\\s+)?|\\s+${COORD_VERB_CONJ_SRC}\\s+|\\s*\\/\\s*)${POST_NEG_ADV_SRC})*${ALL_REPO_MUTATE_VERBS}\\b)(?:${coordPrefix(REPO_OR_SHIP_VERB_SRC)})*${REPO_OR_SHIP_VERB_SRC}\\s+(?:to\\s+)?${GENERIC_WRITE_OBJ_SRC}`;
   const COORD_OBJECTLESS_WRITE_PHRASE_SRC =
-    `(?=${firstTargetInChain(NON_CORE_REPO_OR_SHIP_VERB_SRC, CORE_WRITE_VERB_SRC, REPO_OR_SHIP_VERB_SRC)}|${firstMixedInChain(SHIP_VERB_SRC, EXTENDED_MUTATE_VERB_SRC, REPO_OR_SHIP_VERB_SRC)}|${firstMixedInChain(EXTENDED_MUTATE_VERB_SRC, SHIP_VERB_SRC, REPO_OR_SHIP_VERB_SRC)})(?:${coordPrefix(REPO_OR_SHIP_VERB_SRC)})+${REPO_OR_SHIP_VERB_SRC}\\b`;
+    `(?=${firstTargetInChain(SHIP_VERB_SRC, ALL_REPO_MUTATE_VERBS, REPO_OR_SHIP_VERB_SRC)})(?:${coordPrefix(REPO_OR_SHIP_VERB_SRC)})+${REPO_OR_SHIP_VERB_SRC}\\b`;
   const SINGLE_EXTENDED_MUTATE_PHRASE_SRC = `${EXTENDED_MUTATE_VERB_SRC}\\s+${GENERIC_WRITE_OBJ_SRC}`;
   const REPO_MUTATE_PHRASE_SRC =
     `(?:${COORD_REPO_MUTATE_PHRASE_SRC}|${SINGLE_EXTENDED_MUTATE_PHRASE_SRC})`;
   const WRITE_TARGET_SRC =
     `(?:${REPO_MUTATE_PHRASE_SRC}|${COORD_OBJECTLESS_WRITE_PHRASE_SRC}|(?:edits?|changes?|modifications?|writ(?:e|ing)|edit(?:ing)?|modif(?:y|ying)|chang(?:e|ing)|touch(?:ing)?)\\b)`;
   const COORD_PRE_MERGE_SRC =
-    `(?:${REPO_OR_SHIP_VERB_SRC}(?:\\s*,\\s*or\\s+|\\s+(?:or|and)\\s+)|${REPO_OR_SHIP_VERB_SRC}(?:\\s*,\\s*${REPO_OR_SHIP_VERB_SRC})+(?:\\s*,\\s*(?:or|and)\\s+|\\s+(?:or|and)\\s+))*(?:${REPO_OR_SHIP_VERB_SRC}(?:\\s*,\\s*${REPO_OR_SHIP_VERB_SRC})+\\s*,\\s*)?`;
+    `(?:${REPO_OR_SHIP_VERB_SRC}(?:\\s*,\\s*or\\s+|\\s+${COORD_VERB_CONJ_SRC}\\s+)|${REPO_OR_SHIP_VERB_SRC}(?:\\s*,\\s*${REPO_OR_SHIP_VERB_SRC})+(?:\\s*,\\s*${COORD_VERB_CONJ_SRC}\\s+|\\s+${COORD_VERB_CONJ_SRC}\\s+))*(?:${REPO_OR_SHIP_VERB_SRC}(?:\\s*,\\s*${REPO_OR_SHIP_VERB_SRC})+\\s*,\\s*)?`;
   const COORD_SHIP_PHRASE_SRC =
-    `(?:${SHIP_VERB_SRC}(?:\\s*,\\s*or\\s+|\\s+(?:or|and)\\s+)|${SHIP_VERB_SRC}(?:\\s*,\\s*${SHIP_VERB_SRC})+(?:\\s*,\\s*(?:or|and)\\s+|\\s+(?:or|and)\\s+))*${SHIP_VERB_SRC}\\b(?:\\s+(?:to\\s+)?${GENERIC_WRITE_OBJ_SRC})?`;
+    `(?:${SHIP_VERB_SRC}(?:\\s*,\\s*or\\s+|\\s+${COORD_VERB_CONJ_SRC}\\s+)|${SHIP_VERB_SRC}(?:\\s*,\\s*${SHIP_VERB_SRC})+(?:\\s*,\\s*${COORD_VERB_CONJ_SRC}\\s+|\\s+${COORD_VERB_CONJ_SRC}\\s+))*${SHIP_VERB_SRC}\\b(?:\\s+(?:to\\s+)?${GENERIC_WRITE_OBJ_SRC})?`;
   const MUTATE_OR_SHIP_TARGET_SRC =
     `(?:${REPO_MUTATE_PHRASE_SRC}|${COORD_OBJECTLESS_WRITE_PHRASE_SRC}|${COORD_SHIP_PHRASE_SRC}|(?:edits?|changes?|modifications?|edit(?:ing)?|modif(?:y|ying)|writ(?:e|ing)|chang(?:e|ing)|touch(?:ing)?)\\b(?:\\s+(?:to\\s+)?${GENERIC_WRITE_OBJ_SRC})?)`;
   const ZERO_NOUN_SRC =
@@ -375,7 +376,7 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
   const NON_DONOT_PROHIBITION_SRC =
     "(?:never|refus(?:e|ing)(?:\\s+to)?|forbid(?:ding)?|prohibit(?:ing)?|disallow(?:ing)?|refrain(?:ing)?\\s+from|avoid(?:ing)?|without|no\\s+(?:edits?|changes?|modifications?|writ(?:e|ing)|edit(?:ing)?|modif(?:y|ying)|touch(?:ing)?)|mak(?:e|ing)\\s+zero|with\\s+zero|zero\\s+(?:edits?|changes?|modifications?)|leave\\s+(?:all\\s+|the\\s+|existing\\s+)?(?:files?|code|repo|repository|everything)\\s+untouched|read[- ]only)";
   const POLITE_FILLER_ADV_SRC = '(?:please|kindly|just|only|simply|now)';
-  const REL_STOP_FILLER_SRC = `(?:${POLITE_FILLER_ADV_SRC}\\s+)*`;
+  const REL_STOP_FILLER_SRC = `(?:(?:${POLITE_FILLER_ADV_SRC}|also)\\s+)*`;
   const PAREN_PROHIBITION_LEAD_SRC = `(?:(?:${POLITE_FILLER_ADV_SRC}(?:\\s*,)?\\s+){0,3}(?:do\\s+not|don't|dont|never|no|without|make\\s+zero|making\\s+zero|leave|forbid|forbidding|prohibit|prohibiting|disallow|disallowing|refuse|refusing|avoid|avoiding|refrain|refraining|read[- ]only|${MODAL_AGENT_PROHIBITION_SRC}|(?:${HOST_AGENT_NAME_SRC}|we)\\s+${PRE_MODAL_ADV_SRC}(?:must|should|shall|cannot|can't|do\\s+not|don't|dont|never))\\b)`;
   const REL_STOP_RE = new RegExp(
     String.raw`\b(?:when|where|while|if|unless|because|although|though)\b|__zero_obs__\s+(?:and|then|also|but|yet|instead)\b|\b(?:and|then|also|but|yet|instead)\s+${REL_STOP_FILLER_SRC}(?:${MUTATING_VERB_SRC}|explain|analyze|analyse|describe|summarize|review|audit|inspect|check|verify)|\b(?:and|or|then|also|but|yet|instead)\s+${REL_STOP_FILLER_SRC}(?:${NON_DONOT_PROHIBITION_SRC}|${AGENT_SUBJECT_SRC}\b|${NORMATIVE_HOST_WE_PROHIBITION_SRC}\b)|\b(?:then|also|but|yet|instead)\s+${REL_STOP_FILLER_SRC}(?:do\s+not|don't|dont|not)\b|\b(?:and|or)\s+${REL_STOP_FILLER_SRC}(?:do\s+not|don't|dont)\s+${POST_NEG_ADV_SRC}(?:(?:allow|permit|let)\b|(?:mak(?:e|ing)\s+(?:any\s+)?)?${SCOPE_NOUN_MOD_SRC}(?:edits?|changes?|modifications?|writ(?:e|ing)|edit(?:ing)?)\b|${REPO_MUTATE_PHRASE_SRC}|${COORD_OBJECTLESS_WRITE_PHRASE_SRC}|(?:modif(?:y|ying)|chang(?:e|ing)|touch(?:ing)?)\s+(?:to\s+)?${GENERIC_WRITE_OBJ_SRC})`,
@@ -450,7 +451,7 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
   const prohibitionText = maskDescriptiveClauses(lower);
   const hasReadOnlyProhibition =
     new RegExp(
-      String.raw`\b${STRICT_PROHIBITION_LEADER_SRC}\s+${POST_NEG_ADV_SRC}(?:mak(?:e|ing)\s+(?:any\s+)?)?${SCOPE_NOUN_MOD_SRC}${WRITE_TARGET_SRC}|\b(?:(?:with|mak(?:e|ing))\s+)?zero\s+${ZERO_NOUN_SRC}\b|\bleave\s+(?:all\s+|the\s+|existing\s+)?(?:files?|code|repo|repository|everything)\s+untouched\b|\bread[- ]only\b`,
+      String.raw`${GUARDED_STRICT_PROHIBITION_LEADER_SRC}\s+${POST_NEG_ADV_SRC}(?:mak(?:e|ing)\s+(?:any\s+)?)?${SCOPE_NOUN_MOD_SRC}${WRITE_TARGET_SRC}|\b(?:(?:with|mak(?:e|ing))\s+)?zero\s+${ZERO_NOUN_SRC}\b|\bleave\s+(?:all\s+|the\s+|existing\s+)?(?:files?|code|repo|repository|everything)\s+untouched\b|\bread[- ]only\b`,
     ).test(prohibitionText);
   const strippedNegations = prohibitionText
     .replace(
