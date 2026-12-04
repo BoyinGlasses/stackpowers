@@ -1147,6 +1147,298 @@
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend"
+    },
+    {
+      "id": "orchestrate-program",
+      "kind": "skill",
+      "path": "skills/orchestrate-program/SKILL.md",
+      "routes": ["program-orchestration", "autonomous-run"],
+      "rigor_min": "orchestrated",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "merge",
+      "activation_cues": [
+        "multi-task dependency DAG",
+        "branch ownership locks",
+        "ready queue dispatch",
+        "stall recovery",
+        "upstream invalidation"
+      ],
+      "skip_when": [
+        "Single-slice direct/verified task, read-only route, or uniform mechanical T0 codemod"
+      ],
+      "outputs": [
+        "validated task graph",
+        "compiled worker briefs",
+        "reconciled checkpoints"
+      ]
+    },
+    {
+      "id": "finish-work",
+      "kind": "skill",
+      "path": "skills/finish-work/SKILL.md",
+      "routes": ["pr-finishing", "program-orchestration", "feature", "bug-fix", "refactor", "performance", "autonomous-run"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "superpowers",
+      "upstream_decision": "merge",
+      "activation_cues": [
+        "verification before completion",
+        "babysit PR",
+        "ship PR or stack",
+        "post-merge audit"
+      ],
+      "skip_when": [
+        "Read-only investigation/review-only routes or plan endpoints"
+      ],
+      "outputs": [
+        "head-bound readiness check",
+        "authorized integration state",
+        "post-merge audit report"
+      ]
+    },
+    {
+      "id": "ship-pr-stack",
+      "kind": "playbook",
+      "path": "playbooks/ship-pr-stack.md",
+      "routes": ["pr-finishing", "program-orchestration"],
+      "rigor_min": "orchestrated",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "route-program-orchestration",
+      "kind": "playbook",
+      "path": "playbooks/route-program-orchestration.md",
+      "routes": ["program-orchestration"],
+      "rigor_min": "orchestrated",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "merge"
+    },
+    {
+      "id": "route-pr-finishing",
+      "kind": "playbook",
+      "path": "playbooks/route-pr-finishing.md",
+      "routes": ["pr-finishing"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "superpowers",
+      "upstream_decision": "merge"
+    },
+    {
+      "id": "route-autonomous-run",
+      "kind": "playbook",
+      "path": "playbooks/route-autonomous-run.md",
+      "routes": ["autonomous-run"],
+      "rigor_min": "engineered",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "task-graph",
+      "kind": "tool",
+      "path": "tools/lib/task-graph.mjs",
+      "routes": ["program-orchestration", "autonomous-run"],
+      "rigor_min": "orchestrated",
+      "executor": "T0",
+      "upstream_source": "pstack",
+      "upstream_decision": "extend",
+      "activation_cues": [
+        "sp task",
+        "sp graph",
+        "dependency DAG",
+        "stall check",
+        "upstream invalidation"
+      ]
+    },
+    {
+      "id": "integration-engine",
+      "kind": "tool",
+      "path": "tools/lib/integration.mjs",
+      "routes": ["pr-finishing", "program-orchestration", "autonomous-run"],
+      "rigor_min": "verified",
+      "executor": "T0",
+      "upstream_source": "pstack",
+      "upstream_decision": "extend",
+      "activation_cues": [
+        "sp integration check",
+        "sp integration babysit",
+        "sp integration ship-stack",
+        "sp integration audit"
+      ]
+    },
+    {
+      "id": "dispatch",
+      "kind": "reference",
+      "path": "skills/orchestrate-program/SKILL.md",
+      "routes": ["program-orchestration", "autonomous-run"],
+      "rigor_min": "orchestrated",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "merge"
+    },
+    {
+      "id": "swarm",
+      "kind": "reference",
+      "path": "skills/orchestrate-program/SKILL.md",
+      "routes": ["program-orchestration"],
+      "rigor_min": "orchestrated",
+      "executor": "host",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "recover-worker",
+      "kind": "reference",
+      "path": "skills/orchestrate-program/SKILL.md",
+      "routes": ["program-orchestration", "autonomous-run"],
+      "rigor_min": "orchestrated",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "autonomous-loop",
+      "kind": "reference",
+      "path": "playbooks/route-autonomous-run.md",
+      "routes": ["autonomous-run"],
+      "rigor_min": "engineered",
+      "executor": "host",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "verification-before-completion",
+      "kind": "reference",
+      "path": "skills/finish-work/SKILL.md",
+      "routes": ["bug-fix", "feature", "refactor", "performance", "verifier-maintenance", "pr-finishing", "autonomous-run", "program-orchestration"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "superpowers",
+      "upstream_decision": "extend"
+    },
+    {
+      "id": "babysit-pr",
+      "kind": "reference",
+      "path": "playbooks/route-pr-finishing.md",
+      "routes": ["pr-finishing", "program-orchestration"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "ship-pr",
+      "kind": "reference",
+      "path": "skills/finish-work/SKILL.md",
+      "routes": ["pr-finishing"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "superpowers",
+      "upstream_decision": "merge"
+    },
+    {
+      "id": "ship-stack",
+      "kind": "reference",
+      "path": "playbooks/ship-pr-stack.md",
+      "routes": ["pr-finishing", "program-orchestration"],
+      "rigor_min": "orchestrated",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "merge"
+    },
+    {
+      "id": "post-merge-audit",
+      "kind": "reference",
+      "path": "skills/finish-work/SKILL.md",
+      "routes": ["pr-finishing", "program-orchestration"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "integration-forge",
+      "kind": "integration",
+      "path": "integrations/forge-github-gitlab.md",
+      "routes": ["pr-finishing", "program-orchestration", "autonomous-run"],
+      "rigor_min": "verified",
+      "executor": "host",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend"
+    },
+    {
+      "id": "integration-browser",
+      "kind": "integration",
+      "path": "integrations/browser-playwright.md",
+      "routes": ["feature", "bug-fix", "verifier-maintenance", "pr-finishing"],
+      "rigor_min": "verified",
+      "executor": "host",
+      "upstream_source": "pstack",
+      "upstream_decision": "inherit"
+    },
+    {
+      "id": "integration-code-intel",
+      "kind": "integration",
+      "path": "integrations/code-intelligence.md",
+      "routes": ["investigation", "bug-fix", "feature", "refactor", "review-only"],
+      "rigor_min": "direct",
+      "executor": "host",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend"
+    },
+    {
+      "id": "integration-tracker",
+      "kind": "integration",
+      "path": "integrations/issue-tracker-linear.md",
+      "routes": ["program-orchestration", "pr-finishing", "feature"],
+      "rigor_min": "verified",
+      "executor": "host",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend"
+    },
+    {
+      "id": "integration-observability",
+      "kind": "integration",
+      "path": "integrations/observability.md",
+      "routes": ["bug-fix", "performance", "pr-finishing"],
+      "rigor_min": "verified",
+      "executor": "host",
+      "upstream_source": "pstack",
+      "upstream_decision": "extend"
+    },
+    {
+      "id": "integration-database",
+      "kind": "integration",
+      "path": "integrations/database.md",
+      "routes": ["feature", "bug-fix", "performance", "verifier-maintenance"],
+      "rigor_min": "engineered",
+      "executor": "host",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend"
+    },
+    {
+      "id": "integration-docs",
+      "kind": "integration",
+      "path": "integrations/documentation-knowledge.md",
+      "routes": ["investigation", "feature", "refactor", "program-orchestration"],
+      "rigor_min": "direct",
+      "executor": "host",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend"
+    },
+    {
+      "id": "integrations-overview",
+      "kind": "reference",
+      "path": "integrations/README.md",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "host",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend"
     }
   ]
 }
