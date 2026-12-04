@@ -445,7 +445,7 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
     })
     .replace(/__neg_clause__/g, ' ')
     .replace(/\bmerge[- ]ready\b/g, ' ');
-  const conditionalMainMatch = lower.match(/^(?:if|when|while|whenever|assuming|given)\b[^,;.:\n!?—–]*[,;:]\s*(.+)$/);
+  const conditionalMainMatch = lower.match(/^(?:if|when|while|whenever|assuming|given)\b(?:[^,;.:\n!?—–]|\.(?=\S))*[,;:]\s*(.+)$/);
   const hasMutatingAction =
     new RegExp(
       String.raw`\b(?:and|then|also|but|yet|instead)\s+(?:(?:please|kindly|just|now|simply|only)\s+)*(?:${MUTATING_VERB_SRC})\b`,
