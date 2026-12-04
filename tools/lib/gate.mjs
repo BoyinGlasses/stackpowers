@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { checkFreshness, validateReceipt } from './evidence.mjs';
+import { checkFreshness, resolveContractOwner, validateReceipt } from './evidence.mjs';
 
 function extractNumericPair(line) {
   const m = line.match(/\b(timeout|tolerance|threshold|max_?latency|max_?ms|max_?errors|budget|min_?coverage|min_?pass)\b[^0-9]*([0-9]+(?:\.[0-9]+)?)/i);
@@ -239,9 +239,11 @@ export function evaluateGate({
   }
 
   // 4. Independent verifier / owner self-approval guard (E05)
+  const contractOwner = resolveContractOwner(contract);
+  const receiptActor = typeof receipt.actor === 'string' ? receipt.actor.trim() : '';
   const independentRequired =
     typeof contract.verification === 'object' && contract.verification?.independent_required === true;
-  if (independentRequired && contract.owner && receipt.actor === contract.owner) {
+  if (independentRequired && contractOwner && receiptActor === contractOwner) {
     return {
       verdict: 'FAIL',
       exitCode: 1,
@@ -249,7 +251,7 @@ export function evaluateGate({
       violations: [
         {
           code: 'E05_SELF_APPROVAL',
-          message: `Owner "${contract.owner}" cannot self-approve gate requiring independent verification`,
+          message: `Owner "${contractOwner}" cannot self-approve gate requiring independent verification`,
         },
       ],
     };
@@ -261,13 +263,13 @@ export function evaluateGate({
   if (weakening.weakened) {
     const allowGateChange =
       typeof contract.authority === 'object' && contract.authority?.allow_gate_change === true;
-    const approver = gateChangeApprovedBy || receipt.gate_change_approved_by || null;
+    const rawApprover = gateChangeApprovedBy || receipt.gate_change_approved_by || null;
+    const approver = typeof rawApprover === 'string' ? rawApprover.trim() : '';
     const hasIndependentApproval =
       allowGateChange &&
-      typeof approver === 'string' &&
-      approver.trim().length > 0 &&
-      (!contract.owner || approver !== contract.owner) &&
-      approver !== receipt.actor;
+      approver.length > 0 &&
+      (!contractOwner || approver !== contractOwner) &&
+      approver !== receiptActor;
 
     if (!hasIndependentApproval) {
       return {
