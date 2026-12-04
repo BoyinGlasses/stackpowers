@@ -461,3 +461,41 @@ test('sp CLI parses --escalate=false/true properly and supports --help on M3 com
     assert.match(helpRes.json.usage, new RegExp(cmd));
   }
 });
+
+test('computeCostMetrics handles __proto__ model/comparison keys safely while preserving Object.prototype for deepStrictEqual', () => {
+  const candRes = computeCostMetrics({
+    candidates: [
+      { model: '__proto__', cost_usd: 1.0, accepted: true },
+      { model: 'normal', cost_usd: 2.0, accepted: true },
+    ],
+  });
+  assert.notEqual(candRes.comparison, null);
+  assert.equal(Object.prototype.hasOwnProperty.call(candRes.comparison.entries, '__proto__'), true);
+  assert.equal(candRes.comparison.entries['__proto__'].total_cost, 1);
+  assert.equal(candRes.comparison.entries.normal.total_cost, 2);
+  assert.equal(candRes.comparison.recommended, '__proto__');
+  assert.equal(Object.getPrototypeOf(candRes.comparison.entries), Object.prototype);
+  assert.equal(JSON.parse(JSON.stringify(candRes.comparison.entries))['__proto__'].total_cost, 1);
+  assert.equal(Object.getPrototypeOf({}), Object.prototype);
+
+  const compRes = computeCostMetrics({
+    comparisons: JSON.parse('{"__proto__":{"total_cost":1,"accepted_prs":1},"normal":{"total_cost":2,"accepted_prs":1}}'),
+  });
+  assert.notEqual(compRes.comparison, null);
+  assert.equal(Object.prototype.hasOwnProperty.call(compRes.comparison.entries, '__proto__'), true);
+  assert.equal(compRes.comparison.entries['__proto__'].total_cost, 1);
+  assert.equal(compRes.comparison.entries.normal.total_cost, 2);
+  assert.equal(compRes.comparison.recommended, '__proto__');
+  assert.equal(compRes.cost_per_accepted_pr, 1.5);
+
+  const plainComp = computeCostMetrics({
+    comparisons: {
+      cheap: { total_cost: 8, accepted_prs: 1 },
+      strong: { total_cost: 6, accepted_prs: 1 },
+    },
+  });
+  assert.deepStrictEqual(plainComp.comparison.entries, {
+    cheap: { total_cost: 8, accepted_prs: 1, cost_per_accepted_pr: 8 },
+    strong: { total_cost: 6, accepted_prs: 1, cost_per_accepted_pr: 6 },
+  });
+});
