@@ -353,3 +353,111 @@ test('sp CLI context, budget, and bare-flag guards return clean exit codes witho
   assert.strictEqual(rep.json.metrics.tokens_in, 'unavailable');
   assert.strictEqual(rep.json.metrics.duration_ms, 42);
 });
+
+test('computeCostMetrics never recommends 0-accepted variants, flags missing failed-run cost, and aggregates duplicate model labels', () => {
+  // comparisons: cheap failed (0 accepted) at lower cost vs strong accepted
+  const compFailCheap = computeCostMetrics({
+    comparisons: {
+      cheap: { total_cost: 5, accepted_prs: 0 },
+      strong: { total_cost: 6, accepted_prs: 1 },
+    },
+  });
+  assert.equal(compFailCheap.comparison.recommended, 'strong');
+  assert.equal(compFailCheap.cost_per_accepted_pr, 11);
+
+  // comparisons: zero accepted PRs overall -> recommended: null
+  const compNoneAccepted = computeCostMetrics({
+    comparisons: {
+      cheap: { total_cost: 2, accepted_prs: 0 },
+      strong: { total_cost: 6, accepted_prs: 0 },
+    },
+  });
+  assert.equal(compNoneAccepted.comparison.recommended, null);
+  assert.strictEqual(compNoneAccepted.cost_per_accepted_pr, 'unavailable');
+
+  // candidates: failed cheap vs accepted strong
+  const candFailCheap = computeCostMetrics({
+    candidates: [
+      { model: 'cheap', cost_usd: 0.01, retries: 1, accepted: false },
+      { model: 'strong', cost_usd: 2.0, retries: 0, accepted: true },
+    ],
+  });
+  assert.equal(candFailCheap.comparison.recommended, 'strong');
+  assert.equal(candFailCheap.cost_per_accepted_pr, 2.02);
+
+  // candidates: missing cost on failed run must propagate as 'unavailable'
+  const candMissingFailedCost = computeCostMetrics({
+    candidates: [
+      { model: 'cheap', accepted: false, retries: 5 },
+      { model: 'strong', cost_usd: 2.0, retries: 0, accepted: true },
+    ],
+  });
+  assert.strictEqual(candMissingFailedCost.cost_per_accepted_pr, 'unavailable');
+  assert.equal(candMissingFailedCost.comparison.entries.cheap.has_missing_cost, true);
+  assert.equal(candMissingFailedCost.comparison.recommended, 'strong');
+
+  // candidates: duplicate model labels aggregate rather than overwrite
+  const candDup = computeCostMetrics({
+    candidates: [
+      { model: 'cheap', cost_usd: 5.0, accepted: false },
+      { model: 'cheap', cost_usd: 1.0, accepted: true },
+      { model: 'strong', cost_usd: 3.0, accepted: true },
+    ],
+  });
+  assert.equal(candDup.comparison.entries.cheap.total_cost, 6);
+  assert.equal(candDup.comparison.entries.cheap.accepted_prs, 1);
+  assert.equal(candDup.comparison.entries.cheap.cost_per_accepted_pr, 6);
+  assert.equal(candDup.comparison.entries.strong.total_cost, 3);
+  assert.equal(candDup.comparison.recommended, 'strong');
+  assert.equal(candDup.cost_per_accepted_pr, 4.5);
+});
+
+test('compileBrief preserves higher-priority non_goals under tight maxBytes without skipping to lower-priority sections', () => {
+  const cp = makeFixtureCheckpoint();
+  cp.non_goals_authority.non_goals = [
+    'Do not add database storage or external cache layer',
+    'Do not rewrite CLI argument parser or subcommands',
+    'Do not touch unrelated E2E test directories',
+    'Do not add runtime dependencies in package.json',
+  ];
+
+  const tight = compileBrief({ taskId: 'csv-01', checkpoint: cp, maxBytes: 300 });
+  assert.equal(tight.ok, true);
+  assert.equal(tight.truncated, true);
+  assert.ok(tight.byte_count <= 300);
+  assert.deepEqual(tight.sections_included, ['header', 'non_goals']);
+  assert.ok(tight.brief.includes('Do not add database storage'));
+  assert.equal(tight.brief.includes('## Files to Read'), false);
+  assert.equal(tight.brief.includes('## Rejected Hypotheses'), false);
+
+  // Single huge non-goal that overflows remaining bytes -> truncateUtf8 prefix still keeps non_goals ahead of lower sections
+  cp.non_goals_authority.non_goals = [
+    'Do not introduce any external persistent datastore, distributed message broker, caching proxy, or background worker daemon into this CLI repository',
+  ];
+  const singleOverflow = compileBrief({ taskId: 'csv-01', checkpoint: cp, maxBytes: 240 });
+  assert.equal(singleOverflow.ok, true);
+  assert.equal(singleOverflow.truncated, true);
+  assert.ok(singleOverflow.byte_count <= 240);
+  assert.deepEqual(singleOverflow.sections_included, ['header', 'non_goals']);
+  assert.equal(singleOverflow.brief.includes('## Files to Read'), false);
+});
+
+test('sp CLI parses --escalate=false/true properly and supports --help on M3 commands', () => {
+  const escFalse = runSp(['budget', 'route', '--step-type', 'semantic', '--risk', 'high', '--escalate=false', '--json']);
+  assert.equal(escFalse.status, 0);
+  assert.equal(escFalse.json.tier, 'T3');
+
+  const escTrue = runSp(['budget', 'route', '--step-type', 'semantic', '--risk', 'high', '--escalate=true', '--json']);
+  assert.equal(escTrue.status, 0);
+  assert.equal(escTrue.json.tier, 'T4');
+
+  const escInvalid = runSp(['budget', 'route', '--step-type', 'semantic', '--risk', 'high', '--escalate=maybe', '--json']);
+  assert.equal(escInvalid.status, 2);
+
+  for (const cmd of ['checkpoint', 'context', 'budget']) {
+    const helpRes = runSp([cmd, '--help', '--json']);
+    assert.equal(helpRes.status, 0);
+    assert.equal(helpRes.json.ok, true);
+    assert.match(helpRes.json.usage, new RegExp(cmd));
+  }
+});
