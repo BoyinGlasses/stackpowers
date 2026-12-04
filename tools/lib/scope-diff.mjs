@@ -166,10 +166,15 @@ function readBalancedBraces(text, openIdx) {
 }
 
 const GUARD_RE = /(throw\s+new\s+Error|!==|===|\.isAdmin\b|\.role\b|\bif\s*\()/i;
-const TRUTHY_CONST_ARG_SRC = String.raw`(?:true|!0|!false|!!1|!!true|[1-9]\d*(?:\.\d+)?|'[^']+'|"[^"]+"|\[\s*\]|\{\s*\})`;
-const TRUTHY_RETURN_VAL_SRC = String.raw`(?:true|!0|!false|!!1|!!true|1|Boolean\s*\(\s*${TRUTHY_CONST_ARG_SRC}\s*\))`;
+const TRUTHY_NUM_LITERAL_SRC = String.raw`[+-]?(?:0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[bB][01_]*1[01_]*|0[oO][0-7_]*[1-7][0-7_]*|[1-9][\d_]*(?:\.[\d_]+)?(?:[eE][+-]?\d+)?|0?\.(?:0*[1-9][\d_]*)(?:[eE][+-]?\d+)?)`;
+const TRUTHY_STR_LITERAL_SRC = String.raw`'(?:\\.|[^'\\])+'|"(?:\\.|[^"\\])+"|` + '`(?:\\\\.|[^`$\\\\])+`';
+const TRUTHY_CONST_ARG_SRC = String.raw`(?:true|!0|!false|!!1|!!true|${TRUTHY_NUM_LITERAL_SRC}|${TRUTHY_STR_LITERAL_SRC}|\[\s*\]|\{\s*\})`;
+const TRUTHY_BARE_VAL_SRC = String.raw`(?:true|!0|!false|!!1|!!true|${TRUTHY_NUM_LITERAL_SRC}|${TRUTHY_STR_LITERAL_SRC}|\[\s*\]|\{\s*\}|Boolean\s*\(\s*${TRUTHY_CONST_ARG_SRC}\s*\))`;
+const TRUTHY_RETURN_VAL_SRC = String.raw`(?:${TRUTHY_BARE_VAL_SRC}|\(\s*${TRUTHY_BARE_VAL_SRC}\s*\)|\(\s*\(\s*${TRUTHY_BARE_VAL_SRC}\s*\)\s*\))`;
+const TRUTHY_ARROW_BARE_SRC = String.raw`(?:true|!0|!false|!!1|!!true|${TRUTHY_NUM_LITERAL_SRC}|${TRUTHY_STR_LITERAL_SRC}|\[\s*\]|Boolean\s*\(\s*${TRUTHY_CONST_ARG_SRC}\s*\))`;
+const TRUTHY_ARROW_EXPR_SRC = String.raw`(?:${TRUTHY_ARROW_BARE_SRC}|\(\s*${TRUTHY_RETURN_VAL_SRC}\s*\))`;
 const UNCONDITIONAL_ALLOW_RE = new RegExp(
-  String.raw`\breturn\s+${TRUTHY_RETURN_VAL_SRC}(?:\s*;|\s*$|\s*\})|=>\s*(?:\{\s*return\s+${TRUTHY_RETURN_VAL_SRC}\s*;?\s*\}|${TRUTHY_RETURN_VAL_SRC}(?:\s*;|\s*$|\s*\}))`,
+  String.raw`\breturn\s+${TRUTHY_RETURN_VAL_SRC}(?:\s*;|\s*$|\s*\})|=>\s*(?:\{\s*return\s+${TRUTHY_RETURN_VAL_SRC}\s*;?\s*\}|${TRUTHY_ARROW_EXPR_SRC}(?:\s*;|\s*$|\s*\}))`,
 );
 const CONST_ATOM_SRC = String.raw`(?:(?:typeof|void)\s+|!+\s*)*(?:true|false|null|undefined|NaN|Infinity|0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\d+(?:_\d+)*(?:\.\d+(?:_\d+)*)?|'[^']*'|"[^"]*")`;
 const CONST_CMP_RE = new RegExp(
@@ -240,8 +245,298 @@ function hasRealGuardInLines(lines) {
   return GUARD_RE.test(stripVacuousIfsAndConstComparisons(joined));
 }
 
+function tokenizeConstExpr(expr) {
+  const s = String(expr || '');
+  const tokens = [];
+  let i = 0;
+  while (i < s.length) {
+    if (/\s/.test(s[i])) {
+      i++;
+      continue;
+    }
+    const ch = s[i];
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const q = ch;
+      let val = '';
+      i++;
+      let closed = false;
+      while (i < s.length) {
+        if (s[i] === '\\' && i + 1 < s.length) {
+          val += s[i + 1];
+          i += 2;
+          continue;
+        }
+        if (q === '`' && s[i] === '$' && s[i + 1] === '{') return null;
+        if (s[i] === q) {
+          closed = true;
+          i++;
+          break;
+        }
+        val += s[i];
+        i++;
+      }
+      if (!closed) return null;
+      tokens.push({ type: 'literal', value: val });
+      continue;
+    }
+    const three = s.slice(i, i + 3);
+    if (three === '===' || three === '!==') {
+      tokens.push({ type: 'op', value: three });
+      i += 3;
+      continue;
+    }
+    const two = s.slice(i, i + 2);
+    if (two === '==' || two === '!=' || two === '<=' || two === '>=' || two === '&&' || two === '||') {
+      tokens.push({ type: 'op', value: two });
+      i += 2;
+      continue;
+    }
+    if ('!+-*/%<>()[]{}'.includes(ch)) {
+      tokens.push({ type: 'punct', value: ch });
+      i++;
+      continue;
+    }
+    const numM = s.slice(i).match(/^(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\d+(?:_\d+)*(?:\.\d+(?:_\d+)*)?(?:[eE][+-]?\d+)?)/);
+    if (numM) {
+      const cleaned = numM[0].replace(/_/g, '');
+      tokens.push({ type: 'literal', value: Number(cleaned) });
+      i += numM[0].length;
+      continue;
+    }
+    const idM = s.slice(i).match(/^[A-Za-z_$][\w$]*/);
+    if (idM) {
+      const word = idM[0];
+      i += word.length;
+      if (word === 'true') tokens.push({ type: 'literal', value: true });
+      else if (word === 'false') tokens.push({ type: 'literal', value: false });
+      else if (word === 'null') tokens.push({ type: 'literal', value: null });
+      else if (word === 'undefined') tokens.push({ type: 'literal', value: undefined });
+      else if (word === 'NaN') tokens.push({ type: 'literal', value: Number.NaN });
+      else if (word === 'Infinity') tokens.push({ type: 'literal', value: Number.POSITIVE_INFINITY });
+      else if (word === 'typeof' || word === 'void' || word === 'Boolean') tokens.push({ type: 'kw', value: word });
+      else return null;
+      continue;
+    }
+    return null;
+  }
+  return tokens;
+}
+
+function evaluateConstantExpr(expr) {
+  const tokens = tokenizeConstExpr(expr);
+  if (!tokens || tokens.length === 0) return { ok: false };
+  let pos = 0;
+
+  const peek = () => tokens[pos] || null;
+  const consume = () => tokens[pos++];
+
+  function parseOr() {
+    let left = parseAnd();
+    while (peek()?.type === 'op' && peek().value === '||') {
+      consume();
+      const right = parseAnd();
+      left = left || right;
+    }
+    return left;
+  }
+
+  function parseAnd() {
+    let left = parseEq();
+    while (peek()?.type === 'op' && peek().value === '&&') {
+      consume();
+      const right = parseEq();
+      left = left && right;
+    }
+    return left;
+  }
+
+  function parseEq() {
+    let left = parseRel();
+    while (peek()?.type === 'op' && (peek().value === '===' || peek().value === '!==' || peek().value === '==' || peek().value === '!=')) {
+      const op = consume().value;
+      const right = parseRel();
+      if (op === '===') left = left === right;
+      else if (op === '!==') left = left !== right;
+      else if (op === '==') left = left == right; // eslint-disable-line eqeqeq
+      else left = left != right; // eslint-disable-line eqeqeq
+    }
+    return left;
+  }
+
+  function parseRel() {
+    let left = parseAdd();
+    while (peek()?.type === 'op' || peek()?.type === 'punct') {
+      const v = peek().value;
+      if (v !== '<' && v !== '>' && v !== '<=' && v !== '>=') break;
+      consume();
+      const right = parseAdd();
+      if (v === '<') left = left < right;
+      else if (v === '>') left = left > right;
+      else if (v === '<=') left = left <= right;
+      else left = left >= right;
+    }
+    return left;
+  }
+
+  function parseAdd() {
+    let left = parseMul();
+    while (peek()?.type === 'punct' && (peek().value === '+' || peek().value === '-')) {
+      const op = consume().value;
+      const right = parseMul();
+      left = op === '+' ? left + right : left - right;
+    }
+    return left;
+  }
+
+  function parseMul() {
+    let left = parseUnary();
+    while (peek()?.type === 'punct' && (peek().value === '*' || peek().value === '/' || peek().value === '%')) {
+      const op = consume().value;
+      const right = parseUnary();
+      if (op === '*') left = left * right;
+      else if (op === '/') left = left / right;
+      else left = left % right;
+    }
+    return left;
+  }
+
+  function parseUnary() {
+    const t = peek();
+    if (t?.type === 'punct' && (t.value === '!' || t.value === '+' || t.value === '-')) {
+      consume();
+      const v = parseUnary();
+      if (t.value === '!') return !v;
+      return t.value === '+' ? +v : -v;
+    }
+    if (t?.type === 'kw' && (t.value === 'typeof' || t.value === 'void')) {
+      consume();
+      const v = parseUnary();
+      return t.value === 'typeof' ? typeof v : undefined;
+    }
+    return parsePrimary();
+  }
+
+  function parsePrimary() {
+    const t = consume();
+    if (!t) throw new Error('unexpected eof');
+    if (t.type === 'literal') return t.value;
+    if (t.type === 'kw' && t.value === 'Boolean') {
+      const open = consume();
+      if (!open || open.value !== '(') throw new Error('expected (');
+      const val = parseOr();
+      const close = consume();
+      if (!close || close.value !== ')') throw new Error('expected )');
+      return Boolean(val);
+    }
+    if (t.type === 'punct' && t.value === '(') {
+      const val = parseOr();
+      const close = consume();
+      if (!close || close.value !== ')') throw new Error('expected )');
+      return val;
+    }
+    if (t.type === 'punct' && t.value === '[') {
+      const close = consume();
+      if (!close || close.value !== ']') throw new Error('expected ]');
+      return [];
+    }
+    if (t.type === 'punct' && t.value === '{') {
+      const close = consume();
+      if (!close || close.value !== '}') throw new Error('expected }');
+      return {};
+    }
+    throw new Error('unexpected token');
+  }
+
+  try {
+    const value = parseOr();
+    if (pos !== tokens.length) return { ok: false };
+    return { ok: true, value };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function splitTopLevelComma(str) {
+  const parts = [];
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  let quote = null;
+  let start = 0;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (quote) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') { quote = ch; continue; }
+    if (ch === '(') parenDepth++;
+    else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+    else if (ch === '[') bracketDepth++;
+    else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (ch === '{') braceDepth++;
+    else if (ch === '}') {
+      if (braceDepth === 0) {
+        parts.push(str.slice(start, i).trim());
+        return parts.filter(Boolean);
+      }
+      braceDepth--;
+    } else if (ch === ',' && parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
+      parts.push(str.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  const tail = str.slice(start).trim();
+  if (tail) parts.push(tail);
+  return parts.filter(Boolean);
+}
+
+function unwrapOuterParens(expr) {
+  let s = String(expr || '').trim();
+  while (s.startsWith('(') && s.endsWith(')')) {
+    const bal = readBalancedParens(s, 0);
+    if (!bal || bal.endIdx !== s.length - 1) break;
+    s = bal.content.trim();
+  }
+  return s;
+}
+
 function hasUnconditionalAllowInLines(lines) {
-  return lines.some((l) => UNCONDITIONAL_ALLOW_RE.test(l));
+  const list = Array.isArray(lines) ? lines : String(lines || '').split(/\r?\n/);
+  if (list.some((l) => UNCONDITIONAL_ALLOW_RE.test(l))) return true;
+  const joined = list.join('\n');
+  const constTruthyVars = new Set();
+
+  for (const m of joined.matchAll(/(?:^|[;{\n])[ \t]*(?:export\s+)?(?:const|let|var)\s+([^;\n]+)/g)) {
+    for (const part of splitTopLevelComma(m[1])) {
+      const assignM = part.match(/^([A-Za-z_$][\w$]*)\s*=\s*([\s\S]+)$/);
+      if (!assignM) continue;
+      const [, id, rhs] = assignM;
+      const ev = evaluateConstantExpr(rhs);
+      if (ev.ok && Boolean(ev.value)) constTruthyVars.add(id);
+      else constTruthyVars.delete(id);
+    }
+  }
+  for (const m of joined.matchAll(/(?:^|[;{\n])[ \t]*([A-Za-z_$][\w$]*)\s*=(?!=)\s*([^;\n]+)/g)) {
+    const [, id, rhs] = m;
+    const ev = evaluateConstantExpr(rhs);
+    if (ev.ok && Boolean(ev.value)) constTruthyVars.add(id);
+    else constTruthyVars.delete(id);
+  }
+
+  for (const m of joined.matchAll(/(?:\breturn\s+|=>\s*(?:\{\s*return\s+)?)([^;\n}]+)/g)) {
+    const rawExpr = m[1].trim();
+    const unwrapped = unwrapOuterParens(rawExpr);
+    if (/^[A-Za-z_$][\w$]*$/.test(unwrapped) && constTruthyVars.has(unwrapped)) {
+      return true;
+    }
+    const ev = evaluateConstantExpr(rawExpr);
+    if (ev.ok && Boolean(ev.value)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function lineNumberAt(text, idx) {
