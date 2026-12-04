@@ -620,3 +620,155 @@ test('Hardening: authority.owner fallback, contract_id non-bypass, deleted/trivi
     fs.rmSync(workDir, { recursive: true, force: true });
   }
 });
+
+test('Iteration 3 hardening: commented assertions, test renames, expanded tautologies, and bare --diff-base', () => {
+  const workDir = makeWorkDir('iter3-gate');
+  try {
+    const verifyRes = verifyVariant({ variant: 'positive', logDir: workDir });
+    const contract = JSON.parse(fs.readFileSync(path.join(CSV_FIXTURE_DIR, 'contract.json'), 'utf8'));
+    contract.verification.independent_required = true;
+    const contractPath = path.join(workDir, 'contract.json');
+    fs.writeFileSync(contractPath, JSON.stringify(contract, null, 2));
+    const validReceiptPath = path.join(workDir, 'receipt.json');
+    fs.writeFileSync(validReceiptPath, JSON.stringify({ ...verifyRes.receipt, actor: 'independent-bob' }, null, 2));
+
+    const evalDiff = (name, lines) => {
+      const diffPath = path.join(workDir, `${name}.diff`);
+      fs.writeFileSync(diffPath, lines.join('\n'));
+      return runSp([
+        'gate',
+        'evaluate',
+        '--contract',
+        contractPath,
+        '--receipt',
+        validReceiptPath,
+        '--repo',
+        REPO_ROOT,
+        '--diff',
+        diffPath,
+        '--base-dir',
+        workDir,
+        '--json',
+      ]);
+    };
+
+    // 1. Line and block comments must NOT cancel removedAssertions
+    const lineCommentRes = evalDiff('line-comment', [
+      'diff --git a/tests/unit.test.mjs b/tests/unit.test.mjs',
+      '--- a/tests/unit.test.mjs',
+      '+++ b/tests/unit.test.mjs',
+      '@@ -1,2 +1,2 @@',
+      '-assert.strictEqual(actual, expected);',
+      '+// assert.strictEqual(actual, expected);',
+    ]);
+    assert.equal(lineCommentRes.status, 1);
+    assert.equal(JSON.parse(lineCommentRes.stdout).violations[0].type, 'REMOVED_ASSERTIONS');
+
+    const blockCommentRes = evalDiff('block-comment', [
+      'diff --git a/tests/unit.test.mjs b/tests/unit.test.mjs',
+      '--- a/tests/unit.test.mjs',
+      '+++ b/tests/unit.test.mjs',
+      '@@ -1,2 +1,4 @@',
+      '-assert.strictEqual(actual, expected);',
+      '+/* assert.strictEqual(actual, expected); */',
+      '+/*',
+      '+ * assert.ok(result);',
+      '+ */',
+    ]);
+    assert.equal(blockCommentRes.status, 1);
+    assert.equal(JSON.parse(blockCommentRes.stdout).violations[0].type, 'REMOVED_ASSERTIONS');
+
+    // 2. Rename test -> non-test catches REMOVED_ASSERTIONS under old test path
+    const renameToSrcRes = evalDiff('rename-to-src', [
+      'diff --git a/tests/unit.test.mjs b/src/notes.mjs',
+      'similarity index 80%',
+      'rename from tests/unit.test.mjs',
+      'rename to src/notes.mjs',
+      '--- a/tests/unit.test.mjs',
+      '+++ b/src/notes.mjs',
+      '@@ -1,3 +1,1 @@',
+      '-assert.strictEqual(actual, expected);',
+      '-assert.ok(result);',
+      '+export const note = "moved";',
+    ]);
+    assert.equal(renameToSrcRes.status, 1);
+    const renameViolations = JSON.parse(renameToSrcRes.stdout).violations;
+    assert.equal(renameViolations[0].type, 'REMOVED_ASSERTIONS');
+    assert.equal(renameViolations[0].file, 'tests/unit.test.mjs');
+
+    // Clean test -> test rename with balanced assertions passes
+    const cleanRenameRes = evalDiff('clean-rename', [
+      'diff --git a/tests/old.test.mjs b/tests/new.test.mjs',
+      'similarity index 90%',
+      'rename from tests/old.test.mjs',
+      'rename to tests/new.test.mjs',
+      '--- a/tests/old.test.mjs',
+      '+++ b/tests/new.test.mjs',
+      '@@ -1,2 +1,2 @@',
+      '-assert.strictEqual(actual, expected);',
+      '+assert.strictEqual(actual, expected);',
+    ]);
+    assert.equal(cleanRenameRes.status, 0, cleanRenameRes.stdout);
+
+    // 3. Expanded TRIVIAL_TAUTOLOGY_RE cases
+    for (const [idx, tautLine] of [
+      '+assert.ok(1);',
+      '+assert(1);',
+      '+assert.ok("always");',
+      '+assert.strictEqual(2, 2);',
+      '+expect(2).toBe(2);',
+      '+assert.notStrictEqual(1, 2);',
+      '+expect(1).not.toBe(2);',
+    ].entries()) {
+      const tRes = evalDiff(`taut-${idx}`, [
+        'diff --git a/tests/taut.test.mjs b/tests/taut.test.mjs',
+        '--- a/tests/taut.test.mjs',
+        '+++ b/tests/taut.test.mjs',
+        '@@ -1 +1 @@',
+        '-assert.strictEqual(actual, expected);',
+        tautLine,
+      ]);
+      assert.equal(tRes.status, 1, `Expected tautology rejection for ${tautLine}`);
+      const parsed = JSON.parse(tRes.stdout);
+      assert.ok(
+        parsed.violations.some((v) => v.type === 'TRIVIAL_ASSERTION'),
+        `Expected TRIVIAL_ASSERTION for ${tautLine}, got ${tRes.stdout}`,
+      );
+    }
+
+    // 4. Bare or empty --diff-base fails with exit code 2
+    const bareDiffBase = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      contractPath,
+      '--receipt',
+      validReceiptPath,
+      '--repo',
+      REPO_ROOT,
+      '--base-dir',
+      workDir,
+      '--diff-base',
+      '--json',
+    ]);
+    assert.equal(bareDiffBase.status, 2, bareDiffBase.stdout);
+
+    const emptyDiffBase = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      contractPath,
+      '--receipt',
+      validReceiptPath,
+      '--repo',
+      REPO_ROOT,
+      '--base-dir',
+      workDir,
+      '--diff-base=',
+      '--json',
+    ]);
+    assert.equal(emptyDiffBase.status, 2, emptyDiffBase.stdout);
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+});
