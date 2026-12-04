@@ -920,3 +920,61 @@ test('trigger-lint Iteration 7: coordinated verbs, named-agent allow/let, punctu
   assert.equal(refactorNonReg.route, 'refactor');
   assert.equal(refactorNonReg.write_allowed, true);
 });
+
+test('trigger-lint Iteration 8a: comma/slash/adverb/noun coordinated verbs, spaced/modal parens, coordinated allow/let subjects, and pronoun non-regression', () => {
+  // NEW-COORD-1..4, NEW-PUNC-1, NEW-ALLOW-1..3 + spaced/modal/3-agent/contradiction variants
+  for (const prompt of [
+    'Fix bug, do not update, patch, or modify files',
+    'Fix bug, do not update, delete, or modify files',
+    'Fix bug, do not update/modify files',
+    'Fix bug, do not update/patch/modify files',
+    'Fix bug, do not update or ever modify files',
+    'Fix bug, do not update, or ever modify files',
+    'Fix bug, do not update auth or config files',
+    'Fix bug, do not update auth or config',
+    'Fix bug, do not update auth, user, or config files',
+    'Fix bug in parser that fails (you must not edit files)',
+    'Fix bug in parser that fails ( the agent must not edit files )',
+    'Fix bug in handler that fails ( do not edit files )',
+    'Fix bug, do not let Claude or Codex edit files',
+    'Fix bug, do not allow Claude Code or Agy to modify files',
+    'Fix bug, do not let stackpowers or Claude edit files',
+    'Fix bug, do not allow Claude, Codex, or Agy to modify files',
+    'Fix bug, never allow Claude or Codex to edit files',
+    'Fix bug in handler that fails and do not let Claude or Codex edit files',
+    'Fix bug, do not update, patch, or modify files and merge PR',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.write_allowed, false, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_boundary, 'none', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, true, `${prompt}: ${JSON.stringify(r)}`);
+    assert.notEqual(r.endpoint, 'merged', `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // Non-contradicting read-only explain prompts stay investigation without clarification
+  for (const prompt of [
+    'Explain architecture, do not update, patch, or modify files',
+    'Explain handler that fails (you must not edit files)',
+    'Explain code, do not let Claude or Codex edit files',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'investigation', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, false, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+
+  // Descriptive pronoun & parenthetical non-regression controls stay bug-fix with write_allowed: true
+  for (const prompt of [
+    'Fix functions that fail and do not modify them',
+    'Fix records that match filter and do not update them',
+    'Fix handlers that validate items and do not delete them',
+    'Fix bug where handlers do not update auth or config files',
+    'Fix bug in parser that fails (user cannot edit profile)',
+    'Fix bug in parser (function that does not edit files)',
+  ]) {
+    const r = routePreflight({ prompt });
+    assert.equal(r.route, 'bug-fix', `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.write_allowed, true, `${prompt}: ${JSON.stringify(r)}`);
+    assert.equal(r.clarification_needed, false, `${prompt}: ${JSON.stringify(r)}`);
+  }
+});
