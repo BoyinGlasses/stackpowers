@@ -2,12 +2,24 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { checkFreshness, resolveContractOwner, validateReceipt } from './evidence.mjs';
 
+const NUM_LITERAL_SRC = String.raw`(?:0[xX][0-9a-fA-F]+(?:_[0-9a-fA-F]+)*|0[bB][01]+(?:_[01]+)*|0[oO][0-7]+(?:_[0-7]+)*|[0-9]+(?:_[0-9]+)*(?:\.[0-9]+(?:_[0-9]+)*)?(?:[eE][+-]?[0-9]+(?:_[0-9]+)*)?)`;
+const THRESHOLD_RE = new RegExp(
+  String.raw`\b(timeout|tolerance|threshold|max_?latency|max_?ms|max_?errors|budget|min_?coverage|min_?pass)\b[^0-9]*?(${NUM_LITERAL_SRC}(?:\s*\*\s*${NUM_LITERAL_SRC})*)`,
+  'i',
+);
+
+function parseNumericToken(tok) {
+  const cleaned = String(tok || '').trim().replace(/_/g, '');
+  if (!cleaned) return NaN;
+  return Number(cleaned);
+}
+
 function extractNumericPair(line) {
-  const m = line.match(
-    /\b(timeout|tolerance|threshold|max_?latency|max_?ms|max_?errors|budget|min_?coverage|min_?pass)\b[^0-9]*([0-9]+(?:_[0-9]+)*(?:\.[0-9]+(?:_[0-9]+)*)?(?:[eE][+-]?[0-9]+(?:_[0-9]+)*)?)/i,
-  );
+  const m = line.match(THRESHOLD_RE);
   if (!m) return null;
-  const value = Number(m[2].replace(/_/g, ''));
+  const factors = m[2].split(/\s*\*\s*/).map(parseNumericToken);
+  if (factors.length === 0 || factors.some((v) => !Number.isFinite(v))) return null;
+  const value = factors.reduce((acc, v) => acc * v, 1);
   if (!Number.isFinite(value)) return null;
   return { key: m[1].toLowerCase(), value };
 }
@@ -230,6 +242,87 @@ function isSelfComparisonExpr(expr) {
   return Boolean(lhs && rhs && normalizeExpr(lhs) === normalizeExpr(rhs));
 }
 
+const FALSY_LITERAL_RE = /^(?:[+-]?0+(?:\.0+)?|0[xX]0+|0[bB]0+|0[oO]0+|false|null|undefined|NaN|''|""|``)$/;
+const TRUTHY_LITERAL_RE = new RegExp(String.raw`^(?:${TRUTHY_EXPR_SRC})$`);
+
+function unwrapOuterParens(expr) {
+  let s = String(expr || '').trim();
+  while (s.startsWith('(') && s.endsWith(')')) {
+    const parsed = extractBalancedArgs(s, 0);
+    if (!parsed || parsed.endIdx !== s.length - 1 || parsed.args.length !== 1) break;
+    s = parsed.args[0].trim();
+  }
+  return s;
+}
+
+function splitTopLevelLogical(expr, op) {
+  const s = String(expr || '').trim();
+  const parts = [];
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  let quote = null;
+  let start = 0;
+
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (quote) {
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '(') parenDepth++;
+    else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+    else if (ch === '[') bracketDepth++;
+    else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (ch === '{') braceDepth++;
+    else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
+    else if (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0 && s.startsWith(op, i)) {
+      parts.push(s.slice(start, i).trim());
+      i += op.length - 1;
+      start = i + 1;
+    }
+  }
+  parts.push(s.slice(start).trim());
+  return parts;
+}
+
+function isTrivialTruthyExpr(expr) {
+  const s = unwrapOuterParens(expr);
+  if (!s) return false;
+
+  const orParts = splitTopLevelLogical(s, '||');
+  if (orParts.length > 1) {
+    return orParts.some((p) => isTrivialTruthyExpr(p));
+  }
+
+  const andParts = splitTopLevelLogical(s, '&&');
+  if (andParts.length > 1) {
+    return andParts.every((p) => isTrivialTruthyExpr(p));
+  }
+
+  if (isSelfComparisonExpr(s)) return true;
+
+  let bangs = 0;
+  let rest = s;
+  while (rest.startsWith('!')) {
+    bangs++;
+    rest = unwrapOuterParens(rest.slice(1).trim());
+  }
+  if (bangs > 0) {
+    if (bangs % 2 === 1) return FALSY_LITERAL_RE.test(rest);
+    return TRUTHY_LITERAL_RE.test(rest);
+  }
+  return TRUTHY_LITERAL_RE.test(s);
+}
+
 function isTrivialTautology(line) {
   if (TRIVIAL_TAUTOLOGY_PATTERNS.some((re) => re.test(line))) return true;
   const m = line.match(CONST_NOT_EQUAL_RE);
@@ -241,7 +334,7 @@ function isTrivialTautology(line) {
 
   for (const callMatch of line.matchAll(/\bassert(?:\.ok)?\s*\(/g)) {
     const parsed = extractBalancedArgs(line, callMatch.index + callMatch[0].length - 1);
-    if (parsed && parsed.args.length >= 1 && isSelfComparisonExpr(parsed.args[0])) {
+    if (parsed && parsed.args.length >= 1 && isTrivialTruthyExpr(parsed.args[0])) {
       return true;
     }
   }
@@ -264,7 +357,7 @@ function isTrivialTautology(line) {
     const parsed = extractBalancedArgs(line, expMatch.index + expMatch[0].length - 1);
     if (!parsed || parsed.args.length !== 1) continue;
     const rest = line.slice(parsed.endIdx + 1);
-    if (/^\s*\.\s*toBeTruthy\s*\(\s*\)/.test(rest) && isSelfComparisonExpr(parsed.args[0])) {
+    if (/^\s*\.\s*toBeTruthy\s*\(\s*\)/.test(rest) && isTrivialTruthyExpr(parsed.args[0])) {
       return true;
     }
     const matcherMatch = rest.match(/^\s*(?:\.\s*not\s*)?\.\s*(?:toBe|toEqual|toStrictEqual)\s*\(/);
