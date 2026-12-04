@@ -319,7 +319,7 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
   const SUBJECTLESS_OR_IMPERATIVE_LEADER_SRC =
     `(?:(?:do\\s+not|don't|dont|never)\\s+${POST_NEG_ADV_SRC}(?:allow|permit|let)(?:\\s+${COORD_ALLOW_SUBJECT_SRC}(?:\\s+to)?)?|do\\s+not|don't|dont|never|refuse(?:\\s+to)?|forbid|prohibit|disallow|refrain\\s+from|avoid)`;
   const IMPERATIVE_LEADER_PREFIX_SRC =
-    `(?:(?:(?:^|[,;:.\\n!?(\\[—–"'\`]|\\s+-+\\s+)\\s*(?:(?:and|or|but|then|so|yet|instead)\\s+)?|\\b(?:and|or|but|then|so|yet|instead)\\s+)(?:(?:also|please|kindly|just|simply|only|now|still)\\s+){0,4}(?:${AGENT_SUBJECT_SRC}\\s+)?|\\b${AGENT_SUBJECT_SRC}\\s+)`;
+    `(?:(?:(?:^|[,;:.\\n!?()\\[\\]{}|>—–"'\`]|\\s+-+\\s+|\\s+\\/|\\/(?=\\s))\\s*(?:(?:and|or|but|then|so|yet|instead)\\s+)?|\\b(?:and|or|but|then|so|yet|instead)\\s+)(?:(?:also|please|kindly|just|simply|only|now|still)\\s+){0,4}(?:${AGENT_SUBJECT_SRC}\\s+)?|\\b${AGENT_SUBJECT_SRC}\\s+)`;
   const STRICT_PROHIBITION_LEADER_SRC =
     `(?:${UNCONDITIONAL_PROHIBITION_LEADER_SRC}|${SUBJECTLESS_OR_IMPERATIVE_LEADER_SRC})`;
   const GUARDED_STRICT_PROHIBITION_LEADER_SRC =
@@ -406,7 +406,7 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
     src
       .split(
         new RegExp(
-          String.raw`([,;\n!?—–]+|\s+[-–—]+\s+|\((?=\s*${PAREN_PROHIBITION_LEAD_SRC})|[:.](?=\s|$)|\.(?=(?:${POLITE_FILLER_ADV_SRC}(?:\s*,)?\s+){0,3}(?:do\s+not|don't|dont|never|without|no|make\s+zero|making\s+zero|leave|read[- ]only|forbid|forbidding|prohibit|prohibiting|disallow|disallowing|refuse|refusing|avoid|avoiding|refrain|refraining|(?:${MODAL_AGENT_PROHIBITION_SRC}|(?:${HOST_AGENT_NAME_SRC}|we)\s+(?:cannot|can't|do\s+not|don't|dont)))\b))`,
+          String.raw`([,;\n!?—–]+|\s+[-–—]+\s+|\((?=\s*${PAREN_PROHIBITION_LEAD_SRC})|(?:[)\]}|>]|\s+\/|\/(?=\s))(?=\s*${PAREN_PROHIBITION_LEAD_SRC})|[:.](?=\s|$)|\.(?=(?:${POLITE_FILLER_ADV_SRC}(?:\s*,)?\s+){0,3}(?:do\s+not|don't|dont|never|without|no|make\s+zero|making\s+zero|leave|read[- ]only|forbid|forbidding|prohibit|prohibiting|disallow|disallowing|refuse|refusing|avoid|avoiding|refrain|refraining|(?:${MODAL_AGENT_PROHIBITION_SRC}|(?:${HOST_AGENT_NAME_SRC}|we)\s+(?:cannot|can't|do\s+not|don't|dont)))\b))`,
         ),
       )
       .map((seg, idx) => {
