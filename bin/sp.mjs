@@ -27,14 +27,13 @@ import {
   postMergeAudit,
   shipStack,
 } from '../tools/lib/integration.mjs';
+import { listEvals, runEvals } from '../tools/lib/eval-runner.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DEFAULT_ROOT = path.resolve(__dirname, '..');
 
-const FUTURE_COMMANDS = new Set([
-  'eval',
-]);
+const FUTURE_COMMANDS = new Set([]);
 
 function parseArgs(argv) {
   const positionals = [];
@@ -175,6 +174,9 @@ function usageText() {
     '  integration babysit --repo <dir> [--pr-head <sha>] [--trunk <ref>] [--endpoint <ep>] [--authority <auth>] [--ci <path>] [--contract <path>] [--receipt <path>] [--base-dir <dir>] [--json]',
     '  integration ship-stack --graph <path> [--repo <dir>] [--trunk <ref>] [--endpoint <ep>] [--authority <auth>] [--ci <path>] [--base-dir <dir>] [--json]',
     '  integration audit --repo <dir> [--trunk <ref>] [--merge-sha <sha>] [--contract <path>] [--receipt <path>] [--base-dir <dir>] [--json]',
+    '  eval run [--tier <all|structural|M0..M6>] [--filter <id>] [--root <dir>] [--out <path>] [--json]',
+    '  eval list [--tier <all|structural|M0..M6>] [--filter <id>] [--root <dir>] [--json]',
+    '  eval baseline [--root <dir>] [--in <path>] [--out <path>] [--json]',
   ].join('\n');
 }
 
@@ -201,7 +203,7 @@ function resolveGraphArgAndLoad(flags, repoDir, jsonMode, cmdLabel) {
   return { graph, graphPath: candidate };
 }
 
-function main() {
+async function main() {
   const { positionals, flags } = parseArgs(process.argv.slice(2));
   const jsonMode = Boolean(flags.json);
   const cmd = positionals[0];
@@ -1128,6 +1130,72 @@ function main() {
       }
 
       emit({ ok: false, error: `Unknown integration subcommand: ${sub}` }, jsonMode, [`Unknown integration subcommand: ${sub}`]);
+      process.exit(2);
+    }
+
+    if (cmd === 'eval') {
+      if (flags.help) emitCommandHelp('eval', jsonMode);
+      if (!sub) {
+        const msg = 'Bare "sp eval" requires a subcommand; use run|list|baseline.';
+        emit({ ok: false, error: msg, command: 'eval' }, jsonMode, [msg]);
+        process.exit(2);
+      }
+
+      const rootArg = requireNonEmptyFlag(flags, 'root', jsonMode, `eval ${sub}`);
+      const rootDir = rootArg ? path.resolve(rootArg) : DEFAULT_ROOT;
+      const tier = flags.tier !== undefined ? requireNonEmptyFlag(flags, 'tier', jsonMode, `eval ${sub}`) : 'all';
+      const filter = flags.filter !== undefined ? requireNonEmptyFlag(flags, 'filter', jsonMode, `eval ${sub}`) : null;
+
+      if (sub === 'list') {
+        const res = listEvals({ rootDir, tier, filter });
+        if (!res.ok) {
+          emit(res, jsonMode, [`Error: ${res.error}`]);
+          process.exit(res.exitCode);
+        }
+        emit(res, jsonMode, [
+          `eval list (tier=${res.tier}): ${res.total} scenario(s)`,
+          ...res.scenarios.map((s) => `  ${s.id} [${s.tiers.join(',')}] ${s.title}`),
+        ]);
+        process.exit(0);
+      }
+
+      if (sub === 'run') {
+        const outPath = flags.out !== undefined ? requireNonEmptyFlag(flags, 'out', jsonMode, 'eval run') : null;
+        const res = await runEvals({ rootDir, tier, filter, outPath });
+        if (!res.ok && res.exitCode === 2) {
+          emit(res, jsonMode, [`Error: ${res.error}`]);
+          process.exit(2);
+        }
+        emit(res, jsonMode, [
+          `eval run (${res.tier}): ${res.ok ? 'PASS' : 'FAIL'} (total=${res.total}, passed=${res.passed}, failed=${res.failed}, skipped=${res.skipped})`,
+          ...(res.out_path ? [`  saved=${res.out_path}`] : []),
+          ...res.results
+            .filter((r) => r.verdict !== 'PASS')
+            .map((r) => `  FAIL ${r.eval_id}: ${r.failures.join('; ')}`),
+        ]);
+        process.exit(res.exitCode);
+      }
+
+      if (sub === 'baseline') {
+        const inPath = flags.in !== undefined ? requireNonEmptyFlag(flags, 'in', jsonMode, 'eval baseline') : null;
+        const outPath = flags.out !== undefined ? requireNonEmptyFlag(flags, 'out', jsonMode, 'eval baseline') : null;
+        const { runBaselineComparison } = await import('../evals/baseline-comparison.mjs');
+        const res = runBaselineComparison({ rootDir, inPath, outPath });
+        if (!res.ok && res.exitCode === 2) {
+          emit(res, jsonMode, [`Error: ${res.error}`]);
+          process.exit(2);
+        }
+        emit(res, jsonMode, [
+          `eval baseline: ${res.ok ? 'PASS' : 'FAIL'}`,
+          ...Object.entries(res.variants || {}).map(
+            ([name, v]) => `  ${name}: accepted=${v.accepted_count}/${v.total_checks} (${v.accepted_rate}) reg_escape=${v.regression_escape} cost=${v.metrics?.cost_usd}`,
+          ),
+          ...(res.out_path ? [`  saved=${res.out_path}`] : []),
+        ]);
+        process.exit(res.exitCode ?? 0);
+      }
+
+      emit({ ok: false, error: `Unknown eval subcommand: ${sub}` }, jsonMode, [`Unknown eval subcommand: ${sub}`]);
       process.exit(2);
     }
 
