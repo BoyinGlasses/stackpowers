@@ -710,14 +710,43 @@ function extractExportsFromLines(lines) {
     }
   }
 
+  const localArities = new Map();
+  for (const m of text.matchAll(/\b(?:async\s+)?function(?:\s*\*)?\s+([A-Za-z_$][\w$]*)\s*\(/g)) {
+    const parenIdx = m.index + m[0].length - 1;
+    const balanced = readBalancedParens(text, parenIdx);
+    if (balanced) {
+      localArities.set(m[1], { kind: 'function', ...parseParamList(balanced.content) });
+    }
+  }
+  for (const m of text.matchAll(
+    /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:function(?:\s*\*)?(?:\s+[A-Za-z_$][\w$]*)?\s*(?=\()|(?=\(|[A-Za-z_$][\w$]*\s*=>))/g,
+  )) {
+    const name = m[1];
+    const afterIdx = m.index + m[0].length;
+    if (text[afterIdx] === '(') {
+      const balanced = readBalancedParens(text, afterIdx);
+      if (balanced && /^\s*(?:=>|\{)/.test(text.slice(balanced.endIdx + 1))) {
+        localArities.set(name, { kind: 'function', ...parseParamList(balanced.content) });
+      }
+    } else if (/^[A-Za-z_$][\w$]*\s*=>/.test(text.slice(afterIdx))) {
+      localArities.set(name, { kind: 'function', requiredArity: 1, maxArity: 1 });
+    }
+  }
+
   for (const m of text.matchAll(/\bexport\s+default\b(?:\s+([A-Za-z_$][\w$]*))?/g)) {
     if (exportsMap.has('default')) continue;
     const candidate = m[1] && !/^(?:function|class|async)$/.test(m[1]) ? m[1] : null;
-    exportsMap.set('default', { kind: 'default', requiredArity: null, maxArity: null, defaultName: candidate });
+    const localInfo = candidate ? localArities.get(candidate) : null;
+    exportsMap.set('default', {
+      kind: localInfo ? 'function' : 'default',
+      requiredArity: localInfo ? localInfo.requiredArity : null,
+      maxArity: localInfo ? localInfo.maxArity : null,
+      defaultName: candidate,
+    });
   }
 
   for (const m of text.matchAll(
-    /\bexport\s+(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:function(?:\s*\*)?\s*)?(?=\(|[A-Za-z_$][\w$]*\s*=>)/g,
+    /\bexport\s+(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:function(?:\s*\*)?(?:\s+[A-Za-z_$][\w$]*)?\s*(?=\()|(?=\(|[A-Za-z_$][\w$]*\s*=>))/g,
   )) {
     const name = m[1];
     const afterIdx = m.index + m[0].length;
@@ -739,6 +768,7 @@ function extractExportsFromLines(lines) {
   }
 
   for (const m of text.matchAll(/\bexport\s*\{([^}]+)\}/g)) {
+    const isExternalReexport = /^\s*from\b/.test(text.slice(m.index + m[0].length));
     for (const spec of m[1].split(',')) {
       const trimmed = spec.trim();
       if (!trimmed) continue;
@@ -746,10 +776,11 @@ function extractExportsFromLines(lines) {
       const localName = aliasMatch ? aliasMatch[1] : trimmed.split(/\s+/)[0];
       const exportedName = aliasMatch ? aliasMatch[2] : localName;
       if (/^[A-Za-z_$][\w$]*$/.test(exportedName) && !exportsMap.has(exportedName)) {
+        const localInfo = !isExternalReexport ? (localArities.get(localName) || exportsMap.get(localName)) : null;
         exportsMap.set(exportedName, {
-          kind: 'reexport',
-          requiredArity: null,
-          maxArity: null,
+          kind: localInfo ? localInfo.kind : 'reexport',
+          requiredArity: localInfo ? localInfo.requiredArity : null,
+          maxArity: localInfo ? localInfo.maxArity : null,
           localName,
           ...(exportedName === 'default' ? { defaultName: localName } : {}),
         });
