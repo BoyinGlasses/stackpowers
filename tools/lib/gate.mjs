@@ -1974,6 +1974,496 @@ function scanConciseExprEndForGate(text, startIdx, endLimit) {
   return endLimit;
 }
 
+function containsControlFlowReturnForGate(text, startIdx, endIdx) {
+  let quote = null;
+  let expectMethodBrace = false;
+  let lastIdentBeforeParen = '';
+  let prevIdentBeforeLast = '';
+  const parenMetaStack = [];
+  let i = startIdx;
+
+  while (i < endIdx) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === '\\') { i += 2; continue; }
+      if (ch === quote) quote = null;
+      i++;
+      continue;
+    }
+    if (ch === '/' && text[i + 1] === '/') {
+      while (i < endIdx && text[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && text[i + 1] === '*') {
+      const closeIdx = text.indexOf('*/', i + 2);
+      i = closeIdx >= 0 && closeIdx + 2 <= endIdx ? closeIdx + 2 : endIdx;
+      continue;
+    }
+    if (ch === '/' && isRegexStart(text, i)) {
+      const reEnd = scanRegexLiteralEnd(text, i);
+      if (reEnd >= 0 && reEnd < endIdx) { i = reEnd + 1; continue; }
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+      expectMethodBrace = false;
+      i++;
+      continue;
+    }
+
+    if (ch === '=' && text[i + 1] === '>') {
+      let k = i + 2;
+      while (k < endIdx && /\s/.test(text[k])) k++;
+      if (k < endIdx && text[k] === '{') {
+        const brace = readBalancedBracesForGate(text, k);
+        i = brace && brace.endIdx < endIdx ? brace.endIdx + 1 : endIdx;
+        expectMethodBrace = false;
+        lastIdentBeforeParen = '';
+        prevIdentBeforeLast = '';
+        continue;
+      }
+      expectMethodBrace = false;
+      i += 2;
+      continue;
+    }
+
+    if (ch === '(') {
+      const isCtrlHeader =
+        lastIdentBeforeParen === 'if' ||
+        lastIdentBeforeParen === 'for' ||
+        lastIdentBeforeParen === 'while' ||
+        lastIdentBeforeParen === 'with' ||
+        lastIdentBeforeParen === 'switch' ||
+        lastIdentBeforeParen === 'catch' ||
+        (lastIdentBeforeParen === 'await' && prevIdentBeforeLast === 'for');
+      parenMetaStack.push({ isCtrlHeader, hadIdent: Boolean(lastIdentBeforeParen) });
+      lastIdentBeforeParen = '';
+      prevIdentBeforeLast = '';
+      expectMethodBrace = false;
+      i++;
+      continue;
+    }
+    if (ch === ')') {
+      const meta = parenMetaStack.pop();
+      expectMethodBrace = Boolean(meta && meta.hadIdent && !meta.isCtrlHeader);
+      lastIdentBeforeParen = '';
+      prevIdentBeforeLast = '';
+      i++;
+      continue;
+    }
+    if (ch === '{') {
+      if (expectMethodBrace) {
+        expectMethodBrace = false;
+        const brace = readBalancedBracesForGate(text, i);
+        i = brace && brace.endIdx < endIdx ? brace.endIdx + 1 : endIdx;
+        lastIdentBeforeParen = '';
+        prevIdentBeforeLast = '';
+        continue;
+      }
+      lastIdentBeforeParen = '';
+      prevIdentBeforeLast = '';
+      i++;
+      continue;
+    }
+
+    if (/[A-Za-z_$]/.test(ch)) {
+      const idM = text.slice(i, endIdx).match(/^[A-Za-z_$][\w$]*/);
+      if (idM) {
+        const word = idM[0];
+        const prevChar = i > startIdx ? text[i - 1] : '';
+        const isPropAccess = prevChar === '.';
+        if (!isPropAccess && !/[A-Za-z0-9_$]/.test(prevChar)) {
+          if (word === 'function') {
+            let k = i + word.length;
+            while (k < endIdx && /[\s*]/.test(text[k])) k++;
+            const nameM = text.slice(k, endIdx).match(/^[A-Za-z_$][\w$]*/);
+            if (nameM) k += nameM[0].length;
+            while (k < endIdx && /\s/.test(text[k])) k++;
+            if (text[k] === '(') {
+              const bal = readBalancedParens(text, k);
+              if (bal && bal.endIdx < endIdx) {
+                let bPos = bal.endIdx + 1;
+                while (bPos < endIdx && /\s/.test(text[bPos])) bPos++;
+                if (text[bPos] === '{') {
+                  const brace = readBalancedBracesForGate(text, bPos);
+                  i = brace && brace.endIdx < endIdx ? brace.endIdx + 1 : endIdx;
+                  expectMethodBrace = false;
+                  lastIdentBeforeParen = '';
+                  prevIdentBeforeLast = '';
+                  continue;
+                }
+              }
+            }
+          }
+          if (word === 'return') {
+            let k = i + word.length;
+            while (k < endIdx && /\s/.test(text[k])) k++;
+            if (text[k] !== ':') {
+              return true;
+            }
+          }
+          prevIdentBeforeLast = lastIdentBeforeParen;
+          lastIdentBeforeParen = word;
+        } else {
+          prevIdentBeforeLast = '';
+          lastIdentBeforeParen = '';
+        }
+        expectMethodBrace = false;
+        i += word.length;
+        continue;
+      }
+    }
+
+    if (!/\s/.test(ch) && ch !== '*') {
+      lastIdentBeforeParen = '';
+      prevIdentBeforeLast = '';
+      if (ch !== '{') expectMethodBrace = false;
+    }
+    i++;
+  }
+  return false;
+}
+
+const CATCH_FAIL_CALL_RE = /\bassert\s*\.\s*fail\s*\(|\bexpect\s*\.\s*unreachable\s*\(|\bprocess\s*\.\s*exit\s*\(\s*[1-9]\d*\s*\)/;
+
+function containsCatchAssertionOrFail(rawSlice) {
+  const masked = maskJsStringsWithSpaces(rawSlice);
+  return ASSERTION_EXPR_RE.test(masked) || TEST_BLOCK_CALL_RE.test(masked) || CATCH_FAIL_CALL_RE.test(masked);
+}
+
+function findDynamicCondExprEnd(text, startPos, stopLevel) {
+  let p = 0;
+  let b = 0;
+  let c = 0;
+  let q = null;
+  for (let k = startPos; k < text.length; k++) {
+    const ch = text[k];
+    if (q) {
+      if (ch === '\\') { k++; continue; }
+      if (ch === q) q = null;
+      continue;
+    }
+    if (ch === '/' && text[k + 1] === '/') { while (k < text.length && text[k] !== '\n') k++; continue; }
+    if (ch === '/' && text[k + 1] === '*') {
+      const cl = text.indexOf('*/', k + 2);
+      k = cl >= 0 ? cl + 1 : text.length;
+      continue;
+    }
+    if (ch === '/' && isRegexStart(text, k)) {
+      const reEnd = scanRegexLiteralEnd(text, k);
+      if (reEnd >= 0) { k = reEnd; continue; }
+    }
+    if (ch === "'" || ch === '"' || ch === '`') { q = ch; continue; }
+    if (ch === '(') p++;
+    else if (ch === ')') { if (p === 0) return k; p--; }
+    else if (ch === '[') b++;
+    else if (ch === ']') { if (b === 0) return k; b--; }
+    else if (ch === '{') c++;
+    else if (ch === '}') { if (c === 0) return k; c--; }
+    else if (p === 0 && b === 0 && c === 0) {
+      if (ch === ';' || ch === ',' || ch === ':') return k;
+      if (ch === '?' && text[k + 1] !== '.' && text[k + 1] !== '?' && text[k + 1] !== ':') return k;
+      if (stopLevel === 'and') {
+        if (ch === '|' && text[k + 1] === '|' && text[k + 2] !== '=') return k;
+        if (ch === '?' && text[k + 1] === '?' && text[k + 2] !== '=') return k;
+      }
+      if (ch === '\n') {
+        const prev = text.slice(startPos, k).trimEnd();
+        const nextTrim = text.slice(k + 1).trimStart();
+        if (
+          prev &&
+          !/(?:&&|\|\||\?\?|[.+\-*/([,?:=!])$/.test(prev) &&
+          !/^(?:&&|\|\||\?\?|\?(?![.?])|:)/.test(nextTrim)
+        ) {
+          return k;
+        }
+      }
+    }
+  }
+  return text.length;
+}
+
+function findDynamicTernaryColonAndEnd(text, qIdx) {
+  let p = 0;
+  let b = 0;
+  let c = 0;
+  let ternDepth = 0;
+  let q = null;
+  let colonIdx = -1;
+  for (let k = qIdx + 1; k < text.length; k++) {
+    const ch = text[k];
+    if (q) {
+      if (ch === '\\') { k++; continue; }
+      if (ch === q) q = null;
+      continue;
+    }
+    if (ch === '/' && text[k + 1] === '/') { while (k < text.length && text[k] !== '\n') k++; continue; }
+    if (ch === '/' && text[k + 1] === '*') {
+      const cl = text.indexOf('*/', k + 2);
+      k = cl >= 0 ? cl + 1 : text.length;
+      continue;
+    }
+    if (ch === '/' && isRegexStart(text, k)) {
+      const reEnd = scanRegexLiteralEnd(text, k);
+      if (reEnd >= 0) { k = reEnd; continue; }
+    }
+    if (ch === "'" || ch === '"' || ch === '`') { q = ch; continue; }
+    if (ch === '(') p++;
+    else if (ch === ')') { if (p === 0) return colonIdx >= 0 ? { colonIdx, endIdx: k } : null; p--; }
+    else if (ch === '[') b++;
+    else if (ch === ']') { if (b === 0) return colonIdx >= 0 ? { colonIdx, endIdx: k } : null; b--; }
+    else if (ch === '{') c++;
+    else if (ch === '}') { if (c === 0) return colonIdx >= 0 ? { colonIdx, endIdx: k } : null; c--; }
+    else if (p === 0 && b === 0 && c === 0) {
+      if (ch === '?' && text[k + 1] !== '.' && text[k + 1] !== '?' && text[k + 1] !== ':') {
+        ternDepth++;
+      } else if (ch === ':') {
+        if (ternDepth === 0) {
+          if (colonIdx < 0) colonIdx = k;
+          else return { colonIdx, endIdx: k };
+        } else {
+          ternDepth--;
+        }
+      } else if (ch === ';' || ch === ',') {
+        return colonIdx >= 0 ? { colonIdx, endIdx: k } : null;
+      } else if (ch === '\n' && colonIdx >= 0) {
+        const prev = text.slice(colonIdx + 1, k).trimEnd();
+        const nextTrim = text.slice(k + 1).trimStart();
+        if (
+          prev &&
+          !/(?:&&|\|\||\?\?|[.+\-*/([,?:=!])$/.test(prev) &&
+          !/^(?:&&|\|\||\?\?|\?(?![.?])|:)/.test(nextTrim)
+        ) {
+          return { colonIdx, endIdx: k };
+        }
+      }
+    }
+  }
+  return colonIdx >= 0 ? { colonIdx, endIdx: text.length } : null;
+}
+
+function analyzeTernaryArmForCatch(rawArm) {
+  const cleaned = maskDynamicConditionalCatchExpressions(rawArm);
+  const masked = maskJsStringsWithSpaces(cleaned);
+  const hasFail = CATCH_FAIL_CALL_RE.test(masked);
+  const hasAssertion = ASSERTION_EXPR_RE.test(masked) || TEST_BLOCK_CALL_RE.test(masked);
+  const hasNonTrivialAssertion = hasAssertion && !isTrivialTautology(cleaned);
+  return { cleaned, hasFail, hasAssertion, hasNonTrivialAssertion };
+}
+
+function maskDynamicConditionalCatchExpressions(text) {
+  if (!text) return '';
+  const chars = text.split('');
+  const scopeStack = [{ exprStart: 0, andOrStart: 0, orOnlyStart: 0 }];
+  let quote = null;
+
+  const maskRange = (lo, hi) => {
+    for (let k = lo; k < hi; k++) {
+      if (chars[k] !== '\n' && chars[k] !== '\r') chars[k] = ' ';
+    }
+  };
+  const writeSlice = (offset, replacement) => {
+    for (let k = 0; k < replacement.length; k++) {
+      chars[offset + k] = replacement[k];
+    }
+  };
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '/' && text[i + 1] === '/') {
+      while (i < text.length && text[i] !== '\n') i++;
+      const top = scopeStack[scopeStack.length - 1];
+      if (scopeStack.length === 1) {
+        top.exprStart = i + 1;
+        top.andOrStart = i + 1;
+        top.orOnlyStart = i + 1;
+      }
+      continue;
+    }
+    if (ch === '/' && text[i + 1] === '*') {
+      const closeIdx = text.indexOf('*/', i + 2);
+      i = closeIdx >= 0 ? closeIdx + 1 : text.length;
+      continue;
+    }
+    if (ch === '/' && isRegexStart(text, i)) {
+      const reEnd = scanRegexLiteralEnd(text, i);
+      if (reEnd >= 0) { i = reEnd; continue; }
+    }
+    if (ch === "'" || ch === '"' || ch === '`') { quote = ch; continue; }
+
+    if (ch === '(' || ch === '[' || ch === '{') {
+      scopeStack.push({ exprStart: i + 1, andOrStart: i + 1, orOnlyStart: i + 1 });
+      continue;
+    }
+    if (ch === ')' || ch === ']' || ch === '}') {
+      if (scopeStack.length > 1) scopeStack.pop();
+      if (ch === '}') {
+        const top = scopeStack[scopeStack.length - 1];
+        top.exprStart = i + 1;
+        top.andOrStart = i + 1;
+        top.orOnlyStart = i + 1;
+      }
+      continue;
+    }
+
+    const top = scopeStack[scopeStack.length - 1];
+    if (ch === ';' || ch === ',' || ch === ':') {
+      top.exprStart = i + 1;
+      top.andOrStart = i + 1;
+      top.orOnlyStart = i + 1;
+      continue;
+    }
+    if (ch === '=' && text[i + 1] === '>') {
+      top.exprStart = i + 2;
+      top.andOrStart = i + 2;
+      top.orOnlyStart = i + 2;
+      i++;
+      continue;
+    }
+    if (
+      ch === '=' &&
+      text[i + 1] !== '=' &&
+      text[i - 1] !== '=' &&
+      text[i - 1] !== '!' &&
+      text[i - 1] !== '<' &&
+      text[i - 1] !== '>'
+    ) {
+      top.exprStart = i + 1;
+      top.andOrStart = i + 1;
+      top.orOnlyStart = i + 1;
+      continue;
+    }
+    if (ch === '\n') {
+      const prev = text.slice(top.exprStart, i).trimEnd();
+      const nextTrim = text.slice(i + 1).trimStart();
+      if (
+        !prev ||
+        (!/(?:&&|\|\||\?\?|[.+\-*/([,?:=!])$/.test(prev) && !/^(?:&&|\|\||\?\?|\?(?![.?])|:)/.test(nextTrim))
+      ) {
+        top.exprStart = i + 1;
+        top.andOrStart = i + 1;
+        top.orOnlyStart = i + 1;
+      }
+      continue;
+    }
+
+    if (/[A-Za-z_$]/.test(ch)) {
+      const prevCh = i > 0 ? text[i - 1] : '';
+      if (prevCh !== '.' && !/[A-Za-z0-9_$]/.test(prevCh)) {
+        const kwM = text.slice(i).match(/^(?:return|throw|case|yield|await|else)(?![A-Za-z0-9_$])/);
+        if (kwM) {
+          top.exprStart = i + kwM[0].length;
+          top.andOrStart = i + kwM[0].length;
+          top.orOnlyStart = i + kwM[0].length;
+          i += kwM[0].length - 1;
+          continue;
+        }
+      }
+    }
+
+    if (ch === '&' && text[i + 1] === '&' && text[i + 2] !== '=') {
+      const condSlice = text.slice(top.andOrStart, i).trim();
+      const ev = evaluateConstExprForGate(condSlice);
+      if (!(ev.ok && Boolean(ev.value))) {
+        const rhsEnd = findDynamicCondExprEnd(text, i + 2, 'and');
+        if (containsCatchAssertionOrFail(text.slice(i + 2, rhsEnd))) {
+          maskRange(i + 2, rhsEnd);
+          top.andOrStart = rhsEnd;
+          i = rhsEnd - 1;
+          continue;
+        }
+      }
+      top.andOrStart = i + 2;
+      i++;
+      continue;
+    }
+
+    if (ch === '|' && text[i + 1] === '|' && text[i + 2] !== '=') {
+      const condSlice = text.slice(top.orOnlyStart, i).trim();
+      const ev = evaluateConstExprForGate(condSlice);
+      if (!(ev.ok && !ev.value)) {
+        const rhsEnd = findDynamicCondExprEnd(text, i + 2, 'or');
+        if (containsCatchAssertionOrFail(text.slice(i + 2, rhsEnd))) {
+          maskRange(i + 2, rhsEnd);
+          top.andOrStart = rhsEnd;
+          top.orOnlyStart = rhsEnd;
+          i = rhsEnd - 1;
+          continue;
+        }
+      }
+      top.andOrStart = i + 2;
+      top.orOnlyStart = i + 2;
+      i++;
+      continue;
+    }
+
+    if (ch === '?' && text[i + 1] === '?' && text[i + 2] !== '=') {
+      const condSlice = text.slice(top.orOnlyStart, i).trim();
+      const ev = evaluateConstExprForGate(condSlice);
+      if (!(ev.ok && (ev.value === null || ev.value === undefined))) {
+        const rhsEnd = findDynamicCondExprEnd(text, i + 2, 'or');
+        if (containsCatchAssertionOrFail(text.slice(i + 2, rhsEnd))) {
+          maskRange(i + 2, rhsEnd);
+          top.andOrStart = rhsEnd;
+          top.orOnlyStart = rhsEnd;
+          i = rhsEnd - 1;
+          continue;
+        }
+      }
+      top.andOrStart = i + 2;
+      top.orOnlyStart = i + 2;
+      i++;
+      continue;
+    }
+
+    if (ch === '?' && text[i + 1] !== '.' && text[i + 1] !== '?' && text[i + 1] !== ':') {
+      const condSlice = text.slice(top.exprStart, i).trim();
+      const ev = evaluateConstExprForGate(condSlice);
+      const tern = findDynamicTernaryColonAndEnd(text, i);
+      if (tern) {
+        if (ev.ok) {
+          if (ev.value) {
+            maskRange(tern.colonIdx + 1, tern.endIdx);
+          } else {
+            maskRange(i + 1, tern.colonIdx);
+          }
+        } else {
+          const armA = text.slice(i + 1, tern.colonIdx);
+          const armB = text.slice(tern.colonIdx + 1, tern.endIdx);
+          if (containsCatchAssertionOrFail(armA) || containsCatchAssertionOrFail(armB)) {
+            const aInfo = analyzeTernaryArmForCatch(armA);
+            const bInfo = analyzeTernaryArmForCatch(armB);
+            if (aInfo.hasFail && bInfo.hasFail) {
+              writeSlice(i + 1, aInfo.cleaned);
+              writeSlice(tern.colonIdx + 1, bInfo.cleaned);
+            } else if (aInfo.hasNonTrivialAssertion && bInfo.hasNonTrivialAssertion) {
+              const failCallRe = /\b(?:assert\s*\.\s*fail|expect\s*\.\s*unreachable|process\s*\.\s*exit)\s*\(/g;
+              writeSlice(i + 1, stripBalancedCalls(aInfo.cleaned, failCallRe));
+              writeSlice(tern.colonIdx + 1, stripBalancedCalls(bInfo.cleaned, failCallRe));
+            } else {
+              maskRange(i + 1, tern.colonIdx);
+              maskRange(tern.colonIdx + 1, tern.endIdx);
+            }
+            top.exprStart = tern.endIdx;
+            top.andOrStart = tern.endIdx;
+            top.orOnlyStart = tern.endIdx;
+            i = tern.endIdx - 1;
+            continue;
+          }
+        }
+      }
+      top.exprStart = i + 1;
+      top.andOrStart = i + 1;
+      top.orOnlyStart = i + 1;
+    }
+  }
+  return chars.join('');
+}
+
 function extractUnconditionalLiveBranchText(text, branchStart, branchEnd) {
   const chunks = [];
   let braceDepth = 0;
@@ -2043,10 +2533,18 @@ function extractUnconditionalLiveBranchText(text, branchStart, branchEnd) {
             const sub = extractUnconditionalLiveBranchText(text, i + 1, brace.endIdx);
             if (sub.liveText) chunks.push(sub.liveText);
             if (sub.terminated) {
-              return { liveText: chunks.join('\n'), terminated: true, keyword: sub.keyword };
+              return { liveText: chunks.join('\n'), terminated: true, keyword: sub.keyword, mayReturnEarly: false };
+            }
+            if (sub.mayReturnEarly) {
+              return { liveText: chunks.join('\n'), terminated: false, keyword: null, mayReturnEarly: true };
             }
           } else {
+            const preLabel = maskJsStringsWithSpaces(text.slice(stmtStart, i)).trim();
+            const isLabeledBlock = /^(?!default\b)[A-Za-z_$][\w$]*\s*:$/.test(preLabel);
             flushUntil(i);
+            if (isLabeledBlock && containsControlFlowReturnForGate(text, i + 1, brace.endIdx)) {
+              return { liveText: chunks.join('\n'), terminated: false, keyword: null, mayReturnEarly: true };
+            }
           }
           i = brace.endIdx + 1;
           stmtStart = i;
@@ -2101,8 +2599,24 @@ function extractUnconditionalLiveBranchText(text, branchStart, branchEnd) {
                     );
                     if (sub.liveText) chunks.push(sub.liveText);
                     if (sub.terminated) {
-                      return { liveText: chunks.join('\n'), terminated: true, keyword: sub.keyword };
+                      return { liveText: chunks.join('\n'), terminated: true, keyword: sub.keyword, mayReturnEarly: false };
                     }
+                    if (sub.mayReturnEarly) {
+                      return { liveText: chunks.join('\n'), terminated: false, keyword: null, mayReturnEarly: true };
+                    }
+                  }
+                } else {
+                  const consMayReturn =
+                    cons && containsControlFlowReturnForGate(text, cons.innerStart, Math.min(cons.innerEnd, branchEnd));
+                  const elseMayReturn =
+                    elseBranch &&
+                    containsControlFlowReturnForGate(
+                      text,
+                      elseBranch.innerStart,
+                      Math.min(elseBranch.innerEnd, branchEnd),
+                    );
+                  if (consMayReturn || elseMayReturn) {
+                    return { liveText: chunks.join('\n'), terminated: false, keyword: null, mayReturnEarly: true };
                   }
                 }
                 i = stmtEnd;
@@ -2122,6 +2636,9 @@ function extractUnconditionalLiveBranchText(text, branchStart, branchEnd) {
                   body && body.endIdx <= branchEnd ? body.endIdx : bal.endIdx + 1,
                 );
                 flushUntil(i);
+                if (body && containsControlFlowReturnForGate(text, body.innerStart, Math.min(body.innerEnd, branchEnd))) {
+                  return { liveText: chunks.join('\n'), terminated: false, keyword: null, mayReturnEarly: true };
+                }
                 i = stmtEnd;
                 stmtStart = stmtEnd;
                 continue;
@@ -2134,6 +2651,9 @@ function extractUnconditionalLiveBranchText(text, branchStart, branchEnd) {
               const parsedSw = parseGateSwitchStatement(text, i, k - i + 1);
               if (parsedSw && parsedSw.endIdx <= branchEnd) {
                 flushUntil(i);
+                if (containsControlFlowReturnForGate(text, i, parsedSw.endIdx)) {
+                  return { liveText: chunks.join('\n'), terminated: false, keyword: null, mayReturnEarly: true };
+                }
                 i = parsedSw.endIdx;
                 stmtStart = parsedSw.endIdx;
                 continue;
@@ -2148,8 +2668,13 @@ function extractUnconditionalLiveBranchText(text, branchStart, branchEnd) {
                 const sub = extractUnconditionalLiveBranchText(text, doParsed.innerStart, doParsed.innerEnd);
                 if (sub.liveText) chunks.push(sub.liveText);
                 if (sub.terminated) {
-                  return { liveText: chunks.join('\n'), terminated: true, keyword: sub.keyword };
+                  return { liveText: chunks.join('\n'), terminated: true, keyword: sub.keyword, mayReturnEarly: false };
                 }
+                if (sub.mayReturnEarly) {
+                  return { liveText: chunks.join('\n'), terminated: false, keyword: null, mayReturnEarly: true };
+                }
+              } else if (containsControlFlowReturnForGate(text, doParsed.innerStart, doParsed.innerEnd)) {
+                return { liveText: chunks.join('\n'), terminated: false, keyword: null, mayReturnEarly: true };
               }
               i = doParsed.endIdx;
               stmtStart = doParsed.endIdx;
@@ -2164,22 +2689,39 @@ function extractUnconditionalLiveBranchText(text, branchStart, branchEnd) {
                 : null;
               if (finSub?.terminated) {
                 if (finSub.liveText) chunks.push(finSub.liveText);
-                return { liveText: chunks.join('\n'), terminated: true, keyword: finSub.keyword };
+                return { liveText: chunks.join('\n'), terminated: true, keyword: finSub.keyword, mayReturnEarly: false };
               }
               if (!tryParsed.catchSpan) {
                 const trySub = extractUnconditionalLiveBranchText(text, tryParsed.trySpan.innerStart, tryParsed.trySpan.innerEnd);
                 if (trySub.liveText) chunks.push(trySub.liveText);
                 if (finSub?.liveText) chunks.push(finSub.liveText);
+                if (finSub?.mayReturnEarly) {
+                  return { liveText: chunks.join('\n'), terminated: false, keyword: null, mayReturnEarly: true };
+                }
                 if (trySub.terminated) {
-                  return { liveText: chunks.join('\n'), terminated: true, keyword: trySub.keyword };
+                  return { liveText: chunks.join('\n'), terminated: true, keyword: trySub.keyword, mayReturnEarly: false };
+                }
+                if (trySub.mayReturnEarly) {
+                  return { liveText: chunks.join('\n'), terminated: false, keyword: null, mayReturnEarly: true };
                 }
               } else {
                 const trySub = extractUnconditionalLiveBranchText(text, tryParsed.trySpan.innerStart, tryParsed.trySpan.innerEnd);
                 const catchSub = extractUnconditionalLiveBranchText(text, tryParsed.catchSpan.innerStart, tryParsed.catchSpan.innerEnd);
                 if (finSub?.liveText) chunks.push(finSub.liveText);
+                if (finSub?.mayReturnEarly) {
+                  return { liveText: chunks.join('\n'), terminated: false, keyword: null, mayReturnEarly: true };
+                }
                 if (trySub.terminated && catchSub.terminated) {
                   const kw = trySub.keyword === 'throw' && catchSub.keyword === 'throw' ? 'throw' : 'return';
-                  return { liveText: chunks.join('\n'), terminated: true, keyword: kw };
+                  return { liveText: chunks.join('\n'), terminated: true, keyword: kw, mayReturnEarly: false };
+                }
+                if (
+                  trySub.mayReturnEarly ||
+                  catchSub.mayReturnEarly ||
+                  (trySub.terminated && trySub.keyword === 'return') ||
+                  (catchSub.terminated && catchSub.keyword === 'return')
+                ) {
+                  return { liveText: chunks.join('\n'), terminated: false, keyword: null, mayReturnEarly: true };
                 }
               }
               i = tryParsed.endIdx;
@@ -2193,7 +2735,7 @@ function extractUnconditionalLiveBranchText(text, branchStart, branchEnd) {
               stmt && stmt.endIdx <= branchEnd ? stmt.endIdx : i + word.length,
             );
             flushUntil(stmtEnd);
-            return { liveText: chunks.join('\n'), terminated: true, keyword: word };
+            return { liveText: chunks.join('\n'), terminated: true, keyword: word, mayReturnEarly: false };
           }
         }
         i += word.length;
@@ -2203,7 +2745,7 @@ function extractUnconditionalLiveBranchText(text, branchStart, branchEnd) {
     i++;
   }
   flushUntil(branchEnd);
-  return { liveText: chunks.join('\n'), terminated: false, keyword: null };
+  return { liveText: chunks.join('\n'), terminated: false, keyword: null, mayReturnEarly: false };
 }
 
 function evaluateTryAssertionSwallowing(text, tryParsed, lineIdxAt) {
@@ -2250,13 +2792,12 @@ function evaluateTryAssertionSwallowing(text, tryParsed, lineIdxAt) {
       tryParsed.catchSpan.innerEnd,
     );
     const catchDeadSpans = findDeadShortCircuitOrTernarySpans(catchUncond.liveText);
-    const catchLiveEffective = maskSpansInTextPreservingLines(catchUncond.liveText, catchDeadSpans);
+    const catchLiveNoDead = maskSpansInTextPreservingLines(catchUncond.liveText, catchDeadSpans);
+    const catchLiveEffective = maskDynamicConditionalCatchExpressions(catchLiveNoDead);
     const catchLiveMasked = maskJsStringsWithSpaces(catchLiveEffective);
     const catchRethrowsOrFails =
       catchUncond.keyword === 'throw' ||
-      /\bassert\s*\.\s*fail\s*\(|\bexpect\s*\.\s*unreachable\s*\(|\bprocess\.exit\s*\(\s*[1-9]\d*\s*\)/.test(
-        catchLiveMasked,
-      );
+      CATCH_FAIL_CALL_RE.test(catchLiveMasked);
     if (!catchRethrowsOrFails) {
       const tryWithoutFail = stripBalancedCalls(
         tryMasked,
