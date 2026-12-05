@@ -544,6 +544,9 @@ export function checkIntegration({
   let receiptValid = null;
   let receiptFresh = null;
   let selfApproval = false;
+  const independentRequired =
+    typeof resolvedContract?.verification === 'object' &&
+    resolvedContract?.verification?.independent_required === true;
   if (resolvedReceipt) {
     const val = validateReceipt(resolvedReceipt, { baseDir: effectiveBaseDir });
     receiptValid = val.valid;
@@ -561,9 +564,6 @@ export function checkIntegration({
       blockers.push(`Evidence receipt verdict is ${resolvedReceipt.verdict}; cannot authorize integration.`);
     }
 
-    const independentRequired =
-      typeof resolvedContract?.verification === 'object' &&
-      resolvedContract?.verification?.independent_required === true;
     if (independentRequired) {
       const receiptActor = isNonEmptyString(resolvedReceipt.actor) ? resolvedReceipt.actor.trim() : '';
       const contractOwners = new Set(
@@ -598,6 +598,13 @@ export function checkIntegration({
         blockers.push(`Stale evidence receipt (E07): ${m.message}`);
       }
     }
+  } else if (independentRequired) {
+    hasHardFailure = true;
+    receiptValid = false;
+    receiptFresh = false;
+    blockers.push(
+      'Missing required independent evidence receipt (E05 / E07): contract requires verification.independent_required = true.',
+    );
   }
 
   // Trunk drift check (E32)
@@ -866,9 +873,10 @@ export function shipStack({
     const refBases = worktreeMissing
       ? []
       : [targetRepoDir, resolvedBase, repoDir ? path.resolve(repoDir) : null];
+    const effectiveContractRef = node.contract_ref ?? graph.contract_ref ?? null;
     const contractRefRes = worktreeMissing
       ? { ok: true, path: null }
-      : resolveShipNodeRef(node.contract_ref, refBases, node.id, 'contract_ref');
+      : resolveShipNodeRef(effectiveContractRef, refBases, node.id, 'contract_ref');
     const receiptRefRes = worktreeMissing
       ? { ok: true, path: null }
       : resolveShipNodeRef(node.evidence_ref, refBases, node.id, 'evidence_ref');
