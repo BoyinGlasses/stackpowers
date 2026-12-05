@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { checkFreshness, resolveContractOwner, resolveGitHead, validateReceipt } from './evidence.mjs';
+import { checkFreshness, resolveContractOwner, resolveContractOwners, resolveGitHead, validateReceipt } from './evidence.mjs';
+import { normalizeWorktreeKey } from './task-graph.mjs';
 
 export const ENDPOINT_ORDER = [
   'explain',
@@ -828,11 +829,11 @@ export function shipStack({
       branchHolders.get(bKey).push(n.id);
     }
     if (isNonEmptyString(n.worktree)) {
-      const wtKey = path.isAbsolute(n.worktree.trim())
-        ? path.normalize(n.worktree.trim())
-        : path.resolve(resolvedBase, n.worktree.trim());
-      if (!worktreeHolders.has(wtKey)) worktreeHolders.set(wtKey, []);
-      worktreeHolders.get(wtKey).push(n.id);
+      const wtKey = normalizeWorktreeKey(n.worktree, resolvedBase);
+      if (wtKey) {
+        if (!worktreeHolders.has(wtKey)) worktreeHolders.set(wtKey, []);
+        worktreeHolders.get(wtKey).push(n.id);
+      }
     }
   }
 
@@ -859,10 +860,8 @@ export function shipStack({
       }
     }
     if (isNonEmptyString(node.worktree)) {
-      const wtKey = path.isAbsolute(node.worktree.trim())
-        ? path.normalize(node.worktree.trim())
-        : path.resolve(resolvedBase, node.worktree.trim());
-      const holders = worktreeHolders.get(wtKey) || [];
+      const wtKey = normalizeWorktreeKey(node.worktree, resolvedBase);
+      const holders = (wtKey ? worktreeHolders.get(wtKey) : null) || [];
       if (holders.length > 1) {
         ownershipBlockers.push(
           `E09_WORKTREE_CONFLICT: Worktree "${node.worktree.trim()}" has competing non-MERGED tasks [${holders.join(', ')}].`,
@@ -1018,6 +1017,8 @@ export function postMergeAudit({
   receipt = null,
   receiptPath = null,
   baseDir = null,
+  owner = null,
+  ownerHistory = [],
 } = {}) {
   if (!repoDir) {
     return {
@@ -1073,6 +1074,10 @@ export function postMergeAudit({
   }
 
   let receiptValid = null;
+  let selfApproval = false;
+  const independentRequired =
+    typeof contractLoaded.data?.verification === 'object' &&
+    contractLoaded.data?.verification?.independent_required === true;
   if (receiptLoaded.data) {
     const val = validateReceipt(receiptLoaded.data, { baseDir: effectiveBaseDir });
     receiptValid = val.valid;
@@ -1081,16 +1086,41 @@ export function postMergeAudit({
     } else if (receiptLoaded.data.verdict !== 'PASS') {
       blockers.push(`Post-merge receipt verdict is ${receiptLoaded.data.verdict}, expected PASS.`);
     } else {
+      if (independentRequired) {
+        const receiptActor = isNonEmptyString(receiptLoaded.data.actor) ? receiptLoaded.data.actor.trim() : '';
+        const contractOwners = new Set(
+          [
+            ...resolveContractOwners(contractLoaded.data),
+            isNonEmptyString(owner) ? owner.trim() : null,
+            ...(Array.isArray(ownerHistory)
+              ? ownerHistory.map((o) => (isNonEmptyString(o) ? o.trim() : null))
+              : []),
+          ].filter(Boolean),
+        );
+        if (receiptActor && contractOwners.has(receiptActor)) {
+          selfApproval = true;
+          blockers.push(
+            `Self-approval forbidden (E05_SELF_APPROVAL): actor "${receiptActor}" cannot approve contract requiring independent verification.`,
+          );
+        }
+      }
       const fresh = checkFreshness({
         receipt: receiptLoaded.data,
         contract: contractLoaded.data,
         repoDir: absRepo,
         headSha: targetSha,
+        owner,
+        ownerHistory,
       });
       if (!fresh.fresh) {
         for (const m of fresh.mismatches) blockers.push(`Post-merge stale receipt: ${m.message}`);
       }
     }
+  } else if (independentRequired) {
+    receiptValid = false;
+    blockers.push(
+      'Missing required independent evidence receipt (E05 / E07): contract requires verification.independent_required = true.',
+    );
   }
 
   const ok = blockers.length === 0 && mergedIntoTrunk;
@@ -1102,6 +1132,7 @@ export function postMergeAudit({
     target_sha: targetSha,
     merged_into_trunk: mergedIntoTrunk,
     receipt_valid: receiptValid,
+    self_approval: selfApproval,
     blockers,
   };
 }
