@@ -845,7 +845,7 @@ async function main() {
 
       if (sub === 'validate') {
         const { graph } = resolveGraphArgAndLoad(flags, repoDir, jsonMode, 'task validate');
-        const res = validateTaskGraph(graph);
+        const res = validateTaskGraph(graph, { repoDir });
         emit(res, jsonMode, [
           `task validate: valid=${res.valid} nodes=${res.node_count} cycle=${res.cycle_detected} conflicts=${res.ownership_conflicts.length}`,
           ...res.errors.map((e) => `  ERROR [${e.code}] ${e.message}`),
@@ -964,7 +964,7 @@ async function main() {
 
       if (sub === 'validate') {
         const { graph } = resolveGraphArgAndLoad(flags, repoDir, jsonMode, 'graph validate');
-        const res = validateTaskGraph(graph);
+        const res = validateTaskGraph(graph, { repoDir });
         emit(res, jsonMode, [
           `graph validate: valid=${res.valid} nodes=${res.node_count} cycle=${res.cycle_detected} conflicts=${res.ownership_conflicts.length}`,
           ...res.errors.map((e) => `  ERROR [${e.code}] ${e.message}`),
