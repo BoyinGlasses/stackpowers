@@ -302,3 +302,87 @@ test('Usage errors exit 2 for unknown flags, invalid --host, missing flag values
   assert.equal(missingRoot.status, 2);
   assert.equal(missingRoot.json?.ok, false);
 });
+
+test('Release packager cleans packager targets and scopes SHA256SUMS.txt when reusing --out across --host modes', (t) => {
+  const baseTmp = makeTempDir(t, 'sp-m5-reuse-');
+  const outDir = path.join(baseTmp, 'reuse-out');
+
+  const agyRes = runNode(PACKAGER_CLI, ['--out', outDir, '--host', 'agy', '--json']);
+  assert.equal(agyRes.status, 0, `${agyRes.stdout}\n${agyRes.stderr}`);
+  assert.equal(fs.existsSync(path.join(outDir, 'hosts', 'agy', 'plugin.json')), true);
+
+  const unrelatedPath = path.join(outDir, 'unrelated.txt');
+  fs.writeFileSync(unrelatedPath, 'keep-me-untouched\n', 'utf8');
+  fs.mkdirSync(path.join(outDir, 'hosts', 'claude'), { recursive: true });
+  fs.writeFileSync(path.join(outDir, 'hosts', 'claude', 'stale.txt'), 'stale-claude\n', 'utf8');
+  fs.mkdirSync(path.join(outDir, 'unified'), { recursive: true });
+  fs.writeFileSync(path.join(outDir, 'unified', 'stale.txt'), 'stale-unified\n', 'utf8');
+
+  const claudeRes = runNode(PACKAGER_CLI, ['--out', outDir, '--host', 'claude', '--json']);
+  assert.equal(claudeRes.status, 0, `${claudeRes.stdout}\n${claudeRes.stderr}`);
+  assert.equal(claudeRes.json?.ok, true);
+  assert.equal(claudeRes.json?.bundleDir, null);
+
+  assert.equal(fs.existsSync(path.join(outDir, 'unified')), false);
+  assert.equal(fs.existsSync(path.join(outDir, 'hosts', 'agy')), false);
+  assert.equal(fs.existsSync(path.join(outDir, 'hosts', 'claude', 'stale.txt')), false);
+  assert.equal(fs.existsSync(path.join(outDir, 'hosts', 'claude', '.claude-plugin', 'plugin.json')), true);
+  assert.equal(fs.readFileSync(unrelatedPath, 'utf8'), 'keep-me-untouched\n');
+
+  const claudeSums = fs.readFileSync(path.join(outDir, 'SHA256SUMS.txt'), 'utf8').trim().split(/\r?\n/);
+  const claudeManifest = JSON.parse(fs.readFileSync(path.join(outDir, 'release-manifest.json'), 'utf8'));
+  assert.equal(claudeManifest.fileCount, claudeManifest.stagedFileCount + 1);
+  assert.equal(claudeSums.length, claudeManifest.fileCount);
+
+  const expectedClaudeFiles = [
+    ...listFilesRecursivePosix(path.join(outDir, 'hosts', 'claude')).map((f) => `hosts/claude/${f}`),
+    'release-manifest.json',
+  ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const claudePaths = [];
+  for (const line of claudeSums) {
+    const m = line.match(/^([0-9a-f]{64})  (.+)$/);
+    assert.ok(m, `Malformed SHA256SUMS.txt line: ${line}`);
+    const [, expectedDigest, relPosix] = m;
+    assert.ok(
+      relPosix === 'release-manifest.json' || relPosix.startsWith('hosts/claude/'),
+      `Unexpected checksummed path: ${relPosix}`,
+    );
+    claudePaths.push(relPosix);
+    const actualDigest = crypto
+      .createHash('sha256')
+      .update(fs.readFileSync(path.join(outDir, ...relPosix.split('/'))))
+      .digest('hex');
+    assert.equal(actualDigest, expectedDigest, `Checksum mismatch for ${relPosix}`);
+  }
+  assert.deepEqual(claudePaths, expectedClaudeFiles);
+
+  const allRes = runNode(PACKAGER_CLI, ['--out', outDir, '--host', 'all', '--json']);
+  assert.equal(allRes.status, 0, `${allRes.stdout}\n${allRes.stderr}`);
+  assert.equal(allRes.json?.ok, true);
+  assert.ok(allRes.json?.bundleDir && fs.existsSync(path.join(outDir, 'unified', 'plugin.json')));
+  for (const h of ['claude', 'agy', 'codex', 'opencode']) {
+    assert.equal(fs.existsSync(path.join(outDir, 'hosts', h)), true, `Expected restored hosts/${h}`);
+  }
+  assert.equal(fs.readFileSync(unrelatedPath, 'utf8'), 'keep-me-untouched\n');
+
+  const allSums = fs.readFileSync(path.join(outDir, 'SHA256SUMS.txt'), 'utf8').trim().split(/\r?\n/);
+  const allManifest = JSON.parse(fs.readFileSync(path.join(outDir, 'release-manifest.json'), 'utf8'));
+  assert.equal(allManifest.fileCount, allManifest.stagedFileCount + 1);
+  assert.equal(allSums.length, allManifest.fileCount);
+  assert.equal(allSums.some((line) => line.endsWith('  unrelated.txt')), false);
+
+  const expectedAllFiles = listFilesRecursivePosix(outDir, 'SHA256SUMS.txt').filter((p) => p !== 'unrelated.txt');
+  const allPaths = [];
+  for (const line of allSums) {
+    const m = line.match(/^([0-9a-f]{64})  (.+)$/);
+    assert.ok(m, `Malformed SHA256SUMS.txt line: ${line}`);
+    const [, expectedDigest, relPosix] = m;
+    allPaths.push(relPosix);
+    const actualDigest = crypto
+      .createHash('sha256')
+      .update(fs.readFileSync(path.join(outDir, ...relPosix.split('/'))))
+      .digest('hex');
+    assert.equal(actualDigest, expectedDigest, `Checksum mismatch for ${relPosix}`);
+  }
+  assert.deepEqual(allPaths, expectedAllFiles);
+});
