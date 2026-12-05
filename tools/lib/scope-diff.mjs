@@ -46,9 +46,18 @@ function isDeferredWorkPath(filePath) {
   return norm === '.stackpowers/deferred-work.md' || norm === 'deferred-work.md' || norm.endsWith('/deferred-work.md');
 }
 
+function isReadOnlyContract(contract) {
+  return (
+    contract?.endpoint === 'explain' ||
+    contract?.endpoint === 'review' ||
+    contract?.authority?.allow_write === false ||
+    contract?.scope?.forbidden_writes === true
+  );
+}
+
 function isExemptStatePath(filePath, contract) {
+  if (isReadOnlyContract(contract)) return false;
   if (isDeferredWorkPath(filePath)) return true;
-  if (contract?.scope?.forbidden_writes === true) return false;
   const norm = normalizePosix(filePath);
   return (
     norm === '.stackpowers/contract.json' ||
@@ -56,6 +65,74 @@ function isExemptStatePath(filePath, contract) {
     norm === '.stackpowers/checkpoint.json' ||
     norm.startsWith('.stackpowers/runs/')
   );
+}
+
+function buildUntrackedDiffs(repoRoot, existingDiff = '') {
+  let raw = '';
+  try {
+    raw = execFileSync(
+      'git',
+      ['-C', repoRoot, '-c', 'core.quotePath=false', 'ls-files', '--others', '--exclude-standard', '-z'],
+      {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 10000,
+      },
+    );
+  } catch {
+    return '';
+  }
+  const untracked = raw.split('\0').filter(Boolean);
+  if (untracked.length === 0) return '';
+
+  const existingFiles = new Set(parseUnifiedDiff(existingDiff).map((f) => normalizePosix(f.file)));
+  const chunks = [];
+  for (const relPath of untracked) {
+    const norm = normalizePosix(relPath);
+    if (!norm || existingFiles.has(norm)) continue;
+    const absFile = path.join(repoRoot, norm);
+    if (!fs.existsSync(absFile) || !fs.statSync(absFile).isFile()) continue;
+    const buf = fs.readFileSync(absFile);
+    if (buf.includes(0)) {
+      chunks.push(
+        [
+          `diff --git a/${norm} b/${norm}`,
+          'new file mode 100644',
+          '--- /dev/null',
+          `+++ b/${norm}`,
+          `Binary files /dev/null and b/${norm} differ`,
+          '',
+        ].join('\n'),
+      );
+      continue;
+    }
+    const text = buf.toString('utf8');
+    if (text.length === 0) {
+      chunks.push(
+        [
+          `diff --git a/${norm} b/${norm}`,
+          'new file mode 100644',
+          '--- /dev/null',
+          `+++ b/${norm}`,
+          '',
+        ].join('\n'),
+      );
+      continue;
+    }
+    const lines = text.replace(/\r?\n$/, '').split(/\r?\n/);
+    chunks.push(
+      [
+        `diff --git a/${norm} b/${norm}`,
+        'new file mode 100644',
+        '--- /dev/null',
+        `+++ b/${norm}`,
+        `@@ -0,0 +1,${lines.length} @@`,
+        ...lines.map((l) => `+${l}`),
+        '',
+      ].join('\n'),
+    );
+  }
+  return chunks.join('');
 }
 
 function globToRegex(pattern) {
@@ -1767,6 +1844,12 @@ export function reviewScope({
         timeout: 10000,
       });
     }
+    const untrackedDiff = buildUntrackedDiffs(effectiveRepoRoot, resolvedDiff);
+    if (untrackedDiff) {
+      resolvedDiff = resolvedDiff
+        ? `${resolvedDiff.endsWith('\n') ? resolvedDiff : `${resolvedDiff}\n`}${untrackedDiff}`
+        : untrackedDiff;
+    }
   }
 
   const parsedFiles = parseUnifiedDiff(resolvedDiff);
@@ -1784,6 +1867,7 @@ export function reviewScope({
   const isReadOnlyEndpoint = contract.endpoint === 'explain' || contract.endpoint === 'review';
   const mergeDisallowed = contract.authority?.allow_merge === false;
   const writeDisallowed = contract.authority?.allow_write === false;
+  const forbiddenWrites = contract.scope?.forbidden_writes === true;
   const acceptanceRequiresMerge = /\b(?:merge\s+(?:pr|pull\s+request|to\s+main|branch)|auto[- ]?merge|merged)\b/i.test(
     acceptanceText,
   );
@@ -1796,7 +1880,7 @@ export function reviewScope({
   }
 
   const nonExemptFiles = parsedFiles.filter((f) => !isExemptStatePath(f.file, contract));
-  if ((isReadOnlyEndpoint || writeDisallowed) && nonExemptFiles.length > 0) {
+  if ((isReadOnlyEndpoint || writeDisallowed || forbiddenWrites) && nonExemptFiles.length > 0) {
     const msg = `Contradictory/unauthorized write: contract endpoint="${contract.endpoint}" / allow_write=${contract.authority?.allow_write} forbids code edits, but diff modifies ${nonExemptFiles.map((f) => f.file).join(', ')}`;
     contradictions.push({ code: 'UNAUTHORIZED_WRITE_VS_CONTRACT', message: msg });
     misunderstood.push({ type: 'UNAUTHORIZED_WRITE_VS_CONTRACT', detail: msg });
@@ -1810,11 +1894,10 @@ export function reviewScope({
   const nonGoalTerms = extractNonGoalTerms(contract.non_goals);
 
   for (const f of parsedFiles) {
-    if (isDeferredWorkPath(f.file)) {
-      deferredSuggestions.push(...extractDeferredItems(f, effectiveRepoRoot));
-      continue;
-    }
     if (isExemptStatePath(f.file, contract)) {
+      if (isDeferredWorkPath(f.file)) {
+        deferredSuggestions.push(...extractDeferredItems(f, effectiveRepoRoot));
+      }
       continue;
     }
 
