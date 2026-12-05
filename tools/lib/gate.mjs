@@ -5801,6 +5801,69 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
         i += assignM[0].length - 1;
         continue;
       }
+
+      const propAssignIdM = slice.match(/^([A-Za-z_$][\w$]*)/);
+      if (
+        propAssignIdM &&
+        topDepth.paren === 0 &&
+        topDepth.bracket === 0 &&
+        isStatementStart(i) &&
+        !isExportedBefore(i) &&
+        !/^(?:return|throw|case|yield|await|else|typeof|void|delete|new|export|import|const|let|var|function|class|this|super|exports|module)$/.test(
+          propAssignIdM[1],
+        )
+      ) {
+        const containerName = propAssignIdM[1];
+        const afterId = skipWsAndCommentsForward(text, i + containerName.length, text.length);
+        let propName = null;
+        let keyEnd = -1;
+        if (text[afterId] === '.' && text[afterId + 1] !== '.') {
+          const keyStart = skipWsAndCommentsForward(text, afterId + 1, text.length);
+          const keyM = text.slice(keyStart).match(/^([A-Za-z_$][\w$]*)/);
+          if (keyM) {
+            propName = keyM[1];
+            keyEnd = keyStart + keyM[1].length;
+          }
+        } else if (text[afterId] === '[') {
+          const keyTok = parsePropKeyToken(afterId, text.length);
+          if (keyTok) {
+            propName = keyTok.propName;
+            keyEnd = keyTok.endIdx;
+          }
+        }
+        if (propName && keyEnd > 0) {
+          const eqPos = skipWsAndCommentsForward(text, keyEnd, text.length);
+          if (text[eqPos] === '=' && text[eqPos + 1] !== '=' && text[eqPos + 1] !== '>') {
+            const parsedRhs = parseCallableRhs(eqPos + 1, text.length);
+            if (parsedRhs) {
+              let declEnd = parsedRhs.exprEnd;
+              const afterSemi = skipWsAndCommentsForward(text, declEnd, text.length);
+              if (text[afterSemi] === ';') declEnd = afterSemi + 1;
+              ignoredIdOffsets.add(i);
+              const scope = resolveVarScope(containerName, i);
+              candidates.push({
+                kind: 'method',
+                containerKind: 'object',
+                isStatic: false,
+                isConstructor: false,
+                name: `${containerName}.${propName}`,
+                containerName,
+                propName,
+                containerStart: i,
+                containerEnd: declEnd,
+                declStart: i,
+                declEnd,
+                bodyStart: parsedRhs.bodyStart,
+                bodyEnd: parsedRhs.bodyEnd,
+                scopeStart: scope.start,
+                scopeEnd: scope.end,
+              });
+              i = eqPos;
+              continue;
+            }
+          }
+        }
+      }
     }
   }
 
@@ -6159,7 +6222,10 @@ function findSwallowedPromiseCatchSpans(text) {
     if (simpleVarM) {
       const varName = simpleVarM[1];
       const beforeText = masked.slice(0, recvStart);
-      const declRe = new RegExp(String.raw`(?:const|let|var)\s+${escapeRegExp(varName)}\s*=\s*`, 'g');
+      const declRe = new RegExp(
+        String.raw`(?:(?:const|let|var)\s+|(?:^|[;{}\n])\s*)${escapeRegExp(varName)}\s*=(?!=|>)\s*`,
+        'g',
+      );
       let lastDecl = null;
       for (const dm of beforeText.matchAll(declRe)) lastDecl = dm;
       if (lastDecl) {
