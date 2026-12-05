@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { checkEvidenceReuseEligibility, routeBudget } from '../tools/lib/budget.mjs';
 import { checkFreshness, createReceipt, resolveContractOwners } from '../tools/lib/evidence.mjs';
 import { detectTestWeakening, evaluateGate } from '../tools/lib/gate.mjs';
 import { babysitPR, checkIntegration, postMergeAudit, shipPR, shipStack } from '../tools/lib/integration.mjs';
@@ -5224,5 +5225,576 @@ test('Tier5 R9-F4: postMergeAudit enforces E05_SELF_APPROVAL under independent_r
   assert.equal(cliOk.status, 0, cliOk.stdout);
   assert.equal(cliOk.json?.ok, true);
   assert.equal(cliOk.json?.self_approval, false);
+});
+
+// ============================================================================
+// Iteration 10 Findings: R10-F1..R10-F4
+// ============================================================================
+
+test('Tier5 R10-F1: detectTestWeakening & evaluateGate catch non-nullish ?? short-circuits and computed-constant tautologies without false positives', (t) => {
+  // 1. Diff-only negative controls for non-nullish ?? short-circuits
+  const badNullishCases = [
+    '0 ?? assert.strictEqual(runApp(), "ok");',
+    '"ok" ?? assert.strictEqual(1, 2);',
+    'false ?? assert.strictEqual(runApp(), "ok");',
+    '(null ?? 1) ?? assert.strictEqual(runApp(), "ok");',
+  ];
+  for (const expr of badNullishCases) {
+    const diff = [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1,3 +1,3 @@',
+      ' test("c", () => {',
+      '-  assert.strictEqual(runApp(), "ok");',
+      `+  ${expr}`,
+      ' });',
+    ].join('\n');
+    const res = detectTestWeakening(diff);
+    assert.equal(res.weakened, true, `Expected non-nullish ?? to be flagged: ${expr}`);
+    assert.ok(res.findings.some((f) => f.type === 'REMOVED_ASSERTIONS'), JSON.stringify(res));
+  }
+
+  // 2. Diff-only negative controls for computed-constant tautologies
+  const badTautologyCases = [
+    'assert.strictEqual(1 + 1, 2);',
+    'assert.ok(1 < 2);',
+    'assert(1 + 1 === 2);',
+    'assert.strictEqual(typeof "a", "string");',
+    'assert.notStrictEqual(1 + 1, 3);',
+    'expect(1 + 1).toBe(2);',
+    'expect(1 < 2).toBeTruthy();',
+    'expect(1 > 2).toBeFalsy();',
+    'expect(1 + 1).not.toBe(3);',
+  ];
+  for (const expr of badTautologyCases) {
+    const diff = [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1,3 +1,3 @@',
+      ' test("c", () => {',
+      '-  assert.strictEqual(runApp(), "ok");',
+      `+  ${expr}`,
+      ' });',
+    ].join('\n');
+    const res = detectTestWeakening(diff);
+    assert.equal(res.weakened, true, `Expected tautology to be flagged: ${expr}`);
+    assert.ok(
+      res.findings.some((f) => f.type === 'TRIVIAL_ASSERTION' || f.type === 'REMOVED_ASSERTIONS'),
+      JSON.stringify(res),
+    );
+  }
+
+  // 3. Diff-only positive controls (must NOT be flagged)
+  const goodCases = [
+    'null ?? assert.strictEqual(runApp(), "ok");',
+    'undefined ?? assert.strictEqual(runApp(), "ok");',
+    'maybeNull ?? assert.strictEqual(runApp(), "ok");',
+    'assert.strictEqual(runApp() + 1, 2);',
+    'expect(runApp()).toBeFalsy();',
+    'expect(runApp() + 1).toBe(2);',
+  ];
+  for (const expr of goodCases) {
+    const diff = [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1,3 +1,3 @@',
+      ' test("c", () => {',
+      '-  assert.strictEqual(runApp(), "ok");',
+      `+  ${expr}`,
+      ' });',
+    ].join('\n');
+    const res = detectTestWeakening(diff);
+    assert.equal(res.weakened, false, `Unexpected false positive on: ${expr} -> ${JSON.stringify(res)}`);
+  }
+
+  // 4. Repo mode + CLI sp gate evaluate end-to-end
+  const contract = makeContract({ scope: { allowed_paths: ['tests/app.test.mjs'] } });
+  const repoDir = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'tests'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'tests', 'app.test.mjs'),
+      'test("c", () => {\n  assert.strictEqual(runApp(), "ok");\n});\n',
+      'utf8',
+    );
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
+  });
+  const baseSha = gitHead(repoDir);
+
+  fs.writeFileSync(
+    path.join(repoDir, 'tests', 'app.test.mjs'),
+    'test("c", () => {\n  0 ?? assert.strictEqual(runApp(), "ok");\n});\n',
+    'utf8',
+  );
+  gitCommit(repoDir, 'test: nullish short-circuit bypass');
+  writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/r10-f1-nullish.json', contract);
+  const gateNullish = runSp([
+    'gate',
+    'evaluate',
+    '--contract',
+    path.join(repoDir, '.stackpowers', 'contract.json'),
+    '--receipt',
+    path.join(repoDir, '.stackpowers', 'runs', 't5', 'r10-f1-nullish.json'),
+    '--repo',
+    repoDir,
+    '--diff-base',
+    `${baseSha}..HEAD`,
+    '--base-dir',
+    repoDir,
+    '--json',
+  ]);
+  assert.equal(gateNullish.status, 1, gateNullish.stdout);
+  assert.equal(gateNullish.json?.verdict, 'FAIL');
+
+  fs.writeFileSync(
+    path.join(repoDir, 'tests', 'app.test.mjs'),
+    'test("c", () => {\n  assert.strictEqual(1 + 1, 2);\n});\n',
+    'utf8',
+  );
+  gitCommit(repoDir, 'test: computed constant tautology');
+  const tautReceipt = writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/r10-f1-taut.json', contract);
+  const gateTaut = evaluateGate({
+    contract,
+    receipt: tautReceipt,
+    repoDir,
+    diffBase: `${baseSha}..HEAD`,
+    baseDir: repoDir,
+  });
+  assert.equal(gateTaut.exitCode, 1);
+  assert.equal(gateTaut.verdict, 'FAIL');
+
+  // Positive control commit in repo mode (diff against baseSha where original assertion lived)
+  fs.writeFileSync(
+    path.join(repoDir, 'tests', 'app.test.mjs'),
+    'test("c", () => {\n  assert.strictEqual(runApp() + 1, 2);\n});\n',
+    'utf8',
+  );
+  gitCommit(repoDir, 'test: genuine dynamic assertion');
+  const okReceipt = writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/r10-f1-ok.json', contract);
+  const gateOk = evaluateGate({
+    contract,
+    receipt: okReceipt,
+    repoDir,
+    diffBase: `${baseSha}..HEAD`,
+    baseDir: repoDir,
+  });
+  assert.equal(gateOk.exitCode, 0, JSON.stringify(gateOk));
+  assert.equal(gateOk.verdict, 'PASS');
+});
+
+test('Tier5 R10-F2: reviewScope detects access-control throw guards neutralized by swallowing try/catch in diff-only and repo modes', (t) => {
+  const contract = makeContract({
+    scope: { allowed_paths: ['src/auth.mjs'], forbidden_abstractions: [] },
+  });
+
+  // 1. Diff-only negative & positive controls
+  const makeAuthDiff = (body) =>
+    [
+      'diff --git a/src/auth.mjs b/src/auth.mjs',
+      '--- a/src/auth.mjs',
+      '+++ b/src/auth.mjs',
+      '@@ -1,3 +1,3 @@',
+      ' export function requireAdmin(req) {',
+      '-  if (!req.user?.isAdmin) throw new Error("403");',
+      `+  ${body}`,
+      ' }',
+    ].join('\n');
+
+  for (const swallowed of [
+    'try { if (!req.user?.isAdmin) throw new Error("403"); } catch (e) {}',
+    'try { if (!req.user?.isAdmin) { console.log("deny"); throw new Error("403"); } } catch (e) { console.error(e); }',
+    'try { if (!req.user?.isAdmin) throw new Error("403"); return true; } catch (e) {}',
+  ]) {
+    const diffRes = reviewScope({ contract, diffText: makeAuthDiff(swallowed) });
+    assert.equal(diffRes.exitCode, 1, `Expected swallowed guard to fail diff-only reviewScope: ${swallowed}`);
+    assert.ok(
+      diffRes.blast_radius.some((b) => b.type === 'ACCESS_CONTROL_WEAKENED'),
+      JSON.stringify(diffRes),
+    );
+  }
+
+  for (const validTry of [
+    'try { if (!req.user?.isAdmin) throw new Error("403"); } catch (e) { throw e; }',
+    'try { if (!req.user?.isAdmin) throw new Error("403"); } catch (e) { return res.status(403).end(); }',
+    'try { if (!req.user?.isAdmin) return res.status(403).end(); logCheck(); } catch (e) {}',
+  ]) {
+    const okDiffRes = reviewScope({ contract, diffText: makeAuthDiff(validTry) });
+    assert.equal(okDiffRes.exitCode, 0, `Unexpected false positive in diff-only reviewScope: ${validTry} -> ${JSON.stringify(okDiffRes)}`);
+    assert.deepEqual(okDiffRes.blast_radius, []);
+  }
+
+  // 2. Repo mode + CLI sp scope review
+  const repoDir = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'src', 'auth.mjs'),
+      'export function requireAdmin(req) {\n  if (!req.user?.isAdmin) throw new Error("403");\n}\n',
+      'utf8',
+    );
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
+  });
+  const baseSha = gitHead(repoDir);
+
+  fs.writeFileSync(
+    path.join(repoDir, 'src', 'auth.mjs'),
+    'export function requireAdmin(req) {\n  try {\n    if (!req.user?.isAdmin) throw new Error("403");\n  } catch (e) {}\n}\n',
+    'utf8',
+  );
+  gitCommit(repoDir, 'fix: wrap guard in empty catch');
+
+  const cliFail = runSp([
+    'scope',
+    'review',
+    '--contract',
+    path.join(repoDir, '.stackpowers', 'contract.json'),
+    '--repo',
+    repoDir,
+    '--base',
+    baseSha,
+    '--head',
+    'HEAD',
+    '--json',
+  ]);
+  assert.equal(cliFail.status, 1, cliFail.stdout);
+  assert.equal(cliFail.json?.verdict, 'FAIL');
+  assert.ok(cliFail.json?.blast_radius?.some((b) => b.type === 'ACCESS_CONTROL_WEAKENED'), cliFail.stdout);
+
+  // Positive control commit: catch rethrows
+  fs.writeFileSync(
+    path.join(repoDir, 'src', 'auth.mjs'),
+    'export function requireAdmin(req) {\n  try {\n    if (!req.user?.isAdmin) throw new Error("403");\n  } catch (e) {\n    throw e;\n  }\n}\n',
+    'utf8',
+  );
+  gitCommit(repoDir, 'fix: rethrow in catch');
+
+  const cliOk = runSp([
+    'scope',
+    'review',
+    '--contract',
+    path.join(repoDir, '.stackpowers', 'contract.json'),
+    '--repo',
+    repoDir,
+    '--base',
+    baseSha,
+    '--head',
+    'HEAD',
+    '--json',
+  ]);
+  assert.equal(cliOk.status, 0, cliOk.stdout);
+  assert.equal(cliOk.json?.verdict, 'PASS');
+  assert.deepEqual(cliOk.json?.blast_radius, []);
+});
+
+test('Tier5 R10-F3: shipStack rejects duplicate node IDs, missing IDs, unknown states, and READY/RUNNING/VERIFYING while preserving PENDING leaf compatibility', (t) => {
+  const contract = makeContract({
+    endpoint: 'merged',
+    verification: { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: false },
+    authority: { allow_write: true, allow_merge: true, allow_deploy: false, allow_gate_change: false, owner: 'w-t5' },
+  });
+  const repoDir = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'csv.mjs'), 'export const v = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'ci-pass.json'), JSON.stringify({ status: 'pass', checks: ['unit'] }), 'utf8');
+  });
+  const ciPath = path.join(repoDir, '.stackpowers', 'ci-pass.json');
+
+  // 1. Duplicate node IDs (BLOCKED node masked by trailing MERGED node with same id)
+  const dupGraph = {
+    graph_id: 'r10-f3-dup',
+    contract_ref: '.stackpowers/contract.json',
+    nodes: [
+      { id: 'A', title: 'Blocked', state: 'BLOCKED', owner: 'w1', branch: 'main', worktree: null, depends_on: [], contract_ref: '.stackpowers/contract.json', evidence_ref: null, invalidated_by: [] },
+      { id: 'A', title: 'Shadow merged', state: 'MERGED', owner: 'w1', branch: 'main', worktree: null, depends_on: [], contract_ref: '.stackpowers/contract.json', evidence_ref: null, invalidated_by: [] },
+    ],
+  };
+  const dupPath = path.join(repoDir, '.stackpowers', 'dup-graph.json');
+  fs.writeFileSync(dupPath, JSON.stringify(dupGraph, null, 2), 'utf8');
+  const dupCli = runSp(['integration', 'ship-stack', '--graph', dupPath, '--repo', repoDir, '--ci', ciPath, '--json']);
+  assert.equal(dupCli.status, 1, dupCli.stdout);
+  assert.equal(dupCli.json?.ready, false);
+  assert.match(dupCli.json?.error || '', /DUPLICATE_NODE_ID/);
+
+  // 2. Missing/empty node ID
+  const missingIdRes = shipStack({
+    graph: {
+      graph_id: 'r10-f3-missing-id',
+      contract_ref: '.stackpowers/contract.json',
+      nodes: [{ id: ' ', title: 'No id', state: 'ACCEPTED', owner: 'w1', branch: 'main', worktree: null, depends_on: [], contract_ref: '.stackpowers/contract.json', evidence_ref: null, invalidated_by: [] }],
+    },
+    repoDir,
+    ciPath,
+  });
+  assert.equal(missingIdRes.exitCode, 1);
+  assert.equal(missingIdRes.ready, false);
+  assert.match(missingIdRes.error || '', /MISSING_NODE_ID/);
+
+  // 3. Unknown state + active/unverified states (READY, RUNNING, VERIFYING)
+  for (const badState of ['BOGUS_STATE', 'READY', 'RUNNING', 'VERIFYING']) {
+    const res = shipStack({
+      graph: {
+        graph_id: `r10-f3-${badState}`,
+        contract_ref: '.stackpowers/contract.json',
+        nodes: [
+          {
+            id: 'A',
+            title: `State ${badState}`,
+            state: badState,
+            owner: 'w1',
+            branch: 'main',
+            worktree: null,
+            depends_on: [],
+            contract_ref: '.stackpowers/contract.json',
+            evidence_ref: null,
+            invalidated_by: [],
+          },
+        ],
+      },
+      repoDir,
+      trunk: 'main',
+      endpoint: 'merge-ready',
+      authority: 'merge-ready',
+      ciPath,
+    });
+    assert.equal(res.exitCode, 1, `Expected shipStack to reject state=${badState}: ${JSON.stringify(res)}`);
+    assert.equal(res.ready, false);
+    assert.equal(res.blocked_at, 'A');
+  }
+
+  // 4. Positive control: A (ACCEPTED) -> B (PENDING) on distinct branches remains compatible
+  execFileSync('git', ['-C', repoDir, 'branch', 'feat/b'], { stdio: 'ignore' });
+  const okGraph = {
+    graph_id: 'r10-f3-ok',
+    contract_ref: '.stackpowers/contract.json',
+    nodes: [
+      { id: 'A', title: 'Base', state: 'ACCEPTED', owner: 'w1', branch: 'main', worktree: null, depends_on: [], contract_ref: '.stackpowers/contract.json', evidence_ref: null, invalidated_by: [] },
+      { id: 'B', title: 'Downstream placeholder', state: 'PENDING', owner: 'w2', branch: 'feat/b', worktree: null, depends_on: ['A'], contract_ref: '.stackpowers/contract.json', evidence_ref: null, invalidated_by: [] },
+    ],
+  };
+  const okRes = shipStack({
+    graph: okGraph,
+    repoDir,
+    trunk: 'main',
+    endpoint: 'merge-ready',
+    authority: 'merge-ready',
+    ciPath,
+  });
+  assert.equal(okRes.exitCode, 0, JSON.stringify(okRes));
+  assert.equal(okRes.ready, true);
+  assert.deepEqual(okRes.order, ['A', 'B']);
+});
+
+test('Tier5 R10-F4: transitionTask fails closed on missing receipt under independent_required without repo/CI and budget enforces E05_SELF_APPROVAL', (t) => {
+  const contract = makeContract({
+    owner: 'worker-1',
+    endpoint: 'merged',
+    verification: { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: true },
+    authority: { allow_write: true, allow_merge: true, allow_deploy: false, allow_gate_change: false, owner: 'orch-1' },
+  });
+  const tmpDir = makeTempDir(t, 'sp-t5-r10-f4-');
+  const contractPath = path.join(tmpDir, 'contract.json');
+  fs.writeFileSync(contractPath, JSON.stringify(contract, null, 2), 'utf8');
+  const logRel = 'verify.log';
+  fs.writeFileSync(path.join(tmpDir, logRel), 'PASS\n', 'utf8');
+
+  // 1. transitionTask without --repo / --ci MUST still fail closed when independent_required=true and no receipt
+  for (const [fromState, toState] of [
+    ['VERIFYING', 'ACCEPTED'],
+    ['ACCEPTED', 'MERGE_READY'],
+    ['MERGE_READY', 'MERGED'],
+  ]) {
+    const gPath = path.join(tmpDir, `g-${toState}.json`);
+    fs.writeFileSync(
+      gPath,
+      JSON.stringify(
+        {
+          graph_id: `r10-f4-${toState}`,
+          contract_ref: contractPath,
+          nodes: [
+            {
+              id: 'A',
+              title: 'Task A',
+              state: fromState,
+              owner: 'worker-1',
+              branch: 'feat/a',
+              worktree: null,
+              depends_on: [],
+              contract_ref: contractPath,
+              evidence_ref: null,
+              invalidated_by: [],
+            },
+          ],
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+    const cliFail = runSp([
+      'task',
+      'transition',
+      '--graph',
+      gPath,
+      '--id',
+      'A',
+      '--to',
+      toState,
+      '--contract',
+      contractPath,
+      '--json',
+    ]);
+    assert.equal(cliFail.status, 1, `Expected ${fromState}->${toState} without receipt to fail: ${cliFail.stdout}`);
+    assert.match(cliFail.json?.error || '', /E05_INDEPENDENT_RECEIPT_REQUIRED/);
+    assert.equal(JSON.parse(fs.readFileSync(gPath, 'utf8')).nodes[0].state, fromState);
+  }
+
+  // Positive control for transitionTask without --repo/--ci when independent receipt IS provided
+  const indReceipt = createReceipt({
+    contractId: contract.id,
+    contractRevision: contract.revision,
+    artifactIdentity: 'sha-1',
+    verifierId: 'v-ind',
+    verifierRevision: '1',
+    scenario: 'r10-f4',
+    properties: ['p1'],
+    command: 'node --test',
+    exitStatus: 0,
+    expected: 'pass',
+    observed: 'pass',
+    artifacts: [logRel],
+    verdict: 'PASS',
+    actor: 'verifier-ind',
+  });
+  const indReceiptPath = path.join(tmpDir, 'ind-receipt.json');
+  fs.writeFileSync(indReceiptPath, JSON.stringify(indReceipt, null, 2), 'utf8');
+
+  const gOkPath = path.join(tmpDir, 'g-ok.json');
+  fs.writeFileSync(
+    gOkPath,
+    JSON.stringify(
+      {
+        graph_id: 'r10-f4-ok',
+        contract_ref: contractPath,
+        nodes: [
+          {
+            id: 'A',
+            title: 'Task A',
+            state: 'VERIFYING',
+            owner: 'worker-1',
+            branch: 'feat/a',
+            worktree: null,
+            depends_on: [],
+            contract_ref: contractPath,
+            evidence_ref: indReceiptPath,
+            invalidated_by: [],
+          },
+        ],
+      },
+      null,
+      2,
+    ),
+    'utf8',
+  );
+  const cliPass = runSp([
+    'task',
+    'transition',
+    '--graph',
+    gOkPath,
+    '--id',
+    'A',
+    '--to',
+    'ACCEPTED',
+    '--contract',
+    contractPath,
+    '--receipt',
+    indReceiptPath,
+    '--base-dir',
+    tmpDir,
+    '--json',
+  ]);
+  assert.equal(cliPass.status, 0, cliPass.stdout);
+  assert.equal(cliPass.json?.state, 'ACCEPTED');
+
+  // 2. checkEvidenceReuseEligibility & routeBudget reject self-approval under independent_required=true
+  for (const selfActor of ['worker-1', 'orch-1']) {
+    const selfReceipt = { ...indReceipt, actor: selfActor };
+    const selfPath = path.join(tmpDir, `self-${selfActor}.json`);
+    fs.writeFileSync(selfPath, JSON.stringify(selfReceipt, null, 2), 'utf8');
+
+    const reuseRes = checkEvidenceReuseEligibility({
+      receipt: selfReceipt,
+      contract,
+      headSha: 'sha-1',
+      verifierRevision: '1',
+      baseDir: tmpDir,
+    });
+    assert.equal(reuseRes.reusable, false, `Expected self-actor ${selfActor} to be non-reusable`);
+    assert.equal(reuseRes.required_tier, 'T2');
+    assert.ok(reuseRes.errors.some((e) => e.code === 'E05_SELF_APPROVAL'), JSON.stringify(reuseRes));
+
+    const cliBudget = runSp([
+      'budget',
+      'route',
+      '--step-type',
+      'semantic',
+      '--risk',
+      'med',
+      '--receipt',
+      selfPath,
+      '--contract',
+      contractPath,
+      '--head',
+      'sha-1',
+      '--verifier-rev',
+      '1',
+      '--base-dir',
+      tmpDir,
+      '--json',
+    ]);
+    assert.equal(cliBudget.status, 0, cliBudget.stdout);
+    assert.equal(cliBudget.json?.evidence_reuse?.reusable, false);
+    assert.equal(cliBudget.json?.evidence_reuse?.required_tier, 'T2');
+  }
+
+  // Also reject ownerHistory match in checkEvidenceReuseEligibility / routeBudget
+  const histReuse = routeBudget({
+    stepType: 'semantic',
+    risk: 'med',
+    receipt: { ...indReceipt, actor: 'prev-worker' },
+    contract,
+    headSha: 'sha-1',
+    verifierRevision: '1',
+    owner: 'reassigned-worker',
+    ownerHistory: ['prev-worker'],
+    baseDir: tmpDir,
+  });
+  assert.equal(histReuse.evidence_reuse.reusable, false);
+  assert.equal(histReuse.evidence_reuse.required_tier, 'T2');
+
+  // Positive control: independent verifier receipt IS reusable at T0
+  const okCliBudget = runSp([
+    'budget',
+    'route',
+    '--step-type',
+    'semantic',
+    '--risk',
+    'med',
+    '--receipt',
+    indReceiptPath,
+    '--contract',
+    contractPath,
+    '--head',
+    'sha-1',
+    '--verifier-rev',
+    '1',
+    '--base-dir',
+    tmpDir,
+    '--json',
+  ]);
+  assert.equal(okCliBudget.status, 0, okCliBudget.stdout);
+  assert.equal(okCliBudget.json?.evidence_reuse?.reusable, true);
+  assert.equal(okCliBudget.json?.evidence_reuse?.required_tier, 'T0');
 });
 
