@@ -377,6 +377,214 @@ function isTrivialTautology(line) {
   return false;
 }
 
+function escapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+const FALSY_OPTION_VALUE_RE = /^(?:(?:false|null|undefined|0+(?:\.0+)?)(?![.xXbBoO\da-fA-F_])|''|""|``)$/;
+const FALSY_OPTION_LOOKAHEAD =
+  String.raw`(?!(?:(?:false|null|undefined|0+(?:\.0+)?)\b(?![.xXbBoO\da-fA-F_])|''|""|` +
+  '``' +
+  String.raw`)\s*(?:[,}]|$))`;
+const SKIP_OPTION_VALUE_RE = new RegExp(String.raw`\bskip\s*:\s*${FALSY_OPTION_LOOKAHEAD}(?:true\b|['"\`]|\S)`);
+const ONLY_OPTION_VALUE_RE = new RegExp(String.raw`\bonly\s*:\s*${FALSY_OPTION_LOOKAHEAD}(?:true\b|['"\`]|\S)`);
+
+function maskJsStringsWithSpaces(text) {
+  let out = '';
+  let quote = null;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < text.length) {
+        out += text[i + 1] === '\n' ? ' \n' : '  ';
+        i++;
+        continue;
+      }
+      if (ch === quote) {
+        quote = null;
+        out += ' ';
+        continue;
+      }
+      out += ch === '\n' ? '\n' : ' ';
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+      out += ' ';
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function extractCallArgSpans(text, openParenIdx) {
+  if (!text || text[openParenIdx] !== '(') return [];
+  const spans = [];
+  let parenDepth = 1;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  let quote = null;
+  let argStart = openParenIdx + 1;
+
+  for (let i = openParenIdx + 1; i < text.length; i++) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '(') parenDepth++;
+    else if (ch === ')') {
+      parenDepth--;
+      if (parenDepth === 0) {
+        spans.push({ start: argStart, end: i });
+        return spans;
+      }
+    } else if (ch === '[') bracketDepth++;
+    else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (ch === '{') braceDepth++;
+    else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
+    else if (ch === ',' && parenDepth === 1 && bracketDepth === 0 && braceDepth === 0) {
+      spans.push({ start: argStart, end: i });
+      argStart = i + 1;
+    }
+  }
+  if (argStart < text.length) {
+    spans.push({ start: argStart, end: text.length });
+  }
+  return spans;
+}
+
+function extractObjectPropSpans(text, openBraceIdx, limitEnd) {
+  if (!text || text[openBraceIdx] !== '{') return [];
+  const props = [];
+  let braceDepth = 1;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let quote = null;
+  let propStart = openBraceIdx + 1;
+
+  for (let i = openBraceIdx + 1; i < limitEnd; i++) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '{') braceDepth++;
+    else if (ch === '}') {
+      braceDepth--;
+      if (braceDepth === 0) {
+        props.push({ start: propStart, end: i });
+        return props;
+      }
+    } else if (ch === '(') parenDepth++;
+    else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+    else if (ch === '[') bracketDepth++;
+    else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (ch === ',' && braceDepth === 1 && parenDepth === 0 && bracketDepth === 0) {
+      props.push({ start: propStart, end: i });
+      propStart = i + 1;
+    }
+  }
+  if (propStart < limitEnd) {
+    props.push({ start: propStart, end: limitEnd });
+  }
+  return props;
+}
+
+function scanTestHunkForSkipAndCtx(hunkLines, file, flaggedLineIndices, findings) {
+  if (!Array.isArray(hunkLines) || hunkLines.length === 0) return;
+  const joined = hunkLines.map((l) => l.text).join('\n');
+  if (!joined.trim()) return;
+  const masked = maskJsStringsWithSpaces(joined);
+
+  const lineStarts = [0];
+  for (let i = 0; i < joined.length; i++) {
+    if (joined[i] === '\n') lineStarts.push(i + 1);
+  }
+  const lineIdxAt = (offset) => {
+    let lo = 0;
+    let hi = lineStarts.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (lineStarts[mid] <= offset) lo = mid + 1;
+      else hi = mid - 1;
+    }
+    return Math.max(0, hi);
+  };
+
+  const flagAt = (offset) => {
+    const lineIdx = lineIdxAt(offset);
+    if (hunkLines[lineIdx]?.isAdded && !flaggedLineIndices.has(lineIdx)) {
+      flaggedLineIndices.add(lineIdx);
+      findings.push({
+        type: 'SKIPPED_TEST',
+        file,
+        detail: `Test skipping/filtering introduced: ${hunkLines[lineIdx].raw.trim()}`,
+      });
+    }
+  };
+
+  for (const callMatch of masked.matchAll(/\b(?:it|test|describe|suite)\s*\(/g)) {
+    const openParenIdx = callMatch.index + callMatch[0].length - 1;
+    const argSpans = extractCallArgSpans(joined, openParenIdx);
+    for (const arg of argSpans) {
+      const argSlice = joined.slice(arg.start, arg.end);
+      const leadingWs = argSlice.length - argSlice.trimStart().length;
+      const trimmedArg = argSlice.slice(leadingWs);
+
+      if (trimmedArg.startsWith('{')) {
+        const openBraceIdx = arg.start + leadingWs;
+        const propSpans = extractObjectPropSpans(joined, openBraceIdx, arg.end);
+        for (const prop of propSpans) {
+          const propRaw = joined.slice(prop.start, prop.end);
+          const propLeadingWs = propRaw.length - propRaw.trimStart().length;
+          const propTrimmed = propRaw.trim();
+          const tokenOffset = prop.start + propLeadingWs;
+          if (propTrimmed === 'skip' || propTrimmed === 'only') {
+            flagAt(tokenOffset);
+          } else {
+            const kv = propTrimmed.match(/^(skip|only)\s*:\s*([\s\S]+)$/);
+            if (kv && !FALSY_OPTION_VALUE_RE.test(kv[2].trim())) {
+              flagAt(tokenOffset);
+            }
+          }
+        }
+        continue;
+      }
+
+      const cbMatch =
+        argSlice.match(/^\s*(?:async\s+)?\(\s*([A-Za-z_$][\w$]*)\b[^)]*\)\s*=>/) ||
+        argSlice.match(/^\s*(?:async\s+)?([A-Za-z_$][\w$]*)\s*=>/) ||
+        argSlice.match(/^\s*(?:async\s+)?function(?:\s+[A-Za-z_$][\w$]*)?\s*\(\s*([A-Za-z_$][\w$]*)\b/);
+      if (cbMatch) {
+        const ctxParam = cbMatch[1];
+        const ctxRe = new RegExp(String.raw`\b${escapeRegExp(ctxParam)}\s*\.\s*(?:skip|todo)\s*\(`, 'g');
+        const bodyMasked = masked.slice(arg.start, arg.end);
+        for (const ctxCall of bodyMasked.matchAll(ctxRe)) {
+          flagAt(arg.start + ctxCall.index);
+        }
+      }
+    }
+  }
+}
+
 export function detectTestWeakening(diffText = '') {
   if (!diffText || typeof diffText !== 'string') {
     return { weakened: false, findings: [] };
@@ -391,10 +599,22 @@ export function detectTestWeakening(diffText = '') {
   let addedAssertions = 0;
   let inRemovedBlockComment = false;
   let inAddedBlockComment = false;
+  let hunkLines = [];
+  const flaggedHunkLineIndices = new Set();
   const removedThresholds = new Map();
   const addedThresholds = new Map();
 
+  const flushHunk = () => {
+    const plusFile = newFile || oldFile || 'unknown';
+    if (hunkLines.length > 0 && isTestOrVerifierFile(plusFile)) {
+      scanTestHunkForSkipAndCtx(hunkLines, plusFile, flaggedHunkLineIndices, findings);
+    }
+    hunkLines = [];
+    flaggedHunkLineIndices.clear();
+  };
+
   const flushFileAssertions = () => {
+    flushHunk();
     const targetThresholdFile = newFile || oldFile || 'unknown';
     for (const [key, remList] of removedThresholds.entries()) {
       const addList = addedThresholds.get(key);
@@ -520,6 +740,7 @@ export function detectTestWeakening(diffText = '') {
       continue;
     }
     if (rawLine.startsWith('@@')) {
+      flushHunk();
       inRemovedBlockComment = false;
       inAddedBlockComment = false;
       continue;
@@ -529,6 +750,16 @@ export function detectTestWeakening(diffText = '') {
     const plusFile = newFile || oldFile || 'unknown';
     const isMinusTest = isTestOrVerifierFile(minusFile);
     const isPlusTest = isTestOrVerifierFile(plusFile);
+
+    if (rawLine.startsWith(' ') || rawLine === '') {
+      const rawContent = rawLine.startsWith(' ') ? rawLine.slice(1) : '';
+      const strippedRes = stripJsComments(rawContent, inAddedBlockComment);
+      inAddedBlockComment = strippedRes.inBlock;
+      if (isPlusTest && (hunkLines.length > 0 || rawLine.startsWith(' '))) {
+        hunkLines.push({ text: strippedRes.text, raw: rawContent, isAdded: false });
+      }
+      continue;
+    }
 
     if (rawLine.startsWith('-') && !rawLine.startsWith('---')) {
       const rawContent = rawLine.slice(1);
@@ -549,6 +780,11 @@ export function detectTestWeakening(diffText = '') {
       const strippedRes = stripJsComments(rawContent, inAddedBlockComment);
       inAddedBlockComment = strippedRes.inBlock;
       const content = strippedRes.text;
+      let currentHunkIdx = -1;
+      if (isPlusTest) {
+        currentHunkIdx = hunkLines.length;
+        hunkLines.push({ text: content, raw: rawContent, isAdded: true });
+      }
       if (isPlusTest && isTrivialTautology(content)) {
         findings.push({
           type: 'TRIVIAL_ASSERTION',
@@ -564,11 +800,9 @@ export function detectTestWeakening(diffText = '') {
           (/\b(?:it|test|describe|suite)\.(?:skip|only|todo)\b/.test(content) ||
             /\b(?:t|ctx|context)\.(?:skip|todo)\s*\(/.test(content)));
       const hasSkippedOption =
-        isPlusTest &&
-        (/\bskip\s*:\s*(?!(?:false|null|undefined|0+(?:\.0+)?)\b(?![.xXbBoO\da-fA-F_])|''|""|``)(?:true\b|['"`]|\S)/.test(content) ||
-          /\bonly\s*:\s*(?!(?:false|null|undefined|0+(?:\.0+)?)\b(?![.xXbBoO\da-fA-F_])|''|""|``)(?:true\b|['"`]|\S)/.test(content) ||
-          /\b(?:it|test|describe|suite)\s*\([^)]*,\s*\{[^}]*\b(?:skip|only)\b(?:\s*[,}])/.test(content));
+        isPlusTest && (SKIP_OPTION_VALUE_RE.test(content) || ONLY_OPTION_VALUE_RE.test(content));
       if (hasSkippedMethod || hasSkippedOption) {
+        if (currentHunkIdx >= 0) flaggedHunkLineIndices.add(currentHunkIdx);
         findings.push({
           type: 'SKIPPED_TEST',
           file: plusFile,
