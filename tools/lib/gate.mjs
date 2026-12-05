@@ -1929,6 +1929,283 @@ function stripBalancedCalls(text, re) {
   return chars.join('');
 }
 
+function scanConciseExprEndForGate(text, startIdx, endLimit) {
+  let p = 0;
+  let b = 0;
+  let c = 0;
+  let q = null;
+  let k = startIdx;
+  while (k < endLimit && /\s/.test(text[k])) k++;
+  const exprStart = k;
+  for (; k < endLimit; k++) {
+    const ch = text[k];
+    if (q) {
+      if (ch === '\\') { k++; continue; }
+      if (ch === q) q = null;
+      continue;
+    }
+    if (ch === '/' && text[k + 1] === '/') { while (k < endLimit && text[k] !== '\n') k++; continue; }
+    if (ch === '/' && text[k + 1] === '*') {
+      const cl = text.indexOf('*/', k + 2);
+      k = cl >= 0 && cl + 2 <= endLimit ? cl + 1 : endLimit;
+      continue;
+    }
+    if (ch === '/' && isRegexStart(text, k)) {
+      const reEnd = scanRegexLiteralEnd(text, k);
+      if (reEnd >= 0 && reEnd < endLimit) { k = reEnd; continue; }
+    }
+    if (ch === "'" || ch === '"' || ch === '`') { q = ch; continue; }
+    if (ch === '(') p++;
+    else if (ch === ')') { if (p === 0) return k; p--; }
+    else if (ch === '[') b++;
+    else if (ch === ']') { if (b === 0) return k; b--; }
+    else if (ch === '{') c++;
+    else if (ch === '}') { if (c === 0) return k; c--; }
+    else if (p === 0 && b === 0 && c === 0) {
+      if (ch === ';') return k + 1;
+      if (ch === '\n') {
+        const prev = text.slice(exprStart, k).trimEnd();
+        if (prev && !/(?:&&|\|\||\?\?|[.+\-*/([,?:=!])$/.test(prev)) {
+          return k;
+        }
+      }
+    }
+  }
+  return endLimit;
+}
+
+function extractUnconditionalLiveBranchText(text, branchStart, branchEnd) {
+  const chunks = [];
+  let braceDepth = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let quote = null;
+  let stmtStart = branchStart;
+  let i = branchStart;
+
+  const flushUntil = (endPos) => {
+    if (endPos > stmtStart) {
+      chunks.push(text.slice(stmtStart, endPos));
+    }
+    stmtStart = endPos;
+  };
+
+  while (i < branchEnd) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === '\\') { i += 2; continue; }
+      if (ch === quote) quote = null;
+      i++;
+      continue;
+    }
+    if (ch === '/' && text[i + 1] === '/') {
+      while (i < branchEnd && text[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && text[i + 1] === '*') {
+      const closeIdx = text.indexOf('*/', i + 2);
+      i = closeIdx >= 0 && closeIdx + 2 <= branchEnd ? closeIdx + 2 : branchEnd;
+      continue;
+    }
+    if (ch === '/' && isRegexStart(text, i)) {
+      const reEnd = scanRegexLiteralEnd(text, i);
+      if (reEnd >= 0 && reEnd < branchEnd) { i = reEnd + 1; continue; }
+    }
+    if (ch === "'" || ch === '"' || ch === '`') { quote = ch; i++; continue; }
+
+    if (ch === '(') { parenDepth++; i++; continue; }
+    if (ch === ')') { parenDepth = Math.max(0, parenDepth - 1); i++; continue; }
+    if (ch === '[') { bracketDepth++; i++; continue; }
+    if (ch === ']') { bracketDepth = Math.max(0, bracketDepth - 1); i++; continue; }
+
+    if (ch === '=' && text[i + 1] === '>' && braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+      flushUntil(i + 2);
+      let k = i + 2;
+      while (k < branchEnd && /\s/.test(text[k])) k++;
+      let skipEnd = k;
+      if (text[k] === '{') {
+        const brace = readBalancedBracesForGate(text, k);
+        skipEnd = brace && brace.endIdx < branchEnd ? brace.endIdx + 1 : branchEnd;
+      } else {
+        skipEnd = scanConciseExprEndForGate(text, k, branchEnd);
+      }
+      i = skipEnd;
+      stmtStart = skipEnd;
+      continue;
+    }
+
+    if (ch === '{') {
+      if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+        const brace = readBalancedBracesForGate(text, i);
+        if (brace && brace.endIdx < branchEnd) {
+          if (isBareBlockStartForGate(text, branchStart, i)) {
+            flushUntil(i);
+            const sub = extractUnconditionalLiveBranchText(text, i + 1, brace.endIdx);
+            if (sub.liveText) chunks.push(sub.liveText);
+            if (sub.terminated) {
+              return { liveText: chunks.join('\n'), terminated: true, keyword: sub.keyword };
+            }
+          } else {
+            flushUntil(i);
+          }
+          i = brace.endIdx + 1;
+          stmtStart = i;
+          continue;
+        }
+      }
+      braceDepth++;
+      i++;
+      continue;
+    }
+    if (ch === '}') {
+      braceDepth = Math.max(0, braceDepth - 1);
+      i++;
+      continue;
+    }
+
+    if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0 && /[A-Za-z_$]/.test(ch)) {
+      const idM = text.slice(i, branchEnd).match(/^[A-Za-z_$][\w$]*/);
+      if (idM) {
+        const word = idM[0];
+        const prevChar = i > branchStart ? text[i - 1] : '';
+        if (prevChar !== '.' && !/[A-Za-z0-9_$]/.test(prevChar)) {
+          if (word === 'if') {
+            let k = i + word.length;
+            while (k < branchEnd && /\s/.test(text[k])) k++;
+            if (text[k] === '(') {
+              const bal = readBalancedParens(text, k);
+              if (bal && bal.endIdx < branchEnd) {
+                const cons = parseGateBranchStatement(text, bal.endIdx + 1);
+                let elseBranch = null;
+                if (cons && cons.endIdx <= branchEnd) {
+                  const afterCons = text.slice(cons.endIdx, branchEnd);
+                  const elseM = afterCons.match(/^\s*else(?![A-Za-z0-9_$])/);
+                  if (elseM) {
+                    elseBranch = parseGateBranchStatement(text, cons.endIdx + elseM[0].length);
+                    if (elseBranch && elseBranch.endIdx > branchEnd) elseBranch = null;
+                  }
+                }
+                const stmtEnd = Math.min(
+                  branchEnd,
+                  elseBranch ? elseBranch.endIdx : cons && cons.endIdx <= branchEnd ? cons.endIdx : bal.endIdx + 1,
+                );
+                flushUntil(i);
+                const ev = evaluateConstExprForGate(bal.content);
+                if (ev.ok) {
+                  const activeBranch = ev.value ? cons : elseBranch;
+                  if (activeBranch) {
+                    const sub = extractUnconditionalLiveBranchText(
+                      text,
+                      activeBranch.innerStart,
+                      Math.min(activeBranch.innerEnd, branchEnd),
+                    );
+                    if (sub.liveText) chunks.push(sub.liveText);
+                    if (sub.terminated) {
+                      return { liveText: chunks.join('\n'), terminated: true, keyword: sub.keyword };
+                    }
+                  }
+                }
+                i = stmtEnd;
+                stmtStart = stmtEnd;
+                continue;
+              }
+            }
+          } else if (word === 'for' || word === 'while' || word === 'with') {
+            let k = i + word.length;
+            while (k < branchEnd && /\s/.test(text[k])) k++;
+            if (text[k] === '(') {
+              const bal = readBalancedParens(text, k);
+              if (bal && bal.endIdx < branchEnd) {
+                const body = parseGateBranchStatement(text, bal.endIdx + 1);
+                const stmtEnd = Math.min(
+                  branchEnd,
+                  body && body.endIdx <= branchEnd ? body.endIdx : bal.endIdx + 1,
+                );
+                flushUntil(i);
+                i = stmtEnd;
+                stmtStart = stmtEnd;
+                continue;
+              }
+            }
+          } else if (word === 'switch') {
+            let k = i + word.length;
+            while (k < branchEnd && /\s/.test(text[k])) k++;
+            if (text[k] === '(') {
+              const parsedSw = parseGateSwitchStatement(text, i, k - i + 1);
+              if (parsedSw && parsedSw.endIdx <= branchEnd) {
+                flushUntil(i);
+                i = parsedSw.endIdx;
+                stmtStart = parsedSw.endIdx;
+                continue;
+              }
+            }
+          } else if (word === 'do') {
+            const doParsed = parseDoConstructForGate(text, i, branchEnd);
+            if (doParsed) {
+              flushUntil(i);
+              const bodySliceMasked = maskJsStringsWithSpaces(text.slice(doParsed.innerStart, doParsed.innerEnd));
+              if (!/\b(?:break|continue)\b/.test(bodySliceMasked)) {
+                const sub = extractUnconditionalLiveBranchText(text, doParsed.innerStart, doParsed.innerEnd);
+                if (sub.liveText) chunks.push(sub.liveText);
+                if (sub.terminated) {
+                  return { liveText: chunks.join('\n'), terminated: true, keyword: sub.keyword };
+                }
+              }
+              i = doParsed.endIdx;
+              stmtStart = doParsed.endIdx;
+              continue;
+            }
+          } else if (word === 'try') {
+            const tryParsed = parseTryConstructForGate(text, i, branchEnd);
+            if (tryParsed) {
+              flushUntil(i);
+              const finSub = tryParsed.finallySpan
+                ? extractUnconditionalLiveBranchText(text, tryParsed.finallySpan.innerStart, tryParsed.finallySpan.innerEnd)
+                : null;
+              if (finSub?.terminated) {
+                if (finSub.liveText) chunks.push(finSub.liveText);
+                return { liveText: chunks.join('\n'), terminated: true, keyword: finSub.keyword };
+              }
+              if (!tryParsed.catchSpan) {
+                const trySub = extractUnconditionalLiveBranchText(text, tryParsed.trySpan.innerStart, tryParsed.trySpan.innerEnd);
+                if (trySub.liveText) chunks.push(trySub.liveText);
+                if (finSub?.liveText) chunks.push(finSub.liveText);
+                if (trySub.terminated) {
+                  return { liveText: chunks.join('\n'), terminated: true, keyword: trySub.keyword };
+                }
+              } else {
+                const trySub = extractUnconditionalLiveBranchText(text, tryParsed.trySpan.innerStart, tryParsed.trySpan.innerEnd);
+                const catchSub = extractUnconditionalLiveBranchText(text, tryParsed.catchSpan.innerStart, tryParsed.catchSpan.innerEnd);
+                if (finSub?.liveText) chunks.push(finSub.liveText);
+                if (trySub.terminated && catchSub.terminated) {
+                  const kw = trySub.keyword === 'throw' && catchSub.keyword === 'throw' ? 'throw' : 'return';
+                  return { liveText: chunks.join('\n'), terminated: true, keyword: kw };
+                }
+              }
+              i = tryParsed.endIdx;
+              stmtStart = tryParsed.endIdx;
+              continue;
+            }
+          } else if (word === 'return' || word === 'throw') {
+            const stmt = parseGateBranchStatement(text, i);
+            const stmtEnd = Math.min(
+              branchEnd,
+              stmt && stmt.endIdx <= branchEnd ? stmt.endIdx : i + word.length,
+            );
+            flushUntil(stmtEnd);
+            return { liveText: chunks.join('\n'), terminated: true, keyword: word };
+          }
+        }
+        i += word.length;
+        continue;
+      }
+    }
+    i++;
+  }
+  flushUntil(branchEnd);
+  return { liveText: chunks.join('\n'), terminated: false, keyword: null };
+}
+
 function evaluateTryAssertionSwallowing(text, tryParsed, lineIdxAt) {
   if (!tryParsed) return null;
   const tryInner = text.slice(tryParsed.trySpan.innerStart, tryParsed.trySpan.innerEnd);
@@ -1967,9 +2244,18 @@ function evaluateTryAssertionSwallowing(text, tryParsed, lineIdxAt) {
   }
 
   if (tryParsed.catchSpan && tryHasAnyAssertion) {
+    const catchUncond = extractUnconditionalLiveBranchText(
+      text,
+      tryParsed.catchSpan.innerStart,
+      tryParsed.catchSpan.innerEnd,
+    );
+    const catchDeadSpans = findDeadShortCircuitOrTernarySpans(catchUncond.liveText);
+    const catchLiveEffective = maskSpansInTextPreservingLines(catchUncond.liveText, catchDeadSpans);
+    const catchLiveMasked = maskJsStringsWithSpaces(catchLiveEffective);
     const catchRethrowsOrFails =
-      /(?:^|[^A-Za-z0-9_$.])throw(?![A-Za-z0-9_$])|\bassert\s*\.\s*fail\s*\(|\bexpect\s*\.\s*unreachable\s*\(|\bprocess\.exit\s*\(\s*[1-9]\d*\s*\)/.test(
-        catchMasked,
+      catchUncond.keyword === 'throw' ||
+      /\bassert\s*\.\s*fail\s*\(|\bexpect\s*\.\s*unreachable\s*\(|\bprocess\.exit\s*\(\s*[1-9]\d*\s*\)/.test(
+        catchLiveMasked,
       );
     if (!catchRethrowsOrFails) {
       const tryWithoutFail = stripBalancedCalls(
@@ -1978,8 +2264,10 @@ function evaluateTryAssertionSwallowing(text, tryParsed, lineIdxAt) {
       );
       const tryHasNonFailAssertion =
         ASSERTION_EXPR_RE.test(tryWithoutFail) || TEST_BLOCK_CALL_RE.test(tryWithoutFail);
+      const catchHasLiveAssertion =
+        ASSERTION_EXPR_RE.test(catchLiveMasked) || TEST_BLOCK_CALL_RE.test(catchLiveMasked);
       const catchHasNonTrivialAssertion =
-        catchHasAnyAssertion && !isTrivialTautology(catchInner);
+        catchHasLiveAssertion && !isTrivialTautology(catchLiveEffective);
       if (tryHasNonFailAssertion || !catchHasNonTrivialAssertion) {
         return {
           kind: 'catch-swallow',
