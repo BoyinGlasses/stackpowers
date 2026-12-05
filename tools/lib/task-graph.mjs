@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { checkFreshness, resolveContractOwner, validateReceipt } from './evidence.mjs';
+import { checkFreshness, resolveContractOwners, validateReceipt } from './evidence.mjs';
 import { checkIntegration, endpointRank, evaluateCiStatus, resolveAuthority } from './integration.mjs';
 
 export const TASK_STATES = [
@@ -957,9 +957,12 @@ export function transitionTask({
       const receiptActor = isNonEmptyString(resolvedReceipt.actor) ? resolvedReceipt.actor.trim() : '';
       const owners = new Set(
         [
-          resolveContractOwner(resolvedContract),
-          isNonEmptyString(resolvedContract?.authority?.owner) ? resolvedContract.authority.owner.trim() : null,
+          ...resolveContractOwners(resolvedContract),
           isNonEmptyString(nextOwner) ? nextOwner.trim() : null,
+          isNonEmptyString(node.owner) ? node.owner.trim() : null,
+          ...(Array.isArray(node.owner_history)
+            ? node.owner_history.map((o) => (isNonEmptyString(o) ? o.trim() : null))
+            : []),
         ].filter(Boolean),
       );
       if (receiptActor && owners.has(receiptActor)) {
@@ -1018,6 +1021,16 @@ export function transitionTask({
 
   // All checks passed -> apply mutation and persist
   const ts = now || new Date().toISOString();
+  if (isNonEmptyString(node.owner) && node.owner.trim() !== nextOwner) {
+    const prevOwners = Array.isArray(node.owner_history)
+      ? node.owner_history.filter(isNonEmptyString).map((o) => o.trim())
+      : [];
+    const oldOwner = node.owner.trim();
+    if (!prevOwners.includes(oldOwner)) {
+      prevOwners.push(oldOwner);
+    }
+    node.owner_history = prevOwners;
+  }
   node.state = to;
   node.owner = nextOwner ?? null;
   node.branch = nextBranch;
