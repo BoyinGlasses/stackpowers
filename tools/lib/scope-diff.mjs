@@ -1556,6 +1556,67 @@ function stripUncalledLocalFunctionsForGuard(text) {
       i += assignM[0].length - 1;
       continue;
     }
+
+    const propAssignIdM = slice.match(/^([A-Za-z_$][\w$]*)/);
+    if (
+      propAssignIdM &&
+      topDepth.paren === 0 &&
+      topDepth.bracket === 0 &&
+      isStmtBoundary(i) &&
+      !isExportedBefore(i) &&
+      !/^(?:return|throw|case|yield|await|else|typeof|void|delete|new|export|import|const|let|var|function|class|this|super|exports|module)$/.test(
+        propAssignIdM[1],
+      )
+    ) {
+      const containerName = propAssignIdM[1];
+      const afterId = skipWsAndCommentsForGuard(s, i + containerName.length, s.length);
+      let propName = null;
+      let keyEnd = -1;
+      if (s[afterId] === '.' && s[afterId + 1] !== '.') {
+        const keyStart = skipWsAndCommentsForGuard(s, afterId + 1, s.length);
+        const keyM = s.slice(keyStart).match(/^([A-Za-z_$][\w$]*)/);
+        if (keyM) {
+          propName = keyM[1];
+          keyEnd = keyStart + keyM[1].length;
+        }
+      } else if (s[afterId] === '[') {
+        const keyTok = parsePropKeyToken(afterId, s.length);
+        if (keyTok) {
+          propName = keyTok.propName;
+          keyEnd = keyTok.endIdx;
+        }
+      }
+      if (propName && keyEnd > 0) {
+        const eqPos = skipWsAndCommentsForGuard(s, keyEnd, s.length);
+        if (s[eqPos] === '=' && s[eqPos + 1] !== '=' && s[eqPos + 1] !== '>') {
+          const parsedRhs = parseCallableRhs(eqPos + 1, s.length);
+          if (parsedRhs) {
+            let declEnd = parsedRhs.exprEnd;
+            const afterSemi = skipWsAndCommentsForGuard(s, declEnd, s.length);
+            if (s[afterSemi] === ';') declEnd = afterSemi + 1;
+            ignoredIdOffsets.add(i);
+            const scope = resolveVarScope(containerName, i);
+            candidates.push({
+              kind: 'method',
+              containerKind: 'object',
+              isStatic: false,
+              isConstructor: false,
+              name: `${containerName}.${propName}`,
+              containerName,
+              propName,
+              containerStart: i,
+              containerEnd: declEnd,
+              declStart: i,
+              declEnd,
+              scopeStart: scope.start,
+              scopeEnd: scope.end,
+            });
+            i = eqPos;
+            continue;
+          }
+        }
+      }
+    }
   }
 
   if (candidates.length === 0) return s;
@@ -3738,8 +3799,10 @@ function scanScopeForEarlyReturnBeforeGuard(text, startIdx, endIdx, hasSubsequen
                   const outerHasGuard = hasSubsequentGuardInOuter || hasRealGuardInLines([afterIf]);
                   if (
                     outerHasGuard &&
-                    scanScopeForEarlyReturnBeforeGuard(text, consStart, consEnd, outerHasGuard) &&
-                    scanScopeForEarlyReturnBeforeGuard(text, altStart, altEnd, outerHasGuard)
+                    hasUnconditionalThrowOrReturnInScope(text, consStart, consEnd) &&
+                    hasUnconditionalThrowOrReturnInScope(text, altStart, altEnd) &&
+                    (scanScopeForEarlyReturnBeforeGuard(text, consStart, consEnd, outerHasGuard) ||
+                      scanScopeForEarlyReturnBeforeGuard(text, altStart, altEnd, outerHasGuard))
                   ) {
                     return true;
                   }
