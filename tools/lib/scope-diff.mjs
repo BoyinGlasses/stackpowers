@@ -3665,7 +3665,7 @@ export function reviewScope({
         if (hasEarlyReturnBeforeGuardInHunks(f.hunks)) {
           enclosingFnWeakened = true;
           weaknessDetail = `Access-control guard in ${targetFile} bypassed by unconditional early return`;
-        } else {
+        } else if (strippedAdded.lines.some((l) => l.trim().length > 0)) {
           const addedFns = extractNamedFunctions(strippedAdded.text);
           const hunkFns = Array.isArray(f.hunks)
             ? f.hunks.flatMap((h) =>
