@@ -1147,6 +1147,7 @@ function stripUncalledLocalFunctionsForGuard(text) {
           if (exprEnd >= 0) {
             if (s[bPos] === '{') exprEnd += 1;
             else if (s[exprEnd] === ';') exprEnd += 1;
+            else if (s[exprEnd] !== '\n' && s[exprEnd] !== '\r') exprEnd += 1;
           }
         }
       }
@@ -1158,6 +1159,7 @@ function stripUncalledLocalFunctionsForGuard(text) {
         if (exprEnd >= 0) {
           if (s[bPos] === '{') exprEnd += 1;
           else if (s[exprEnd] === ';') exprEnd += 1;
+          else if (s[exprEnd] !== '\n' && s[exprEnd] !== '\r') exprEnd += 1;
         }
       }
     }
@@ -1250,6 +1252,44 @@ function stripUncalledLocalFunctionsForGuard(text) {
     const afterExpr = skipWsAndCommentsForGuard(s, exprEnd, s.length);
     if (s[afterExpr] === '(' || s[afterExpr] === '.' || s[afterExpr] === '?' || s[afterExpr] === '[') return null;
     return { openBracketIdx: pos, closeBracketIdx: br.endIdx, exprEnd };
+  };
+
+  const isUndefinedLiteralExpr = (startPos, limitEnd) => {
+    let pos = skipWsAndCommentsForGuard(s, startPos, limitEnd);
+    let lim = limitEnd;
+    while (pos < lim && s[pos] === '(') {
+      const bal = readBalancedParens(s, pos);
+      if (!bal || bal.endIdx >= lim) break;
+      const afterBal = skipWsAndCommentsForGuard(s, bal.endIdx + 1, lim);
+      if (afterBal < lim) break;
+      pos = skipWsAndCommentsForGuard(s, pos + 1, bal.endIdx);
+      lim = bal.endIdx;
+    }
+    if (pos >= lim) return false;
+    const slice = s.slice(pos, lim);
+    if (/^undefined(?![A-Za-z0-9_$])/.test(slice)) {
+      return skipWsAndCommentsForGuard(s, pos + 9, lim) >= lim;
+    }
+    if (/^void(?![A-Za-z0-9_$])/.test(slice)) {
+      const argPos = skipWsAndCommentsForGuard(s, pos + 4, lim);
+      if (argPos >= lim) return false;
+      if (s[argPos] === '(') {
+        const bal = readBalancedParens(s, argPos);
+        if (!bal || bal.endIdx >= lim) return false;
+        return skipWsAndCommentsForGuard(s, bal.endIdx + 1, lim) >= lim;
+      }
+      const primM = s.slice(argPos, lim).match(/^(?:\d+|true|false|null|undefined|[A-Za-z_$][\w$]*)(?![A-Za-z0-9_$])/);
+      if (primM) {
+        return skipWsAndCommentsForGuard(s, argPos + primM[0].length, lim) >= lim;
+      }
+      if (s[argPos] === "'" || s[argPos] === '"' || s[argPos] === '`') {
+        const qEnd = scanStringLiteralEndForGuard(s, argPos);
+        if (qEnd < lim && s[qEnd] === s[argPos]) {
+          return skipWsAndCommentsForGuard(s, qEnd + 1, lim) >= lim;
+        }
+      }
+    }
+    return false;
   };
 
   const collectArrayCallableElements = (containerName, declStart, declEnd, openBracketIdx, closeBracketIdx, scope, propPrefix = []) => {
@@ -1699,7 +1739,7 @@ function stripUncalledLocalFunctionsForGuard(text) {
                   if (s[afterId] === '=') {
                     const defFn = parseCallableRhs(afterId + 1, prop.end);
                     if (defFn) {
-                      defaultCallables.push({ name: idM[1], declStart: afterId, declEnd: defFn.exprEnd });
+                      defaultCallables.push({ propKey: keyTok.propName, name: idM[1], declStart: afterId, declEnd: defFn.exprEnd });
                     }
                   }
                 }
@@ -1711,7 +1751,7 @@ function stripUncalledLocalFunctionsForGuard(text) {
               if (s[ak] === '=') {
                 const defFn = parseCallableRhs(ak + 1, prop.end);
                 if (defFn) {
-                  defaultCallables.push({ name: keyTok.propName, declStart: ak, declEnd: defFn.exprEnd });
+                  defaultCallables.push({ propKey: keyTok.propName, name: keyTok.propName, declStart: ak, declEnd: defFn.exprEnd });
                 }
               }
             }
@@ -1724,6 +1764,7 @@ function stripUncalledLocalFunctionsForGuard(text) {
               let declEnd = objRhs.exprEnd;
               const afterSemi = skipWsAndCommentsForGuard(s, declEnd, s.length);
               if (s[afterSemi] === ';') declEnd = afterSemi + 1;
+              const rhsNonUndefinedKeys = new Set();
               for (const rProp of extractObjectPropSpansForGuard(s, objRhs.openBraceIdx, objRhs.closeBraceIdx + 1)) {
                 const rpStart = skipWsAndCommentsForGuard(s, rProp.start, rProp.end);
                 if (rpStart >= rProp.end || s.slice(rpStart, rpStart + 3) === '...') continue;
@@ -1746,6 +1787,15 @@ function stripUncalledLocalFunctionsForGuard(text) {
                 const rKey = parsePropKeyToken(rCur, rProp.end);
                 if (!rKey) continue;
                 const rAfterKey = skipWsAndCommentsForGuard(s, rKey.endIdx, rProp.end);
+                let isUndefVal = false;
+                if (s[rAfterKey] === ':' && !rAsync && !rAcc) {
+                  isUndefVal = isUndefinedLiteralExpr(rAfterKey + 1, rProp.end);
+                }
+                if (isUndefVal) {
+                  rhsNonUndefinedKeys.delete(rKey.propName);
+                } else {
+                  rhsNonUndefinedKeys.add(rKey.propName);
+                }
                 let cEnd = -1;
                 if (s[rAfterKey] === ':' && !rAsync && !rAcc) {
                   const pr = parseCallableRhs(rAfterKey + 1, rProp.end);
@@ -1799,10 +1849,28 @@ function stripUncalledLocalFunctionsForGuard(text) {
                   });
                 }
               }
+              for (const dc of defaultCallables) {
+                const overridden = rhsNonUndefinedKeys.has(dc.propKey);
+                candidates.push({
+                  kind: 'fn',
+                  name: overridden ? null : dc.name,
+                  declStart: dc.declStart,
+                  declEnd: dc.declEnd,
+                  scopeStart: scope.start,
+                  scopeEnd: scope.end,
+                });
+              }
               cur = skipWsAndCommentsForGuard(s, declEnd, s.length);
             } else {
               for (const dc of defaultCallables) {
-                candidates.push({ ...dc, kind: 'fn', scopeStart: scope.start, scopeEnd: scope.end });
+                candidates.push({
+                  kind: 'fn',
+                  name: dc.name,
+                  declStart: dc.declStart,
+                  declEnd: dc.declEnd,
+                  scopeStart: scope.start,
+                  scopeEnd: scope.end,
+                });
               }
               const arrowEnd = readArrowArrowBodyEnd(s, skipWsAndCommentsForGuard(s, rhsStart, s.length));
               cur = skipWsAndCommentsForGuard(s, arrowEnd !== null ? arrowEnd + 1 : afterPat + 1, s.length);
@@ -1822,6 +1890,7 @@ function stripUncalledLocalFunctionsForGuard(text) {
           if (!patBr) break;
           const bindingMap = new Map();
           let hasRest = false;
+          const defaultCallables = [];
           const elems = extractDelimitedSpansForGuard(s, cur, patBr.endIdx + 1, '[', ']');
           for (let eIdx = 0; eIdx < elems.length; eIdx++) {
             const es = skipWsAndCommentsForGuard(s, elems[eIdx].start, elems[eIdx].end);
@@ -1834,6 +1903,12 @@ function stripUncalledLocalFunctionsForGuard(text) {
                 bindingMap.set(eIdx, { localName: idM[1], offset: es });
                 ignoredIdOffsets.add(es);
                 varDeclScopes.push({ name: idM[1], scope });
+                if (s[afterId] === '=') {
+                  const defFn = parseCallableRhs(afterId + 1, elems[eIdx].end);
+                  if (defFn) {
+                    defaultCallables.push({ index: eIdx, name: idM[1], declStart: afterId, declEnd: defFn.exprEnd });
+                  }
+                }
               }
             }
           }
@@ -1847,10 +1922,18 @@ function stripUncalledLocalFunctionsForGuard(text) {
               if (s[afterSemi] === ';') declEnd = afterSemi + 1;
               const rhsElems = extractDelimitedSpansForGuard(s, arrRhs.openBracketIdx, arrRhs.closeBracketIdx + 1, '[', ']');
               let spreadSeen = false;
+              let spreadAt = Infinity;
+              const suppliedIndices = new Set();
               for (let rIdx = 0; rIdx < rhsElems.length; rIdx++) {
                 const rs = skipWsAndCommentsForGuard(s, rhsElems[rIdx].start, rhsElems[rIdx].end);
                 if (rs >= rhsElems[rIdx].end) continue;
-                if (s.slice(rs, rs + 3) === '...') { spreadSeen = true; continue; }
+                if (s.slice(rs, rs + 3) === '...') {
+                  if (!spreadSeen) { spreadSeen = true; spreadAt = rIdx; }
+                  continue;
+                }
+                if (!spreadSeen && !isUndefinedLiteralExpr(rs, rhsElems[rIdx].end)) {
+                  suppliedIndices.add(rIdx);
+                }
                 const pr = parseCallableRhs(rs, rhsElems[rIdx].end);
                 if (!pr) continue;
                 const bound = !spreadSeen ? bindingMap.get(rIdx) : null;
@@ -1874,8 +1957,29 @@ function stripUncalledLocalFunctionsForGuard(text) {
                   });
                 }
               }
+              for (const dc of defaultCallables) {
+                const overridden = dc.index < spreadAt && suppliedIndices.has(dc.index);
+                candidates.push({
+                  kind: 'fn',
+                  name: overridden ? null : dc.name,
+                  declStart: dc.declStart,
+                  declEnd: dc.declEnd,
+                  scopeStart: scope.start,
+                  scopeEnd: scope.end,
+                });
+              }
               cur = skipWsAndCommentsForGuard(s, declEnd, s.length);
             } else {
+              for (const dc of defaultCallables) {
+                candidates.push({
+                  kind: 'fn',
+                  name: dc.name,
+                  declStart: dc.declStart,
+                  declEnd: dc.declEnd,
+                  scopeStart: scope.start,
+                  scopeEnd: scope.end,
+                });
+              }
               const arrowEnd = readArrowArrowBodyEnd(s, skipWsAndCommentsForGuard(s, rhsStart, s.length));
               cur = skipWsAndCommentsForGuard(s, arrowEnd !== null ? arrowEnd + 1 : afterPat + 1, s.length);
             }
