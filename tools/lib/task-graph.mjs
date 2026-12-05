@@ -986,6 +986,11 @@ export function transitionTask({
         contract: resolvedContract,
         repoDir: effectiveRepoDir,
         headSha: branchSha,
+        owner: nextOwner ?? node.owner ?? null,
+        ownerHistory: [
+          ...(isNonEmptyString(node.owner) ? [node.owner.trim()] : []),
+          ...(Array.isArray(node.owner_history) ? node.owner_history : []),
+        ],
       });
       if (!fresh.fresh) {
         return reject(1, `Cannot accept "${id}": stale evidence (${fresh.mismatches.map((m) => m.message).join('; ')})`, {
@@ -1009,6 +1014,10 @@ export function transitionTask({
       receipt: resolvedReceipt,
       baseDir: effectiveRepoDir || effectiveBase,
       owner: nextOwner,
+      ownerHistory: [
+        ...(isNonEmptyString(node.owner) ? [node.owner.trim()] : []),
+        ...(Array.isArray(node.owner_history) ? node.owner_history : []),
+      ],
     });
     if (intRes.exitCode !== 0) {
       return reject(
@@ -1108,7 +1117,12 @@ export function reconcileGraph(graph, { repoDir = null, baseDir = null } = {}) {
         if (!val.valid) {
           nodeIssues.push({ code: 'EVIDENCE_INVALID', message: val.errors.map((e) => e.message).join('; ') });
         } else if (absRepo) {
-          const fresh = checkFreshness({ receipt: rLoaded.data, repoDir: absRepo });
+          const fresh = checkFreshness({
+            receipt: rLoaded.data,
+            repoDir: absRepo,
+            owner: node.owner ?? null,
+            ownerHistory: Array.isArray(node.owner_history) ? node.owner_history : [],
+          });
           if (!fresh.fresh) {
             nodeIssues.push({ code: 'EVIDENCE_STALE', message: fresh.mismatches.map((m) => m.message).join('; ') });
           }
