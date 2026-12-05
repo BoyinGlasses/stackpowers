@@ -274,6 +274,26 @@ function computeBundleDigest(bundleDir) {
   return { fileCount: files.length, digest };
 }
 
+function collectActiveOutputHashes(resolvedOut, { includeUnified, targetHosts, manifestFile }) {
+  const entries = [];
+  if (includeUnified) {
+    for (const f of collectFilesWithSha256(path.join(resolvedOut, 'unified'))) {
+      entries.push({ relPath: `unified/${f.relPath}`, sha256: f.sha256 });
+    }
+  }
+  for (const h of targetHosts) {
+    for (const f of collectFilesWithSha256(path.join(resolvedOut, 'hosts', h))) {
+      entries.push({ relPath: `hosts/${h}/${f.relPath}`, sha256: f.sha256 });
+    }
+  }
+  if (fs.existsSync(manifestFile)) {
+    const hash = crypto.createHash('sha256').update(fs.readFileSync(manifestFile)).digest('hex');
+    entries.push({ relPath: 'release-manifest.json', sha256: hash });
+  }
+  entries.sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
+  return entries;
+}
+
 function readGitCommit(rootDir) {
   try {
     const sha = execFileSync('git', ['rev-parse', 'HEAD'], {
@@ -494,10 +514,12 @@ export function packageRelease({
   const targetHosts =
     host === 'all' ? ['claude', 'agy', 'codex', 'opencode'] : host === 'unified' ? [] : [host];
 
-  if (host === 'all') {
-    fs.rmSync(path.join(resolvedOut, 'unified'), { recursive: true, force: true });
-    fs.rmSync(path.join(resolvedOut, 'hosts'), { recursive: true, force: true });
-  }
+  const checksumsFile = path.join(resolvedOut, 'SHA256SUMS.txt');
+  const manifestFile = path.join(resolvedOut, 'release-manifest.json');
+  fs.rmSync(path.join(resolvedOut, 'unified'), { recursive: true, force: true });
+  fs.rmSync(path.join(resolvedOut, 'hosts'), { recursive: true, force: true });
+  fs.rmSync(manifestFile, { force: true });
+  fs.rmSync(checksumsFile, { force: true });
 
   let bundleDir = null;
   let unifiedInfo = null;
@@ -579,8 +601,6 @@ export function packageRelease({
     };
   }
 
-  const checksumsFile = path.join(resolvedOut, 'SHA256SUMS.txt');
-  const manifestFile = path.join(resolvedOut, 'release-manifest.json');
   const stagedFilesCount =
     (unifiedInfo ? unifiedInfo.fileCount : 0) +
     Object.values(hostsMeta).reduce((acc, item) => acc + (item.staged ? item.fileCount : 0), 0);
@@ -601,14 +621,14 @@ export function packageRelease({
 
   fs.writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
 
-  const allHashed = collectFilesWithSha256(resolvedOut, (relPath) => relPath !== 'SHA256SUMS.txt');
+  const allHashed = collectActiveOutputHashes(resolvedOut, { includeUnified, targetHosts, manifestFile });
   const checksumLines = allHashed.map((entry) => `${entry.sha256}  ${entry.relPath}`);
   fs.writeFileSync(checksumsFile, `${checksumLines.join('\n')}\n`, 'utf8');
 
   if (allHashed.length !== manifest.fileCount) {
     manifest.fileCount = allHashed.length;
     fs.writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
-    const updatedHashed = collectFilesWithSha256(resolvedOut, (relPath) => relPath !== 'SHA256SUMS.txt');
+    const updatedHashed = collectActiveOutputHashes(resolvedOut, { includeUnified, targetHosts, manifestFile });
     fs.writeFileSync(
       checksumsFile,
       `${updatedHashed.map((entry) => `${entry.sha256}  ${entry.relPath}`).join('\n')}\n`,
