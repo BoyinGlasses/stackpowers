@@ -1,6 +1,7 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { checkFreshness, resolveContractOwner, validateReceipt } from './evidence.mjs';
+import { checkFreshness, resolveContractOwners, validateReceipt } from './evidence.mjs';
 
 const NUM_LITERAL_SRC = String.raw`(?:0[xX][0-9a-fA-F]+(?:_[0-9a-fA-F]+)*|0[bB][01]+(?:_[01]+)*|0[oO][0-7]+(?:_[0-7]+)*|[0-9]+(?:_[0-9]+)*(?:\.[0-9]+(?:_[0-9]+)*)?(?:[eE][+-]?[0-9]+(?:_[0-9]+)*)?)`;
 const THRESHOLD_RE = new RegExp(
@@ -508,6 +509,143 @@ function extractObjectPropSpans(text, openBraceIdx, limitEnd) {
   return props;
 }
 
+function stripJsCommentsPreserveLines(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  const out = [];
+  let inBlock = false;
+  for (const line of lines) {
+    const res = stripJsComments(line, inBlock);
+    inBlock = res.inBlock;
+    out.push(res.text);
+  }
+  return out.join('\n');
+}
+
+function readBalancedParens(text, openIdx) {
+  if (!text || text[openIdx] !== '(') return null;
+  let parenDepth = 1;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  let quote = null;
+  for (let i = openIdx + 1; i < text.length; i++) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '(') parenDepth++;
+    else if (ch === ')') {
+      parenDepth--;
+      if (parenDepth === 0) {
+        return { content: text.slice(openIdx + 1, i), endIdx: i };
+      }
+    } else if (ch === '[') bracketDepth++;
+    else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (ch === '{') braceDepth++;
+    else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
+  }
+  return null;
+}
+
+function extractCallbackParamFromArg(argSlice) {
+  const trimmed = String(argSlice || '').trimStart();
+  const afterAsync = trimmed.replace(/^async\s+/, '');
+  if (afterAsync.startsWith('(')) {
+    const balanced = readBalancedParens(afterAsync, 0);
+    if (!balanced) return null;
+    const afterParen = afterAsync.slice(balanced.endIdx + 1);
+    if (!/^\s*(?::\s*[^=>{;\n]+)?=>/.test(afterParen)) return null;
+    const pm = balanced.content.trim().match(/^([A-Za-z_$][\w$]*)\b/);
+    return pm ? pm[1] : null;
+  }
+  const fnMatch = afterAsync.match(/^function(?:\s+[A-Za-z_$][\w$]*)?\s*\(/);
+  if (fnMatch) {
+    const balanced = readBalancedParens(afterAsync, fnMatch[0].length - 1);
+    if (!balanced) return null;
+    const afterParen = afterAsync.slice(balanced.endIdx + 1);
+    if (!/^\s*(?::\s*[^{;\n]+)?\{/.test(afterParen)) return null;
+    const pm = balanced.content.trim().match(/^([A-Za-z_$][\w$]*)\b/);
+    return pm ? pm[1] : null;
+  }
+  const singleArrow = afterAsync.match(/^([A-Za-z_$][\w$]*)\s*=>/);
+  if (singleArrow) {
+    return singleArrow[1];
+  }
+  return null;
+}
+
+function extractTestCallbackRanges(fileText) {
+  if (!fileText || typeof fileText !== 'string') return [];
+  const stripped = stripJsCommentsPreserveLines(fileText);
+  const masked = maskJsStringsWithSpaces(stripped);
+  const lineStarts = [0];
+  for (let i = 0; i < stripped.length; i++) {
+    if (stripped[i] === '\n') lineStarts.push(i + 1);
+  }
+  const lineAt = (offset) => {
+    let lo = 0;
+    let hi = lineStarts.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (lineStarts[mid] <= offset) lo = mid + 1;
+      else hi = mid - 1;
+    }
+    return Math.max(0, hi) + 1;
+  };
+
+  const ranges = [];
+  for (const callMatch of masked.matchAll(/\b(?:it|test|describe|suite)(?:\s*\.\s*[A-Za-z_$][\w$]*)?\s*\(/g)) {
+    const openParenIdx = callMatch.index + callMatch[0].length - 1;
+    const argSpans = extractCallArgSpans(stripped, openParenIdx);
+    for (const arg of argSpans) {
+      const argSlice = stripped.slice(arg.start, arg.end);
+      const param = extractCallbackParamFromArg(argSlice);
+      if (param) {
+        ranges.push({
+          param,
+          startLine: lineAt(arg.start),
+          endLine: lineAt(arg.end),
+        });
+      }
+    }
+  }
+  return ranges;
+}
+
+function loadTargetFileText(fileRel, { repoDir = null, headRef = null } = {}) {
+  if (!repoDir || !fileRel || fileRel === 'unknown') return null;
+  const normRel = String(fileRel).replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!normRel) return null;
+  const absRepo = path.resolve(repoDir);
+  if (headRef && typeof headRef === 'string' && headRef.trim() && !headRef.trim().startsWith('-')) {
+    try {
+      return execFileSync('git', ['-C', absRepo, 'show', `${headRef.trim()}:${normRel}`], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 5000,
+      });
+    } catch {
+      return null;
+    }
+  }
+  const absFile = path.resolve(absRepo, normRel);
+  if (!fs.existsSync(absFile)) return null;
+  try {
+    if (!fs.statSync(absFile).isFile()) return null;
+    return fs.readFileSync(absFile, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
 function scanTestHunkForSkipAndCtx(hunkLines, file, flaggedLineIndices, findings) {
   if (!Array.isArray(hunkLines) || hunkLines.length === 0) return;
   const joined = hunkLines.map((l) => l.text).join('\n');
@@ -541,7 +679,7 @@ function scanTestHunkForSkipAndCtx(hunkLines, file, flaggedLineIndices, findings
     }
   };
 
-  for (const callMatch of masked.matchAll(/\b(?:it|test|describe|suite)\s*\(/g)) {
+  for (const callMatch of masked.matchAll(/\b(?:it|test|describe|suite)(?:\s*\.\s*[A-Za-z_$][\w$]*)?\s*\(/g)) {
     const openParenIdx = callMatch.index + callMatch[0].length - 1;
     const argSpans = extractCallArgSpans(joined, openParenIdx);
     for (const arg of argSpans) {
@@ -569,12 +707,8 @@ function scanTestHunkForSkipAndCtx(hunkLines, file, flaggedLineIndices, findings
         continue;
       }
 
-      const cbMatch =
-        argSlice.match(/^\s*(?:async\s+)?\(\s*([A-Za-z_$][\w$]*)\b[^)]*\)\s*=>/) ||
-        argSlice.match(/^\s*(?:async\s+)?([A-Za-z_$][\w$]*)\s*=>/) ||
-        argSlice.match(/^\s*(?:async\s+)?function(?:\s+[A-Za-z_$][\w$]*)?\s*\(\s*([A-Za-z_$][\w$]*)\b/);
-      if (cbMatch) {
-        const ctxParam = cbMatch[1];
+      const ctxParam = extractCallbackParamFromArg(argSlice);
+      if (ctxParam) {
         const ctxRe = new RegExp(String.raw`\b${escapeRegExp(ctxParam)}\s*\.\s*(?:skip|todo)\s*\(`, 'g');
         const bodyMasked = masked.slice(arg.start, arg.end);
         for (const ctxCall of bodyMasked.matchAll(ctxRe)) {
@@ -585,7 +719,7 @@ function scanTestHunkForSkipAndCtx(hunkLines, file, flaggedLineIndices, findings
   }
 }
 
-export function detectTestWeakening(diffText = '') {
+export function detectTestWeakening(diffText = '', { repoDir = null, headRef = null } = {}) {
   if (!diffText || typeof diffText !== 'string') {
     return { weakened: false, findings: [] };
   }
@@ -599,8 +733,10 @@ export function detectTestWeakening(diffText = '') {
   let addedAssertions = 0;
   let inRemovedBlockComment = false;
   let inAddedBlockComment = false;
+  let newLineCursor = 1;
   let hunkLines = [];
   const flaggedHunkLineIndices = new Set();
+  const callbackRangesByFile = new Map();
   const removedThresholds = new Map();
   const addedThresholds = new Map();
 
@@ -608,6 +744,39 @@ export function detectTestWeakening(diffText = '') {
     const plusFile = newFile || oldFile || 'unknown';
     if (hunkLines.length > 0 && isTestOrVerifierFile(plusFile)) {
       scanTestHunkForSkipAndCtx(hunkLines, plusFile, flaggedHunkLineIndices, findings);
+      if (repoDir && hunkLines.some((l, idx) => l.isAdded && !flaggedHunkLineIndices.has(idx))) {
+        if (!callbackRangesByFile.has(plusFile)) {
+          const fileText = loadTargetFileText(plusFile, { repoDir, headRef });
+          callbackRangesByFile.set(plusFile, fileText ? extractTestCallbackRanges(fileText) : []);
+        }
+        const cbRanges = callbackRangesByFile.get(plusFile) || [];
+        if (cbRanges.length > 0) {
+          for (let idx = 0; idx < hunkLines.length; idx++) {
+            const hl = hunkLines[idx];
+            if (!hl.isAdded || flaggedHunkLineIndices.has(idx) || !hl.newLine) continue;
+            const activeParams = new Set();
+            for (const cb of cbRanges) {
+              if (hl.newLine >= cb.startLine && hl.newLine <= cb.endLine) {
+                activeParams.add(cb.param);
+              }
+            }
+            if (activeParams.size === 0) continue;
+            const maskedLine = maskJsStringsWithSpaces(hl.text);
+            for (const param of activeParams) {
+              const ctxRe = new RegExp(String.raw`\b${escapeRegExp(param)}\s*\.\s*(?:skip|todo)\s*\(`);
+              if (ctxRe.test(maskedLine)) {
+                flaggedHunkLineIndices.add(idx);
+                findings.push({
+                  type: 'SKIPPED_TEST',
+                  file: plusFile,
+                  detail: `Test skipping/filtering introduced: ${hl.raw.trim()}`,
+                });
+                break;
+              }
+            }
+          }
+        }
+      }
     }
     hunkLines = [];
     flaggedHunkLineIndices.clear();
@@ -743,6 +912,8 @@ export function detectTestWeakening(diffText = '') {
       flushHunk();
       inRemovedBlockComment = false;
       inAddedBlockComment = false;
+      const hm = rawLine.match(/^@@\s+-\d+(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/);
+      newLineCursor = hm ? Number(hm[1]) : 1;
       continue;
     }
 
@@ -756,7 +927,10 @@ export function detectTestWeakening(diffText = '') {
       const strippedRes = stripJsComments(rawContent, inAddedBlockComment);
       inAddedBlockComment = strippedRes.inBlock;
       if (isPlusTest && (hunkLines.length > 0 || rawLine.startsWith(' '))) {
-        hunkLines.push({ text: strippedRes.text, raw: rawContent, isAdded: false });
+        hunkLines.push({ text: strippedRes.text, raw: rawContent, isAdded: false, newLine: newLineCursor });
+      }
+      if (rawLine.startsWith(' ')) {
+        newLineCursor++;
       }
       continue;
     }
@@ -783,8 +957,9 @@ export function detectTestWeakening(diffText = '') {
       let currentHunkIdx = -1;
       if (isPlusTest) {
         currentHunkIdx = hunkLines.length;
-        hunkLines.push({ text: content, raw: rawContent, isAdded: true });
+        hunkLines.push({ text: content, raw: rawContent, isAdded: true, newLine: newLineCursor });
       }
+      newLineCursor++;
       if (isPlusTest && isTrivialTautology(content)) {
         findings.push({
           type: 'TRIVIAL_ASSERTION',
@@ -794,11 +969,12 @@ export function detectTestWeakening(diffText = '') {
       } else if (isPlusTest && /\b(assert(?:\.\w+)?|expect\s*\(|\.toThrow|\.rejects|strictEqual|deepStrictEqual)\b/.test(content)) {
         addedAssertions++;
       }
+      const maskedContent = maskJsStringsWithSpaces(content);
       const hasSkippedMethod =
         /\b(?:it|test|describe)\.(?:skip|only)\b|\b(?:xit|xtest|xdescribe)\s*\(/.test(content) ||
         (isPlusTest &&
           (/\b(?:it|test|describe|suite)\.(?:skip|only|todo)\b/.test(content) ||
-            /\b(?:t|ctx|context)\.(?:skip|todo)\s*\(/.test(content)));
+            /\b(?:this|t|ctx|context)\s*\.\s*(?:skip|todo)\s*\(/.test(maskedContent)));
       const hasSkippedOption =
         isPlusTest && (SKIP_OPTION_VALUE_RE.test(content) || ONLY_OPTION_VALUE_RE.test(content));
       if (hasSkippedMethod || hasSkippedOption) {
@@ -987,11 +1163,11 @@ export function evaluateGate({
   }
 
   // 4. Independent verifier / owner self-approval guard (E05)
-  const contractOwner = resolveContractOwner(contract);
+  const contractOwners = new Set(resolveContractOwners(contract));
   const receiptActor = typeof receipt.actor === 'string' ? receipt.actor.trim() : '';
   const independentRequired =
     typeof contract.verification === 'object' && contract.verification?.independent_required === true;
-  if (independentRequired && contractOwner && receiptActor === contractOwner) {
+  if (independentRequired && receiptActor && contractOwners.has(receiptActor)) {
     return {
       verdict: 'FAIL',
       exitCode: 1,
@@ -999,7 +1175,7 @@ export function evaluateGate({
       violations: [
         {
           code: 'E05_SELF_APPROVAL',
-          message: `Owner "${contractOwner}" cannot self-approve gate requiring independent verification`,
+          message: `Owner "${receiptActor}" cannot self-approve gate requiring independent verification`,
         },
       ],
     };
@@ -1007,6 +1183,7 @@ export function evaluateGate({
 
   // 5. Test/gate-weakening detection in diff (E05)
   let resolvedDiff = '';
+  let diffHeadRef = null;
   if (diffText !== null && diffText !== undefined) {
     resolvedDiff = diffText;
   } else if (diffBase !== null && diffBase !== undefined) {
@@ -1026,8 +1203,13 @@ export function evaluateGate({
       };
     }
     resolvedDiff = diffRes.diff;
+    const rangeMatch = String(diffBase).trim().match(/\.\.\.?([^\s]*)$/);
+    if (rangeMatch) {
+      diffHeadRef = rangeMatch[1] ? rangeMatch[1].trim() : 'HEAD';
+    }
   }
-  const weakening = detectTestWeakening(resolvedDiff);
+  const weakeningRepoDir = repoDir || (diffBase !== null && diffBase !== undefined ? baseDir : null);
+  const weakening = detectTestWeakening(resolvedDiff, { repoDir: weakeningRepoDir, headRef: diffHeadRef });
   if (weakening.weakened) {
     const allowGateChange =
       typeof contract.authority === 'object' && contract.authority?.allow_gate_change === true;
@@ -1036,7 +1218,7 @@ export function evaluateGate({
     const hasIndependentApproval =
       allowGateChange &&
       approver.length > 0 &&
-      (!contractOwner || approver !== contractOwner) &&
+      !contractOwners.has(approver) &&
       approver !== receiptActor;
 
     if (!hasIndependentApproval) {
