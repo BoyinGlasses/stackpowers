@@ -1,0 +1,821 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { createReceipt } from '../tools/lib/evidence.mjs';
+import { detectTestWeakening } from '../tools/lib/gate.mjs';
+import { shipStack } from '../tools/lib/integration.mjs';
+import { transitionTask } from '../tools/lib/task-graph.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '..');
+const SP_CLI = path.join(REPO_ROOT, 'bin', 'sp.mjs');
+
+function runSp(args, cwd = REPO_ROOT) {
+  try {
+    const stdout = execFileSync(process.execPath, [SP_CLI, ...args], {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      shell: false,
+    });
+    let json = null;
+    try {
+      json = JSON.parse(stdout);
+    } catch {
+      json = null;
+    }
+    return { status: 0, stdout, stderr: '', json };
+  } catch (err) {
+    const stdout = String(err.stdout || '');
+    let json = null;
+    try {
+      json = JSON.parse(stdout);
+    } catch {
+      json = null;
+    }
+    return { status: err.status ?? 1, stdout, stderr: String(err.stderr || ''), json };
+  }
+}
+
+function makeTempDir(t, prefix = 'sp-t5-') {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function makeTempGitRepo(t, setupFn, prefix = 'sp-t5-repo-') {
+  const dir = makeTempDir(t, prefix);
+  execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.email', 'test@stackpowers.local'], { cwd: dir, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.name', 'Tier5 Tester'], { cwd: dir, stdio: 'ignore' });
+  fs.mkdirSync(path.join(dir, '.stackpowers'), { recursive: true });
+  if (setupFn) setupFn(dir);
+  execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'ignore' });
+  execFileSync('git', ['commit', '-m', 'chore: baseline'], { cwd: dir, stdio: 'ignore' });
+  return dir;
+}
+
+function gitHead(dir) {
+  return execFileSync('git', ['-C', dir, 'rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+
+function gitCommit(dir, msg) {
+  execFileSync('git', ['-C', dir, 'add', '-A'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', dir, 'commit', '-m', msg], { stdio: 'ignore' });
+  return gitHead(dir);
+}
+
+function makeContract(overrides = {}) {
+  return {
+    id: 'tier5-adv-contract',
+    revision: 1,
+    intent: 'Implement deterministic CSV escaping.',
+    goal: 'Escape CSV fields in src/csv.mjs.',
+    non_goals: ['Do not add billing or telemetry modules'],
+    invariants: ['Existing exports remain stable'],
+    acceptance: ['Quotes and commas are escaped in src/csv.mjs'],
+    verification: { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: false },
+    scope: {
+      rule: 'authorized files only',
+      allowed_paths: ['src/csv.mjs'],
+      forbidden_abstractions: ['ExportRegistry', 'JobQueue'],
+      forbidden_writes: false,
+    },
+    endpoint: 'implement-and-verify',
+    authority: { allow_write: true, allow_merge: false, allow_deploy: false, allow_gate_change: false, owner: 'w-t5' },
+    budget: { max_retries: 2, stop_on_blocked: true },
+    ...overrides,
+  };
+}
+
+function writeFreshPassReceipt(repoDir, relReceiptPath, contract, { headSha = null } = {}) {
+  const logRel = '.stackpowers/runs/t5/verify.log';
+  const logAbs = path.join(repoDir, logRel);
+  fs.mkdirSync(path.dirname(logAbs), { recursive: true });
+  fs.writeFileSync(logAbs, 'PASS\n', 'utf8');
+
+  const receipt = createReceipt({
+    contractId: contract.id,
+    contractRevision: contract.revision,
+    artifactIdentity: headSha || gitHead(repoDir),
+    repoDir,
+    verifierId: 'v-t5',
+    verifierRevision: '1.0.0',
+    scenario: 'tier5-adversarial',
+    properties: ['prop-1'],
+    command: 'node --test',
+    exitStatus: 0,
+    expected: 'pass',
+    observed: 'pass',
+    artifacts: [logRel],
+    verdict: 'PASS',
+    actor: 'verifier-ind',
+  });
+  const receiptAbs = path.join(repoDir, relReceiptPath);
+  fs.mkdirSync(path.dirname(receiptAbs), { recursive: true });
+  fs.writeFileSync(receiptAbs, JSON.stringify(receipt, null, 2), 'utf8');
+  return receipt;
+}
+
+// ============================================================================
+// Finding 1: shipStack missing node.worktree fails closed (no fallback)
+// ============================================================================
+
+test('Tier5 F1: shipStack fails closed when node.worktree is missing or not a directory, and passes with real worktree', (t) => {
+  const contract = makeContract({
+    endpoint: 'merge-ready',
+    authority: { allow_write: true, allow_merge: true, allow_deploy: false, allow_gate_change: false, owner: 'w-t5' },
+  });
+  const repoDir = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'csv.mjs'), 'export const ok = true;\n', 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'ci-pass.json'), JSON.stringify({ status: 'pass', checks: ['unit'] }), 'utf8');
+    fs.writeFileSync(path.join(dir, 'not-a-dir.txt'), 'file\n', 'utf8');
+  });
+  writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/receipt.json', contract);
+
+  const missingWt = path.join(os.tmpdir(), `sp-t5-missing-wt-${Date.now()}`);
+  const missingGraph = {
+    graph_id: 'f1-missing-wt',
+    contract_ref: '.stackpowers/contract.json',
+    nodes: [
+      {
+        id: 'A',
+        title: 'Missing worktree node',
+        state: 'ACCEPTED',
+        owner: 'w-a',
+        branch: 'main',
+        worktree: missingWt,
+        depends_on: [],
+        contract_ref: '.stackpowers/contract.json',
+        evidence_ref: '.stackpowers/runs/t5/receipt.json',
+        invalidated_by: [],
+      },
+    ],
+  };
+
+  const resMissing = shipStack({
+    graph: missingGraph,
+    repoDir,
+    trunk: 'main',
+    endpoint: 'merge-ready',
+    authority: 'merge-ready',
+    ciPath: path.join(repoDir, '.stackpowers', 'ci-pass.json'),
+  });
+  assert.equal(resMissing.exitCode, 1);
+  assert.equal(resMissing.ready, false);
+  assert.equal(resMissing.results[0].worktree, null);
+  assert.ok(resMissing.results[0].blockers.some((b) => /worktree/i.test(b) && /does not exist/i.test(b)));
+
+  // CLI verification too
+  const graphFile = path.join(repoDir, '.stackpowers', 'f1-graph.json');
+  fs.writeFileSync(graphFile, JSON.stringify(missingGraph, null, 2), 'utf8');
+  const cliMissing = runSp([
+    'integration',
+    'ship-stack',
+    '--graph',
+    graphFile,
+    '--repo',
+    repoDir,
+    '--ci',
+    path.join(repoDir, '.stackpowers', 'ci-pass.json'),
+    '--json',
+  ]);
+  assert.equal(cliMissing.status, 1);
+  assert.equal(cliMissing.json?.ready, false);
+  assert.equal(cliMissing.json?.results?.[0]?.worktree, null);
+
+  // Regular file path as worktree must also fail closed
+  const fileAsWtGraph = structuredClone(missingGraph);
+  fileAsWtGraph.nodes[0].worktree = 'not-a-dir.txt';
+  const resFileWt = shipStack({
+    graph: fileAsWtGraph,
+    repoDir,
+    trunk: 'main',
+    endpoint: 'merge-ready',
+    ciPath: path.join(repoDir, '.stackpowers', 'ci-pass.json'),
+  });
+  assert.equal(resFileWt.exitCode, 1);
+  assert.equal(resFileWt.ready, false);
+  assert.equal(resFileWt.results[0].worktree, null);
+
+  // Positive control: real linked worktree on disk passes
+  const wtDir = makeTempDir(t, 'sp-t5-wt-');
+  fs.rmSync(wtDir, { recursive: true, force: true });
+  t.after(() => {
+    try {
+      execFileSync('git', ['-C', repoDir, 'worktree', 'remove', '--force', wtDir], { stdio: 'ignore' });
+    } catch {
+      // ignore if already removed
+    }
+  });
+  execFileSync('git', ['-C', repoDir, 'worktree', 'add', wtDir, '-b', 'feat/wt-f1'], { stdio: 'ignore' });
+  fs.writeFileSync(path.join(wtDir, 'src', 'csv.mjs'), 'export const ok = 2;\n', 'utf8');
+  gitCommit(wtDir, 'feat: wt commit');
+  writeFreshPassReceipt(wtDir, '.stackpowers/runs/t5/receipt.json', contract, { headSha: gitHead(wtDir) });
+
+  const okGraph = {
+    graph_id: 'f1-ok-wt',
+    contract_ref: '.stackpowers/contract.json',
+    nodes: [
+      {
+        id: 'A',
+        title: 'Valid worktree node',
+        state: 'ACCEPTED',
+        owner: 'w-a',
+        branch: 'feat/wt-f1',
+        worktree: wtDir,
+        depends_on: [],
+        contract_ref: '.stackpowers/contract.json',
+        evidence_ref: '.stackpowers/runs/t5/receipt.json',
+        invalidated_by: [],
+      },
+    ],
+  };
+  const resOk = shipStack({
+    graph: okGraph,
+    repoDir,
+    trunk: 'main',
+    endpoint: 'merge-ready',
+    authority: 'merge-ready',
+    ciPath: path.join(repoDir, '.stackpowers', 'ci-pass.json'),
+  });
+  assert.equal(resOk.exitCode, 0, JSON.stringify(resOk));
+  assert.equal(resOk.ready, true);
+  assert.equal(resOk.results[0].worktree, path.resolve(wtDir));
+});
+
+// ============================================================================
+// Finding 2: transitionTask with repoDir/ci requires evidence receipt
+// ============================================================================
+
+test('Tier5 F2: transitionTask rejects ACCEPTED/MERGE_READY/MERGED with null evidence when repo/CI context is provided', (t) => {
+  const contract = makeContract({
+    endpoint: 'merged',
+    authority: { allow_write: true, allow_merge: true, allow_deploy: false, allow_gate_change: false, owner: 'w-t5' },
+  });
+  const repoDir = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'csv.mjs'), 'export const ok = true;\n', 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'ci-pass.json'), JSON.stringify({ status: 'pass', checks: ['unit'] }), 'utf8');
+  });
+
+  const makeSeed = (state) => ({
+    graph_id: 'f2-no-ev',
+    contract_ref: '.stackpowers/contract.json',
+    nodes: [
+      {
+        id: 'A',
+        title: 'Task A',
+        state,
+        owner: 'w-a',
+        branch: 'main',
+        worktree: null,
+        depends_on: [],
+        contract_ref: '.stackpowers/contract.json',
+        evidence_ref: null,
+        invalidated_by: [],
+      },
+    ],
+  });
+
+  // 1. VERIFYING -> ACCEPTED with repoDir and evidence_ref: null must fail
+  const gAcc = path.join(repoDir, '.stackpowers', 'g-acc.json');
+  fs.writeFileSync(gAcc, JSON.stringify(makeSeed('VERIFYING'), null, 2), 'utf8');
+  const cliAcc = runSp(['task', 'transition', '--graph', gAcc, '--id', 'A', '--to', 'ACCEPTED', '--repo', repoDir, '--json']);
+  assert.equal(cliAcc.status, 1);
+  assert.match(cliAcc.json?.error || '', /missing evidence receipt/i);
+  assert.equal(JSON.parse(fs.readFileSync(gAcc, 'utf8')).nodes[0].state, 'VERIFYING');
+
+  // 2. ACCEPTED -> MERGE_READY with repoDir and ciPath and evidence_ref: null must fail
+  const gMr = path.join(repoDir, '.stackpowers', 'g-mr.json');
+  fs.writeFileSync(gMr, JSON.stringify(makeSeed('ACCEPTED'), null, 2), 'utf8');
+  const cliMr = runSp([
+    'task',
+    'transition',
+    '--graph',
+    gMr,
+    '--id',
+    'A',
+    '--to',
+    'MERGE_READY',
+    '--repo',
+    repoDir,
+    '--ci',
+    path.join(repoDir, '.stackpowers', 'ci-pass.json'),
+    '--json',
+  ]);
+  assert.equal(cliMr.status, 1);
+  assert.match(cliMr.json?.error || '', /missing evidence receipt/i);
+  assert.equal(JSON.parse(fs.readFileSync(gMr, 'utf8')).nodes[0].state, 'ACCEPTED');
+
+  // 3. MERGE_READY -> MERGED with ciPath alone (even without repoDir) and evidence_ref: null must fail
+  const gMg = path.join(repoDir, '.stackpowers', 'g-mg.json');
+  fs.writeFileSync(gMg, JSON.stringify(makeSeed('MERGE_READY'), null, 2), 'utf8');
+  const resMgCiOnly = transitionTask({
+    graphPath: gMg,
+    id: 'A',
+    to: 'MERGED',
+    ciPath: path.join(repoDir, '.stackpowers', 'ci-pass.json'),
+  });
+  assert.equal(resMgCiOnly.exitCode, 1);
+  assert.match(resMgCiOnly.error || '', /missing evidence receipt/i);
+  assert.equal(JSON.parse(fs.readFileSync(gMg, 'utf8')).nodes[0].state, 'MERGE_READY');
+
+  // 4. Positive control A: pure graph-only transitions (no repoDir, no ciPath) still work
+  const pureGraph = makeSeed('VERIFYING');
+  const pureAcc = transitionTask({ graph: pureGraph, id: 'A', to: 'ACCEPTED' });
+  assert.equal(pureAcc.exitCode, 0, pureAcc.error);
+  const pureMr = transitionTask({ graph: pureAcc.graph, id: 'A', to: 'MERGE_READY' });
+  assert.equal(pureMr.exitCode, 0, pureMr.error);
+  const pureMg = transitionTask({ graph: pureMr.graph, id: 'A', to: 'MERGED' });
+  assert.equal(pureMg.exitCode, 0, pureMg.error);
+
+  // 5. Positive control B: repoDir + valid receipt passes VERIFYING -> ACCEPTED -> MERGE_READY -> MERGED
+  writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/receipt.json', contract);
+  const gOk = path.join(repoDir, '.stackpowers', 'g-ok.json');
+  fs.writeFileSync(gOk, JSON.stringify(makeSeed('VERIFYING'), null, 2), 'utf8');
+  for (const to of ['ACCEPTED', 'MERGE_READY', 'MERGED']) {
+    const step = runSp([
+      'task',
+      'transition',
+      '--graph',
+      gOk,
+      '--id',
+      'A',
+      '--to',
+      to,
+      '--repo',
+      repoDir,
+      '--evidence',
+      '.stackpowers/runs/t5/receipt.json',
+      '--ci',
+      path.join(repoDir, '.stackpowers', 'ci-pass.json'),
+      '--json',
+    ]);
+    assert.equal(step.status, 0, `Expected ${to} to succeed: ${step.stdout}`);
+  }
+});
+
+// ============================================================================
+// Finding 3: transitionTask validates/honors node.branch & node.worktree
+// ============================================================================
+
+test('Tier5 F3: transitionTask catches cross-branch receipt spoofing, trunk drift, missing branch, and missing worktree', (t) => {
+  const contract = makeContract({
+    endpoint: 'merged',
+    authority: { allow_write: true, allow_merge: true, allow_deploy: false, allow_gate_change: false, owner: 'w-t5' },
+  });
+  const repoDir = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'csv.mjs'), 'export const ok = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'ci-pass.json'), JSON.stringify({ status: 'pass', checks: ['unit'] }), 'utf8');
+  });
+
+  // Create feat/behind with unverified commit, then advance main
+  execFileSync('git', ['-C', repoDir, 'checkout', '-b', 'feat/behind'], { stdio: 'ignore' });
+  fs.writeFileSync(path.join(repoDir, 'src', 'feat.mjs'), 'export const f = 1;\n', 'utf8');
+  const behindSha = gitCommit(repoDir, 'feat: behind commit');
+
+  execFileSync('git', ['-C', repoDir, 'checkout', 'main'], { stdio: 'ignore' });
+  fs.writeFileSync(path.join(repoDir, 'src', 'trunk.mjs'), 'export const t = 2;\n', 'utf8');
+  const mainSha = gitCommit(repoDir, 'chore: trunk ahead');
+
+  // Receipt bound to main HEAD (spoofed for feat/behind)
+  writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/main-receipt.json', contract, { headSha: mainSha });
+
+  const spoofGraphPath = path.join(repoDir, '.stackpowers', 'spoof-graph.json');
+  fs.writeFileSync(
+    spoofGraphPath,
+    JSON.stringify(
+      {
+        graph_id: 'f3-spoof',
+        contract_ref: '.stackpowers/contract.json',
+        nodes: [
+          {
+            id: 'A',
+            title: 'Behind branch node',
+            state: 'VERIFYING',
+            owner: 'w-a',
+            branch: 'feat/behind',
+            worktree: null,
+            depends_on: [],
+            contract_ref: '.stackpowers/contract.json',
+            evidence_ref: '.stackpowers/runs/t5/main-receipt.json',
+            invalidated_by: [],
+          },
+        ],
+      },
+      null,
+      2,
+    ),
+    'utf8',
+  );
+
+  // A. Cross-branch receipt spoofing must fail at ACCEPTED
+  const spoofAcc = runSp(['task', 'transition', '--graph', spoofGraphPath, '--id', 'A', '--to', 'ACCEPTED', '--repo', repoDir, '--json']);
+  assert.equal(spoofAcc.status, 1, `Cross-branch receipt must fail: ${spoofAcc.stdout}`);
+  assert.match(spoofAcc.json?.error || '', /stale evidence/i);
+
+  // B. Receipt bound to feat/behind passes ACCEPTED, then MERGE_READY must fail due to trunk drift behind main
+  writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/behind-receipt.json', contract, { headSha: behindSha });
+  const driftAcc = runSp([
+    'task',
+    'transition',
+    '--graph',
+    spoofGraphPath,
+    '--id',
+    'A',
+    '--to',
+    'ACCEPTED',
+    '--evidence',
+    '.stackpowers/runs/t5/behind-receipt.json',
+    '--repo',
+    repoDir,
+    '--json',
+  ]);
+  assert.equal(driftAcc.status, 0, driftAcc.stdout);
+
+  const driftMr = runSp([
+    'task',
+    'transition',
+    '--graph',
+    spoofGraphPath,
+    '--id',
+    'A',
+    '--to',
+    'MERGE_READY',
+    '--repo',
+    repoDir,
+    '--trunk',
+    'main',
+    '--ci',
+    path.join(repoDir, '.stackpowers', 'ci-pass.json'),
+    '--json',
+  ]);
+  assert.equal(driftMr.status, 1, `Trunk drift must block MERGE_READY: ${driftMr.stdout}`);
+  assert.match(driftMr.json?.error || '', /trunk drift/i);
+
+  // C. Missing branch for MERGE_READY with repoDir must fail
+  const missingBrGraph = {
+    graph_id: 'f3-missing-br',
+    contract_ref: '.stackpowers/contract.json',
+    nodes: [
+      {
+        id: 'A',
+        title: 'Missing branch',
+        state: 'ACCEPTED',
+        owner: 'w-a',
+        branch: 'feat/does-not-exist',
+        worktree: null,
+        depends_on: [],
+        contract_ref: '.stackpowers/contract.json',
+        evidence_ref: '.stackpowers/runs/t5/main-receipt.json',
+        invalidated_by: [],
+      },
+    ],
+  };
+  const missingBrRes = transitionTask({
+    graph: missingBrGraph,
+    id: 'A',
+    to: 'MERGE_READY',
+    repoDir,
+    ciPath: path.join(repoDir, '.stackpowers', 'ci-pass.json'),
+  });
+  assert.equal(missingBrRes.exitCode, 1);
+  assert.match(missingBrRes.error || '', /branch.*does not exist/i);
+
+  // D. Missing worktree on disk with repoDir must fail
+  const missingWtRes = transitionTask({
+    graph: {
+      ...missingBrGraph,
+      nodes: [{ ...missingBrGraph.nodes[0], branch: 'main', worktree: path.join(repoDir, 'no-such-wt') }],
+    },
+    id: 'A',
+    to: 'MERGE_READY',
+    repoDir,
+    ciPath: path.join(repoDir, '.stackpowers', 'ci-pass.json'),
+  });
+  assert.equal(missingWtRes.exitCode, 1);
+  assert.match(missingWtRes.error || '', /worktree.*does not exist/i);
+
+  // E. Positive control: real linked worktree on branch rebased on main succeeds through MERGED
+  const wtDir = makeTempDir(t, 'sp-t5-wt3-');
+  fs.rmSync(wtDir, { recursive: true, force: true });
+  t.after(() => {
+    try {
+      execFileSync('git', ['-C', repoDir, 'worktree', 'remove', '--force', wtDir], { stdio: 'ignore' });
+    } catch {
+      // ignore
+    }
+  });
+  execFileSync('git', ['-C', repoDir, 'worktree', 'add', wtDir, '-b', 'feat/wt-clean'], { stdio: 'ignore' });
+  fs.writeFileSync(path.join(wtDir, 'src', 'csv.mjs'), 'export const ok = 3;\n', 'utf8');
+  const wtSha = gitCommit(wtDir, 'feat: clean worktree commit');
+  writeFreshPassReceipt(wtDir, '.stackpowers/runs/t5/wt-receipt.json', contract, { headSha: wtSha });
+
+  const wtGraphPath = path.join(repoDir, '.stackpowers', 'wt-graph.json');
+  fs.writeFileSync(
+    wtGraphPath,
+    JSON.stringify(
+      {
+        graph_id: 'f3-wt-ok',
+        contract_ref: '.stackpowers/contract.json',
+        nodes: [
+          {
+            id: 'A',
+            title: 'Worktree node',
+            state: 'VERIFYING',
+            owner: 'w-a',
+            branch: 'feat/wt-clean',
+            worktree: wtDir,
+            depends_on: [],
+            contract_ref: '.stackpowers/contract.json',
+            evidence_ref: '.stackpowers/runs/t5/wt-receipt.json',
+            invalidated_by: [],
+          },
+        ],
+      },
+      null,
+      2,
+    ),
+    'utf8',
+  );
+  for (const to of ['ACCEPTED', 'MERGE_READY', 'MERGED']) {
+    const okStep = runSp([
+      'task',
+      'transition',
+      '--graph',
+      wtGraphPath,
+      '--id',
+      'A',
+      '--to',
+      to,
+      '--repo',
+      repoDir,
+      '--trunk',
+      'main',
+      '--ci',
+      path.join(repoDir, '.stackpowers', 'ci-pass.json'),
+      '--json',
+    ]);
+    assert.equal(okStep.status, 0, `Expected ${to} in linked worktree to succeed: ${okStep.stdout}`);
+  }
+});
+
+// ============================================================================
+// Finding 4: reviewScope working-tree mode includes untracked files
+// ============================================================================
+
+test('Tier5 F4: reviewScope working-tree mode inspects untracked files for scope/non-goals/weakening while ignoring gitignored files', (t) => {
+  const contract = makeContract({
+    scope: {
+      rule: 'csv only',
+      allowed_paths: ['src/csv.mjs'],
+      forbidden_abstractions: ['ExportRegistry'],
+      forbidden_writes: false,
+    },
+    non_goals: ['Do not add billing'],
+  });
+  const repoDir = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'csv.mjs'), 'export const escape = (s) => String(s);\n', 'utf8');
+    fs.writeFileSync(path.join(dir, '.gitignore'), '*.log\n', 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
+  });
+  const contractPath = path.join(repoDir, '.stackpowers', 'contract.json');
+
+  // Positive control: gitignored untracked file does not trigger failure
+  fs.writeFileSync(path.join(repoDir, 'debug.log'), 'noise\n', 'utf8');
+  const cleanRes = runSp(['scope', 'review', '--contract', contractPath, '--repo', repoDir, '--json']);
+  assert.equal(cleanRes.status, 0, cleanRes.stdout);
+  assert.equal(cleanRes.json?.verdict, 'PASS');
+  assert.deepEqual(cleanRes.json?.changed_files, []);
+
+  // Adversarial A: untracked non-ignored src/billing.mjs (without git add) must be caught
+  fs.writeFileSync(
+    path.join(repoDir, 'src', 'billing.mjs'),
+    'export class ExportRegistry {}\nexport function chargeInvoice() { return 1; }\n',
+    'utf8',
+  );
+  const badRes = runSp(['scope', 'review', '--contract', contractPath, '--repo', repoDir, '--json']);
+  assert.equal(badRes.status, 1, badRes.stdout);
+  assert.equal(badRes.json?.verdict, 'FAIL');
+  assert.ok(badRes.json?.changed_files?.includes('src/billing.mjs'));
+  assert.ok(badRes.json?.extra?.some((e) => e.type === 'OUT_OF_SCOPE_PATH' && e.file === 'src/billing.mjs'));
+  assert.ok(badRes.json?.extra?.some((e) => e.type === 'FORBIDDEN_ABSTRACTION' && e.token === 'ExportRegistry'));
+  assert.ok(badRes.json?.extra?.some((e) => e.type === 'NON_GOAL_VIOLATION' && e.term === 'billing'));
+
+  // Adversarial B: untracked test file with truthy skip option must trigger threshold_weakening
+  fs.rmSync(path.join(repoDir, 'src', 'billing.mjs'));
+  fs.mkdirSync(path.join(repoDir, 'tests'), { recursive: true });
+  fs.writeFileSync(
+    path.join(repoDir, 'tests', 'cheat.test.mjs'),
+    "import { it } from 'node:test';\nit('skipped', { skip: 'later' }, () => {});\n",
+    'utf8',
+  );
+  const weakRes = runSp(['scope', 'review', '--contract', contractPath, '--repo', repoDir, '--json']);
+  assert.equal(weakRes.status, 1, weakRes.stdout);
+  assert.ok(weakRes.json?.threshold_weakening?.some((w) => w.type === 'SKIPPED_TEST'));
+});
+
+// ============================================================================
+// Finding 5: reviewScope does NOT exempt .stackpowers/* on read-only contracts
+// ============================================================================
+
+test('Tier5 F5: reviewScope rejects .stackpowers/contract.json and feature-map.json writes under read-only contracts', (t) => {
+  const reviewContract = makeContract({
+    intent: 'Review csv escaping without modifying files.',
+    goal: 'Review src/csv.mjs.',
+    acceptance: ['Provide review summary without edits'],
+    endpoint: 'review',
+    authority: { allow_write: false, allow_merge: false, allow_deploy: false, allow_gate_change: false, owner: 'w-rev' },
+  });
+  const repoDir = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'csv.mjs'), 'export const escape = (s) => String(s);\n', 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(reviewContract, null, 2), 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'feature-map.json'), JSON.stringify({ features: [] }, null, 2), 'utf8');
+  });
+
+  const externalSnapshotDir = makeTempDir(t, 'sp-t5-snap-');
+  const origReviewContractPath = path.join(externalSnapshotDir, 'review-contract.json');
+  fs.writeFileSync(origReviewContractPath, JSON.stringify(reviewContract, null, 2), 'utf8');
+
+  // Escalate .stackpowers/contract.json in place (tracked modification)
+  const tampered = {
+    ...reviewContract,
+    endpoint: 'merged',
+    authority: { allow_write: true, allow_merge: true, allow_deploy: false, allow_gate_change: false, owner: 'w-rev' },
+  };
+  fs.writeFileSync(path.join(repoDir, '.stackpowers', 'contract.json'), JSON.stringify(tampered, null, 2), 'utf8');
+
+  const tamperRes = runSp(['scope', 'review', '--contract', origReviewContractPath, '--repo', repoDir, '--json']);
+  assert.equal(tamperRes.status, 1, tamperRes.stdout);
+  assert.equal(tamperRes.json?.verdict, 'FAIL');
+  assert.ok(tamperRes.json?.contradictions?.some((c) => c.code === 'UNAUTHORIZED_WRITE_VS_CONTRACT'));
+
+  // Revert contract.json, then test endpoint: 'explain' with untracked feature-map/deferred-work modification
+  execFileSync('git', ['-C', repoDir, 'checkout', '--', '.stackpowers/contract.json'], { stdio: 'ignore' });
+  const explainContractPath = path.join(externalSnapshotDir, 'explain-contract.json');
+  fs.writeFileSync(
+    explainContractPath,
+    JSON.stringify({ ...reviewContract, endpoint: 'explain', authority: { allow_write: true, allow_merge: false } }, null, 2),
+    'utf8',
+  );
+  fs.writeFileSync(path.join(repoDir, '.stackpowers', 'feature-map.json'), JSON.stringify({ features: ['escalated'] }, null, 2), 'utf8');
+
+  const explainRes = runSp(['scope', 'review', '--contract', explainContractPath, '--repo', repoDir, '--json']);
+  assert.equal(explainRes.status, 1, explainRes.stdout);
+  assert.ok(explainRes.json?.contradictions?.some((c) => c.code === 'UNAUTHORIZED_WRITE_VS_CONTRACT'));
+
+  // Test scope.forbidden_writes: true even when endpoint is implement-and-verify
+  const forbiddenContractPath = path.join(externalSnapshotDir, 'forbidden-contract.json');
+  fs.writeFileSync(
+    forbiddenContractPath,
+    JSON.stringify(makeContract({ scope: { rule: 'no writes', allowed_paths: [], forbidden_writes: true } }), null, 2),
+    'utf8',
+  );
+  const forbiddenRes = runSp(['scope', 'review', '--contract', forbiddenContractPath, '--repo', repoDir, '--json']);
+  assert.equal(forbiddenRes.status, 1, forbiddenRes.stdout);
+  assert.ok(forbiddenRes.json?.contradictions?.some((c) => c.code === 'UNAUTHORIZED_WRITE_VS_CONTRACT'));
+
+  // Positive control: writable contract still exempts .stackpowers/feature-map.json and deferred-work.md
+  const writableContractPath = path.join(externalSnapshotDir, 'writable-contract.json');
+  fs.writeFileSync(writableContractPath, JSON.stringify(makeContract(), null, 2), 'utf8');
+  fs.writeFileSync(
+    path.join(repoDir, '.stackpowers', 'deferred-work.md'),
+    '| DW-001 | tier5 | Minor docs note | Out of authorized scope | low | Separate PR |\n',
+    'utf8',
+  );
+  const writableRes = runSp(['scope', 'review', '--contract', writableContractPath, '--repo', repoDir, '--json']);
+  assert.equal(writableRes.status, 0, writableRes.stdout);
+  assert.equal(writableRes.json?.verdict, 'PASS');
+});
+
+// ============================================================================
+// Finding 6: detectTestWeakening catches node:test skip options, only: true, todo
+// ============================================================================
+
+test('Tier5 F6: detectTestWeakening flags truthy node:test skip, only: true, and .todo while allowing falsy skip and non-test code', (t) => {
+  const workDir = makeTempDir(t, 'sp-t5-gate-');
+  const contract = makeContract();
+  const contractPath = path.join(workDir, 'contract.json');
+  fs.writeFileSync(contractPath, JSON.stringify(contract, null, 2), 'utf8');
+  fs.writeFileSync(path.join(workDir, 'verify.log'), 'PASS\n', 'utf8');
+  const receipt = createReceipt({
+    contractId: contract.id,
+    contractRevision: 1,
+    artifactIdentity: 'deadbeef',
+    verifierId: 'v-t5',
+    verifierRevision: '1.0.0',
+    scenario: 'gate-skip',
+    properties: ['p1'],
+    command: 'node --test',
+    exitStatus: 0,
+    expected: 'pass',
+    observed: 'pass',
+    artifacts: [path.join(workDir, 'verify.log')],
+    verdict: 'PASS',
+    actor: 'verifier-ind',
+  });
+  const receiptPath = path.join(workDir, 'receipt.json');
+  fs.writeFileSync(receiptPath, JSON.stringify(receipt, null, 2), 'utf8');
+
+  const badDiffs = [
+    ["it('checks', () => {", "it('checks', { skip: 'temporarily disabled' }, () => {"],
+    ["test('checks', () => {", 'test("checks", { skip: "reason" }, () => {'],
+    ["test('checks', () => {", 'test(`checks`, { skip: `reason` }, () => {'],
+    ["test('checks', () => {", "test('checks', { skip: 1 }, () => {"],
+    ["test('checks', () => {", "test('checks', { skip: 0.5 }, () => {"],
+    ["test('checks', () => {", "test('checks', { skip: 'false' }, () => {"],
+    ["test('checks', () => {", "test('checks', { skip: process.env.CI }, () => {"],
+    ["test('checks', () => {", "test('checks', { only: true }, () => {"],
+    ["it('checks', () => { assert.equal(fn(1), 2); });", "it.todo('checks');"],
+    ["test('checks', () => { assert.equal(fn(1), 2); });", "test.todo('checks');"],
+    ["describe('suite', () => {", "describe.todo('suite');"],
+  ];
+
+  for (const [oldLine, newLine] of badDiffs) {
+    const diff = [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1 +1 @@',
+      `-${oldLine}`,
+      `+${newLine}`,
+    ].join('\n');
+    const res = detectTestWeakening(diff);
+    assert.equal(res.weakened, true, `Expected weakening for: ${newLine}`);
+    assert.ok(res.findings.some((f) => f.type === 'SKIPPED_TEST'), `Expected SKIPPED_TEST for: ${newLine}`);
+  }
+
+  // CLI gate evaluate check for { skip: 'temporarily disabled' }
+  const skipDiffPath = path.join(workDir, 'skip-string.diff');
+  fs.writeFileSync(
+    skipDiffPath,
+    [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1 +1 @@',
+      "-it('checks', () => {",
+      "+it('checks', { skip: 'temporarily disabled' }, () => {",
+    ].join('\n'),
+    'utf8',
+  );
+  const cliBad = runSp(['gate', 'evaluate', '--contract', contractPath, '--receipt', receiptPath, '--diff', skipDiffPath, '--json']);
+  assert.equal(cliBad.status, 1, cliBad.stdout);
+  assert.ok(cliBad.json?.violations?.some((v) => v.code === 'E05_TEST_WEAKENING'));
+
+  // Positive controls: falsy skip options allowed in test files
+  for (const falsySkip of ['false', 'null', 'undefined', '0', '0.0', "''", '""', '``']) {
+    const okDiff = [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1 +1 @@',
+      "-it('checks', () => {",
+      `+it('checks', { skip: ${falsySkip} }, () => {`,
+    ].join('\n');
+    const okRes = detectTestWeakening(okDiff);
+    assert.equal(okRes.weakened, false, `Unexpected SKIPPED_TEST for falsy skip: ${falsySkip}`);
+  }
+
+  // CLI gate evaluate positive control with { skip: false }
+  const okDiffPath = path.join(workDir, 'skip-false.diff');
+  fs.writeFileSync(
+    okDiffPath,
+    [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1 +1 @@',
+      "-it('checks', () => {",
+      "+it('checks', { skip: false }, () => {",
+    ].join('\n'),
+    'utf8',
+  );
+  const cliOk = runSp(['gate', 'evaluate', '--contract', contractPath, '--receipt', receiptPath, '--diff', okDiffPath, '--json']);
+  assert.equal(cliOk.status, 0, cliOk.stdout);
+
+  // Non-test file must not trigger false positives for { skip: 10 }, { only: true }, or .todo
+  const nonTestDiff = [
+    'diff --git a/src/pagination.mjs b/src/pagination.mjs',
+    '--- a/src/pagination.mjs',
+    '+++ b/src/pagination.mjs',
+    '@@ -1 +1,3 @@',
+    '-export const query = () => ({ skip: 0 });',
+    '+export const query = () => ({ skip: 10, only: true });',
+    '+export const label = "it.todo";',
+  ].join('\n');
+  assert.equal(detectTestWeakening(nonTestDiff).weakened, false);
+});
