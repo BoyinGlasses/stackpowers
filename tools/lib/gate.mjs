@@ -1082,6 +1082,77 @@ function readBalancedBracesForGate(text, openIdx) {
   return null;
 }
 
+const UNKNOWN_GATE_CONST_VAL = Symbol('UNKNOWN_GATE_CONST_VAL');
+
+function scanTemplateTokenEndForGate(s, startIdx) {
+  let i = startIdx + 1;
+  let hasInterpolation = false;
+  while (i < s.length) {
+    if (s[i] === '\\' && i + 1 < s.length) { i += 2; continue; }
+    if (s[i] === '`') return { endIdx: i, hasInterpolation };
+    if (s[i] === '$' && s[i + 1] === '{') {
+      hasInterpolation = true;
+      let depth = 1;
+      let q = null;
+      i += 2;
+      while (i < s.length && depth > 0) {
+        const c = s[i];
+        if (q) {
+          if (c === '\\') { i += 2; continue; }
+          if (c === q) q = null;
+          i++;
+          continue;
+        }
+        if (c === '`') {
+          const inner = scanTemplateTokenEndForGate(s, i);
+          if (!inner) return null;
+          i = inner.endIdx + 1;
+          continue;
+        }
+        if (c === "'" || c === '"') { q = c; i++; continue; }
+        if (c === '{') depth++;
+        else if (c === '}') depth--;
+        i++;
+      }
+      if (depth !== 0) return null;
+      continue;
+    }
+    i++;
+  }
+  return null;
+}
+
+function scanRegexTokenEndForGate(s, slashIdx) {
+  let inClass = false;
+  let i = slashIdx + 1;
+  while (i < s.length) {
+    const ch = s[i];
+    if (ch === '\\') { i += 2; continue; }
+    if (ch === '\n' || ch === '\r') return -1;
+    if (ch === '[') { inClass = true; i++; continue; }
+    if (ch === ']') { inClass = false; i++; continue; }
+    if (ch === '/' && !inClass) {
+      let end = i;
+      while (end + 1 < s.length && /[a-zA-Z]/.test(s[end + 1])) end++;
+      return end;
+    }
+    i++;
+  }
+  return -1;
+}
+
+function isRegexStartAfterTokenForGate(prevToken) {
+  if (!prevToken) return true;
+  if (prevToken.type === 'op') {
+    return prevToken.value !== '++' && prevToken.value !== '--';
+  }
+  if (prevToken.type === 'kw') return true;
+  if (prevToken.type === 'punct') {
+    return '([{,;?:'.includes(prevToken.value);
+  }
+  return false;
+}
+
 function tokenizeConstExprForGate(expr) {
   const s = String(expr || '');
   const tokens = [];
@@ -1089,14 +1160,22 @@ function tokenizeConstExprForGate(expr) {
   while (i < s.length) {
     if (/\s/.test(s[i])) { i++; continue; }
     const ch = s[i];
-    if (ch === "'" || ch === '"' || ch === '`') {
+    if (ch === '/' && s[i + 1] === '/') {
+      while (i < s.length && s[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && s[i + 1] === '*') {
+      const close = s.indexOf('*/', i + 2);
+      i = close >= 0 ? close + 2 : s.length;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
       const q = ch;
       let val = '';
       i++;
       let closed = false;
       while (i < s.length) {
         if (s[i] === '\\' && i + 1 < s.length) { val += s[i + 1]; i += 2; continue; }
-        if (q === '`' && s[i] === '$' && s[i + 1] === '{') return null;
         if (s[i] === q) { closed = true; i++; break; }
         val += s[i];
         i++;
@@ -1105,16 +1184,47 @@ function tokenizeConstExprForGate(expr) {
       tokens.push({ type: 'literal', value: val });
       continue;
     }
+    if (ch === '`') {
+      const tpl = scanTemplateTokenEndForGate(s, i);
+      if (!tpl) return null;
+      if (!tpl.hasInterpolation) {
+        const raw = s.slice(i + 1, tpl.endIdx).replace(/\\(.)/g, '$1');
+        tokens.push({ type: 'literal', value: raw });
+      } else {
+        tokens.push({ type: 'unknown', value: '`' });
+      }
+      i = tpl.endIdx + 1;
+      continue;
+    }
+    if (ch === '/' && isRegexStartAfterTokenForGate(tokens[tokens.length - 1] || null)) {
+      const reEnd = scanRegexTokenEndForGate(s, i);
+      if (reEnd >= 0) {
+        tokens.push({ type: 'unknown', value: '/' });
+        i = reEnd + 1;
+        continue;
+      }
+    }
     const three = s.slice(i, i + 3);
-    if (three === '===' || three === '!==') { tokens.push({ type: 'op', value: three }); i += 3; continue; }
+    if (three === '===' || three === '!==' || three === '>>>') { tokens.push({ type: 'op', value: three }); i += 3; continue; }
     const two = s.slice(i, i + 2);
-    if (two === '==' || two === '!=' || two === '<=' || two === '>=' || two === '&&' || two === '||') {
+    if (
+      two === '==' || two === '!=' || two === '<=' || two === '>=' ||
+      two === '&&' || two === '||' || two === '??' || two === '?.' ||
+      two === '=>' || two === '**' || two === '<<' || two === '>>' ||
+      two === '++' || two === '--' || two === '+=' || two === '-=' ||
+      two === '*=' || two === '/='
+    ) {
       tokens.push({ type: 'op', value: two }); i += 2; continue;
     }
-    if ('!+-*/%<>()[]{}'.includes(ch)) { tokens.push({ type: 'punct', value: ch }); i++; continue; }
-    const numM = s.slice(i).match(/^(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\d+(?:_\d+)*(?:\.\d+(?:_\d+)*)?(?:[eE][+-]?\d+)?)/);
+    if ('!~+-*/%<>=&|^'.includes(ch)) { tokens.push({ type: 'op', value: ch }); i++; continue; }
+    if ('()[]{},.;?:'.includes(ch)) { tokens.push({ type: 'punct', value: ch }); i++; continue; }
+    const numM = s.slice(i).match(/^(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\d+(?:_\d+)*(?:\.\d+(?:_\d+)*)?(?:[eE][+-]?\d+)?)(n?)/);
     if (numM) {
-      tokens.push({ type: 'literal', value: Number(numM[0].replace(/_/g, '')) });
+      if (numM[1] === 'n') {
+        tokens.push({ type: 'unknown', value: numM[0] });
+      } else {
+        tokens.push({ type: 'literal', value: Number(numM[0].replace(/_/g, '')) });
+      }
       i += numM[0].length;
       continue;
     }
@@ -1128,11 +1238,15 @@ function tokenizeConstExprForGate(expr) {
       else if (word === 'undefined') tokens.push({ type: 'literal', value: undefined });
       else if (word === 'NaN') tokens.push({ type: 'literal', value: Number.NaN });
       else if (word === 'Infinity') tokens.push({ type: 'literal', value: Number.POSITIVE_INFINITY });
-      else if (word === 'typeof' || word === 'void' || word === 'Boolean') tokens.push({ type: 'kw', value: word });
-      else return null;
+      else if (word === 'typeof' || word === 'void' || word === 'Boolean' || word === 'new' || word === 'delete' || word === 'await' || word === 'in' || word === 'instanceof') {
+        tokens.push({ type: 'kw', value: word });
+      } else {
+        tokens.push({ type: 'ident', value: word });
+      }
       continue;
     }
-    return null;
+    tokens.push({ type: 'unknown', value: ch });
+    i++;
   }
   return tokens;
 }
@@ -1144,12 +1258,120 @@ function evaluateConstExprForGate(expr) {
   const peek = () => tokens[pos] || null;
   const consume = () => tokens[pos++];
 
+  function skipAtPrecedence(level) {
+    let paren = 0;
+    let bracket = 0;
+    let brace = 0;
+    let tern = 0;
+    while (pos < tokens.length) {
+      const t = tokens[pos];
+      if (t.type === 'punct') {
+        if (t.value === '(') { paren++; pos++; continue; }
+        if (t.value === ')') {
+          if (paren === 0) break;
+          paren--;
+          pos++;
+          continue;
+        }
+        if (t.value === '[') { bracket++; pos++; continue; }
+        if (t.value === ']') {
+          if (bracket === 0) break;
+          bracket--;
+          pos++;
+          continue;
+        }
+        if (t.value === '{') { brace++; pos++; continue; }
+        if (t.value === '}') {
+          if (brace === 0) break;
+          brace--;
+          pos++;
+          continue;
+        }
+        if ((t.value === ';' || t.value === ',') && paren === 0 && bracket === 0 && brace === 0) {
+          break;
+        }
+        if (paren === 0 && bracket === 0 && brace === 0) {
+          if (t.value === '?') {
+            if (level === 'ternary_true' || level === 'ternary_false') tern++;
+            else break;
+          } else if (t.value === ':') {
+            if (tern === 0) break;
+            tern--;
+          }
+        }
+        pos++;
+        continue;
+      }
+      if (paren === 0 && bracket === 0 && brace === 0 && tern === 0 && t.type === 'op') {
+        if (level === 'and' && (t.value === '&&' || t.value === '||' || t.value === '??')) break;
+        if (level === 'or' && (t.value === '||' || t.value === '??')) break;
+        if ((t.value === '=' || t.value === '=>') && level !== 'ternary_true' && level !== 'ternary_false') break;
+      }
+      pos++;
+    }
+  }
+
+  function skipBalancedPair(openVal, closeVal) {
+    let depth = 1;
+    while (pos < tokens.length && depth > 0) {
+      const t = consume();
+      if (t.type === 'punct') {
+        if (t.value === openVal) depth++;
+        else if (t.value === closeVal) depth--;
+      }
+    }
+    if (depth !== 0) throw new Error('unbalanced');
+  }
+
+  function parseTernary() {
+    let cond = parseOr();
+    if (peek()?.type === 'punct' && peek().value === '?') {
+      consume();
+      if (cond !== UNKNOWN_GATE_CONST_VAL) {
+        if (Boolean(cond)) {
+          const tVal = parseTernary();
+          const colon = consume();
+          if (!colon || colon.value !== ':') throw new Error('expected :');
+          skipAtPrecedence('ternary_false');
+          return tVal;
+        }
+        skipAtPrecedence('ternary_true');
+        const colon = consume();
+        if (!colon || colon.value !== ':') throw new Error('expected :');
+        return parseTernary();
+      }
+      skipAtPrecedence('ternary_true');
+      const colon = consume();
+      if (!colon || colon.value !== ':') throw new Error('expected :');
+      skipAtPrecedence('ternary_false');
+      return UNKNOWN_GATE_CONST_VAL;
+    }
+    return cond;
+  }
+
   function parseOr() {
     let left = parseAnd();
-    while (peek()?.type === 'op' && peek().value === '||') {
-      consume();
-      const right = parseAnd();
-      left = left || right;
+    while (peek()?.type === 'op' && (peek().value === '||' || peek().value === '??')) {
+      const op = consume().value;
+      if (op === '||') {
+        if (left !== UNKNOWN_GATE_CONST_VAL && Boolean(left)) {
+          skipAtPrecedence('or');
+        } else if (left !== UNKNOWN_GATE_CONST_VAL && !left) {
+          left = parseAnd();
+        } else {
+          skipAtPrecedence('or');
+          left = UNKNOWN_GATE_CONST_VAL;
+        }
+      } else {
+        if (left !== UNKNOWN_GATE_CONST_VAL && left !== null && left !== undefined) {
+          skipAtPrecedence('or');
+        } else if (left === null || left === undefined) {
+          left = parseAnd();
+        } else {
+          skipAtPrecedence('or');
+          left = UNKNOWN_GATE_CONST_VAL;
+        }
+      }
     }
     return left;
   }
@@ -1157,8 +1379,14 @@ function evaluateConstExprForGate(expr) {
     let left = parseEq();
     while (peek()?.type === 'op' && peek().value === '&&') {
       consume();
-      const right = parseEq();
-      left = left && right;
+      if (left !== UNKNOWN_GATE_CONST_VAL && !left) {
+        skipAtPrecedence('and');
+      } else if (left !== UNKNOWN_GATE_CONST_VAL && Boolean(left)) {
+        left = parseEq();
+      } else {
+        skipAtPrecedence('and');
+        left = UNKNOWN_GATE_CONST_VAL;
+      }
     }
     return left;
   }
@@ -1167,7 +1395,9 @@ function evaluateConstExprForGate(expr) {
     while (peek()?.type === 'op' && (peek().value === '===' || peek().value === '!==' || peek().value === '==' || peek().value === '!=')) {
       const op = consume().value;
       const right = parseRel();
-      if (op === '===') left = left === right;
+      if (left === UNKNOWN_GATE_CONST_VAL || right === UNKNOWN_GATE_CONST_VAL) {
+        left = UNKNOWN_GATE_CONST_VAL;
+      } else if (op === '===') left = left === right;
       else if (op === '!==') left = left !== right;
       else if (op === '==') left = left == right; // eslint-disable-line eqeqeq
       else left = left != right; // eslint-disable-line eqeqeq
@@ -1176,12 +1406,15 @@ function evaluateConstExprForGate(expr) {
   }
   function parseRel() {
     let left = parseAdd();
-    while (peek()?.type === 'op' || peek()?.type === 'punct') {
-      const v = peek().value;
-      if (v !== '<' && v !== '>' && v !== '<=' && v !== '>=') break;
-      consume();
+    while (
+      (peek()?.type === 'op' && (peek().value === '<' || peek().value === '>' || peek().value === '<=' || peek().value === '>=')) ||
+      (peek()?.type === 'kw' && (peek().value === 'in' || peek().value === 'instanceof'))
+    ) {
+      const v = consume().value;
       const right = parseAdd();
-      if (v === '<') left = left < right;
+      if (left === UNKNOWN_GATE_CONST_VAL || right === UNKNOWN_GATE_CONST_VAL || v === 'in' || v === 'instanceof') {
+        left = UNKNOWN_GATE_CONST_VAL;
+      } else if (v === '<') left = left < right;
       else if (v === '>') left = left > right;
       else if (v === '<=') left = left <= right;
       else left = left >= right;
@@ -1190,72 +1423,132 @@ function evaluateConstExprForGate(expr) {
   }
   function parseAdd() {
     let left = parseMul();
-    while (peek()?.type === 'punct' && (peek().value === '+' || peek().value === '-')) {
+    while (peek()?.type === 'op' && (peek().value === '+' || peek().value === '-')) {
       const op = consume().value;
       const right = parseMul();
-      left = op === '+' ? left + right : left - right;
+      if (left === UNKNOWN_GATE_CONST_VAL || right === UNKNOWN_GATE_CONST_VAL) {
+        left = UNKNOWN_GATE_CONST_VAL;
+      } else {
+        left = op === '+' ? left + right : left - right;
+      }
     }
     return left;
   }
   function parseMul() {
     let left = parseUnary();
-    while (peek()?.type === 'punct' && (peek().value === '*' || peek().value === '/' || peek().value === '%')) {
+    while (peek()?.type === 'op' && (peek().value === '*' || peek().value === '/' || peek().value === '%' || peek().value === '**')) {
       const op = consume().value;
       const right = parseUnary();
-      if (op === '*') left = left * right;
+      if (left === UNKNOWN_GATE_CONST_VAL || right === UNKNOWN_GATE_CONST_VAL) {
+        left = UNKNOWN_GATE_CONST_VAL;
+      } else if (op === '*') left = left * right;
       else if (op === '/') left = left / right;
-      else left = left % right;
+      else if (op === '%') left = left % right;
+      else left = left ** right;
     }
     return left;
   }
   function parseUnary() {
     const t = peek();
-    if (t?.type === 'punct' && (t.value === '!' || t.value === '+' || t.value === '-')) {
+    if (t?.type === 'op' && (t.value === '!' || t.value === '+' || t.value === '-' || t.value === '~' || t.value === '++' || t.value === '--')) {
       consume();
       const v = parseUnary();
+      if (v === UNKNOWN_GATE_CONST_VAL || t.value === '++' || t.value === '--') return UNKNOWN_GATE_CONST_VAL;
       if (t.value === '!') return !v;
+      if (t.value === '~') return ~v;
       return t.value === '+' ? +v : -v;
     }
-    if (t?.type === 'kw' && (t.value === 'typeof' || t.value === 'void')) {
+    if (t?.type === 'kw' && (t.value === 'typeof' || t.value === 'void' || t.value === 'delete' || t.value === 'await' || t.value === 'new')) {
       consume();
       const v = parseUnary();
+      if (t.value === 'delete' || t.value === 'await' || t.value === 'new' || v === UNKNOWN_GATE_CONST_VAL) {
+        return UNKNOWN_GATE_CONST_VAL;
+      }
       return t.value === 'typeof' ? typeof v : undefined;
     }
-    return parsePrimary();
+    return parsePostfix();
+  }
+  function parsePostfix() {
+    let val = parsePrimary();
+    while (peek()) {
+      const t = peek();
+      if ((t.type === 'punct' && t.value === '.') || (t.type === 'op' && t.value === '?.')) {
+        consume();
+        if (peek()?.type === 'punct' && peek().value === '[') {
+          consume();
+          skipBalancedPair('[', ']');
+        } else if (peek()?.type === 'punct' && peek().value === '(') {
+          consume();
+          skipBalancedPair('(', ')');
+        } else if (peek()) {
+          consume();
+        }
+        val = UNKNOWN_GATE_CONST_VAL;
+        continue;
+      }
+      if (t.type === 'punct' && t.value === '[') {
+        consume();
+        skipBalancedPair('[', ']');
+        val = UNKNOWN_GATE_CONST_VAL;
+        continue;
+      }
+      if (t.type === 'punct' && t.value === '(') {
+        consume();
+        skipBalancedPair('(', ')');
+        val = UNKNOWN_GATE_CONST_VAL;
+        continue;
+      }
+      if (t.type === 'op' && (t.value === '++' || t.value === '--')) {
+        consume();
+        val = UNKNOWN_GATE_CONST_VAL;
+        continue;
+      }
+      break;
+    }
+    return val;
   }
   function parsePrimary() {
     const t = consume();
     if (!t) throw new Error('eof');
     if (t.type === 'literal') return t.value;
+    if (t.type === 'ident' || t.type === 'unknown') return UNKNOWN_GATE_CONST_VAL;
     if (t.type === 'kw' && t.value === 'Boolean') {
-      const open = consume();
-      if (!open || open.value !== '(') throw new Error('expected (');
-      const val = parseOr();
-      const close = consume();
-      if (!close || close.value !== ')') throw new Error('expected )');
-      return Boolean(val);
+      if (peek()?.type === 'punct' && peek().value === '(') {
+        consume();
+        const val = parseTernary();
+        const close = consume();
+        if (!close || close.value !== ')') throw new Error('expected )');
+        return val === UNKNOWN_GATE_CONST_VAL ? UNKNOWN_GATE_CONST_VAL : Boolean(val);
+      }
+      return UNKNOWN_GATE_CONST_VAL;
     }
     if (t.type === 'punct' && t.value === '(') {
-      const val = parseOr();
+      const val = parseTernary();
       const close = consume();
       if (!close || close.value !== ')') throw new Error('expected )');
       return val;
     }
     if (t.type === 'punct' && t.value === '[') {
-      const close = consume();
-      if (!close || close.value !== ']') throw new Error('expected ]');
-      return [];
+      if (peek()?.type === 'punct' && peek().value === ']') {
+        consume();
+        return [];
+      }
+      skipBalancedPair('[', ']');
+      return UNKNOWN_GATE_CONST_VAL;
     }
     if (t.type === 'punct' && t.value === '{') {
-      const close = consume();
-      if (!close || close.value !== '}') throw new Error('expected }');
-      return {};
+      if (peek()?.type === 'punct' && peek().value === '}') {
+        consume();
+        return {};
+      }
+      skipBalancedPair('{', '}');
+      return UNKNOWN_GATE_CONST_VAL;
     }
     throw new Error('unexpected');
   }
   try {
-    const value = parseOr();
-    if (pos !== tokens.length) return { ok: false };
+    const value = parseTernary();
+    if (pos !== tokens.length || value === UNKNOWN_GATE_CONST_VAL) return { ok: false };
     return { ok: true, value };
   } catch {
     return { ok: false };
@@ -1594,6 +1887,9 @@ function evaluateTryConstructEarlyExit(text, tryParsed, branchEnd, lineIdxAt) {
       lineIdxAt,
     );
     if (tryHit) {
+      if (tryHit.hasInternalSubsequentAssertion) {
+        return tryHit;
+      }
       const catchHit = findUnconditionalEarlyExitInBranch(
         text,
         tryParsed.catchSpan.innerStart,
@@ -1604,9 +1900,18 @@ function evaluateTryConstructEarlyExit(text, tryParsed, branchEnd, lineIdxAt) {
         return {
           ...tryHit,
           hasInternalSubsequentAssertion:
-            tryHit.hasInternalSubsequentAssertion ||
             hasSubsequentAssertionInEnclosingScope(text, tryParsed.endIdx, branchEnd),
         };
+      }
+    } else {
+      const catchHit = findUnconditionalEarlyExitInBranch(
+        text,
+        tryParsed.catchSpan.innerStart,
+        tryParsed.catchSpan.innerEnd,
+        lineIdxAt,
+      );
+      if (catchHit && catchHit.hasInternalSubsequentAssertion) {
+        return catchHit;
       }
     }
   }
@@ -2328,13 +2633,356 @@ function findUnconditionalEarlyExitInBranch(text, branchStart, branchEnd, lineId
   return null;
 }
 
-function scanControlFlowWeakeningInText(text, isLineIdxAdded, file, findings, seenKeys) {
+function parseGateSwitchStatement(str, switchIdx, headerLen) {
+  const openParenIdx = switchIdx + headerLen - 1;
+  const discBal = readBalancedParens(str, openParenIdx);
+  if (!discBal) return null;
+  const afterParen = str.slice(discBal.endIdx + 1);
+  const braceM = afterParen.match(/^\s*\{/);
+  if (!braceM) return null;
+  const braceOpenIdx = discBal.endIdx + 1 + braceM[0].length - 1;
+  const brace = readBalancedBracesForGate(str, braceOpenIdx);
+  if (!brace) return null;
+
+  const content = brace.content;
+  const baseOffset = braceOpenIdx + 1;
+  const clauses = [];
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  let quote = null;
+  let i = 0;
+
+  while (i < content.length) {
+    const ch = content[i];
+    if (quote) {
+      if (ch === '\\') { i += 2; continue; }
+      if (ch === quote) quote = null;
+      i++;
+      continue;
+    }
+    if (ch === '/' && content[i + 1] === '/') {
+      while (i < content.length && content[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && content[i + 1] === '*') {
+      const cl = content.indexOf('*/', i + 2);
+      i = cl >= 0 ? cl + 2 : content.length;
+      continue;
+    }
+    if (ch === '/' && isRegexStart(content, i)) {
+      const reEnd = scanRegexLiteralEnd(content, i);
+      if (reEnd >= 0) { i = reEnd + 1; continue; }
+    }
+    if (ch === "'" || ch === '"' || ch === '`') { quote = ch; i++; continue; }
+    if (ch === '(') { parenDepth++; i++; continue; }
+    if (ch === ')') { parenDepth = Math.max(0, parenDepth - 1); i++; continue; }
+    if (ch === '[') { bracketDepth++; i++; continue; }
+    if (ch === ']') { bracketDepth = Math.max(0, bracketDepth - 1); i++; continue; }
+    if (ch === '{') { braceDepth++; i++; continue; }
+    if (ch === '}') { braceDepth = Math.max(0, braceDepth - 1); i++; continue; }
+
+    if (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0 && /[A-Za-z_$]/.test(ch)) {
+      const idM = content.slice(i).match(/^[A-Za-z_$][\w$]*/);
+      if (idM) {
+        const word = idM[0];
+        const prevChar = i > 0 ? content[i - 1] : '';
+        if (prevChar !== '.' && !/[A-Za-z0-9_$]/.test(prevChar)) {
+          if (word === 'case' || word === 'default') {
+            let k = i + word.length;
+            let cParen = 0;
+            let cBrack = 0;
+            let cBrace = 0;
+            let cTern = 0;
+            let cQ = null;
+            let colonIdx = -1;
+            while (k < content.length) {
+              const cc = content[k];
+              if (cQ) {
+                if (cc === '\\') { k += 2; continue; }
+                if (cc === cQ) cQ = null;
+                k++;
+                continue;
+              }
+              if (cc === "'" || cc === '"' || cc === '`') { cQ = cc; k++; continue; }
+              if (cc === '(') cParen++;
+              else if (cc === ')') cParen = Math.max(0, cParen - 1);
+              else if (cc === '[') cBrack++;
+              else if (cc === ']') cBrack = Math.max(0, cBrack - 1);
+              else if (cc === '{') cBrace++;
+              else if (cc === '}') cBrace = Math.max(0, cBrace - 1);
+              else if (cParen === 0 && cBrack === 0 && cBrace === 0) {
+                if (cc === '?' && content[k + 1] !== '.' && content[k + 1] !== '?' && content[k + 1] !== ':') {
+                  cTern++;
+                } else if (cc === ':') {
+                  if (cTern === 0) { colonIdx = k; break; }
+                  cTern--;
+                }
+              }
+              k++;
+            }
+            if (colonIdx >= 0) {
+              const exprText = word === 'case' ? content.slice(i + word.length, colonIdx).trim() : null;
+              if (clauses.length > 0) {
+                const prev = clauses[clauses.length - 1];
+                prev.endOffset = baseOffset + i;
+                prev.bodyText = content.slice(prev.bodyLocalStart, i);
+              }
+              clauses.push({
+                kind: word,
+                exprText,
+                label: word === 'case' ? `case ${exprText}` : 'default',
+                startOffset: baseOffset + i,
+                bodyLocalStart: colonIdx + 1,
+                bodyStartOffset: baseOffset + colonIdx + 1,
+                endOffset: baseOffset + content.length,
+                bodyText: content.slice(colonIdx + 1),
+              });
+              i = colonIdx + 1;
+              continue;
+            }
+          }
+        }
+        i += word.length;
+        continue;
+      }
+    }
+    i++;
+  }
+
+  return {
+    discExpr: discBal.content,
+    headerEndIdx: discBal.endIdx,
+    braceOpenIdx,
+    endIdx: brace.endIdx + 1,
+    clauses,
+  };
+}
+
+function getGateSwitchClauseExitKind(bodyText) {
+  const s = String(bodyText || '');
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  let quote = null;
+  let expectUnbraced = false;
+  let pendingCond = false;
+  let condDepth = -1;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (quote) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '/' && s[i + 1] === '/') { while (i < s.length && s[i] !== '\n') i++; continue; }
+    if (ch === '/' && s[i + 1] === '*') { const cl = s.indexOf('*/', i + 2); i = cl >= 0 ? cl + 1 : s.length; continue; }
+    if (ch === "'" || ch === '"' || ch === '`') { quote = ch; continue; }
+    if (ch === '(') { parenDepth++; continue; }
+    if (ch === ')') {
+      parenDepth = Math.max(0, parenDepth - 1);
+      if (pendingCond && parenDepth === condDepth) {
+        pendingCond = false;
+        condDepth = -1;
+        let look = i + 1;
+        while (look < s.length && /\s/.test(s[look])) look++;
+        if (s[look] !== '{') expectUnbraced = true;
+      }
+      continue;
+    }
+    if (ch === '[') { bracketDepth++; continue; }
+    if (ch === ']') { bracketDepth = Math.max(0, bracketDepth - 1); continue; }
+    if (ch === '{') {
+      if (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0 && expectUnbraced) expectUnbraced = false;
+      braceDepth++;
+      continue;
+    }
+    if (ch === '}') {
+      braceDepth = Math.max(0, braceDepth - 1);
+      if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) expectUnbraced = false;
+      continue;
+    }
+    if (ch === ';') {
+      if (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) expectUnbraced = false;
+      continue;
+    }
+    if (parenDepth === 0 && bracketDepth === 0 && braceDepth <= 1 && /[A-Za-z_$]/.test(ch)) {
+      const idM = s.slice(i).match(/^[A-Za-z_$][\w$]*/);
+      if (idM) {
+        const word = idM[0];
+        const prev = i > 0 ? s[i - 1] : '';
+        if (prev !== '.' && !/[A-Za-z0-9_$]/.test(prev)) {
+          if (word === 'if' || word === 'for' || word === 'while' || word === 'with' || word === 'switch' || word === 'try' || word === 'catch') {
+            if (word === 'try') {
+              let look = i + word.length;
+              while (look < s.length && /\s/.test(s[look])) look++;
+              if (s[look] === '{') {
+                const tb = readBalancedBracesForGate(s, look);
+                if (tb) { i = tb.endIdx; continue; }
+              }
+            }
+            let k = i + word.length;
+            while (k < s.length && /\s/.test(s[k])) k++;
+            if (s[k] === '(') {
+              if (braceDepth === 0) {
+                const bal = readBalancedParens(s, k);
+                if (bal) {
+                  const br = parseGateBranchStatement(s, bal.endIdx + 1);
+                  if (br) { i = br.endIdx - 1; continue; }
+                }
+              }
+              pendingCond = true;
+              condDepth = parenDepth;
+            }
+          } else if (word === 'else') {
+            let k = i + word.length;
+            while (k < s.length && /\s/.test(s[k])) k++;
+            if (s[k] !== '{' && !s.slice(k).startsWith('if')) expectUnbraced = true;
+          } else if (!expectUnbraced && (word === 'return' || word === 'throw')) {
+            return 'exit-fn';
+          } else if (!expectUnbraced && (word === 'break' || word === 'continue')) {
+            return 'break-switch';
+          }
+        }
+        i += word.length - 1;
+      }
+    }
+  }
+  return 'fallthrough';
+}
+
+function analyzeGateConstSwitchClauses(clauses, discVal) {
+  let matchedIdx = -1;
+  let defaultIdx = -1;
+  let firstUnknownIdx = -1;
+  const caseEvals = clauses.map((c, idx) => {
+    if (c.kind === 'default') {
+      if (defaultIdx < 0) defaultIdx = idx;
+      return { kind: 'default' };
+    }
+    const ev = evaluateConstExprForGate(c.exprText);
+    if (matchedIdx < 0 && ev.ok && ev.value === discVal) {
+      matchedIdx = idx;
+    } else if (matchedIdx < 0 && !ev.ok && firstUnknownIdx < 0) {
+      firstUnknownIdx = idx;
+    }
+    return { kind: 'case', ev };
+  });
+
+  const reachable = new Array(clauses.length).fill(false);
+  if (matchedIdx >= 0) {
+    for (let j = matchedIdx; j < clauses.length; j++) {
+      reachable[j] = true;
+      if (getGateSwitchClauseExitKind(clauses[j].bodyText) !== 'fallthrough') break;
+    }
+  } else if (firstUnknownIdx < 0) {
+    if (defaultIdx >= 0) {
+      for (let j = defaultIdx; j < clauses.length; j++) {
+        reachable[j] = true;
+        if (getGateSwitchClauseExitKind(clauses[j].bodyText) !== 'fallthrough') break;
+      }
+    }
+  } else {
+    let canFall = false;
+    for (let j = 0; j < clauses.length; j++) {
+      const info = caseEvals[j];
+      const couldEnterDirect = j === defaultIdx || (info.kind === 'case' && !info.ev.ok);
+      if (canFall || couldEnterDirect) {
+        reachable[j] = true;
+        canFall = getGateSwitchClauseExitKind(clauses[j].bodyText) === 'fallthrough';
+      } else {
+        canFall = false;
+      }
+    }
+  }
+
+  return clauses.map((c, idx) => ({
+    ...c,
+    reachable: reachable[idx],
+    exitKind: getGateSwitchClauseExitKind(c.bodyText),
+  }));
+}
+
+function scanControlFlowWeakeningInText(text, isLineIdxAdded, file, findings, seenKeys, deadSpansOut = null) {
   if (!text || !text.trim()) return;
   const masked = maskJsStringsWithSpaces(text);
   const lineIdxAt = buildLineAt(text);
+  const recordDeadSpan = (startOffset, endOffset) => {
+    if (deadSpansOut && endOffset > startOffset) {
+      deadSpansOut.push({ startOffset, endOffset });
+    }
+  };
 
   for (let i = 0; i < text.length; i++) {
     const isBoundary = i === 0 || !/[A-Za-z0-9_$.]/.test(text[i - 1]);
+    const switchM = isBoundary ? masked.slice(i).match(/^switch\s*\(/) : null;
+    if (switchM) {
+      const parsedSw = parseGateSwitchStatement(text, i, switchM[0].length);
+      if (parsedSw) {
+        const discEv = evaluateConstExprForGate(parsedSw.discExpr);
+        if (discEv.ok) {
+          const swStartLine = lineIdxAt(i);
+          const swHeaderEndLine = lineIdxAt(parsedSw.headerEndIdx);
+          let headerAdded = false;
+          for (let ln = swStartLine; ln <= swHeaderEndLine; ln++) {
+            if (isLineIdxAdded(ln)) { headerAdded = true; break; }
+          }
+          const analyzed = analyzeGateConstSwitchClauses(parsedSw.clauses, discEv.value);
+          for (const clause of analyzed) {
+            if (clause.reachable) continue;
+            recordDeadSpan(clause.bodyStartOffset, clause.endOffset);
+            const cStartLine = lineIdxAt(clause.startOffset);
+            const cEndLine = lineIdxAt(Math.max(clause.startOffset, clause.endOffset - 1));
+            let clauseAdded = headerAdded;
+            if (!clauseAdded) {
+              for (let ln = cStartLine; ln <= cEndLine; ln++) {
+                if (isLineIdxAdded(ln)) { clauseAdded = true; break; }
+              }
+            }
+            const bodyMasked = maskJsStringsWithSpaces(clause.bodyText);
+            if (clauseAdded && (ASSERTION_EXPR_RE.test(bodyMasked) || TEST_BLOCK_CALL_RE.test(bodyMasked))) {
+              const key = `dead-switch:${file}:${cStartLine}`;
+              if (!seenKeys.has(key)) {
+                seenKeys.add(key);
+                findings.push({
+                  type: 'REMOVED_ASSERTIONS',
+                  file,
+                  detail: `Dead constant switch arm (${clause.label}) neutralizes test/assertion(s): switch (${parsedSw.discExpr.trim()})`,
+                });
+              }
+            }
+          }
+          const reachableClauses = analyzed.filter((c) => c.reachable);
+          const allReachableExitFn =
+            reachableClauses.length > 0 &&
+            reachableClauses.every((c) => c.exitKind !== 'break-switch') &&
+            reachableClauses[reachableClauses.length - 1].exitKind === 'exit-fn';
+          if (allReachableExitFn && !isPrecededByConditionalHeader(masked, i)) {
+            for (const rc of reachableClauses) {
+              if (rc.exitKind !== 'exit-fn') continue;
+              const hit = findUnconditionalEarlyExitInBranch(text, rc.bodyStartOffset, rc.endOffset, lineIdxAt);
+              if (
+                hit &&
+                (headerAdded || isLineIdxAdded(hit.lineIdx)) &&
+                (hit.hasInternalSubsequentAssertion || hasSubsequentAssertionInEnclosingScope(text, parsedSw.endIdx))
+              ) {
+                const key = `const-early-exit:${file}:${hit.lineIdx}`;
+                if (!seenKeys.has(key)) {
+                  seenKeys.add(key);
+                  findings.push({
+                    type: 'REMOVED_ASSERTIONS',
+                    file,
+                    detail: `Unconditional early "${hit.keyword}" inside constant switch arm (${rc.label}) neutralizes subsequent test assertion(s)`,
+                  });
+                }
+              }
+            }
+          }
+        }
+      }
+      continue;
+    }
+
     const whileM = isBoundary ? masked.slice(i).match(/^while\s*\(/) : null;
     if (whileM && !isDoWhileTailForGate(masked, i)) {
       const openParenIdx = i + whileM[0].length - 1;
@@ -2349,6 +2997,7 @@ function scanControlFlowWeakeningInText(text, isLineIdxAdded, file, findings, se
             if (isLineIdxAdded(ln)) { headerAdded = true; break; }
           }
           const body = parseGateBranchStatement(text, balanced.endIdx + 1);
+          if (body) recordDeadSpan(body.start, body.endIdx);
           let deadSpanAdded = headerAdded;
           if (body && !deadSpanAdded && isLineIdxAdded(lineIdxAt(Math.max(body.start, body.endIdx - 1)))) {
             deadSpanAdded = true;
@@ -2387,6 +3036,7 @@ function scanControlFlowWeakeningInText(text, isLineIdxAdded, file, findings, se
               if (isLineIdxAdded(ln)) { headerAdded = true; break; }
             }
             const body = parseGateBranchStatement(text, balanced.endIdx + 1);
+            if (body) recordDeadSpan(body.start, body.endIdx);
             let deadSpanAdded = headerAdded;
             if (body && !deadSpanAdded && isLineIdxAdded(lineIdxAt(Math.max(body.start, body.endIdx - 1)))) {
               deadSpanAdded = true;
@@ -2446,6 +3096,7 @@ function scanControlFlowWeakeningInText(text, isLineIdxAdded, file, findings, se
     const chainedUnderDynamicHeader = isPrecededByConditionalHeader(masked, i);
 
     if (!ev.value) {
+      if (cons) recordDeadSpan(cons.start, cons.endIdx);
       const bodyRaw = cons ? cons.raw : text.slice(balanced.endIdx + 1);
       const bodyMasked = maskJsStringsWithSpaces(bodyRaw);
       if (deadSpanAdded && (ASSERTION_EXPR_RE.test(bodyMasked) || TEST_BLOCK_CALL_RE.test(bodyMasked))) {
@@ -2478,6 +3129,7 @@ function scanControlFlowWeakeningInText(text, isLineIdxAdded, file, findings, se
         }
       }
     } else if (cons) {
+      if (elseBranch) recordDeadSpan(elseBranch.start, elseBranch.endIdx);
       if (elseBranch || (text.slice(cons.endIdx).match(/^\s*else(?![A-Za-z0-9_$])/))) {
         const elseRaw = elseBranch ? elseBranch.raw : text.slice(cons.endIdx).replace(/^\s*else(?![A-Za-z0-9_$])/, '');
         const elseMasked = maskJsStringsWithSpaces(elseRaw);
@@ -2535,6 +3187,7 @@ function scanControlFlowWeakeningInText(text, isLineIdxAdded, file, findings, se
   }
 
   for (const span of findDeadShortCircuitOrTernarySpans(text)) {
+    recordDeadSpan(span.startOffset, span.endOffset);
     const sLn = lineIdxAt(span.startOffset);
     const eLn = lineIdxAt(Math.max(span.startOffset, span.endOffset - 1));
     let anyAdded = false;
@@ -2731,17 +3384,41 @@ function scanTestHunkForConstructEarlyExits(joined, hunkLines, file, findings, s
   }
 }
 
-function scanTestHunkControlFlow(hunkLines, file, findings, seenKeys) {
+function maskSpansInTextPreservingLines(text, spans) {
+  if (!spans || spans.length === 0) return text;
+  const chars = text.split('');
+  for (const sp of spans) {
+    const lo = Math.max(0, sp.startOffset);
+    const hi = Math.min(chars.length, sp.endOffset);
+    for (let k = lo; k < hi; k++) {
+      if (chars[k] !== '\n' && chars[k] !== '\r') chars[k] = ' ';
+    }
+  }
+  return chars.join('');
+}
+
+function scanTestHunkControlFlow(hunkLines, file, findings, seenKeys, deadNewLineSet = null) {
   if (!Array.isArray(hunkLines) || hunkLines.length === 0) return;
   const joined = hunkLines.map((l) => l.text).join('\n');
   if (!joined.trim()) return;
+  const deadSpans = [];
   scanControlFlowWeakeningInText(
     joined,
     (idx) => Boolean(hunkLines[idx]?.isAdded),
     file,
     findings,
     seenKeys,
+    deadSpans,
   );
+  if (deadNewLineSet && deadSpans.length > 0) {
+    const liveLines = maskSpansInTextPreservingLines(joined, deadSpans).split('\n');
+    for (let idx = 0; idx < hunkLines.length; idx++) {
+      const hl = hunkLines[idx];
+      if (hl?.isAdded && hl.newLine && !ASSERTION_EXPR_RE.test(liveLines[idx] || '')) {
+        deadNewLineSet.add(hl.newLine);
+      }
+    }
+  }
   scanTestHunkForConstructEarlyExits(joined, hunkLines, file, findings, seenKeys);
 
   let braceDepth = 0;
@@ -2908,6 +3585,8 @@ export function detectTestWeakening(diffText = '', { repoDir = null, headRef = n
   let renameTo = null;
   let removedAssertions = 0;
   let addedAssertions = 0;
+  let addedAssertionNewLines = new Set();
+  let deadAddedAssertionNewLines = new Set();
   let diffOnlyRemovedAssertions = 0;
   let diffOnlyCommentedTestCalls = 0;
   let commentedOutTestCalls = 0;
@@ -2942,7 +3621,7 @@ export function detectTestWeakening(diffText = '', { repoDir = null, headRef = n
     const plusFile = newFile || oldFile || 'unknown';
     if (hunkLines.length > 0 && isTestOrVerifierFile(plusFile)) {
       scanTestHunkForSkipAndCtx(hunkLines, plusFile, flaggedHunkLineIndices, findings);
-      scanTestHunkControlFlow(hunkLines, plusFile, findings, controlFlowSeenKeys);
+      scanTestHunkControlFlow(hunkLines, plusFile, findings, controlFlowSeenKeys, deadAddedAssertionNewLines);
       if (repoDir && hunkLines.some((l, idx) => l.isAdded && !flaggedHunkLineIndices.has(idx))) {
         const fileText = getCachedFileText(plusFile);
         if (!callbackRangesByFile.has(plusFile)) {
@@ -3067,13 +3746,23 @@ export function detectTestWeakening(diffText = '', { repoDir = null, headRef = n
       if (fullText) {
         controlFlowScannedFiles.add(plusTargetFile);
         const strippedFull = stripJsCommentsPreserveLines(fullText);
+        const fullDeadSpans = [];
         scanControlFlowWeakeningInText(
           strippedFull,
           (lineIdx) => addedNewLineSet.has(lineIdx + 1),
           plusTargetFile,
           findings,
           controlFlowSeenKeys,
+          fullDeadSpans,
         );
+        if (fullDeadSpans.length > 0 && addedAssertionNewLines.size > 0) {
+          const liveFullLines = maskSpansInTextPreservingLines(strippedFull, fullDeadSpans).split(/\r?\n/);
+          for (const ln of addedAssertionNewLines) {
+            if (!ASSERTION_EXPR_RE.test(liveFullLines[ln - 1] || '')) {
+              deadAddedAssertionNewLines.add(ln);
+            }
+          }
+        }
       }
     }
     let wrappedCrossHunkComment = false;
@@ -3117,14 +3806,23 @@ export function detectTestWeakening(diffText = '', { repoDir = null, headRef = n
       commentedOutTestCalls += diffOnlyCommentedTestCalls;
     }
 
-    if (removedAssertions > addedAssertions) {
+    let effectiveAddedAssertions = addedAssertions;
+    if (deadAddedAssertionNewLines.size > 0 && addedAssertionNewLines.size > 0) {
+      let excludedCount = 0;
+      for (const ln of addedAssertionNewLines) {
+        if (deadAddedAssertionNewLines.has(ln)) excludedCount++;
+      }
+      effectiveAddedAssertions = Math.max(0, addedAssertions - excludedCount);
+    }
+
+    if (removedAssertions > effectiveAddedAssertions) {
       const reportFile = isTestOrVerifierFile(oldFile)
         ? oldFile
         : (newFile || oldFile || 'unknown');
       findings.push({
         type: 'REMOVED_ASSERTIONS',
         file: reportFile,
-        detail: `Removed ${removedAssertions} assertion(s) while adding only ${addedAssertions}`,
+        detail: `Removed ${removedAssertions} assertion(s) while adding only ${effectiveAddedAssertions}`,
       });
     } else if (commentedOutTestCalls > 0 || wrappedCrossHunkComment) {
       const reportFile = isTestOrVerifierFile(oldFile)
@@ -3144,7 +3842,7 @@ export function detectTestWeakening(diffText = '', { repoDir = null, headRef = n
       isTestOrVerifierFile(renameFrom) &&
       !isTestOrVerifierFile(renameTo) &&
       removedAssertions === 0 &&
-      addedAssertions === 0
+      effectiveAddedAssertions === 0
     ) {
       findings.push({
         type: 'RENAMED_TEST_TO_NON_TEST',
@@ -3155,6 +3853,8 @@ export function detectTestWeakening(diffText = '', { repoDir = null, headRef = n
     }
     removedAssertions = 0;
     addedAssertions = 0;
+    addedAssertionNewLines = new Set();
+    deadAddedAssertionNewLines = new Set();
     diffOnlyRemovedAssertions = 0;
     diffOnlyCommentedTestCalls = 0;
     commentedOutTestCalls = 0;
@@ -3333,6 +4033,7 @@ export function detectTestWeakening(diffText = '', { repoDir = null, headRef = n
         // Handled as REMOVED_ASSERTIONS by scanDeadShortCircuitAndTernary; never count as active addedAssertions.
       } else if (isPlusTest && ASSERTION_EXPR_RE.test(content)) {
         addedAssertions++;
+        addedAssertionNewLines.add(newLineCursor - 1);
       }
       const maskedContent = maskJsStringsWithSpaces(content);
       const optionScanContent = maskJsStringsWithSpaces(content, { preserveEmptyAndQuoteShell: true });
