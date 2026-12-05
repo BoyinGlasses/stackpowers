@@ -92,7 +92,7 @@ function resolveRefFile(refPath, { repoDir = null, graphPath = null, baseDir = n
   return null;
 }
 
-function normalizeWorktreeKey(wt, baseDir = null) {
+export function normalizeWorktreeKey(wt, baseDir = null) {
   if (!isNonEmptyString(wt)) return null;
   const trimmed = wt.trim();
   if (baseDir) {
@@ -351,8 +351,8 @@ export function validateTaskGraph(graph, { repoDir = null, baseDir = null } = {}
   };
 }
 
-export function computeReadyQueue(graph) {
-  const validation = validateTaskGraph(graph);
+export function computeReadyQueue(graph, { repoDir = null, baseDir = null } = {}) {
+  const validation = validateTaskGraph(graph, { repoDir, baseDir });
   if (!validation.valid) {
     return {
       ok: false,
@@ -367,6 +367,7 @@ export function computeReadyQueue(graph) {
     };
   }
 
+  const wtBase = baseDir ? path.resolve(baseDir) : repoDir ? path.resolve(repoDir) : null;
   const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
   const lockedBranches = new Set();
   const lockedWorktrees = new Set();
@@ -374,7 +375,10 @@ export function computeReadyQueue(graph) {
   for (const n of graph.nodes) {
     if (ACTIVE_BRANCH_STATES.has(n.state)) {
       if (isNonEmptyString(n.branch)) lockedBranches.add(n.branch.trim());
-      if (isNonEmptyString(n.worktree)) lockedWorktrees.add(n.worktree.trim());
+      if (isNonEmptyString(n.worktree)) {
+        const wkey = normalizeWorktreeKey(n.worktree, wtBase);
+        if (wkey) lockedWorktrees.add(wkey);
+      }
     }
   }
 
@@ -402,7 +406,8 @@ export function computeReadyQueue(graph) {
     if (isNonEmptyString(node.branch) && lockedBranches.has(node.branch.trim())) {
       reasons.push(`branch "${node.branch}" locked by active writer`);
     }
-    if (isNonEmptyString(node.worktree) && lockedWorktrees.has(node.worktree.trim())) {
+    const nodeWtKey = isNonEmptyString(node.worktree) ? normalizeWorktreeKey(node.worktree, wtBase) : null;
+    if (nodeWtKey && lockedWorktrees.has(nodeWtKey)) {
       reasons.push(`worktree "${node.worktree}" locked by active writer`);
     }
 
@@ -537,8 +542,8 @@ export function detectWaitVsStall(graph, { ciData = null, stallThresholdMs = 300
 
 export const checkStalls = detectWaitVsStall;
 
-export function getGraphStatus(graph, { ciData = null, stallThresholdMs = 300000, now = null } = {}) {
-  const validation = validateTaskGraph(graph);
+export function getGraphStatus(graph, { ciData = null, stallThresholdMs = 300000, now = null, repoDir = null, baseDir = null } = {}) {
+  const validation = validateTaskGraph(graph, { repoDir, baseDir });
   const counts = {};
   for (const st of TASK_STATES) counts[st] = 0;
   for (const n of graph?.nodes || []) {
@@ -547,7 +552,7 @@ export function getGraphStatus(graph, { ciData = null, stallThresholdMs = 300000
     }
   }
 
-  const readyRes = validation.valid ? computeReadyQueue(graph) : { ready: [], blocked: [] };
+  const readyRes = validation.valid ? computeReadyQueue(graph, { repoDir, baseDir }) : { ready: [], blocked: [] };
   const stallRes = detectWaitVsStall(graph, { ciData, stallThresholdMs, now });
   const invalidatedNodes = (graph?.nodes || []).filter((n) => Array.isArray(n.invalidated_by) && n.invalidated_by.length > 0).map((n) => n.id);
   const ok = validation.valid && stallRes.exitCode !== 2;
@@ -575,8 +580,8 @@ export function getGraphStatus(graph, { ciData = null, stallThresholdMs = 300000
   };
 }
 
-export function listTasks(graph) {
-  const status = getGraphStatus(graph);
+export function listTasks(graph, { repoDir = null, baseDir = null } = {}) {
+  const status = getGraphStatus(graph, { repoDir, baseDir });
   return {
     ok: status.ok,
     exitCode: status.exitCode,
