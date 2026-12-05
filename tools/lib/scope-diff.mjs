@@ -46,11 +46,23 @@ function isDeferredWorkPath(filePath) {
   return norm === '.stackpowers/deferred-work.md' || norm === 'deferred-work.md' || norm.endsWith('/deferred-work.md');
 }
 
+const READ_ONLY_AUTHORITY_VALUES = new Set(['explain', 'plan', 'review']);
+
+function isReadOnlyAuthority(authority) {
+  if (typeof authority === 'string') {
+    return READ_ONLY_AUTHORITY_VALUES.has(authority.trim());
+  }
+  return authority?.allow_write === false;
+}
+
+function isReadOnlyEndpointValue(endpoint) {
+  return typeof endpoint === 'string' && READ_ONLY_AUTHORITY_VALUES.has(endpoint.trim());
+}
+
 function isReadOnlyContract(contract) {
   return (
-    contract?.endpoint === 'explain' ||
-    contract?.endpoint === 'review' ||
-    contract?.authority?.allow_write === false ||
+    isReadOnlyEndpointValue(contract?.endpoint) ||
+    isReadOnlyAuthority(contract?.authority) ||
     contract?.scope?.forbidden_writes === true
   );
 }
@@ -1864,9 +1876,9 @@ export function reviewScope({
   // 1. Contract contradiction guard (T2-F05-05)
   const acceptanceText = (Array.isArray(contract.acceptance) ? contract.acceptance : [contract.acceptance]).join('\n');
   const goalAndAcceptance = `${contract.goal || ''}\n${acceptanceText}`;
-  const isReadOnlyEndpoint = contract.endpoint === 'explain' || contract.endpoint === 'review';
+  const isReadOnlyEndpoint = isReadOnlyEndpointValue(contract.endpoint) || isReadOnlyAuthority(contract.authority);
   const mergeDisallowed = contract.authority?.allow_merge === false;
-  const writeDisallowed = contract.authority?.allow_write === false;
+  const writeDisallowed = isReadOnlyAuthority(contract.authority);
   const forbiddenWrites = contract.scope?.forbidden_writes === true;
   const acceptanceRequiresMerge = /\b(?:merge\s+(?:pr|pull\s+request|to\s+main|branch)|auto[- ]?merge|merged)\b/i.test(
     acceptanceText,
@@ -1881,7 +1893,9 @@ export function reviewScope({
 
   const nonExemptFiles = parsedFiles.filter((f) => !isExemptStatePath(f.file, contract));
   if ((isReadOnlyEndpoint || writeDisallowed || forbiddenWrites) && nonExemptFiles.length > 0) {
-    const msg = `Contradictory/unauthorized write: contract endpoint="${contract.endpoint}" / allow_write=${contract.authority?.allow_write} forbids code edits, but diff modifies ${nonExemptFiles.map((f) => f.file).join(', ')}`;
+    const authDesc =
+      typeof contract.authority === 'string' ? `"${contract.authority}"` : contract.authority?.allow_write;
+    const msg = `Contradictory/unauthorized write: contract endpoint="${contract.endpoint}" / authority=${authDesc} forbids code edits, but diff modifies ${nonExemptFiles.map((f) => f.file).join(', ')}`;
     contradictions.push({ code: 'UNAUTHORIZED_WRITE_VS_CONTRACT', message: msg });
     misunderstood.push({ type: 'UNAUTHORIZED_WRITE_VS_CONTRACT', detail: msg });
   }
@@ -1906,6 +1920,20 @@ export function reviewScope({
         type: 'OUT_OF_SCOPE_PATH',
         file: f.file,
         detail: `Changed path "${f.file}" is outside contract.scope.allowed_paths`,
+      });
+    }
+    const oldPath = f.oldFile || f.renameFrom;
+    if (
+      allowedPaths.length > 0 &&
+      oldPath &&
+      oldPath !== f.file &&
+      !isExemptStatePath(oldPath, contract) &&
+      !pathMatchesAllowed(oldPath, allowedPaths)
+    ) {
+      extra.push({
+        type: 'OUT_OF_SCOPE_PATH',
+        file: oldPath,
+        detail: `Renamed source path "${oldPath}" is outside contract.scope.allowed_paths`,
       });
     }
 
