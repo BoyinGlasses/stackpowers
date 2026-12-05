@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { isDeepStrictEqual } from 'node:util';
 import { checkFreshness, resolveContractOwners, validateReceipt } from './evidence.mjs';
 
 const NUM_LITERAL_SRC = String.raw`(?:0[xX][0-9a-fA-F]+(?:_[0-9a-fA-F]+)*|0[bB][01]+(?:_[01]+)*|0[oO][0-7]+(?:_[0-7]+)*|[0-9]+(?:_[0-9]+)*(?:\.[0-9]+(?:_[0-9]+)*)?(?:[eE][+-]?[0-9]+(?:_[0-9]+)*)?)`;
@@ -423,6 +424,9 @@ function isTrivialTruthyExpr(expr) {
 
   if (isSelfComparisonExpr(s)) return true;
 
+  const ev = evaluateConstExprForGate(s);
+  if (ev.ok && Boolean(ev.value)) return true;
+
   let bangs = 0;
   let rest = s;
   while (rest.startsWith('!')) {
@@ -434,6 +438,45 @@ function isTrivialTruthyExpr(expr) {
     return TRUTHY_LITERAL_RE.test(rest);
   }
   return TRUTHY_LITERAL_RE.test(s);
+}
+
+function isTrivialFalsyExpr(expr) {
+  const s = unwrapOuterParens(expr);
+  if (!s) return false;
+
+  const andParts = splitTopLevelLogical(s, '&&');
+  if (andParts.length > 1) {
+    return andParts.some((p) => isTrivialFalsyExpr(p));
+  }
+
+  const orParts = splitTopLevelLogical(s, '||');
+  if (orParts.length > 1) {
+    return orParts.every((p) => isTrivialFalsyExpr(p));
+  }
+
+  const ev = evaluateConstExprForGate(s);
+  if (ev.ok && !ev.value) return true;
+
+  return FALSY_LITERAL_RE.test(s);
+}
+
+function evalConstValuesEqual(a, b, mode) {
+  const aIsObj = typeof a === 'object' && a !== null;
+  const bIsObj = typeof b === 'object' && b !== null;
+
+  if (mode === 'strict') {
+    return aIsObj || bIsObj ? false : Object.is(a, b);
+  }
+  if (mode === 'loose') {
+    // eslint-disable-next-line eqeqeq
+    return aIsObj || bIsObj ? false : a == b;
+  }
+  if (mode === 'deepStrict') {
+    return isDeepStrictEqual(a, b);
+  }
+  // deepLoose (Node assert.deepEqual)
+  // eslint-disable-next-line eqeqeq
+  return aIsObj || bIsObj ? isDeepStrictEqual(a, b) : a == b;
 }
 
 function isTrivialTautology(line) {
@@ -453,16 +496,29 @@ function isTrivialTautology(line) {
   }
 
   for (const eqMatch of line.matchAll(
-    /\bassert\.(?:strictEqual|equal|deepStrictEqual|deepEqual|notStrictEqual|notEqual|notDeepStrictEqual|notDeepEqual)\s*\(/g,
+    /\bassert\.(strictEqual|equal|deepStrictEqual|deepEqual|notStrictEqual|notEqual|notDeepStrictEqual|notDeepEqual)\s*\(/g,
   )) {
     const parsed = extractBalancedArgs(line, eqMatch.index + eqMatch[0].length - 1);
-    if (
-      parsed &&
-      parsed.args.length >= 2 &&
-      parsed.args[0] &&
-      normalizeExpr(parsed.args[0]) === normalizeExpr(parsed.args[1])
-    ) {
-      return true;
+    if (parsed && parsed.args.length >= 2 && parsed.args[0]) {
+      if (normalizeExpr(parsed.args[0]) === normalizeExpr(parsed.args[1])) {
+        return true;
+      }
+      const method = eqMatch[1];
+      const isNot = method.startsWith('not');
+      const mode =
+        method === 'strictEqual' || method === 'notStrictEqual'
+          ? 'strict'
+          : method === 'equal' || method === 'notEqual'
+            ? 'loose'
+            : method === 'deepStrictEqual' || method === 'notDeepStrictEqual'
+              ? 'deepStrict'
+              : 'deepLoose';
+      const evA = evaluateConstExprForGate(parsed.args[0]);
+      const evB = evaluateConstExprForGate(parsed.args[1]);
+      if (evA.ok && evB.ok) {
+        const eq = evalConstValuesEqual(evA.value, evB.value, mode);
+        if (isNot ? !eq : eq) return true;
+      }
     }
   }
 
@@ -473,16 +529,24 @@ function isTrivialTautology(line) {
     if (/^\s*\.\s*toBeTruthy\s*\(\s*\)/.test(rest) && isTrivialTruthyExpr(parsed.args[0])) {
       return true;
     }
-    const matcherMatch = rest.match(/^\s*(?:\.\s*not\s*)?\.\s*(?:toBe|toEqual|toStrictEqual)\s*\(/);
+    if (/^\s*\.\s*toBeFalsy\s*\(\s*\)/.test(rest) && isTrivialFalsyExpr(parsed.args[0])) {
+      return true;
+    }
+    const matcherMatch = rest.match(/^\s*(\.\s*not\s*)?\.\s*(toBe|toEqual|toStrictEqual)\s*\(/);
     if (matcherMatch) {
       const rhsParsed = extractBalancedArgs(rest, matcherMatch[0].length - 1);
-      if (
-        rhsParsed &&
-        rhsParsed.args.length >= 1 &&
-        parsed.args[0] &&
-        normalizeExpr(parsed.args[0]) === normalizeExpr(rhsParsed.args[0])
-      ) {
-        return true;
+      if (rhsParsed && rhsParsed.args.length >= 1 && parsed.args[0]) {
+        if (normalizeExpr(parsed.args[0]) === normalizeExpr(rhsParsed.args[0])) {
+          return true;
+        }
+        const isNot = Boolean(matcherMatch[1]);
+        const mode = matcherMatch[2] === 'toBe' ? 'strict' : 'deepStrict';
+        const evA = evaluateConstExprForGate(parsed.args[0]);
+        const evB = evaluateConstExprForGate(rhsParsed.args[0]);
+        if (evA.ok && evB.ok) {
+          const eq = evalConstValuesEqual(evA.value, evB.value, mode);
+          if (isNot ? !eq : eq) return true;
+        }
       }
     }
   }
@@ -2147,6 +2211,15 @@ function findDeadShortCircuitOrTernarySpans(text) {
     }
 
     if (ch === '?' && text[i + 1] === '?' && text[i + 2] !== '=') {
+      const condSlice = text.slice(top.orOnlyStart, i).trim();
+      const ev = evaluateConstExprForGate(condSlice);
+      if (ev.ok && ev.value !== null && ev.value !== undefined) {
+        const rhsEnd = findExprEnd(i + 2, false);
+        const rhsMasked = maskJsStringsWithSpaces(text.slice(i + 2, rhsEnd));
+        if (ASSERTION_EXPR_RE.test(rhsMasked) || TEST_BLOCK_CALL_RE.test(rhsMasked)) {
+          results.push({ kind: 'short-circuit-nullish', startOffset: top.orOnlyStart, endOffset: rhsEnd, cond: condSlice });
+        }
+      }
       top.andOrStart = i + 2;
       top.orOnlyStart = i + 2;
       i++;
