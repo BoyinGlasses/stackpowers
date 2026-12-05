@@ -560,10 +560,15 @@ function isBracketKeyContext(outStr, text, closeQuoteIdx) {
   return m < text.length && text[m] === ']';
 }
 
-function isObjectColonKeyContext(text, closeQuoteIdx) {
+const TEST_BLOCK_CALL_RE = /\b(?:it|test|describe|suite)\s*(?:\?\s*\.\s*|\.\s*[A-Za-z_$][\w$]*\s*)?\(/;
+const ASSERTION_EXPR_RE = /\b(assert(?:\.\w+)?|expect\s*\(|\.toThrow|\.rejects|strictEqual|deepStrictEqual)\b/;
+const TRIVIAL_FALSY_GETTER_BODY_RE =
+  /^(?:[\s;]*|return(?:\s+(?:false|null|undefined|0+(?:\.0+)?(?![.xXbBoO\da-fA-F_])|''|""|``))?[\s;]*)$/;
+
+function isObjectColonOrMethodKeyContext(text, closeQuoteIdx) {
   let m = closeQuoteIdx + 1;
   while (m < text.length && /\s/.test(text[m])) m++;
-  return m < text.length && text[m] === ':';
+  return m < text.length && (text[m] === ':' || text[m] === '(');
 }
 
 function maskJsStringsWithSpaces(text, { preserveEmptyAndQuoteShell = false } = {}) {
@@ -614,7 +619,7 @@ function maskJsStringsWithSpaces(text, { preserveEmptyAndQuoteShell = false } = 
         preserveEmptyAndQuoteShell &&
         closed &&
         PRESERVED_PROP_KEYS.has(inner) &&
-        isObjectColonKeyContext(text, endIdx);
+        isObjectColonOrMethodKeyContext(text, endIdx);
 
       if (keepBracket || keepPropKey) {
         out += text.slice(i, endIdx + 1);
@@ -913,6 +918,98 @@ function loadTargetFileText(fileRel, { repoDir = null, headRef = null } = {}) {
   }
 }
 
+const OPTION_METHOD_OR_GETTER_KEY_SRC = String.raw`(?:(skip|only|todo)\b|'((?:skip|only|todo))'|"((?:skip|only|todo))"|` +
+  '`((?:skip|only|todo))`' +
+  String.raw`|\[\s*(?:'(skip|only|todo)'|"(skip|only|todo)"|` +
+  '`(skip|only|todo)`' +
+  String.raw`)\s*\])`;
+const OPTION_GETTER_PREFIX_RE = new RegExp(String.raw`^get\s+${OPTION_METHOD_OR_GETTER_KEY_SRC}\s*\(`);
+const OPTION_METHOD_PREFIX_RE = new RegExp(
+  String.raw`^(?:async\s+)?(?:\*\s*)?${OPTION_METHOD_OR_GETTER_KEY_SRC}\s*\(`,
+);
+
+function isSkipMethodOrGetterProp(propTrimmed) {
+  const s = String(propTrimmed || '').trim();
+  if (!s) return false;
+  if (/^set\s+/.test(s)) return false;
+  const getterMatch = s.match(OPTION_GETTER_PREFIX_RE);
+  if (getterMatch) {
+    const openParenIdx = getterMatch[0].length - 1;
+    const balanced = readBalancedParens(s, openParenIdx);
+    if (!balanced) return false;
+    const afterParen = s.slice(balanced.endIdx + 1).trim();
+    if (!afterParen.startsWith('{') || !afterParen.endsWith('}')) return false;
+    const bodyStripped = stripJsCommentsPreserveLines(afterParen.slice(1, -1)).trim();
+    return !TRIVIAL_FALSY_GETTER_BODY_RE.test(bodyStripped);
+  }
+  const methodMatch = s.match(OPTION_METHOD_PREFIX_RE);
+  if (methodMatch) {
+    const openParenIdx = methodMatch[0].length - 1;
+    const balanced = readBalancedParens(s, openParenIdx);
+    if (!balanced) return false;
+    const afterParen = s.slice(balanced.endIdx + 1).trim();
+    return afterParen.startsWith('{') && afterParen.endsWith('}');
+  }
+  return false;
+}
+
+function isWeakeningOptionProp(propTrimmed) {
+  if (propTrimmed === 'skip' || propTrimmed === 'only' || propTrimmed === 'todo') {
+    return true;
+  }
+  if (isSkipMethodOrGetterProp(propTrimmed)) {
+    return true;
+  }
+  const kv = propTrimmed.match(OPTION_KEY_VALUE_RE);
+  return Boolean(kv && !FALSY_OPTION_VALUE_RE.test(kv[1].trim()));
+}
+
+function extractTestOptionPropRanges(fileText) {
+  if (!fileText || typeof fileText !== 'string') return [];
+  const stripped = stripJsCommentsPreserveLines(fileText);
+  const masked = maskJsStringsWithSpaces(stripped);
+  const lineStarts = [0];
+  for (let i = 0; i < stripped.length; i++) {
+    if (stripped[i] === '\n') lineStarts.push(i + 1);
+  }
+  const lineAt = (offset) => {
+    let lo = 0;
+    let hi = lineStarts.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (lineStarts[mid] <= offset) lo = mid + 1;
+      else hi = mid - 1;
+    }
+    return Math.max(0, hi) + 1;
+  };
+
+  const ranges = [];
+  for (const callMatch of masked.matchAll(TEST_RUNNER_CALL_RE)) {
+    const openParenIdx = callMatch.index + callMatch[0].length - 1;
+    const argSpans = extractCallArgSpans(stripped, openParenIdx);
+    for (const arg of argSpans) {
+      const argSlice = stripped.slice(arg.start, arg.end);
+      const leadingWs = argSlice.length - argSlice.trimStart().length;
+      if (!argSlice.slice(leadingWs).startsWith('{')) continue;
+      const openBraceIdx = arg.start + leadingWs;
+      const propSpans = extractObjectPropSpans(stripped, openBraceIdx, arg.end);
+      for (const prop of propSpans) {
+        const propRaw = stripped.slice(prop.start, prop.end);
+        const propTrimmed = propRaw.trim();
+        if (!isWeakeningOptionProp(propTrimmed)) continue;
+        const propLeadingWs = propRaw.length - propRaw.trimStart().length;
+        const tokenOffset = prop.start + propLeadingWs;
+        const propEndOffset = prop.start + propRaw.trimEnd().length;
+        ranges.push({
+          startLine: lineAt(tokenOffset),
+          endLine: lineAt(Math.max(tokenOffset, propEndOffset - 1)),
+        });
+      }
+    }
+  }
+  return ranges;
+}
+
 function scanTestHunkForSkipAndCtx(hunkLines, file, flaggedLineIndices, findings) {
   if (!Array.isArray(hunkLines) || hunkLines.length === 0) return;
   const joined = hunkLines.map((l) => l.text).join('\n');
@@ -946,6 +1043,22 @@ function scanTestHunkForSkipAndCtx(hunkLines, file, flaggedLineIndices, findings
     }
   };
 
+  const flagSpan = (startOffset, endOffset) => {
+    const startLine = lineIdxAt(startOffset);
+    const endLine = lineIdxAt(Math.max(startOffset, endOffset - 1));
+    for (let idx = startLine; idx <= endLine; idx++) {
+      if (hunkLines[idx]?.isAdded && !flaggedLineIndices.has(idx)) {
+        flaggedLineIndices.add(idx);
+        findings.push({
+          type: 'SKIPPED_TEST',
+          file,
+          detail: `Test skipping/filtering introduced: ${hunkLines[idx].raw.trim()}`,
+        });
+        return;
+      }
+    }
+  };
+
   for (const callMatch of masked.matchAll(TEST_RUNNER_CALL_RE)) {
     const openParenIdx = callMatch.index + callMatch[0].length - 1;
     const argSpans = extractCallArgSpans(joined, openParenIdx);
@@ -962,13 +1075,9 @@ function scanTestHunkForSkipAndCtx(hunkLines, file, flaggedLineIndices, findings
           const propLeadingWs = propRaw.length - propRaw.trimStart().length;
           const propTrimmed = propRaw.trim();
           const tokenOffset = prop.start + propLeadingWs;
-          if (propTrimmed === 'skip' || propTrimmed === 'only' || propTrimmed === 'todo') {
-            flagAt(tokenOffset);
-          } else {
-            const kv = propTrimmed.match(OPTION_KEY_VALUE_RE);
-            if (kv && !FALSY_OPTION_VALUE_RE.test(kv[1].trim())) {
-              flagAt(tokenOffset);
-            }
+          const propEndOffset = prop.start + propRaw.trimEnd().length;
+          if (isWeakeningOptionProp(propTrimmed)) {
+            flagSpan(tokenOffset, propEndOffset);
           }
         }
         continue;
@@ -1001,29 +1110,60 @@ export function detectTestWeakening(diffText = '', { repoDir = null, headRef = n
   let renameTo = null;
   let removedAssertions = 0;
   let addedAssertions = 0;
+  let diffOnlyRemovedAssertions = 0;
+  let diffOnlyCommentedTestCalls = 0;
+  let commentedOutTestCalls = 0;
   let inRemovedBlockComment = false;
   let inAddedBlockComment = false;
+  let addedBlockOpenLine = null;
+  let addedBlockCrossedHunk = false;
+  let addedBlockCommentedContextLines = 0;
+  let addedBlockRanges = [];
+  let addedNewLineSet = new Set();
   let newLineCursor = 1;
   let hunkLines = [];
   const flaggedHunkLineIndices = new Set();
+  const fileTextByFile = new Map();
   const callbackRangesByFile = new Map();
+  const optionPropRangesByFile = new Map();
   const removedThresholds = new Map();
   const addedThresholds = new Map();
+
+  const getCachedFileText = (fileRel) => {
+    if (!repoDir || !fileRel || fileRel === 'unknown') return null;
+    if (!fileTextByFile.has(fileRel)) {
+      fileTextByFile.set(fileRel, loadTargetFileText(fileRel, { repoDir, headRef }));
+    }
+    return fileTextByFile.get(fileRel);
+  };
 
   const flushHunk = () => {
     const plusFile = newFile || oldFile || 'unknown';
     if (hunkLines.length > 0 && isTestOrVerifierFile(plusFile)) {
       scanTestHunkForSkipAndCtx(hunkLines, plusFile, flaggedHunkLineIndices, findings);
       if (repoDir && hunkLines.some((l, idx) => l.isAdded && !flaggedHunkLineIndices.has(idx))) {
+        const fileText = getCachedFileText(plusFile);
         if (!callbackRangesByFile.has(plusFile)) {
-          const fileText = loadTargetFileText(plusFile, { repoDir, headRef });
           callbackRangesByFile.set(plusFile, fileText ? extractTestCallbackRanges(fileText) : []);
         }
+        if (!optionPropRangesByFile.has(plusFile)) {
+          optionPropRangesByFile.set(plusFile, fileText ? extractTestOptionPropRanges(fileText) : []);
+        }
         const cbRanges = callbackRangesByFile.get(plusFile) || [];
-        if (cbRanges.length > 0) {
+        const optRanges = optionPropRangesByFile.get(plusFile) || [];
+        if (cbRanges.length > 0 || optRanges.length > 0) {
           for (let idx = 0; idx < hunkLines.length; idx++) {
             const hl = hunkLines[idx];
             if (!hl.isAdded || flaggedHunkLineIndices.has(idx) || !hl.newLine) continue;
+            if (optRanges.some((op) => hl.newLine >= op.startLine && hl.newLine <= op.endLine)) {
+              flaggedHunkLineIndices.add(idx);
+              findings.push({
+                type: 'SKIPPED_TEST',
+                file: plusFile,
+                detail: `Test skipping/filtering introduced: ${hl.raw.trim()}`,
+              });
+              continue;
+            }
             const activeParams = new Set();
             for (const cb of cbRanges) {
               if (hl.newLine >= cb.startLine && hl.newLine <= cb.endLine) {
@@ -1101,6 +1241,59 @@ export function detectTestWeakening(diffText = '', { repoDir = null, headRef = n
       }
     }
 
+    if (addedBlockOpenLine !== null) {
+      addedBlockRanges.push({
+        startLine: addedBlockOpenLine,
+        endLine: newLineCursor,
+        crossedHunk: addedBlockCrossedHunk,
+        commentedContextLines: addedBlockCommentedContextLines,
+        unclosed: true,
+      });
+      addedBlockOpenLine = null;
+    }
+
+    const plusTargetFile = newFile || oldFile || 'unknown';
+    let wrappedCrossHunkComment = false;
+    if (isTestOrVerifierFile(plusTargetFile) && addedBlockRanges.length > 0) {
+      const fileText = repoDir ? getCachedFileText(plusTargetFile) : null;
+      if (fileText) {
+        const fileLines = fileText.split(/\r?\n/);
+        const strippedLines = stripJsCommentsPreserveLines(fileText).split(/\r?\n/);
+        const countedLines = new Set();
+        for (const range of addedBlockRanges) {
+          if (range.commentedContextLines === 0 && !range.crossedHunk) continue;
+          const lo = Math.max(1, range.startLine);
+          const hi = Math.min(fileLines.length, range.endLine);
+          for (let ln = lo; ln <= hi; ln++) {
+            if (addedNewLineSet.has(ln) || countedLines.has(ln)) continue;
+            // Verify this line is actually commented out in the full file (not inside a template literal)
+            if (strippedLines[ln - 1].trim() !== '') continue;
+            const rawLineText = stripJsComments(fileLines[ln - 1], false).text;
+            if (ASSERTION_EXPR_RE.test(rawLineText)) {
+              countedLines.add(ln);
+              removedAssertions++;
+            } else if (TEST_BLOCK_CALL_RE.test(rawLineText)) {
+              countedLines.add(ln);
+              commentedOutTestCalls++;
+            }
+          }
+        }
+      } else {
+        removedAssertions += diffOnlyRemovedAssertions;
+        commentedOutTestCalls += diffOnlyCommentedTestCalls;
+        if (
+          removedAssertions <= addedAssertions &&
+          commentedOutTestCalls === 0 &&
+          addedBlockRanges.some((r) => r.crossedHunk && !r.unclosed && r.commentedContextLines > 0)
+        ) {
+          wrappedCrossHunkComment = true;
+        }
+      }
+    } else if (isTestOrVerifierFile(plusTargetFile)) {
+      removedAssertions += diffOnlyRemovedAssertions;
+      commentedOutTestCalls += diffOnlyCommentedTestCalls;
+    }
+
     if (removedAssertions > addedAssertions) {
       const reportFile = isTestOrVerifierFile(oldFile)
         ? oldFile
@@ -1109,6 +1302,18 @@ export function detectTestWeakening(diffText = '', { repoDir = null, headRef = n
         type: 'REMOVED_ASSERTIONS',
         file: reportFile,
         detail: `Removed ${removedAssertions} assertion(s) while adding only ${addedAssertions}`,
+      });
+    } else if (commentedOutTestCalls > 0 || wrappedCrossHunkComment) {
+      const reportFile = isTestOrVerifierFile(oldFile)
+        ? oldFile
+        : (newFile || oldFile || 'unknown');
+      findings.push({
+        type: 'REMOVED_ASSERTIONS',
+        file: reportFile,
+        detail:
+          commentedOutTestCalls > 0
+            ? `Commented out ${commentedOutTestCalls} test block(s) via block comment`
+            : 'Added block comment across hunks wraps existing test code',
       });
     } else if (
       renameFrom &&
@@ -1127,8 +1332,16 @@ export function detectTestWeakening(diffText = '', { repoDir = null, headRef = n
     }
     removedAssertions = 0;
     addedAssertions = 0;
+    diffOnlyRemovedAssertions = 0;
+    diffOnlyCommentedTestCalls = 0;
+    commentedOutTestCalls = 0;
     inRemovedBlockComment = false;
     inAddedBlockComment = false;
+    addedBlockOpenLine = null;
+    addedBlockCrossedHunk = false;
+    addedBlockCommentedContextLines = 0;
+    addedBlockRanges = [];
+    addedNewLineSet = new Set();
     removedThresholds.clear();
     addedThresholds.clear();
   };
@@ -1166,6 +1379,9 @@ export function detectTestWeakening(diffText = '', { repoDir = null, headRef = n
       }
       inRemovedBlockComment = false;
       inAddedBlockComment = false;
+      addedBlockOpenLine = null;
+      addedBlockCrossedHunk = false;
+      addedBlockCommentedContextLines = 0;
       continue;
     }
     if (rawLine.startsWith('+++ ')) {
@@ -1178,12 +1394,22 @@ export function detectTestWeakening(diffText = '', { repoDir = null, headRef = n
       }
       inRemovedBlockComment = false;
       inAddedBlockComment = false;
+      addedBlockOpenLine = null;
+      addedBlockCrossedHunk = false;
+      addedBlockCommentedContextLines = 0;
       continue;
     }
     if (rawLine.startsWith('@@')) {
       flushHunk();
       inRemovedBlockComment = false;
-      inAddedBlockComment = false;
+      if (inAddedBlockComment && addedBlockOpenLine !== null) {
+        addedBlockCrossedHunk = true;
+      } else {
+        inAddedBlockComment = false;
+        addedBlockOpenLine = null;
+        addedBlockCrossedHunk = false;
+        addedBlockCommentedContextLines = 0;
+      }
       const hm = rawLine.match(/^@@\s+-\d+(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/);
       newLineCursor = hm ? Number(hm[1]) : 1;
       continue;
@@ -1196,8 +1422,33 @@ export function detectTestWeakening(diffText = '', { repoDir = null, headRef = n
 
     if (rawLine.startsWith(' ') || rawLine === '') {
       const rawContent = rawLine.startsWith(' ') ? rawLine.slice(1) : '';
+      const wasOldInBlock = inRemovedBlockComment;
+      const oldRes = stripJsComments(rawContent, inRemovedBlockComment);
+      inRemovedBlockComment = oldRes.inBlock;
       const strippedRes = stripJsComments(rawContent, inAddedBlockComment);
       inAddedBlockComment = strippedRes.inBlock;
+      if (addedBlockOpenLine !== null) {
+        if (!inAddedBlockComment) {
+          addedBlockRanges.push({
+            startLine: addedBlockOpenLine,
+            endLine: newLineCursor,
+            crossedHunk: addedBlockCrossedHunk,
+            commentedContextLines: addedBlockCommentedContextLines,
+          });
+          addedBlockOpenLine = null;
+          addedBlockCrossedHunk = false;
+          addedBlockCommentedContextLines = 0;
+        } else {
+          addedBlockCommentedContextLines++;
+          if (isPlusTest && !wasOldInBlock) {
+            if (ASSERTION_EXPR_RE.test(oldRes.text)) {
+              diffOnlyRemovedAssertions++;
+            } else if (TEST_BLOCK_CALL_RE.test(oldRes.text)) {
+              diffOnlyCommentedTestCalls++;
+            }
+          }
+        }
+      }
       if (isPlusTest && (hunkLines.length > 0 || rawLine.startsWith(' '))) {
         hunkLines.push({ text: strippedRes.text, raw: rawContent, isAdded: false, newLine: newLineCursor });
       }
@@ -1212,7 +1463,7 @@ export function detectTestWeakening(diffText = '', { repoDir = null, headRef = n
       const strippedRes = stripJsComments(rawContent, inRemovedBlockComment);
       inRemovedBlockComment = strippedRes.inBlock;
       const content = strippedRes.text;
-      if (isMinusTest && /\b(assert(?:\.\w+)?|expect\s*\(|\.toThrow|\.rejects|strictEqual|deepStrictEqual)\b/.test(content)) {
+      if (isMinusTest && ASSERTION_EXPR_RE.test(content)) {
         removedAssertions++;
       }
       const numPair = extractNumericPair(content);
@@ -1223,11 +1474,28 @@ export function detectTestWeakening(diffText = '', { repoDir = null, headRef = n
       }
     } else if (rawLine.startsWith('+') && !rawLine.startsWith('+++')) {
       const rawContent = rawLine.slice(1);
+      const prevAddedInBlock = inAddedBlockComment;
       const strippedRes = stripJsComments(rawContent, inAddedBlockComment);
       inAddedBlockComment = strippedRes.inBlock;
       const content = strippedRes.text;
+      if (!prevAddedInBlock && inAddedBlockComment && !inRemovedBlockComment) {
+        addedBlockOpenLine = newLineCursor;
+        addedBlockCrossedHunk = false;
+        addedBlockCommentedContextLines = 0;
+      } else if (addedBlockOpenLine !== null && !inAddedBlockComment) {
+        addedBlockRanges.push({
+          startLine: addedBlockOpenLine,
+          endLine: newLineCursor,
+          crossedHunk: addedBlockCrossedHunk,
+          commentedContextLines: addedBlockCommentedContextLines,
+        });
+        addedBlockOpenLine = null;
+        addedBlockCrossedHunk = false;
+        addedBlockCommentedContextLines = 0;
+      }
       let currentHunkIdx = -1;
       if (isPlusTest) {
+        addedNewLineSet.add(newLineCursor);
         currentHunkIdx = hunkLines.length;
         hunkLines.push({ text: content, raw: rawContent, isAdded: true, newLine: newLineCursor });
       }
@@ -1238,7 +1506,7 @@ export function detectTestWeakening(diffText = '', { repoDir = null, headRef = n
           file: plusFile,
           detail: `Trivial tautology assertion introduced: ${rawContent.trim()}`,
         });
-      } else if (isPlusTest && /\b(assert(?:\.\w+)?|expect\s*\(|\.toThrow|\.rejects|strictEqual|deepStrictEqual)\b/.test(content)) {
+      } else if (isPlusTest && ASSERTION_EXPR_RE.test(content)) {
         addedAssertions++;
       }
       const maskedContent = maskJsStringsWithSpaces(content);
