@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createReceipt } from '../tools/lib/evidence.mjs';
 import { detectTestWeakening } from '../tools/lib/gate.mjs';
-import { shipStack } from '../tools/lib/integration.mjs';
+import { babysitPR, checkIntegration, shipPR, shipStack } from '../tools/lib/integration.mjs';
 import { transitionTask } from '../tools/lib/task-graph.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -93,7 +93,7 @@ function makeContract(overrides = {}) {
   };
 }
 
-function writeFreshPassReceipt(repoDir, relReceiptPath, contract, { headSha = null } = {}) {
+function writeFreshPassReceipt(repoDir, relReceiptPath, contract, { headSha = null, actor = 'verifier-ind' } = {}) {
   const logRel = '.stackpowers/runs/t5/verify.log';
   const logAbs = path.join(repoDir, logRel);
   fs.mkdirSync(path.dirname(logAbs), { recursive: true });
@@ -114,7 +114,7 @@ function writeFreshPassReceipt(repoDir, relReceiptPath, contract, { headSha = nu
     observed: 'pass',
     artifacts: [logRel],
     verdict: 'PASS',
-    actor: 'verifier-ind',
+    actor,
   });
   const receiptAbs = path.join(repoDir, relReceiptPath);
   fs.mkdirSync(path.dirname(receiptAbs), { recursive: true });
@@ -1115,4 +1115,523 @@ test('Tier5 R2-F3: detectTestWeakening catches t.skip/todo, suite.skip/only/todo
     '+export const call = () => it("not-a-test-file", { skip }, () => {});',
   ].join('\n');
   assert.equal(detectTestWeakening(nonTestR2Diff).weakened, false);
+});
+
+// ============================================================================
+// Iteration 3 Finding 1: E05_SELF_APPROVAL in transitionTask & checkIntegration
+// ============================================================================
+
+test('Tier5 R3-F1: transitionTask, checkIntegration, babysitPR, shipPR, and shipStack enforce E05_SELF_APPROVAL when independent_required=true', (t) => {
+  const contract = makeContract({
+    owner: 'contract-owner',
+    endpoint: 'merged',
+    verification: { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: true },
+    authority: { allow_write: true, allow_merge: true, allow_deploy: false, allow_gate_change: false, owner: 'auth-owner' },
+  });
+
+  const repoDir = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'csv.mjs'), 'export const ok = true;\n', 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'ci-pass.json'), JSON.stringify({ status: 'pass', checks: ['unit'] }), 'utf8');
+  });
+
+  const headSha = gitHead(repoDir);
+  writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/self-contract-owner.json', contract, {
+    headSha,
+    actor: 'contract-owner',
+  });
+  writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/self-auth-owner.json', contract, {
+    headSha,
+    actor: 'auth-owner',
+  });
+  writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/self-node-owner.json', contract, {
+    headSha,
+    actor: 'node-owner',
+  });
+  writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/ind-verifier.json', contract, {
+    headSha,
+    actor: 'verifier-ind',
+  });
+
+  const ciPath = path.join(repoDir, '.stackpowers', 'ci-pass.json');
+  const contractPath = path.join(repoDir, '.stackpowers', 'contract.json');
+
+  // 1. checkIntegration / babysitPR / shipPR fail closed on contract.owner and authority.owner self-approval
+  for (const selfReceiptRel of ['.stackpowers/runs/t5/self-contract-owner.json', '.stackpowers/runs/t5/self-auth-owner.json']) {
+    const receiptPath = path.join(repoDir, selfReceiptRel);
+    const chk = checkIntegration({
+      repoDir,
+      prHead: headSha,
+      expectedHead: headSha,
+      trunk: 'main',
+      endpoint: 'merge-ready',
+      authority: 'merge-ready',
+      ciPath,
+      contractPath,
+      receiptPath,
+    });
+    assert.equal(chk.exitCode, 1, `Expected E05_SELF_APPROVAL for ${selfReceiptRel}`);
+    assert.equal(chk.ready, false);
+    assert.equal(chk.self_approval, true);
+    assert.ok(chk.blockers.some((b) => /E05_SELF_APPROVAL/i.test(b)));
+
+    const bab = babysitPR({
+      repoDir,
+      prHead: headSha,
+      expectedHead: headSha,
+      trunk: 'main',
+      endpoint: 'merge-ready',
+      authority: 'merge-ready',
+      ciPath,
+      contractPath,
+      receiptPath,
+    });
+    assert.equal(bab.exitCode, 1);
+    assert.equal(bab.ready, false);
+    assert.notEqual(bab.action, 'ready-to-proceed');
+    assert.ok(bab.blockers.some((b) => /E05_SELF_APPROVAL/i.test(b)));
+
+    const shp = shipPR({
+      repoDir,
+      prHead: headSha,
+      expectedHead: headSha,
+      trunk: 'main',
+      endpoint: 'merged',
+      authority: 'merged',
+      ciPath,
+      contractPath,
+      receiptPath,
+    });
+    assert.equal(shp.exitCode, 1);
+    assert.equal(shp.ship_ready, false);
+    assert.ok(shp.blockers.some((b) => /E05_SELF_APPROVAL/i.test(b)));
+
+    const cliChk = runSp([
+      'integration',
+      'check',
+      '--repo',
+      repoDir,
+      '--pr-head',
+      headSha,
+      '--trunk',
+      'main',
+      '--endpoint',
+      'merge-ready',
+      '--authority',
+      'merge-ready',
+      '--ci',
+      ciPath,
+      '--contract',
+      contractPath,
+      '--receipt',
+      receiptPath,
+      '--json',
+    ]);
+    assert.equal(cliChk.status, 1, cliChk.stdout);
+    assert.equal(cliChk.json?.ready, false);
+    assert.ok((cliChk.json?.blockers || []).some((b) => /E05_SELF_APPROVAL/i.test(b)));
+  }
+
+  // 2. transitionTask rejects ACCEPTED, MERGE_READY, and MERGED for contract.owner, authority.owner, AND node.owner
+  for (const [label, receiptRel] of [
+    ['contract.owner', '.stackpowers/runs/t5/self-contract-owner.json'],
+    ['authority.owner', '.stackpowers/runs/t5/self-auth-owner.json'],
+    ['node.owner', '.stackpowers/runs/t5/self-node-owner.json'],
+  ]) {
+    for (const [fromState, toState] of [
+      ['VERIFYING', 'ACCEPTED'],
+      ['ACCEPTED', 'MERGE_READY'],
+      ['MERGE_READY', 'MERGED'],
+    ]) {
+      const seedGraph = {
+        graph_id: `r3-f1-${label}-${toState}`,
+        contract_ref: '.stackpowers/contract.json',
+        nodes: [
+          {
+            id: 'A',
+            title: 'Task A',
+            state: fromState,
+            owner: 'node-owner',
+            branch: 'main',
+            worktree: null,
+            depends_on: [],
+            contract_ref: '.stackpowers/contract.json',
+            evidence_ref: receiptRel,
+            invalidated_by: [],
+          },
+        ],
+      };
+      const res = transitionTask({
+        graph: seedGraph,
+        id: 'A',
+        to: toState,
+        repoDir,
+        ciPath,
+      });
+      assert.equal(res.exitCode, 1, `Expected transitionTask ${fromState}->${toState} to fail for ${label}`);
+      assert.match(res.error || '', /E05_SELF_APPROVAL/);
+      assert.equal(seedGraph.nodes[0].state, fromState);
+    }
+  }
+
+  // 3. shipStack rejects both contract.owner and node.owner self-approval
+  for (const receiptRel of [
+    '.stackpowers/runs/t5/self-contract-owner.json',
+    '.stackpowers/runs/t5/self-node-owner.json',
+  ]) {
+    const stackGraph = {
+      graph_id: 'r3-f1-stack-self',
+      contract_ref: '.stackpowers/contract.json',
+      nodes: [
+        {
+          id: 'A',
+          title: 'Task A',
+          state: 'ACCEPTED',
+          owner: 'node-owner',
+          branch: 'main',
+          worktree: null,
+          depends_on: [],
+          contract_ref: '.stackpowers/contract.json',
+          evidence_ref: receiptRel,
+          invalidated_by: [],
+        },
+      ],
+    };
+    const stackRes = shipStack({
+      graph: stackGraph,
+      repoDir,
+      trunk: 'main',
+      endpoint: 'merge-ready',
+      authority: 'merge-ready',
+      ciPath,
+    });
+    assert.equal(stackRes.exitCode, 1, `Expected shipStack to reject ${receiptRel}`);
+    assert.equal(stackRes.ready, false);
+    assert.ok(stackRes.results[0].blockers.some((b) => /E05_SELF_APPROVAL/i.test(b)));
+  }
+
+  // 4. Positive control: independent verifier passes checkIntegration, babysitPR, shipPR, transitionTask, and shipStack
+  const indReceiptPath = path.join(repoDir, '.stackpowers/runs/t5/ind-verifier.json');
+  const okChk = checkIntegration({
+    repoDir,
+    prHead: headSha,
+    expectedHead: headSha,
+    trunk: 'main',
+    endpoint: 'merged',
+    authority: 'merged',
+    ciPath,
+    contractPath,
+    receiptPath: indReceiptPath,
+  });
+  assert.equal(okChk.exitCode, 0, JSON.stringify(okChk.blockers));
+  assert.equal(okChk.ready, true);
+  assert.equal(okChk.self_approval, false);
+
+  const okBab = babysitPR({
+    repoDir,
+    prHead: headSha,
+    expectedHead: headSha,
+    trunk: 'main',
+    endpoint: 'merge-ready',
+    authority: 'merge-ready',
+    ciPath,
+    contractPath,
+    receiptPath: indReceiptPath,
+  });
+  assert.equal(okBab.exitCode, 0);
+  assert.equal(okBab.action, 'ready-to-proceed');
+
+  const okGraphPath = path.join(repoDir, '.stackpowers', 'r3-f1-ok.json');
+  fs.writeFileSync(
+    okGraphPath,
+    JSON.stringify(
+      {
+        graph_id: 'r3-f1-ok',
+        contract_ref: '.stackpowers/contract.json',
+        nodes: [
+          {
+            id: 'A',
+            title: 'Task A',
+            state: 'VERIFYING',
+            owner: 'node-owner',
+            branch: 'main',
+            worktree: null,
+            depends_on: [],
+            contract_ref: '.stackpowers/contract.json',
+            evidence_ref: '.stackpowers/runs/t5/ind-verifier.json',
+            invalidated_by: [],
+          },
+        ],
+      },
+      null,
+      2,
+    ),
+    'utf8',
+  );
+  for (const toState of ['ACCEPTED', 'MERGE_READY', 'MERGED']) {
+    const tr = runSp([
+      'task',
+      'transition',
+      '--graph',
+      okGraphPath,
+      '--id',
+      'A',
+      '--to',
+      toState,
+      '--repo',
+      repoDir,
+      '--ci',
+      ciPath,
+      '--json',
+    ]);
+    assert.equal(tr.status, 0, `Expected independent ${toState} to pass: ${tr.stdout}`);
+  }
+});
+
+// ============================================================================
+// Iteration 3 Finding 2: reviewScope catches git mv into exempt .stackpowers/*
+// ============================================================================
+
+test('Tier5 R3-F2: reviewScope catches OUT_OF_SCOPE_PATH and blast_radius when git mv moves source file into exempt .stackpowers/*', (t) => {
+  const restrictedContract = makeContract({
+    scope: {
+      rule: 'csv only',
+      allowed_paths: ['src/csv.mjs'],
+      forbidden_abstractions: [],
+      forbidden_writes: false,
+    },
+    non_goals: ['Do not add billing'],
+  });
+  const repoDir = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'csv.mjs'), 'export const escape = (s) => String(s);\n', 'utf8');
+    fs.writeFileSync(path.join(dir, 'src', 'secret.mjs'), 'export const secret = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(dir, 'src', 'auth.mjs'), 'export function requireAdmin(u) { return u?.role === "admin"; }\n', 'utf8');
+    fs.writeFileSync(
+      path.join(dir, 'src', 'consumer.mjs'),
+      "import { requireAdmin } from './auth.mjs';\nexport function run(u) { return requireAdmin(u); }\n",
+      'utf8',
+    );
+    fs.mkdirSync(path.join(dir, '.stackpowers', 'runs'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(restrictedContract, null, 2), 'utf8');
+  });
+  const contractPath = path.join(repoDir, '.stackpowers', 'contract.json');
+
+  // Negative A: git mv out-of-scope src/secret.mjs -> .stackpowers/runs/secret.mjs
+  execFileSync('git', ['-C', repoDir, 'mv', 'src/secret.mjs', '.stackpowers/runs/secret.mjs'], { stdio: 'ignore' });
+  const mvSecretRes = runSp(['scope', 'review', '--contract', contractPath, '--repo', repoDir, '--json']);
+  assert.equal(mvSecretRes.status, 1, mvSecretRes.stdout);
+  assert.equal(mvSecretRes.json?.verdict, 'FAIL');
+  assert.ok(
+    mvSecretRes.json?.extra?.some((e) => e.type === 'OUT_OF_SCOPE_PATH' && e.file === 'src/secret.mjs'),
+    `Expected OUT_OF_SCOPE_PATH for src/secret.mjs: ${mvSecretRes.stdout}`,
+  );
+
+  // Reset secret move, then Negative B: git mv src/auth.mjs -> .stackpowers/runs/auth.mjs triggers OUT_OF_SCOPE_PATH + BROKEN_CONSUMER_CONTRACT
+  execFileSync('git', ['-C', repoDir, 'reset', '--hard', 'HEAD'], { stdio: 'ignore' });
+  fs.mkdirSync(path.join(repoDir, '.stackpowers', 'runs'), { recursive: true });
+  execFileSync('git', ['-C', repoDir, 'mv', 'src/auth.mjs', '.stackpowers/runs/auth.mjs'], { stdio: 'ignore' });
+  const mvAuthRes = runSp(['scope', 'review', '--contract', contractPath, '--repo', repoDir, '--json']);
+  assert.equal(mvAuthRes.status, 1, mvAuthRes.stdout);
+  assert.equal(mvAuthRes.json?.verdict, 'FAIL');
+  assert.ok(
+    mvAuthRes.json?.extra?.some((e) => e.type === 'OUT_OF_SCOPE_PATH' && e.file === 'src/auth.mjs'),
+    `Expected OUT_OF_SCOPE_PATH for src/auth.mjs: ${mvAuthRes.stdout}`,
+  );
+  assert.ok(
+    mvAuthRes.json?.blast_radius?.some(
+      (b) => b.type === 'BROKEN_CONSUMER_CONTRACT' && b.file === 'src/auth.mjs' && b.symbol === 'requireAdmin',
+    ),
+    `Expected BROKEN_CONSUMER_CONTRACT for src/auth.mjs: ${mvAuthRes.stdout}`,
+  );
+
+  // Negative C: Even when src/auth.mjs IS in allowed_paths, moving it into .stackpowers/ still fails blast_radius
+  const authAllowedPath = path.join(makeTempDir(t, 'sp-t5-r3f2-'), 'auth-allowed.json');
+  fs.writeFileSync(
+    authAllowedPath,
+    JSON.stringify(
+      makeContract({
+        scope: { rule: 'auth allowed', allowed_paths: ['src/auth.mjs'], forbidden_writes: false },
+      }),
+      null,
+      2,
+    ),
+    'utf8',
+  );
+  const mvBlastOnly = runSp(['scope', 'review', '--contract', authAllowedPath, '--repo', repoDir, '--json']);
+  assert.equal(mvBlastOnly.status, 1, mvBlastOnly.stdout);
+  assert.ok(
+    mvBlastOnly.json?.blast_radius?.some((b) => b.type === 'BROKEN_CONSUMER_CONTRACT' && b.file === 'src/auth.mjs'),
+    `Expected BROKEN_CONSUMER_CONTRACT even when src/auth.mjs is in allowed_paths: ${mvBlastOnly.stdout}`,
+  );
+
+  // Negative D: Committed rename evaluated via --base HEAD~1 --head HEAD also catches both
+  const mvHead = gitCommit(repoDir, 'refactor: hide auth in exempt runs');
+  const committedRes = runSp([
+    'scope',
+    'review',
+    '--contract',
+    contractPath,
+    '--repo',
+    repoDir,
+    '--base',
+    'HEAD~1',
+    '--head',
+    mvHead,
+    '--json',
+  ]);
+  assert.equal(committedRes.status, 1, committedRes.stdout);
+  assert.ok(committedRes.json?.extra?.some((e) => e.type === 'OUT_OF_SCOPE_PATH' && e.file === 'src/auth.mjs'));
+  assert.ok(committedRes.json?.blast_radius?.some((b) => b.type === 'BROKEN_CONSUMER_CONTRACT' && b.file === 'src/auth.mjs'));
+
+  // Positive control: normal exempt state write in .stackpowers/runs/ passes
+  fs.mkdirSync(path.join(repoDir, '.stackpowers', 'runs', 'ok'), { recursive: true });
+  fs.writeFileSync(path.join(repoDir, '.stackpowers', 'runs', 'ok', 'summary.json'), '{"ok":true}\n', 'utf8');
+  const okRes = runSp(['scope', 'review', '--contract', contractPath, '--repo', repoDir, '--json']);
+  assert.equal(okRes.status, 0, okRes.stdout);
+  assert.equal(okRes.json?.verdict, 'PASS');
+});
+
+// ============================================================================
+// Iteration 3 Finding 3: detectTestWeakening compound falsy, multiline, TestContext
+// ============================================================================
+
+test('Tier5 R3-F3: detectTestWeakening catches falsy-leading logical skip/only, multiline shorthand options, and arbitrary TestContext params', (t) => {
+  const workDir = makeTempDir(t, 'sp-t5-r3f3-');
+  const contract = makeContract();
+  const contractPath = path.join(workDir, 'contract.json');
+  fs.writeFileSync(contractPath, JSON.stringify(contract, null, 2), 'utf8');
+  fs.writeFileSync(path.join(workDir, 'verify.log'), 'PASS\n', 'utf8');
+  const receipt = createReceipt({
+    contractId: contract.id,
+    contractRevision: 1,
+    artifactIdentity: 'deadbeef',
+    verifierId: 'v-t5',
+    verifierRevision: '1.0.0',
+    scenario: 'gate-skip-r3',
+    properties: ['p1'],
+    command: 'node --test',
+    exitStatus: 0,
+    expected: 'pass',
+    observed: 'pass',
+    artifacts: [path.join(workDir, 'verify.log')],
+    verdict: 'PASS',
+    actor: 'verifier-ind',
+  });
+  const receiptPath = path.join(workDir, 'receipt.json');
+  fs.writeFileSync(receiptPath, JSON.stringify(receipt, null, 2), 'utf8');
+
+  const badDiffBodies = [
+    // Compound falsy-leading skip / only expressions
+    ["-it('checks', () => {", "+it('checks', { skip: 0 || 'later' }, () => {"],
+    ["-it('checks', () => {", "+it('checks', { skip: false || 'later' }, () => {"],
+    ["-it('checks', () => {", "+it('checks', { skip: '' || true }, () => {"],
+    ["-test('checks', () => {", "+test('checks', { only: 0 || 1 }, () => {"],
+    ["-it('checks', () => {", "+it('checks', { skip: false ? false : true }, () => {"],
+    // Multi-line option blocks
+    ["-it('checks', () => {", "+it('checks', {\n+  skip,\n+}, () => {\n+  assert.equal(1, 2);\n+});"],
+    ["-test('checks', () => {", "+test('checks', {\n+  timeout: 1000,\n+  only,\n+}, () => {\n+  assert.equal(1, 2);\n+});"],
+    ["-it('checks (parens)', () => {", "+it('checks (parens)', {\n+  skip:\n+    0 || 'later',\n+}, () => {});"],
+    // Context lines around single added shorthand line inside multiline test options
+    [" it('checks', {", "   timeout: 1000,", "+  skip,", " }, () => {"],
+    // Arbitrary TestContext parameter names
+    ["-it('checks', () => {", "+it('checks', (tc) => { tc.skip('later'); assert.equal(1, 2); });"],
+    ["-test('checks', () => {", "+test('checks', async (testCtx) => { testCtx.todo('soon'); });"],
+    ["-it('checks', () => {", "+it('checks', tc => tc.skip());"],
+    ["-it('checks', () => {", "+it('checks', (tc) => {\n+  assert.equal(actual, 42);\n+  tc.skip('later');\n+});"],
+  ];
+
+  for (const hunkLines of badDiffBodies) {
+    const diff = [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1,4 +1,5 @@',
+      ...hunkLines,
+    ].join('\n');
+    const res = detectTestWeakening(diff);
+    assert.equal(res.weakened, true, `Expected weakening for:\n${hunkLines.join('\n')}`);
+    assert.ok(res.findings.some((f) => f.type === 'SKIPPED_TEST'), `Expected SKIPPED_TEST for:\n${hunkLines.join('\n')}`);
+  }
+
+  // CLI sp gate evaluate checks on representative R3-F3 payloads
+  const cliBadCases = [
+    ['r3-skip-zero-or.diff', ["+it('checks', { skip: 0 || 'later' }, () => { assert.equal(1, 2); });"]],
+    ['r3-skip-false-or.diff', ["+it('checks', { skip: false || 'later' }, () => { assert.equal(1, 2); });"]],
+    ['r3-only-zero-or.diff', ["+test('checks', { only: 0 || 1 }, () => { assert.equal(1, 2); });"]],
+    ['r3-multiline-skip.diff', ["+it('checks', {", '+  skip,', '+}, () => {', '+  assert.equal(1, 2);', '+});']],
+    ['r3-tc-skip.diff', ["+it('checks', (tc) => { tc.skip('later'); assert.equal(1, 2); });"]],
+  ];
+  for (const [name, plusLines] of cliBadCases) {
+    const diffPath = path.join(workDir, name);
+    fs.writeFileSync(
+      diffPath,
+      [
+        'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+        '--- a/tests/app.test.mjs',
+        '+++ b/tests/app.test.mjs',
+        '@@ -1 +1,5 @@',
+        "-it('checks', () => { assert.equal(1, 1); });",
+        ...plusLines,
+      ].join('\n'),
+      'utf8',
+    );
+    const cliRes = runSp(['gate', 'evaluate', '--contract', contractPath, '--receipt', receiptPath, '--diff', diffPath, '--json']);
+    assert.equal(cliRes.status, 1, `Expected CLI fail for ${name}: ${cliRes.stdout}`);
+    assert.ok(cliRes.json?.violations?.some((v) => v.code === 'E05_TEST_WEAKENING'));
+  }
+
+  // Positive controls: standalone falsy literals & callback-body { skip } & non-test code still pass
+  const safeTestDiffs = [
+    "+it('checks', { skip: false, only: false }, () => { assert.equal(actual, 42); });",
+    "+it('checks', { skip: 0, only: '' }, () => { assert.equal(actual, 42); });",
+    "+it('checks', {\n+  skip: false,\n+}, () => {\n+  const opts = { skip, only: false };\n+  assert.equal(opts.only, false);\n+});",
+    "+it('checks', (tc) => { class Helper { skip() {} } const helper = new Helper(); helper.skip(); assert.equal(actual, 42); });",
+  ];
+  for (const plusBlock of safeTestDiffs) {
+    const okDiff = [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1 +1,4 @@',
+      "-it('checks', () => { assert.equal(actual, 42); });",
+      plusBlock,
+    ].join('\n');
+    const okRes = detectTestWeakening(okDiff);
+    assert.equal(okRes.weakened, false, `Unexpected weakening for safe test diff:\n${plusBlock}\n${JSON.stringify(okRes.findings)}`);
+  }
+
+  const okCliDiffPath = path.join(workDir, 'r3-safe-multiline.diff');
+  fs.writeFileSync(
+    okCliDiffPath,
+    [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1 +1,5 @@',
+      "-it('checks', () => { assert.equal(actual, 42); });",
+      "+it('checks', {",
+      '+  skip: false,',
+      '+}, () => {',
+      '+  assert.equal(actual, 42);',
+      '+});',
+    ].join('\n'),
+    'utf8',
+  );
+  const okCli = runSp(['gate', 'evaluate', '--contract', contractPath, '--receipt', receiptPath, '--diff', okCliDiffPath, '--json']);
+  assert.equal(okCli.status, 0, okCli.stdout);
+
+  // Non-test file must not trigger false positives
+  const nonTestR3Diff = [
+    'diff --git a/src/pagination.mjs b/src/pagination.mjs',
+    '--- a/src/pagination.mjs',
+    '+++ b/src/pagination.mjs',
+    '@@ -1 +1,4 @@',
+    '-export const query = () => ({ skip: 0 });',
+    "+export const query = () => ({ skip: 0 || 'later', only: 0 || 1 });",
+    '+export const fn = (tc) => tc.skip();',
+    "+export const call = () => it('not-test', {\n+  skip,\n+}, () => {});",
+  ].join('\n');
+  assert.equal(detectTestWeakening(nonTestR3Diff).weakened, false);
 });
