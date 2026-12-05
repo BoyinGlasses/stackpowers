@@ -2035,3 +2035,357 @@ test('Tier5 R4-F2: detectTestWeakening, evaluateGate --diff-base, and reviewScop
   ].join('\n');
   assert.equal(detectTestWeakening(nonTestDiff).weakened, false);
 });
+
+// ============================================================================
+// Iteration 5 Finding 1: integration.mjs fails closed on missing receipt when independent_required=true
+// ============================================================================
+
+test('Tier5 R5-F1: checkIntegration, babysitPR, shipPR, and shipStack fail closed when independent_required=true and receipt is omitted or null', (t) => {
+  const indContract = makeContract({
+    owner: 'worker-a',
+    endpoint: 'merged',
+    verification: { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: true },
+    authority: { allow_write: true, allow_merge: true, allow_deploy: false, allow_gate_change: false, owner: 'worker-a' },
+  });
+  const optContract = makeContract({
+    owner: 'worker-a',
+    endpoint: 'merged',
+    verification: { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: false },
+    authority: { allow_write: true, allow_merge: true, allow_deploy: false, allow_gate_change: false, owner: 'worker-a' },
+  });
+
+  const repoDir = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'csv.mjs'), 'export const ok = true;\n', 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(indContract, null, 2), 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'opt-contract.json'), JSON.stringify(optContract, null, 2), 'utf8');
+    fs.writeFileSync(
+      path.join(dir, '.stackpowers', 'ci-pass.json'),
+      JSON.stringify({ status: 'pass', checks: [{ name: 'unit', status: 'pass' }] }),
+      'utf8',
+    );
+  });
+
+  const sha = gitHead(repoDir);
+  const ciPath = path.join(repoDir, '.stackpowers', 'ci-pass.json');
+  const contractPath = path.join(repoDir, '.stackpowers', 'contract.json');
+
+  // 1. Direct API calls without receipt must fail closed
+  const chkFail = checkIntegration({ repoDir, prHead: sha, trunk: 'main', endpoint: 'merged', authority: 'merged', ciPath, contract: indContract });
+  assert.equal(chkFail.exitCode, 1);
+  assert.equal(chkFail.ready, false);
+  assert.equal(chkFail.receipt_valid, false);
+  assert.equal(chkFail.receipt_fresh, false);
+  assert.ok(chkFail.blockers.some((b) => /E05|E07/i.test(b) && /independent/i.test(b)));
+
+  const babFail = babysitPR({ repoDir, prHead: sha, trunk: 'main', endpoint: 'merged', authority: 'merged', ciPath, contract: indContract });
+  assert.equal(babFail.exitCode, 1);
+  assert.equal(babFail.ready, false);
+  assert.ok(babFail.blockers.some((b) => /E05|E07/i.test(b)));
+
+  const shipFail = shipPR({ repoDir, prHead: sha, trunk: 'main', endpoint: 'merged', authority: 'merged', ciPath, contract: indContract });
+  assert.equal(shipFail.exitCode, 1);
+  assert.equal(shipFail.ready, false);
+  assert.equal(shipFail.ship_ready, false);
+  assert.equal(shipFail.shipped, false);
+  assert.ok(shipFail.blockers.some((b) => /E05|E07/i.test(b)));
+
+  // 2. CLI sp integration check & babysit without --receipt must fail closed
+  for (const sub of ['check', 'babysit']) {
+    const cliFail = runSp([
+      'integration',
+      sub,
+      '--repo',
+      repoDir,
+      '--pr-head',
+      sha,
+      '--trunk',
+      'main',
+      '--endpoint',
+      'merged',
+      '--authority',
+      'merged',
+      '--ci',
+      ciPath,
+      '--contract',
+      contractPath,
+      '--json',
+    ]);
+    assert.equal(cliFail.status, 1, `Expected integration ${sub} without receipt to fail: ${cliFail.stdout}`);
+    assert.equal(cliFail.json?.ready, false);
+    assert.equal(cliFail.json?.receipt_valid, false);
+    assert.equal(cliFail.json?.receipt_fresh, false);
+  }
+
+  // 3. shipStack & CLI ship-stack with evidence_ref: null must fail closed (both explicit and graph-inherited contract_ref)
+  for (const nodeContractRef of ['.stackpowers/contract.json', null]) {
+    const nullGraph = {
+      graph_id: 'r5-f1-null-ev',
+      contract_ref: '.stackpowers/contract.json',
+      nodes: [
+        {
+          id: 'A',
+          title: 'Node A',
+          state: 'ACCEPTED',
+          owner: 'worker-a',
+          branch: 'main',
+          worktree: null,
+          depends_on: [],
+          contract_ref: nodeContractRef,
+          evidence_ref: null,
+          invalidated_by: [],
+        },
+      ],
+    };
+    const stackFail = shipStack({ graph: nullGraph, repoDir, trunk: 'main', endpoint: 'merged', authority: 'merged', ciPath });
+    assert.equal(stackFail.exitCode, 1);
+    assert.equal(stackFail.ready, false);
+    assert.equal(stackFail.results[0].ready, false);
+    assert.equal(stackFail.results[0].exitCode, 1);
+    assert.ok(stackFail.results[0].blockers.some((b) => /E05|E07/i.test(b)));
+  }
+
+  const graphFile = path.join(repoDir, '.stackpowers', 'r5-f1-graph.json');
+  fs.writeFileSync(
+    graphFile,
+    JSON.stringify(
+      {
+        graph_id: 'r5-f1-cli',
+        contract_ref: '.stackpowers/contract.json',
+        nodes: [
+          {
+            id: 'A',
+            title: 'Node A',
+            state: 'ACCEPTED',
+            owner: 'worker-a',
+            branch: 'main',
+            worktree: null,
+            depends_on: [],
+            contract_ref: '.stackpowers/contract.json',
+            evidence_ref: null,
+            invalidated_by: [],
+          },
+        ],
+      },
+      null,
+      2,
+    ),
+    'utf8',
+  );
+  const cliStackFail = runSp([
+    'integration',
+    'ship-stack',
+    '--graph',
+    graphFile,
+    '--repo',
+    repoDir,
+    '--trunk',
+    'main',
+    '--endpoint',
+    'merged',
+    '--authority',
+    'merged',
+    '--ci',
+    ciPath,
+    '--json',
+  ]);
+  assert.equal(cliStackFail.status, 1);
+  assert.equal(cliStackFail.json?.ready, false);
+
+  // 4. Positive controls: valid independent receipt passes; non-independent contract & no-contract without receipt still pass
+  writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/ind-receipt.json', indContract, { headSha: sha, actor: 'verifier-ind' });
+  const receiptPath = path.join(repoDir, '.stackpowers', 'runs/t5/ind-receipt.json');
+
+  const chkOk = checkIntegration({ repoDir, prHead: sha, trunk: 'main', endpoint: 'merged', authority: 'merged', ciPath, contract: indContract, receiptPath });
+  assert.equal(chkOk.exitCode, 0, JSON.stringify(chkOk));
+  assert.equal(chkOk.ready, true);
+  assert.equal(chkOk.receipt_valid, true);
+  assert.equal(chkOk.receipt_fresh, true);
+
+  const shipOk = shipPR({ repoDir, prHead: sha, trunk: 'main', endpoint: 'merged', authority: 'merged', ciPath, contract: indContract, receiptPath });
+  assert.equal(shipOk.exitCode, 0);
+  assert.equal(shipOk.ship_ready, true);
+
+  const okGraph = {
+    graph_id: 'r5-f1-ok',
+    contract_ref: '.stackpowers/contract.json',
+    nodes: [
+      {
+        id: 'A',
+        title: 'Node A',
+        state: 'ACCEPTED',
+        owner: 'worker-a',
+        branch: 'main',
+        worktree: null,
+        depends_on: [],
+        contract_ref: '.stackpowers/contract.json',
+        evidence_ref: '.stackpowers/runs/t5/ind-receipt.json',
+        invalidated_by: [],
+      },
+    ],
+  };
+  const stackOk = shipStack({ graph: okGraph, repoDir, trunk: 'main', endpoint: 'merged', authority: 'merged', ciPath });
+  assert.equal(stackOk.exitCode, 0, JSON.stringify(stackOk));
+  assert.equal(stackOk.ready, true);
+
+  // Compatible with independent_required: false and omitted contract
+  const optOk = checkIntegration({ repoDir, prHead: sha, trunk: 'main', endpoint: 'merged', authority: 'merged', ciPath, contract: optContract });
+  assert.equal(optOk.exitCode, 0);
+  assert.equal(optOk.ready, true);
+  assert.equal(optOk.receipt_valid, null);
+
+  const noContractOk = checkIntegration({ repoDir, prHead: sha, trunk: 'main', endpoint: 'merge-ready', authority: 'merge-ready', ciPath });
+  assert.equal(noContractOk.exitCode, 0);
+  assert.equal(noContractOk.ready, true);
+});
+
+// ============================================================================
+// Iteration 5 Finding 2: detectTestWeakening optional chaining, bracket/computed keys, regex literals
+// ============================================================================
+
+test('Tier5 R5-F2: detectTestWeakening, evaluateGate --diff-base, and reviewScope catch optional chaining, bracket/computed skips, and regex-poisoned distant skips without false positives', (t) => {
+  const badInlineCases = [
+    "it('checks', function () { this?.skip('later'); assert.equal(1, 2); });",
+    "test('checks', function () { this?.todo('soon'); });",
+    "it('checks', function () { this['skip'](); });",
+    "it('checks', function () { this?.['skip'](); });",
+    "it('checks', (tc) => { tc?.skip('later'); assert.equal(1, 2); });",
+    "test('checks', (t) => { t?.todo('soon'); });",
+    "test('checks', (t) => { t?.skip(); });",
+    "it('checks', (tc) => { tc['skip']('later'); });",
+    "it('checks', (tc) => { tc?.['skip']('later'); });",
+    "it('checks', (tc) => { tc?.skip?.('later'); });",
+    "it?.skip('checks', () => { assert.equal(1, 2); });",
+    "test?.todo('checks');",
+    "it['skip']('checks', () => { assert.equal(1, 2); });",
+    'it["skip"]("checks", () => { assert.equal(1, 2); });',
+    "test['todo']('checks');",
+    "describe['only']('suite', () => { it('a', () => {}); });",
+    "suite?.['only']('suite', () => { it('a', () => {}); });",
+    "it('checks', { ['skip']: true }, () => { assert.equal(1, 2); });",
+    'it("checks", { ["skip"]: "reason" }, () => { assert.equal(1, 2); });',
+    "test('checks', { ['only']: true }, () => { assert.equal(1, 2); });",
+    "test('checks', { ['todo']: true }, () => { assert.equal(1, 2); });",
+    "it('checks', { 'skip': true }, () => { assert.equal(1, 2); });",
+    'it("checks", { "only": "focus" }, () => { assert.equal(1, 2); });',
+    "it('checks', {\n+  ['skip']: true,\n+}, () => {\n+  assert.equal(1, 2);\n+});",
+    "const re = /'/;\n+it('checks', (tc) => { tc.skip('later'); });",
+  ];
+
+  for (const added of badInlineCases) {
+    const diff = [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1 +1,4 @@',
+      "-it('checks', () => { assert.equal(actual, 42); });",
+      `+${added}`,
+    ].join('\n');
+    const res = detectTestWeakening(diff);
+    assert.equal(res.weakened, true, `Expected weakening for:\n${added}`);
+    assert.ok(res.findings.some((f) => f.type === 'SKIPPED_TEST'), `Expected SKIPPED_TEST for:\n${added}`);
+  }
+
+  // Real temp git repo testing distant >3-line context + regex quote poisoning + evaluateGate --diff-base + reviewScope
+  const contract = makeContract({
+    scope: {
+      rule: 'csv and tests',
+      allowed_paths: ['src/csv.mjs', 'tests/*.test.mjs'],
+      forbidden_abstractions: [],
+      forbidden_writes: false,
+    },
+  });
+
+  const baseLines = [
+    "import { it, test } from 'node:test';",
+    "import assert from 'node:assert/strict';",
+    '',
+    "const re = /'/;",
+    'const reClass = /[/*]/;',
+    '',
+    "it('regex safe distant ctx', (tc) => {",
+    '  const a = 1;',
+    '  const b = 2;',
+    '  const c = 3;',
+    '  const d = 4;',
+    '  const e = 5;',
+    "  assert.equal(re.test(\"'\"), true);",
+    '  assert.equal(a + b + c + d + e, 15);',
+    '});',
+    '',
+    "test('function callback', function () {",
+    '  const x = 1;',
+    '  const y = 2;',
+    '  const z = 3;',
+    '  const w = 4;',
+    '  assert.equal(x + y + z + w, 10);',
+    '});',
+    '',
+  ];
+
+  const repoDir = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'tests'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'csv.mjs'), 'export const ok = true;\n', 'utf8');
+    fs.writeFileSync(path.join(dir, 'tests', 'app.test.mjs'), baseLines.join('\n'), 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
+  });
+
+  const contractPath = path.join(repoDir, '.stackpowers', 'contract.json');
+  writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/receipt.json', contract);
+  const receiptPath = path.join(repoDir, '.stackpowers', 'runs/t5/receipt.json');
+
+  // Positive control: clean test with regex /'/ and /[/*]/, string literal, and falsy computed skip/only/todo passes
+  const cleanLines = [...baseLines];
+  cleanLines.splice(
+    13,
+    0,
+    "  const note = \"it['skip']('x', () => {}) { ['skip']: true }\";",
+    '  assert.ok(reClass.test("*"));',
+    '  assert.ok(note.length > 0);',
+  );
+  cleanLines.push("it('falsy computed', { ['skip']: false, ['only']: false, ['todo']: false }, () => { assert.equal(1 + 1, 2); });");
+  fs.writeFileSync(path.join(repoDir, 'tests', 'app.test.mjs'), cleanLines.join('\n'), 'utf8');
+
+  const cleanGate = runSp(['gate', 'evaluate', '--contract', contractPath, '--receipt', receiptPath, '--repo', repoDir, '--diff-base', 'HEAD', '--json']);
+  assert.equal(cleanGate.status, 0, `Expected clean regex/falsy test to pass gate evaluate: ${cleanGate.stdout}`);
+  const cleanScope = runSp(['scope', 'review', '--contract', contractPath, '--repo', repoDir, '--json']);
+  assert.equal(cleanScope.status, 0, `Expected clean regex/falsy test to pass scope review: ${cleanScope.stdout}`);
+
+  // Adversarial payloads in temp git repo (distant lines >3 lines below headers + inline bypasses)
+  const repoPayloads = [
+    ['distant-regex-tc-skip', 13, "  tc.skip('later');"],
+    ['distant-regex-tc-opt-bracket', 13, "  tc?.['skip']('later');"],
+    ['distant-this-opt-skip', 21, "  this?.skip('later');"],
+    ['it-bracket-skip', 23, "it['skip']('b', () => { assert.equal(1, 2); });"],
+    ['computed-skip-key', 23, "it('c', { ['skip']: true }, () => { assert.equal(1, 2); });"],
+    ['computed-todo-key', 23, "it('d', { ['todo']: true }, () => { assert.equal(1, 2); });"],
+  ];
+
+  for (const [label, insertIdx, payloadLine] of repoPayloads) {
+    const updated = [...baseLines];
+    updated.splice(insertIdx, 0, payloadLine);
+    fs.writeFileSync(path.join(repoDir, 'tests', 'app.test.mjs'), updated.join('\n'), 'utf8');
+
+    const gateRes = runSp(['gate', 'evaluate', '--contract', contractPath, '--receipt', receiptPath, '--repo', repoDir, '--diff-base', 'HEAD', '--json']);
+    assert.equal(gateRes.status, 1, `Expected gate evaluate FAIL for ${label}: ${gateRes.stdout}`);
+    assert.ok(gateRes.json?.violations?.some((v) => v.code === 'E05_TEST_WEAKENING' && v.type === 'SKIPPED_TEST'));
+
+    const scopeRes = runSp(['scope', 'review', '--contract', contractPath, '--repo', repoDir, '--json']);
+    assert.equal(scopeRes.status, 1, `Expected scope review FAIL for ${label}: ${scopeRes.stdout}`);
+    assert.ok(scopeRes.json?.threshold_weakening?.some((w) => w.type === 'SKIPPED_TEST'));
+  }
+
+  // Non-test file must not trigger false positives
+  const nonTestR5Diff = [
+    'diff --git a/src/runner.mjs b/src/runner.mjs',
+    '--- a/src/runner.mjs',
+    '+++ b/src/runner.mjs',
+    '@@ -1 +1,4 @@',
+    '-export function run() {}',
+    "+export function run(tc) { this?.skip('item'); tc?.['skip']('item'); }",
+    "+export const opts = { ['skip']: true, ['todo']: true };",
+    "+export const re = /'/;",
+  ].join('\n');
+  assert.equal(detectTestWeakening(nonTestR5Diff).weakened, false);
+});
