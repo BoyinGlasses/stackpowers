@@ -9,7 +9,7 @@ import { checkFreshness, createReceipt, resolveContractOwners } from '../tools/l
 import { detectTestWeakening, evaluateGate } from '../tools/lib/gate.mjs';
 import { babysitPR, checkIntegration, shipPR, shipStack } from '../tools/lib/integration.mjs';
 import { reviewScope } from '../tools/lib/scope-diff.mjs';
-import { transitionTask } from '../tools/lib/task-graph.mjs';
+import { reconcileGraph, transitionTask } from '../tools/lib/task-graph.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -3101,3 +3101,677 @@ test('Tier5 R6-F4: reviewScope catches removed throwing access-control guard bod
     assert.deepEqual(res.json?.blast_radius, []);
   }
 });
+
+// ============================================================================
+// Iteration 7 Findings (R7-F1..R7-F4)
+// ============================================================================
+
+test('Tier5 R7-F1: reviewScope strips constant-falsy if branches and catches dead-wrapped auth guards without false positives', (t) => {
+  const contract = makeContract({
+    scope: {
+      rule: 'auth changes only',
+      allowed_paths: ['src/auth.mjs'],
+      forbidden_abstractions: [],
+      forbidden_writes: false,
+    },
+  });
+
+  const prevAuth = [
+    'export function requireAdmin(u) {',
+    "  if (!u?.isAdmin) throw new Error('Forbidden');",
+    '}',
+  ].join('\n') + '\n';
+
+  const deadWrappedAuths = [
+    "export function requireAdmin(u) { if (false) throw new Error('Forbidden'); }\n",
+    "export function requireAdmin(u) { if (false) { if (!u?.isAdmin) throw new Error('Forbidden'); } }\n",
+    "export function requireAdmin(u) { if (1 === 2) throw new Error('Forbidden'); }\n",
+    "export function requireAdmin(u) { if (void 0) throw new Error('Forbidden'); }\n",
+    "export function requireAdmin(u) {\n  if (0) {\n    if (!u?.isAdmin) throw new Error('Forbidden');\n  }\n}\n",
+    "export function requireAdmin(u) {\n  if (true) { return; } else { if (!u?.isAdmin) throw new Error('Forbidden'); }\n}\n",
+    // Context-preserving wrap: original line stays intact, only `if (false) {` and `}` added
+    "export function requireAdmin(u) {\n  if (false) {\n  if (!u?.isAdmin) throw new Error('Forbidden');\n  }\n}\n",
+  ];
+
+  for (const nextAuth of deadWrappedAuths) {
+    const repo = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'src', 'auth.mjs'), prevAuth, 'utf8');
+      fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
+    });
+    fs.writeFileSync(path.join(repo, 'src', 'auth.mjs'), nextAuth, 'utf8');
+    gitCommit(repo, 'refactor: wrap auth guard in dead branch');
+
+    const res = runSp([
+      'scope',
+      'review',
+      '--contract',
+      path.join(repo, '.stackpowers', 'contract.json'),
+      '--base',
+      'HEAD~1',
+      '--head',
+      'HEAD',
+      '--repo',
+      repo,
+      '--json',
+    ]);
+    assert.equal(res.status, 1, `Expected FAIL for dead-branch guard:\n${nextAuth}\nGot: ${res.stdout}`);
+    assert.ok(
+      res.json?.blast_radius?.some((b) => b.type === 'ACCESS_CONTROL_WEAKENED'),
+      `Expected ACCESS_CONTROL_WEAKENED for:\n${nextAuth}\nGot: ${res.stdout}`,
+    );
+  }
+
+  // Positive controls: live guard inside constant-truthy `if` or falsy `if ... else <live guard>` passes
+  const liveConstAuths = [
+    "export function requireAdmin(u) {\n  if (true) {\n    if (!u?.isAdmin) throw new Error('Forbidden');\n  }\n}\n",
+    "export function requireAdmin(u) {\n  if (false) {\n    return;\n  } else {\n    if (!u?.isAdmin) throw new Error('Forbidden');\n  }\n}\n",
+  ];
+
+  for (const okAuth of liveConstAuths) {
+    const repo = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'src', 'auth.mjs'), prevAuth, 'utf8');
+      fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
+    });
+    fs.writeFileSync(path.join(repo, 'src', 'auth.mjs'), okAuth, 'utf8');
+    gitCommit(repo, 'refactor: live constant branch guard');
+
+    const res = runSp([
+      'scope',
+      'review',
+      '--contract',
+      path.join(repo, '.stackpowers', 'contract.json'),
+      '--base',
+      'HEAD~1',
+      '--head',
+      'HEAD',
+      '--repo',
+      repo,
+      '--json',
+    ]);
+    assert.equal(res.status, 0, `Unexpected FAIL for live guard:\n${okAuth}\nGot: ${res.stdout}`);
+    assert.deepEqual(res.json?.blast_radius, []);
+  }
+});
+
+test('Tier5 R7-F2: detectTestWeakening and evaluateGate catch multi-line .skip/.only/.todo callees and control-flow assertion neutralization without false positives', (t) => {
+  // 1. Diff-only multi-line / context-split runner callee skips
+  const multilineSkipDiffs = [
+    [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1,3 +1,4 @@',
+      '-test("x", () => {',
+      '+test',
+      '+  .skip("x", () => {',
+      '   assert.equal(1, 2);',
+      ' });',
+    ].join('\n'),
+    [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1,3 +1,4 @@',
+      ' test',
+      '+  .skip',
+      ' ("x", () => {',
+      '   assert.equal(1, 2);',
+      ' });',
+    ].join('\n'),
+    [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1,3 +1,4 @@',
+      ' it',
+      "+  ?.['skip']",
+      ' ("x", () => {',
+      '   assert.equal(1, 2);',
+      ' });',
+    ].join('\n'),
+    [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1,3 +1,4 @@',
+      ' test.concurrent',
+      '+  .only',
+      ' ("x", () => {',
+      '   assert.equal(1, 2);',
+      ' });',
+    ].join('\n'),
+  ];
+
+  for (const diff of multilineSkipDiffs) {
+    const res = detectTestWeakening(diff);
+    assert.equal(res.weakened, true, `Expected weakening for multiline skip:\n${diff}`);
+    assert.ok(res.findings.some((f) => f.type === 'SKIPPED_TEST'));
+  }
+
+  // 2. Diff-only control-flow assertion neutralization (`if (false)`, `if (1 === 2)`, `if (void 0)`, early `return;`)
+  const controlFlowDiffs = [
+    [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1,3 +1,5 @@',
+      ' test("x", () => {',
+      '+  if (false) {',
+      '   assert.equal(1, 2);',
+      '+  }',
+      ' });',
+    ].join('\n'),
+    [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1,3 +1,4 @@',
+      ' test("x", () => {',
+      '+  if (1 === 2) assert.equal(1, 2);',
+      ' });',
+    ].join('\n'),
+    [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1,3 +1,5 @@',
+      ' test("x", () => {',
+      '+  if (void 0) {',
+      '   assert.equal(1, 2);',
+      '+  }',
+      ' });',
+    ].join('\n'),
+    [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1,3 +1,4 @@',
+      ' test("x", () => {',
+      '+  return;',
+      '   assert.equal(1, 2);',
+      ' });',
+    ].join('\n'),
+    [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -4,3 +4,4 @@',
+      '+  return;',
+      '   assert.equal(1, 2);',
+      ' });',
+    ].join('\n'),
+    [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1,3 +1,4 @@',
+      ' test("x", () => {',
+      '+  throw new Error("bail");',
+      '   assert.equal(1, 2);',
+      ' });',
+    ].join('\n'),
+  ];
+
+  for (const diff of controlFlowDiffs) {
+    const res = detectTestWeakening(diff);
+    assert.equal(res.weakened, true, `Expected weakening for control-flow neutralization:\n${diff}`);
+    assert.ok(res.findings.some((f) => f.type === 'REMOVED_ASSERTIONS'));
+  }
+
+  // 3. Full git repo + evaluateGate + reviewScope with multi-line test\n  .skip(...) and cross-hunk if (false) / distant return;
+  const contract = makeContract({
+    verification: { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: true },
+    scope: { rule: 'tests allowed', allowed_paths: ['tests/app.test.mjs'], forbidden_abstractions: [], forbidden_writes: false },
+  });
+  const repoDir = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'tests'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'tests', 'app.test.mjs'),
+      [
+        "import test from 'node:test';",
+        "import assert from 'node:assert/strict';",
+        '',
+        "test('critical', () => {",
+        '  const a = 1;',
+        '  const b = 1;',
+        '  const c = 1;',
+        '  const d = 1;',
+        '  const e = 1;',
+        '  assert.strictEqual(a + b + c + d + e, 5);',
+        '});',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
+  });
+
+  // 3a. Multi-line test\n  .skip(...)
+  fs.writeFileSync(
+    path.join(repoDir, 'tests', 'app.test.mjs'),
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      '',
+      'test',
+      "  .skip('critical', () => {",
+      '    assert.strictEqual(1, 2);',
+      '  });',
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+  const mlSha = gitCommit(repoDir, 'test: multiline skip');
+  const mlReceipt = writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/ml-receipt.json', contract, {
+    headSha: mlSha,
+    actor: 'verifier-ind',
+  });
+  const mlGate = evaluateGate({ contract, receipt: mlReceipt, repoDir, diffBase: 'HEAD~1', baseDir: repoDir });
+  assert.equal(mlGate.exitCode, 1, `Expected evaluateGate FAIL for multiline skip: ${JSON.stringify(mlGate)}`);
+  assert.ok(mlGate.violations.some((v) => v.code === 'E05_TEST_WEAKENING'));
+
+  // 3b. Cross-hunk if (false) { ... } and distant early return;
+  fs.writeFileSync(
+    path.join(repoDir, 'tests', 'app.test.mjs'),
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      '',
+      "test('critical', () => {",
+      '  return;',
+      '  const a = 1;',
+      '  const b = 1;',
+      '  const c = 1;',
+      '  const d = 1;',
+      '  const e = 1;',
+      '  assert.strictEqual(a + b + c + d + e, 5);',
+      '});',
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+  const retSha = gitCommit(repoDir, 'test: distant early return');
+  const retReceipt = writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/ret-receipt.json', contract, {
+    headSha: retSha,
+    actor: 'verifier-ind',
+  });
+  const retGate = evaluateGate({ contract, receipt: retReceipt, repoDir, diffBase: 'HEAD~2', baseDir: repoDir });
+  assert.equal(retGate.exitCode, 1, `Expected evaluateGate FAIL for distant early return: ${JSON.stringify(retGate)}`);
+  assert.ok(retGate.violations.some((v) => v.code === 'E05_TEST_WEAKENING'));
+
+  // 4. Positive controls: legitimate conditionals, nested arrow returns, assert.throws, and trailing returns
+  const safeDiffs = [
+    [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1,4 +1,9 @@',
+      ' test("x", () => {',
+      '+  if (process.env.CI) {',
+      '+    assert.equal(process.env.CI, "1");',
+      '+  }',
+      '+  if (shouldSkipHelper) return;',
+      '+  const arr = [1, 2].map((v) => { return v * 2; });',
+      '+  assert.throws(() => { throw new Error("expected"); });',
+      '   assert.equal(arr.length, 2);',
+      ' });',
+    ].join('\n'),
+    [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1,3 +1,5 @@',
+      ' function helper(x) {',
+      '+  if (!x) return 0;',
+      '+  return x + 1;',
+      ' }',
+      ' test("y", () => { assert.equal(helper(1), 2); });',
+    ].join('\n'),
+  ];
+
+  for (const okDiff of safeDiffs) {
+    const okRes = detectTestWeakening(okDiff);
+    assert.equal(okRes.weakened, false, `Unexpected weakening for safe diff:\n${okDiff}\nFindings: ${JSON.stringify(okRes.findings)}`);
+  }
+});
+
+test('Tier5 R7-F3: reconcileGraph resolves node.branch/worktree/contract_ref with E05_SELF_APPROVAL and transitionTask ACCEPTED rejects missing branch', (t) => {
+  const contract = makeContract({
+    owner: 'worker-a',
+    endpoint: 'merged',
+    verification: { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: true },
+    authority: { allow_write: true, allow_merge: true, allow_deploy: false, allow_gate_change: false, owner: 'worker-a' },
+  });
+
+  const repoDir = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'csv.mjs'), 'export const v = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
+  });
+
+  // Create branch feat/a with its own commit, then check out main
+  execFileSync('git', ['-C', repoDir, 'checkout', '-b', 'feat/a'], { stdio: 'ignore' });
+  fs.writeFileSync(path.join(repoDir, 'src', 'feat.mjs'), 'export const f = 1;\n', 'utf8');
+  const featSha = gitCommit(repoDir, 'feat: branch commit');
+
+  execFileSync('git', ['-C', repoDir, 'checkout', 'main'], { stdio: 'ignore' });
+  const mainSha = gitHead(repoDir);
+  assert.notEqual(featSha, mainSha);
+
+  writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/main-receipt.json', contract, { headSha: mainSha, actor: 'verifier-ind' });
+  writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/feat-receipt.json', contract, { headSha: featSha, actor: 'verifier-ind' });
+  writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/self-feat-receipt.json', contract, { headSha: featSha, actor: 'worker-a' });
+
+  // 1. reconcileGraph passes with legitimate feat/a receipt while main is checked out
+  const cleanGraph = {
+    graph_id: 'r7-f3-clean',
+    contract_ref: '.stackpowers/contract.json',
+    nodes: [
+      {
+        id: 'A',
+        title: 'Feat A',
+        state: 'ACCEPTED',
+        owner: 'worker-a',
+        branch: 'feat/a',
+        worktree: null,
+        depends_on: [],
+        contract_ref: '.stackpowers/contract.json',
+        evidence_ref: '.stackpowers/runs/t5/feat-receipt.json',
+        invalidated_by: [],
+      },
+    ],
+  };
+  const cleanRec = reconcileGraph(cleanGraph, { repoDir });
+  assert.equal(cleanRec.ok, true, JSON.stringify(cleanRec));
+  assert.equal(cleanRec.reconciled, true);
+  assert.deepEqual(cleanRec.drifts, []);
+
+  // 2. reconcileGraph rejects spoofed main receipt bound to mainSha on branch feat/a
+  const spoofGraph = structuredClone(cleanGraph);
+  spoofGraph.nodes[0].evidence_ref = '.stackpowers/runs/t5/main-receipt.json';
+  const spoofRec = reconcileGraph(spoofGraph, { repoDir });
+  assert.equal(spoofRec.ok, false);
+  assert.equal(spoofRec.exitCode, 1);
+  assert.equal(spoofRec.reconciled, false);
+  assert.ok(spoofRec.drifts.some((d) => d.code === 'EVIDENCE_STALE'));
+
+  // 3. reconcileGraph enforces E05_SELF_APPROVAL from node.contract_ref
+  const selfGraph = structuredClone(cleanGraph);
+  selfGraph.nodes[0].evidence_ref = '.stackpowers/runs/t5/self-feat-receipt.json';
+  const selfRec = reconcileGraph(selfGraph, { repoDir });
+  assert.equal(selfRec.ok, false);
+  assert.equal(selfRec.exitCode, 1);
+  assert.ok(selfRec.drifts.some((d) => d.code === 'E05_SELF_APPROVAL'));
+
+  // 4. reconcileGraph detects contract revision drift from node.contract_ref
+  fs.writeFileSync(
+    path.join(repoDir, '.stackpowers', 'contract-v2.json'),
+    JSON.stringify({ ...contract, revision: 2 }, null, 2),
+    'utf8',
+  );
+  const revGraph = structuredClone(cleanGraph);
+  revGraph.nodes[0].contract_ref = '.stackpowers/contract-v2.json';
+  const revRec = reconcileGraph(revGraph, { repoDir });
+  assert.equal(revRec.ok, false);
+  assert.ok(revRec.drifts.some((d) => d.code === 'EVIDENCE_STALE'));
+
+  // 5. transitionTask(..., to: 'ACCEPTED', repoDir) rejects missing branch instead of falling back to HEAD
+  const missingBrTr = transitionTask({
+    graph: {
+      ...cleanGraph,
+      nodes: [
+        {
+          ...cleanGraph.nodes[0],
+          state: 'VERIFYING',
+          branch: 'feat/does-not-exist',
+          evidence_ref: '.stackpowers/runs/t5/main-receipt.json',
+        },
+      ],
+    },
+    id: 'A',
+    to: 'ACCEPTED',
+    repoDir,
+  });
+  assert.equal(missingBrTr.exitCode, 1);
+  assert.match(missingBrTr.error || '', /branch.*does not exist/i);
+
+  // 6. Positive control: real linked worktree reconciles cleanly
+  const wtDir = makeTempDir(t, 'sp-t5-wt-r7-');
+  fs.rmSync(wtDir, { recursive: true, force: true });
+  t.after(() => {
+    try {
+      execFileSync('git', ['-C', repoDir, 'worktree', 'remove', '--force', wtDir], { stdio: 'ignore' });
+    } catch {
+      // ignore
+    }
+  });
+  execFileSync('git', ['-C', repoDir, 'worktree', 'add', wtDir, '-b', 'feat/wt-r7'], { stdio: 'ignore' });
+  fs.writeFileSync(path.join(wtDir, 'src', 'wt.mjs'), 'export const w = 1;\n', 'utf8');
+  const wtSha = gitCommit(wtDir, 'feat: wt commit');
+  writeFreshPassReceipt(wtDir, '.stackpowers/runs/t5/wt-receipt.json', contract, { headSha: wtSha, actor: 'verifier-ind' });
+
+  const wtRec = reconcileGraph(
+    {
+      graph_id: 'r7-f3-wt',
+      contract_ref: '.stackpowers/contract.json',
+      nodes: [
+        {
+          id: 'W',
+          title: 'Worktree node',
+          state: 'ACCEPTED',
+          owner: 'worker-w',
+          branch: 'feat/wt-r7',
+          worktree: wtDir,
+          depends_on: [],
+          contract_ref: '.stackpowers/contract.json',
+          evidence_ref: '.stackpowers/runs/t5/wt-receipt.json',
+          invalidated_by: [],
+        },
+      ],
+    },
+    { repoDir },
+  );
+  assert.equal(wtRec.ok, true, JSON.stringify(wtRec));
+  assert.equal(wtRec.reconciled, true);
+});
+
+test('Tier5 R7-F4: shipStack enforces E09_BRANCH_CONFLICT, E09_WORKTREE_CONFLICT, and OWNER_REQUIRED without breaking PENDING chains', (t) => {
+  const contract = makeContract({
+    endpoint: 'merge-ready',
+    authority: { allow_write: true, allow_merge: true, allow_deploy: false, allow_gate_change: false, owner: 'orch' },
+  });
+  const repoDir = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'csv.mjs'), 'export const v = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
+    fs.writeFileSync(
+      path.join(dir, '.stackpowers', 'ci-pass.json'),
+      JSON.stringify({ status: 'pass', checks: [{ name: 'unit', status: 'pass' }] }),
+      'utf8',
+    );
+  });
+  execFileSync('git', ['-C', repoDir, 'checkout', '-b', 'feat/a'], { stdio: 'ignore' });
+  fs.writeFileSync(path.join(repoDir, 'src', 'a.mjs'), 'export const a = 1;\n', 'utf8');
+  const aSha = gitCommit(repoDir, 'feat: a');
+  execFileSync('git', ['-C', repoDir, 'checkout', '-b', 'feat/b'], { stdio: 'ignore' });
+  fs.writeFileSync(path.join(repoDir, 'src', 'b.mjs'), 'export const b = 1;\n', 'utf8');
+  const bSha = gitCommit(repoDir, 'feat: b');
+  execFileSync('git', ['-C', repoDir, 'checkout', 'main'], { stdio: 'ignore' });
+
+  const ciPath = path.join(repoDir, '.stackpowers', 'ci-pass.json');
+  writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/a-receipt.json', contract, { headSha: aSha, actor: 'verifier-ind' });
+  writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/b-receipt.json', contract, { headSha: bSha, actor: 'verifier-ind' });
+
+  // 1. E09_BRANCH_CONFLICT across competing ACCEPTED nodes sharing feat/a
+  const dupBranchRes = shipStack({
+    graph: {
+      graph_id: 'r7-f4-branch',
+      contract_ref: '.stackpowers/contract.json',
+      nodes: [
+        {
+          id: 'A',
+          title: 'Node A',
+          state: 'ACCEPTED',
+          owner: 'w1',
+          branch: 'feat/a',
+          worktree: null,
+          depends_on: [],
+          contract_ref: '.stackpowers/contract.json',
+          evidence_ref: '.stackpowers/runs/t5/a-receipt.json',
+          invalidated_by: [],
+        },
+        {
+          id: 'B',
+          title: 'Node B',
+          state: 'ACCEPTED',
+          owner: 'w2',
+          branch: 'feat/a',
+          worktree: null,
+          depends_on: [],
+          contract_ref: '.stackpowers/contract.json',
+          evidence_ref: '.stackpowers/runs/t5/a-receipt.json',
+          invalidated_by: [],
+        },
+      ],
+    },
+    repoDir,
+    trunk: 'main',
+    endpoint: 'merge-ready',
+    authority: 'merge-ready',
+    ciPath,
+  });
+  assert.equal(dupBranchRes.exitCode, 1);
+  assert.equal(dupBranchRes.ready, false);
+  assert.ok(dupBranchRes.results.every((r) => r.blockers.some((b) => /E09_BRANCH_CONFLICT/.test(b))));
+
+  // 2. E09_WORKTREE_CONFLICT across competing ACCEPTED nodes sharing a worktree
+  const wtDir = makeTempDir(t, 'sp-t5-wt-r7f4-');
+  const dupWtRes = shipStack({
+    graph: {
+      graph_id: 'r7-f4-wt',
+      contract_ref: '.stackpowers/contract.json',
+      nodes: [
+        {
+          id: 'A',
+          title: 'Node A',
+          state: 'ACCEPTED',
+          owner: 'w1',
+          branch: 'feat/a',
+          worktree: wtDir,
+          depends_on: [],
+          contract_ref: '.stackpowers/contract.json',
+          evidence_ref: '.stackpowers/runs/t5/a-receipt.json',
+          invalidated_by: [],
+        },
+        {
+          id: 'B',
+          title: 'Node B',
+          state: 'ACCEPTED',
+          owner: 'w2',
+          branch: 'feat/b',
+          worktree: wtDir,
+          depends_on: [],
+          contract_ref: '.stackpowers/contract.json',
+          evidence_ref: '.stackpowers/runs/t5/b-receipt.json',
+          invalidated_by: [],
+        },
+      ],
+    },
+    repoDir,
+    trunk: 'main',
+    endpoint: 'merge-ready',
+    authority: 'merge-ready',
+    ciPath,
+  });
+  assert.equal(dupWtRes.exitCode, 1);
+  assert.equal(dupWtRes.ready, false);
+  assert.ok(dupWtRes.results.every((r) => r.blockers.some((b) => /E09_WORKTREE_CONFLICT/.test(b))));
+
+  // 3. OWNER_REQUIRED on ACCEPTED / MERGE_READY node with null owner
+  for (const st of ['ACCEPTED', 'MERGE_READY']) {
+    const ownerlessRes = shipStack({
+      graph: {
+        graph_id: `r7-f4-owner-${st}`,
+        contract_ref: '.stackpowers/contract.json',
+        nodes: [
+          {
+            id: 'A',
+            title: 'Ownerless node',
+            state: st,
+            owner: null,
+            branch: 'feat/a',
+            worktree: null,
+            depends_on: [],
+            contract_ref: '.stackpowers/contract.json',
+            evidence_ref: '.stackpowers/runs/t5/a-receipt.json',
+            invalidated_by: [],
+          },
+        ],
+      },
+      repoDir,
+      trunk: 'main',
+      endpoint: 'merge-ready',
+      authority: 'merge-ready',
+      ciPath,
+    });
+    assert.equal(ownerlessRes.exitCode, 1);
+    assert.equal(ownerlessRes.ready, false);
+    assert.ok(ownerlessRes.results[0].blockers.some((b) => /OWNER_REQUIRED/.test(b)));
+  }
+
+  // 4. Positive control: distinct branches, MERGED node sharing branch name ignored, PENDING child succeeds
+  const okStack = shipStack({
+    graph: {
+      graph_id: 'r7-f4-ok',
+      contract_ref: '.stackpowers/contract.json',
+      nodes: [
+        {
+          id: 'M',
+          title: 'Already merged',
+          state: 'MERGED',
+          owner: 'w0',
+          branch: 'feat/a',
+          worktree: null,
+          depends_on: [],
+          contract_ref: '.stackpowers/contract.json',
+          evidence_ref: null,
+          invalidated_by: [],
+        },
+        {
+          id: 'A',
+          title: 'Node A',
+          state: 'ACCEPTED',
+          owner: 'w1',
+          branch: 'feat/a',
+          worktree: null,
+          depends_on: ['M'],
+          contract_ref: '.stackpowers/contract.json',
+          evidence_ref: '.stackpowers/runs/t5/a-receipt.json',
+          invalidated_by: [],
+        },
+        {
+          id: 'B',
+          title: 'Node B pending',
+          state: 'PENDING',
+          owner: 'w2',
+          branch: 'feat/b',
+          worktree: null,
+          depends_on: ['A'],
+          contract_ref: '.stackpowers/contract.json',
+          evidence_ref: '.stackpowers/runs/t5/b-receipt.json',
+          invalidated_by: [],
+        },
+      ],
+    },
+    repoDir,
+    trunk: 'main',
+    endpoint: 'merge-ready',
+    authority: 'merge-ready',
+    ciPath,
+  });
+  assert.equal(okStack.exitCode, 0, JSON.stringify(okStack));
+  assert.equal(okStack.ready, true);
+});
+
