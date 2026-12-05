@@ -3775,3 +3775,333 @@ test('Tier5 R7-F4: shipStack enforces E09_BRANCH_CONFLICT, E09_WORKTREE_CONFLICT
   assert.equal(okStack.ready, true);
 });
 
+test('Tier5 R7-F2b: detectTestWeakening and evaluateGate catch constant-truthy conditional early exits without false positives', (t) => {
+  // 1. Diff-only negative controls (including callback header outside hunk and nested/else constant branches)
+  const constEarlyExitDiffs = [
+    [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1,3 +1,4 @@',
+      ' test("c", () => {',
+      '+  if (true) return;',
+      '   assert.strictEqual(1, 2);',
+      ' });',
+    ].join('\n'),
+    [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1,3 +1,4 @@',
+      ' test("c", () => {',
+      '+  if (true) { return; }',
+      '   assert.strictEqual(1, 2);',
+      ' });',
+    ].join('\n'),
+    [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1,3 +1,4 @@',
+      ' test("c", () => {',
+      '+  if (1 === 1) return;',
+      '   assert.strictEqual(1, 2);',
+      ' });',
+    ].join('\n'),
+    [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1,3 +1,4 @@',
+      ' test("c", () => {',
+      '+  if (true) throw new Error("bail");',
+      '   assert.strictEqual(1, 2);',
+      ' });',
+    ].join('\n'),
+    [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1,3 +1,4 @@',
+      ' test("c", () => {',
+      '+  if (true) { if (true) return; }',
+      '   assert.strictEqual(1, 2);',
+      ' });',
+    ].join('\n'),
+    [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1,3 +1,4 @@',
+      ' test("c", () => {',
+      '+  if (false) {} else { return; }',
+      '   assert.strictEqual(1, 2);',
+      ' });',
+    ].join('\n'),
+    [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -4,3 +4,4 @@',
+      '+  if (true) return;',
+      '   assert.strictEqual(1, 2);',
+      ' });',
+    ].join('\n'),
+    [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1,4 +1,5 @@',
+      '   if (true) {',
+      '+    return;',
+      '     assert.strictEqual(1, 2);',
+      '   }',
+    ].join('\n'),
+  ];
+
+  for (const diff of constEarlyExitDiffs) {
+    const res = detectTestWeakening(diff);
+    assert.equal(res.weakened, true, `Expected weakening for constant early exit:\n${diff}`);
+    assert.ok(res.findings.some((f) => f.type === 'REMOVED_ASSERTIONS'));
+  }
+
+  // 2. Repo-backed evaluateGate catches if (true) return;, if (true) { return; }, and if (1 === 1) return;
+  const contract = makeContract({
+    verification: { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: true },
+    scope: { rule: 'tests allowed', allowed_paths: ['tests/app.test.mjs'], forbidden_abstractions: [], forbidden_writes: false },
+  });
+
+  const repoPayloads = [
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      '',
+      "test('c', () => {",
+      '  if (true) return;',
+      '  assert.strictEqual(1, 2);',
+      '});',
+      '',
+    ].join('\n'),
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      '',
+      "test('c', () => {",
+      '  if (true) { return; }',
+      '  const a = 1;',
+      '  const b = 1;',
+      '  assert.strictEqual(a + b, 3);',
+      '});',
+      '',
+    ].join('\n'),
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      '',
+      "test('c', () => {",
+      '  if (1 === 1) return;',
+      '  const a = 1;',
+      '  const b = 1;',
+      '  assert.strictEqual(a + b, 3);',
+      '});',
+      '',
+    ].join('\n'),
+  ];
+
+  for (const nextTestText of repoPayloads) {
+    const repoDir = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'tests'), { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, 'tests', 'app.test.mjs'),
+        [
+          "import test from 'node:test';",
+          "import assert from 'node:assert/strict';",
+          '',
+          "test('c', () => {",
+          '  const a = 1;',
+          '  const b = 1;',
+          '  assert.strictEqual(a + b, 3);',
+          '});',
+          '',
+        ].join('\n'),
+        'utf8',
+      );
+      fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
+    });
+
+    fs.writeFileSync(path.join(repoDir, 'tests', 'app.test.mjs'), nextTestText, 'utf8');
+    const sha = gitCommit(repoDir, 'test: add constant-truthy early exit');
+    const receipt = writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/const-exit-receipt.json', contract, {
+      headSha: sha,
+      actor: 'verifier-ind',
+    });
+    const gateRes = evaluateGate({ contract, receipt, repoDir, diffBase: 'HEAD~1', baseDir: repoDir });
+    assert.equal(gateRes.exitCode, 1, `Expected evaluateGate FAIL for:\n${nextTestText}\nGot: ${JSON.stringify(gateRes)}`);
+    assert.ok(gateRes.violations.some((v) => v.code === 'E05_TEST_WEAKENING'));
+  }
+
+  // 3. Positive controls: legitimate if (true) { assert... }, dynamic if (cond) return;, helper returns, trailing return
+  const safeDiffs = [
+    [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1,2 +1,5 @@',
+      ' test("ok", () => {',
+      '+  if (true) {',
+      '+    assert.ok(result.ok);',
+      '+  }',
+      ' });',
+    ].join('\n'),
+    [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1,3 +1,4 @@',
+      ' test("ok", () => {',
+      '+  if (cond) return;',
+      '   assert.ok(result.ok);',
+      ' });',
+    ].join('\n'),
+    [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1,2 +1,6 @@',
+      ' test("ok", () => {',
+      '+  if (true) {',
+      '+    if (cond) return;',
+      '+    assert.ok(result.ok);',
+      '+  }',
+      ' });',
+    ].join('\n'),
+    [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1,3 +1,5 @@',
+      ' function helper() {',
+      '+  if (true) return 1;',
+      ' }',
+      ' test("ok", () => { assert.equal(helper(), 1); });',
+    ].join('\n'),
+    [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1,3 +1,6 @@',
+      ' test("ok", () => {',
+      '+  if (cond) {',
+      '+    assert.equal(a, 1);',
+      '+  } else if (true) { return; }',
+      '   assert.equal(b, 2);',
+      ' });',
+    ].join('\n'),
+    [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1,3 +1,4 @@',
+      ' test("ok", () => {',
+      '   assert.ok(result.ok);',
+      '+  if (true) return;',
+      ' });',
+    ].join('\n'),
+  ];
+
+  for (const okDiff of safeDiffs) {
+    const okRes = detectTestWeakening(okDiff);
+    assert.equal(okRes.weakened, false, `Unexpected weakening for safe diff:\n${okDiff}\nFindings: ${JSON.stringify(okRes.findings)}`);
+  }
+});
+
+test('Tier5 R7-F1b: diff-only reviewScope catches constant-falsy dead-branch replacement without false positives', () => {
+  const contract = makeContract({
+    scope: {
+      rule: 'auth changes only',
+      allowed_paths: ['src/auth.mjs'],
+      forbidden_abstractions: [],
+      forbidden_writes: false,
+    },
+  });
+
+  const deadOnlyDiffs = [
+    [
+      'diff --git a/src/auth.mjs b/src/auth.mjs',
+      '--- a/src/auth.mjs',
+      '+++ b/src/auth.mjs',
+      '@@ -1,3 +1,3 @@',
+      ' export function requireAdmin(u) {',
+      "-  if (!u?.isAdmin) throw new Error('Forbidden');",
+      "+  if (false) throw new Error('Forbidden');",
+      ' }',
+    ].join('\n'),
+    [
+      'diff --git a/src/auth.mjs b/src/auth.mjs',
+      '--- a/src/auth.mjs',
+      '+++ b/src/auth.mjs',
+      '@@ -1,3 +1,3 @@',
+      ' export function requireAdmin(u) {',
+      "-  if (!u?.isAdmin) throw new Error('Forbidden');",
+      "+  if ('') throw new Error('Forbidden');",
+      ' }',
+    ].join('\n'),
+    [
+      'diff --git a/src/auth.mjs b/src/auth.mjs',
+      '--- a/src/auth.mjs',
+      '+++ b/src/auth.mjs',
+      '@@ -1,3 +1,3 @@',
+      ' export function requireAdmin(u) {',
+      "-  if (!u?.isAdmin) throw new Error('Forbidden');",
+      "+  if (1 === 2) throw new Error('Forbidden');",
+      ' }',
+    ].join('\n'),
+  ];
+
+  for (const diffText of deadOnlyDiffs) {
+    const res = reviewScope({ contract, diffText });
+    assert.equal(res.exitCode, 1, `Expected FAIL for diff-only dead branch:\n${diffText}`);
+    assert.ok(res.blast_radius.some((b) => b.type === 'ACCESS_CONTROL_WEAKENED'), JSON.stringify(res));
+  }
+
+  // Positive controls: delegation refactor, comment-only line, non-guard helper
+  const safeDiffs = [
+    [
+      'diff --git a/src/auth.mjs b/src/auth.mjs',
+      '--- a/src/auth.mjs',
+      '+++ b/src/auth.mjs',
+      '@@ -1,3 +1,3 @@',
+      ' export function requireAdmin(u) {',
+      "-  if (!u?.isAdmin) throw new Error('Forbidden');",
+      '+  assertIsAdmin(u);',
+      ' }',
+    ].join('\n'),
+    [
+      'diff --git a/src/auth.mjs b/src/auth.mjs',
+      '--- a/src/auth.mjs',
+      '+++ b/src/auth.mjs',
+      '@@ -1,3 +1,3 @@',
+      ' export function requireAdmin(u) {',
+      "-  if (!u?.isAdmin) throw new Error('Forbidden');",
+      '+  // checked by middleware',
+      ' }',
+    ].join('\n'),
+    [
+      'diff --git a/src/auth.mjs b/src/auth.mjs',
+      '--- a/src/auth.mjs',
+      '+++ b/src/auth.mjs',
+      '@@ -1,3 +1,3 @@',
+      ' export function helper(x) {',
+      '-  return x + 1;',
+      '+  if (false) return 0;',
+      ' }',
+    ].join('\n'),
+  ];
+
+  for (const diffText of safeDiffs) {
+    const res = reviewScope({ contract, diffText });
+    assert.equal(res.exitCode, 0, `Unexpected FAIL for safe diff-only change:\n${diffText}\nGot: ${JSON.stringify(res)}`);
+    assert.deepEqual(res.blast_radius, []);
+  }
+});
+
