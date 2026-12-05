@@ -92,7 +92,31 @@ function resolveRefFile(refPath, { repoDir = null, graphPath = null, baseDir = n
   return null;
 }
 
-export function validateTaskGraph(graph) {
+function normalizeWorktreeKey(wt, baseDir = null) {
+  if (!isNonEmptyString(wt)) return null;
+  const trimmed = wt.trim();
+  if (baseDir) {
+    let resolved = path.isAbsolute(trimmed) ? path.normalize(trimmed) : path.resolve(baseDir, trimmed);
+    const root = path.parse(resolved).root;
+    if (resolved.length > root.length && (resolved.endsWith(path.sep) || resolved.endsWith('/'))) {
+      resolved = resolved.slice(0, -1);
+    }
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  }
+  let posix = trimmed.replace(/\\/g, '/');
+  const isUnc = posix.startsWith('//');
+  posix = path.posix.normalize(posix);
+  if (isUnc && !posix.startsWith('//')) posix = `/${posix}`;
+  if (posix.length > 1 && posix.endsWith('/') && !/^[A-Za-z]:\/$/.test(posix)) {
+    posix = posix.slice(0, -1);
+  }
+  if (process.platform === 'win32' && (/^[A-Za-z]:(?:\/|$)/.test(posix) || posix.startsWith('//'))) {
+    posix = posix.toLowerCase();
+  }
+  return posix;
+}
+
+export function validateTaskGraph(graph, { repoDir = null, baseDir = null } = {}) {
   const errors = [];
   const ownershipConflicts = [];
   const cycles = [];
@@ -266,6 +290,7 @@ export function validateTaskGraph(graph) {
   }
 
   // Branch & worktree active-writer ownership locks (E09)
+  const wtBase = baseDir ? path.resolve(baseDir) : repoDir ? path.resolve(repoDir) : null;
   const byBranch = new Map();
   const byWorktree = new Map();
   for (const node of graph.nodes) {
@@ -276,7 +301,7 @@ export function validateTaskGraph(graph) {
       byBranch.get(key).push(node);
     }
     if (isNonEmptyString(node.worktree)) {
-      const wkey = node.worktree.trim();
+      const wkey = normalizeWorktreeKey(node.worktree, wtBase);
       if (!byWorktree.has(wkey)) byWorktree.set(wkey, []);
       byWorktree.get(wkey).push(node);
     }
@@ -732,7 +757,8 @@ export function transitionTask({
   });
 
   // Validate graph structural health first
-  const validation = validateTaskGraph(workingGraph);
+  const wtValidationBase = baseDir ? path.resolve(baseDir) : repoDir ? path.resolve(repoDir) : (resolvedGraphPath ? path.dirname(resolvedGraphPath) : null);
+  const validation = validateTaskGraph(workingGraph, { baseDir: wtValidationBase });
   if (!validation.valid) {
     return reject(1, validation.errors.map((e) => e.message).join('; '), {
       violations: validation.errors,
@@ -886,13 +912,14 @@ export function transitionTask({
   }
 
   if (ACTIVE_BRANCH_STATES.has(to)) {
+    const nextWorktreeKey = normalizeWorktreeKey(nextWorktree, wtValidationBase);
     const conflicting = workingGraph.nodes.filter((other) => {
       if (other.id === id || !ACTIVE_BRANCH_STATES.has(other.state)) return false;
       const otherBranch = isNonEmptyString(other.branch) ? other.branch.trim() : null;
-      const otherWorktree = isNonEmptyString(other.worktree) ? other.worktree.trim() : null;
+      const otherWorktreeKey = normalizeWorktreeKey(other.worktree, wtValidationBase);
       return (
         (isNonEmptyString(nextBranch) && otherBranch === nextBranch) ||
-        (isNonEmptyString(nextWorktree) && otherWorktree === nextWorktree)
+        (nextWorktreeKey !== null && otherWorktreeKey === nextWorktreeKey)
       );
     });
     if (conflicting.length > 0) {
@@ -1119,70 +1146,92 @@ export function reconcileGraph(graph, { repoDir = null, baseDir = null } = {}) {
       }
     }
 
-    if (isNonEmptyString(node.evidence_ref) && ['ACCEPTED', 'MERGE_READY', 'MERGED'].includes(node.state)) {
+    if (['ACCEPTED', 'MERGE_READY', 'MERGED'].includes(node.state)) {
       const evRefDir = nodeRepoDir || absRepo;
-      const evAbs =
-        resolveRefFile(node.evidence_ref, { repoDir: evRefDir, baseDir: effectiveBase }) ||
-        (path.isAbsolute(node.evidence_ref) ? node.evidence_ref : path.resolve(effectiveBase, node.evidence_ref));
-      const rLoaded = readJsonSafe(evAbs);
-      if (!rLoaded.ok) {
-        nodeIssues.push({ code: 'EVIDENCE_MISSING', message: rLoaded.error });
+      let resolvedContract = null;
+      const effectiveContractRef = node.contract_ref ?? graph.contract_ref ?? null;
+      if (isNonEmptyString(effectiveContractRef)) {
+        const cFile = resolveRefFile(effectiveContractRef, { repoDir: evRefDir, baseDir: effectiveBase });
+        if (cFile) {
+          const cLoaded = readJsonSafe(cFile);
+          if (!cLoaded.ok) {
+            nodeIssues.push({ code: 'CONTRACT_INVALID', message: cLoaded.error });
+          } else {
+            resolvedContract = cLoaded.data;
+          }
+        } else if (absRepo) {
+          nodeIssues.push({ code: 'CONTRACT_MISSING', message: `Contract ref not found: ${effectiveContractRef}` });
+        }
+      } else if (absRepo) {
+        nodeIssues.push({ code: 'CONTRACT_MISSING', message: `Task "${node.id}" is missing contract_ref` });
+      }
+
+      if (resolvedContract) {
+        const targetEndpoint = node.state === 'MERGED' ? 'merged' : node.state === 'MERGE_READY' ? 'merge-ready' : 'accepted';
+        const authRes = resolveAuthority({ contract: resolvedContract });
+        if (authRes.ok && endpointRank(targetEndpoint) > endpointRank(authRes.allowed_endpoint)) {
+          nodeIssues.push({
+            code: 'E13_AUTHORITY_EXCEEDED',
+            message: `Authority boundary violation (E13): contract endpoint/authority "${authRes.allowed_endpoint}" blocks state "${node.state}" for task "${node.id}"`,
+          });
+        }
+      }
+
+      if (!isNonEmptyString(node.evidence_ref)) {
+        if (absRepo) {
+          nodeIssues.push({
+            code: 'EVIDENCE_MISSING',
+            message: `Task "${node.id}" in state ${node.state} is missing required evidence_ref`,
+          });
+        }
       } else {
-        const val = validateReceipt(rLoaded.data, { baseDir: evRefDir || effectiveBase });
-        if (!val.valid) {
-          nodeIssues.push({ code: 'EVIDENCE_INVALID', message: val.errors.map((e) => e.message).join('; ') });
-        } else if (rLoaded.data.verdict !== 'PASS') {
-          nodeIssues.push({ code: 'E31_NON_PASS_VERDICT', message: `Evidence receipt verdict is ${rLoaded.data.verdict}, expected PASS` });
+        const evAbs =
+          resolveRefFile(node.evidence_ref, { repoDir: evRefDir, baseDir: effectiveBase }) ||
+          (path.isAbsolute(node.evidence_ref) ? node.evidence_ref : path.resolve(effectiveBase, node.evidence_ref));
+        const rLoaded = readJsonSafe(evAbs);
+        if (!rLoaded.ok) {
+          nodeIssues.push({ code: 'EVIDENCE_MISSING', message: rLoaded.error });
         } else {
-          let resolvedContract = null;
-          const effectiveContractRef = node.contract_ref ?? graph.contract_ref ?? null;
-          if (isNonEmptyString(effectiveContractRef)) {
-            const cFile = resolveRefFile(effectiveContractRef, { repoDir: evRefDir, baseDir: effectiveBase });
-            if (cFile) {
-              const cLoaded = readJsonSafe(cFile);
-              if (!cLoaded.ok) {
-                nodeIssues.push({ code: 'CONTRACT_INVALID', message: cLoaded.error });
-              } else {
-                resolvedContract = cLoaded.data;
+          const val = validateReceipt(rLoaded.data, { baseDir: evRefDir || effectiveBase });
+          if (!val.valid) {
+            nodeIssues.push({ code: 'EVIDENCE_INVALID', message: val.errors.map((e) => e.message).join('; ') });
+          } else if (rLoaded.data.verdict !== 'PASS') {
+            nodeIssues.push({ code: 'E31_NON_PASS_VERDICT', message: `Evidence receipt verdict is ${rLoaded.data.verdict}, expected PASS` });
+          } else {
+            const independentRequired =
+              typeof resolvedContract?.verification === 'object' &&
+              resolvedContract?.verification?.independent_required === true;
+            if (independentRequired) {
+              const receiptActor = isNonEmptyString(rLoaded.data?.actor) ? rLoaded.data.actor.trim() : '';
+              const owners = new Set(
+                [
+                  ...resolveContractOwners(resolvedContract),
+                  isNonEmptyString(node.owner) ? node.owner.trim() : null,
+                  ...(Array.isArray(node.owner_history)
+                    ? node.owner_history.map((o) => (isNonEmptyString(o) ? o.trim() : null))
+                    : []),
+                ].filter(Boolean),
+              );
+              if (receiptActor && owners.has(receiptActor)) {
+                nodeIssues.push({
+                  code: 'E05_SELF_APPROVAL',
+                  message: `Actor "${receiptActor}" cannot self-approve task "${node.id}" requiring independent verification`,
+                });
               }
-            } else if (absRepo) {
-              nodeIssues.push({ code: 'CONTRACT_MISSING', message: `Contract ref not found: ${effectiveContractRef}` });
             }
-          }
 
-          const independentRequired =
-            typeof resolvedContract?.verification === 'object' &&
-            resolvedContract?.verification?.independent_required === true;
-          if (independentRequired) {
-            const receiptActor = isNonEmptyString(rLoaded.data?.actor) ? rLoaded.data.actor.trim() : '';
-            const owners = new Set(
-              [
-                ...resolveContractOwners(resolvedContract),
-                isNonEmptyString(node.owner) ? node.owner.trim() : null,
-                ...(Array.isArray(node.owner_history)
-                  ? node.owner_history.map((o) => (isNonEmptyString(o) ? o.trim() : null))
-                  : []),
-              ].filter(Boolean),
-            );
-            if (receiptActor && owners.has(receiptActor)) {
-              nodeIssues.push({
-                code: 'E05_SELF_APPROVAL',
-                message: `Actor "${receiptActor}" cannot self-approve task "${node.id}" requiring independent verification`,
+            if (absRepo && nodeRepoDir && !(isNonEmptyString(node.branch) && !branchSha && node.state !== 'MERGED')) {
+              const fresh = checkFreshness({
+                receipt: rLoaded.data,
+                contract: resolvedContract,
+                repoDir: nodeRepoDir,
+                headSha: branchSha,
+                owner: node.owner ?? null,
+                ownerHistory: Array.isArray(node.owner_history) ? node.owner_history : [],
               });
-            }
-          }
-
-          if (absRepo && nodeRepoDir && !(isNonEmptyString(node.branch) && !branchSha && node.state !== 'MERGED')) {
-            const fresh = checkFreshness({
-              receipt: rLoaded.data,
-              contract: resolvedContract,
-              repoDir: nodeRepoDir,
-              headSha: branchSha,
-              owner: node.owner ?? null,
-              ownerHistory: Array.isArray(node.owner_history) ? node.owner_history : [],
-            });
-            if (!fresh.fresh) {
-              nodeIssues.push({ code: 'EVIDENCE_STALE', message: fresh.mismatches.map((m) => m.message).join('; ') });
+              if (!fresh.fresh) {
+                nodeIssues.push({ code: 'EVIDENCE_STALE', message: fresh.mismatches.map((m) => m.message).join('; ') });
+              }
             }
           }
         }
