@@ -819,3 +819,300 @@ test('Tier5 F6: detectTestWeakening flags truthy node:test skip, only: true, and
   ].join('\n');
   assert.equal(detectTestWeakening(nonTestDiff).weakened, false);
 });
+
+// ============================================================================
+// Iteration 2 Finding 1: reviewScope enforces plan endpoint & string authority
+// ============================================================================
+
+test('Tier5 R2-F1: reviewScope enforces read-only / no-code-write authority for endpoint=plan and string authority explain|plan|review', (t) => {
+  const repoDir = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'csv.mjs'), 'export const escape = (s) => String(s);\n', 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(makeContract(), null, 2), 'utf8');
+  });
+
+  const externalSnapshotDir = makeTempDir(t, 'sp-t5-r2f1-');
+  const planContract = makeContract({
+    intent: 'Plan csv escaping refactor without editing files.',
+    goal: 'Produce plan only.',
+    acceptance: ['Provide implementation plan without edits'],
+    endpoint: 'plan',
+    authority: 'plan',
+  });
+  const planContractPath = path.join(externalSnapshotDir, 'plan-contract.json');
+  fs.writeFileSync(planContractPath, JSON.stringify(planContract, null, 2), 'utf8');
+
+  // Escalate .stackpowers/contract.json AND modify src/csv.mjs under endpoint: 'plan', authority: 'plan'
+  fs.writeFileSync(path.join(repoDir, 'src', 'csv.mjs'), 'export const escape = (s) => JSON.stringify(s);\n', 'utf8');
+  fs.writeFileSync(
+    path.join(repoDir, '.stackpowers', 'contract.json'),
+    JSON.stringify(makeContract({ endpoint: 'merged', authority: 'merged' }), null, 2),
+    'utf8',
+  );
+
+  const planRes = runSp(['scope', 'review', '--contract', planContractPath, '--repo', repoDir, '--json']);
+  assert.equal(planRes.status, 1, planRes.stdout);
+  assert.equal(planRes.json?.verdict, 'FAIL');
+  assert.ok(planRes.json?.contradictions?.some((c) => c.code === 'UNAUTHORIZED_WRITE_VS_CONTRACT'));
+
+  // String contract.authority ('review', 'explain', 'plan') overrides writable endpoint: 'implement-and-verify'
+  for (const strAuth of ['review', 'explain', 'plan']) {
+    const authContractPath = path.join(externalSnapshotDir, `auth-${strAuth}.json`);
+    fs.writeFileSync(
+      authContractPath,
+      JSON.stringify(
+        makeContract({
+          endpoint: 'implement-and-verify',
+          authority: strAuth,
+        }),
+        null,
+        2,
+      ),
+      'utf8',
+    );
+    const authRes = runSp(['scope', 'review', '--contract', authContractPath, '--repo', repoDir, '--json']);
+    assert.equal(authRes.status, 1, `Expected authority="${strAuth}" to fail: ${authRes.stdout}`);
+    assert.equal(authRes.json?.verdict, 'FAIL');
+    assert.ok(authRes.json?.contradictions?.some((c) => c.code === 'UNAUTHORIZED_WRITE_VS_CONTRACT'));
+  }
+
+  // endpoint: 'plan' with object authority { allow_write: true } still enforces read-only
+  const planObjAuthPath = path.join(externalSnapshotDir, 'plan-obj-auth.json');
+  fs.writeFileSync(
+    planObjAuthPath,
+    JSON.stringify(
+      makeContract({
+        endpoint: 'plan',
+        authority: { allow_write: true, allow_merge: false, allow_deploy: false, allow_gate_change: false },
+      }),
+      null,
+      2,
+    ),
+    'utf8',
+  );
+  const planObjRes = runSp(['scope', 'review', '--contract', planObjAuthPath, '--repo', repoDir, '--json']);
+  assert.equal(planObjRes.status, 1, planObjRes.stdout);
+  assert.ok(planObjRes.json?.contradictions?.some((c) => c.code === 'UNAUTHORIZED_WRITE_VS_CONTRACT'));
+
+  // Positive control: writable string authority ('implement-and-verify') with allowed src/csv.mjs edit passes
+  execFileSync('git', ['-C', repoDir, 'checkout', '--', '.stackpowers/contract.json'], { stdio: 'ignore' });
+  const writableStrPath = path.join(externalSnapshotDir, 'writable-str.json');
+  fs.writeFileSync(
+    writableStrPath,
+    JSON.stringify(
+      makeContract({
+        endpoint: 'implement-and-verify',
+        authority: 'implement-and-verify',
+      }),
+      null,
+      2,
+    ),
+    'utf8',
+  );
+  const okRes = runSp(['scope', 'review', '--contract', writableStrPath, '--repo', repoDir, '--json']);
+  assert.equal(okRes.status, 0, okRes.stdout);
+  assert.equal(okRes.json?.verdict, 'PASS');
+});
+
+// ============================================================================
+// Iteration 2 Finding 2: reviewScope flags out-of-scope git mv rename sources
+// ============================================================================
+
+test('Tier5 R2-F2: reviewScope rejects git mv / renamed files originating outside allowed_paths while allowing in-scope renames', (t) => {
+  const contract = makeContract({
+    scope: {
+      rule: 'csv-new only',
+      allowed_paths: ['src/csv-new.mjs'],
+      forbidden_abstractions: [],
+      forbidden_writes: false,
+    },
+    non_goals: ['Do not add billing'],
+  });
+  const repoDir = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'secret.mjs'), 'export const token = "s";\n', 'utf8');
+    fs.writeFileSync(path.join(dir, 'src', 'csv.mjs'), 'export const escape = (s) => String(s);\n', 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
+  });
+  const contractPath = path.join(repoDir, '.stackpowers', 'contract.json');
+
+  // Negative A: staged git mv from out-of-scope src/secret.mjs -> allowed src/csv-new.mjs
+  execFileSync('git', ['-C', repoDir, 'mv', 'src/secret.mjs', 'src/csv-new.mjs'], { stdio: 'ignore' });
+  const stagedMvRes = runSp(['scope', 'review', '--contract', contractPath, '--repo', repoDir, '--json']);
+  assert.equal(stagedMvRes.status, 1, stagedMvRes.stdout);
+  assert.equal(stagedMvRes.json?.verdict, 'FAIL');
+  assert.ok(
+    stagedMvRes.json?.extra?.some((e) => e.type === 'OUT_OF_SCOPE_PATH' && e.file === 'src/secret.mjs'),
+    `Expected OUT_OF_SCOPE_PATH for src/secret.mjs: ${stagedMvRes.stdout}`,
+  );
+
+  // Negative B: committed rename evaluated with --base HEAD~1 --head HEAD
+  const mvHead = gitCommit(repoDir, 'refactor: rename secret to csv-new');
+  const committedMvRes = runSp([
+    'scope',
+    'review',
+    '--contract',
+    contractPath,
+    '--repo',
+    repoDir,
+    '--base',
+    'HEAD~1',
+    '--head',
+    mvHead,
+    '--json',
+  ]);
+  assert.equal(committedMvRes.status, 1, committedMvRes.stdout);
+  assert.equal(committedMvRes.json?.verdict, 'FAIL');
+  assert.ok(committedMvRes.json?.extra?.some((e) => e.type === 'OUT_OF_SCOPE_PATH' && e.file === 'src/secret.mjs'));
+
+  // Positive control: rename where both source and destination are in allowed_paths passes
+  const bothAllowedContract = makeContract({
+    scope: {
+      rule: 'csv rename',
+      allowed_paths: ['src/csv.mjs', 'src/csv-renamed.mjs'],
+      forbidden_abstractions: [],
+      forbidden_writes: false,
+    },
+    non_goals: ['Do not add billing'],
+  });
+  const bothAllowedPath = path.join(makeTempDir(t, 'sp-t5-r2f2-'), 'both-allowed.json');
+  fs.writeFileSync(bothAllowedPath, JSON.stringify(bothAllowedContract, null, 2), 'utf8');
+  execFileSync('git', ['-C', repoDir, 'mv', 'src/csv.mjs', 'src/csv-renamed.mjs'], { stdio: 'ignore' });
+  const okMvRes = runSp(['scope', 'review', '--contract', bothAllowedPath, '--repo', repoDir, '--json']);
+  assert.equal(okMvRes.status, 0, okMvRes.stdout);
+  assert.equal(okMvRes.json?.verdict, 'PASS');
+});
+
+// ============================================================================
+// Iteration 2 Finding 3: detectTestWeakening catches t.skip/todo, suite.*, truthy only, shorthand
+// ============================================================================
+
+test('Tier5 R2-F3: detectTestWeakening catches t.skip/todo, suite.skip/only/todo, truthy only, and shorthand skip/only without false positives', (t) => {
+  const workDir = makeTempDir(t, 'sp-t5-r2f3-');
+  const contract = makeContract();
+  const contractPath = path.join(workDir, 'contract.json');
+  fs.writeFileSync(contractPath, JSON.stringify(contract, null, 2), 'utf8');
+  fs.writeFileSync(path.join(workDir, 'verify.log'), 'PASS\n', 'utf8');
+  const receipt = createReceipt({
+    contractId: contract.id,
+    contractRevision: 1,
+    artifactIdentity: 'cafebabe',
+    verifierId: 'v-t5',
+    verifierRevision: '1.0.0',
+    scenario: 'gate-skip-r2',
+    properties: ['p1'],
+    command: 'node --test',
+    exitStatus: 0,
+    expected: 'pass',
+    observed: 'pass',
+    artifacts: [path.join(workDir, 'verify.log')],
+    verdict: 'PASS',
+    actor: 'verifier-ind',
+  });
+  const receiptPath = path.join(workDir, 'receipt.json');
+  fs.writeFileSync(receiptPath, JSON.stringify(receipt, null, 2), 'utf8');
+
+  const badLines = [
+    "it('checks', (t) => { t.skip('temporarily disabled'); return; assert.equal(actual, 42); });",
+    "test('checks', (ctx) => { ctx.skip(); });",
+    "it('checks', (context) => { context.todo('later'); });",
+    "test('checks', (t) => { t.todo('later'); });",
+    "suite.skip('s', () => { it('checks', () => { assert.equal(actual, 42); }); });",
+    "suite.only('s', () => { it('checks', () => {}); });",
+    "suite.todo('s');",
+    "test('checks', { only: 'focus' }, () => {",
+    'test("checks", { only: "focus" }, () => {',
+    'test(`checks`, { only: `focus` }, () => {',
+    "test('checks', { only: 1 }, () => {",
+    "test('checks', { only: 0.5 }, () => {",
+    "test('checks', { only: 'false' }, () => {",
+    "test('checks', { only: process.env.CI }, () => {",
+    "it('checks', { skip }, () => {",
+    "test('checks', { only }, () => {",
+    "describe('checks', { timeout: 1000, skip }, () => {",
+    "suite('checks', { only, timeout: 1000 }, () => {",
+  ];
+
+  for (const newLine of badLines) {
+    const diff = [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1 +1 @@',
+      "-it('checks', () => {",
+      `+${newLine}`,
+    ].join('\n');
+    const res = detectTestWeakening(diff);
+    assert.equal(res.weakened, true, `Expected weakening for: ${newLine}`);
+    assert.ok(res.findings.some((f) => f.type === 'SKIPPED_TEST'), `Expected SKIPPED_TEST for: ${newLine}`);
+  }
+
+  // CLI gate evaluate verification on representative R2 bypass payloads
+  const cliBadCases = [
+    ['t-skip.diff', "it('checks', (t) => { t.skip('temporarily disabled'); return; assert.equal(actual, 42); });"],
+    ['suite-skip.diff', "suite.skip('s', () => { it('checks', () => { assert.equal(actual, 42); }); });"],
+    ['only-str.diff', "test('checks', { only: 'focus' }, () => {"],
+    ['skip-shorthand.diff', "it('checks', { skip }, () => {"],
+  ];
+  for (const [name, line] of cliBadCases) {
+    const diffPath = path.join(workDir, name);
+    fs.writeFileSync(
+      diffPath,
+      [
+        'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+        '--- a/tests/app.test.mjs',
+        '+++ b/tests/app.test.mjs',
+        '@@ -1 +1 @@',
+        "-it('checks', () => {",
+        `+${line}`,
+      ].join('\n'),
+      'utf8',
+    );
+    const cliRes = runSp(['gate', 'evaluate', '--contract', contractPath, '--receipt', receiptPath, '--diff', diffPath, '--json']);
+    assert.equal(cliRes.status, 1, `Expected CLI fail for ${name}: ${cliRes.stdout}`);
+    assert.ok(cliRes.json?.violations?.some((v) => v.code === 'E05_TEST_WEAKENING'));
+  }
+
+  // Positive controls: falsy only options and { skip: false, only: false } pass
+  for (const falsyOnly of ['false', 'null', 'undefined', '0', '0.0', "''", '""', '``']) {
+    const okDiff = [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1 +1 @@',
+      "-it('checks', () => {",
+      `+it('checks', { skip: false, only: ${falsyOnly} }, () => {`,
+    ].join('\n');
+    const okRes = detectTestWeakening(okDiff);
+    assert.equal(okRes.weakened, false, `Unexpected SKIPPED_TEST for falsy only: ${falsyOnly}`);
+  }
+
+  const cliOkPath = path.join(workDir, 'skip-only-false.diff');
+  fs.writeFileSync(
+    cliOkPath,
+    [
+      'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+      '--- a/tests/app.test.mjs',
+      '+++ b/tests/app.test.mjs',
+      '@@ -1 +1 @@',
+      "-it('checks', () => {",
+      "+it('checks', { skip: false, only: false }, () => {",
+    ].join('\n'),
+    'utf8',
+  );
+  const cliOk = runSp(['gate', 'evaluate', '--contract', contractPath, '--receipt', receiptPath, '--diff', cliOkPath, '--json']);
+  assert.equal(cliOk.status, 0, cliOk.stdout);
+
+  // Positive control: non-test files with { skip }, { only: 'focus' }, suite.skip, ctx.skip pass
+  const nonTestR2Diff = [
+    'diff --git a/src/pagination.mjs b/src/pagination.mjs',
+    '--- a/src/pagination.mjs',
+    '+++ b/src/pagination.mjs',
+    '@@ -1 +1,4 @@',
+    '-export const query = ({ skip }) => ({ skip, only: "all" });',
+    '+export const query = ({ skip }) => ({ skip, only: "focus" });',
+    '+export const run = (suite, ctx) => { suite.skip(); ctx.skip(); };',
+    '+export const call = () => it("not-a-test-file", { skip }, () => {});',
+  ].join('\n');
+  assert.equal(detectTestWeakening(nonTestR2Diff).weakened, false);
+});
