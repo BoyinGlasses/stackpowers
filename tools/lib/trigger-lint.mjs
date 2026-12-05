@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
@@ -119,24 +120,172 @@ export function lintSkillTriggers({ rootDir = process.cwd(), overlapThreshold = 
   };
 }
 
-function probeBinary(name) {
-  const isWin = process.platform === 'win32';
-  let resolvedPath = null;
+const PROBE_CACHE_PATH = path.join(os.tmpdir(), 'stackpowers-probe-cache-v1.json');
+const PROBE_CACHE_TTL_MS = 300_000;
+const hostCapabilitiesCache = new Map();
+
+function getDirEntries(dir, dirCache) {
+  if (dirCache.has(dir)) return dirCache.get(dir);
   try {
-    const locator = isWin ? 'where.exe' : 'which';
-    const out = execFileSync(locator, [name], { encoding: 'utf8', timeout: 2500, stdio: ['ignore', 'pipe', 'ignore'] });
-    const first = out.split(/\r?\n/).map((l) => l.trim()).find(Boolean);
-    if (first) resolvedPath = first;
+    const names = fs.readdirSync(dir);
+    const map = new Map();
+    for (const entryName of names) {
+      const lower = entryName.toLowerCase();
+      if (!map.has(lower)) map.set(lower, entryName);
+    }
+    dirCache.set(dir, map);
+    return map;
+  } catch {
+    dirCache.set(dir, null);
+    return null;
+  }
+}
+
+function resolveBinaryOnPath(name, dirCache = new Map()) {
+  const pathVal = process.env.PATH ?? process.env.Path ?? '';
+  if (!pathVal) return null;
+  const dirs = pathVal
+    .split(path.delimiter)
+    .map((d) => d.trim().replace(/^"(.*)"$/, '$1'))
+    .filter(Boolean);
+  if (dirs.length === 0) return null;
+
+  const isWin = process.platform === 'win32';
+  if (isWin) {
+    const rawPathext = process.env.PATHEXT ?? process.env.Pathext ?? '.COM;.EXE;.BAT;.CMD';
+    const pathext = rawPathext
+      .split(';')
+      .map((ext) => ext.trim())
+      .filter(Boolean)
+      .map((ext) => (ext.startsWith('.') ? ext : `.${ext}`));
+    const pathextSet = new Set(pathext.map((ext) => ext.toLowerCase()));
+    const nameExt = path.extname(name).toLowerCase();
+    const hasExecutableExt = Boolean(nameExt && pathextSet.has(nameExt));
+
+    for (const dir of dirs) {
+      const entries = getDirEntries(dir, dirCache);
+      if (!entries) continue;
+
+      if (hasExecutableExt) {
+        const exact = entries.get(name.toLowerCase());
+        if (exact) {
+          const candidate = path.join(dir, exact);
+          try {
+            if (fs.statSync(candidate).isFile()) return candidate;
+          } catch {
+            // ignore inaccessible entry
+          }
+        }
+      }
+
+      for (const ext of pathext) {
+        const exact = entries.get(`${name}${ext}`.toLowerCase());
+        if (!exact) continue;
+        const candidate = path.join(dir, exact);
+        try {
+          if (fs.statSync(candidate).isFile()) return candidate;
+        } catch {
+          // ignore inaccessible entry
+        }
+      }
+    }
+    return null;
+  }
+
+  for (const dir of dirs) {
+    const candidate = path.join(dir, name);
+    try {
+      const st = fs.statSync(candidate);
+      if (!st.isFile()) continue;
+      fs.accessSync(candidate, fs.constants.X_OK);
+      return candidate;
+    } catch {
+      // ignore missing or non-executable entry
+    }
+  }
+  return null;
+}
+
+function readProbeDiskCache() {
+  if (process.env.SP_DISABLE_PROBE_CACHE === '1') return null;
+  try {
+    const raw = fs.readFileSync(PROBE_CACHE_PATH, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return parsed;
+  } catch {
+    return {};
+  }
+}
+
+function writeProbeDiskCache(updates) {
+  if (process.env.SP_DISABLE_PROBE_CACHE === '1') return;
+  if (!updates || Object.keys(updates).length === 0) return;
+  const tmpFile = `${PROBE_CACHE_PATH}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+  try {
+    const now = Date.now();
+    const existing = readProbeDiskCache() || {};
+    const merged = {};
+    for (const [k, v] of Object.entries({ ...existing, ...updates })) {
+      if (v && typeof v === 'object' && typeof v.cachedAt === 'number' && now - v.cachedAt < PROBE_CACHE_TTL_MS) {
+        merged[k] = v;
+      }
+    }
+    fs.writeFileSync(tmpFile, JSON.stringify(merged), 'utf8');
+    fs.renameSync(tmpFile, PROBE_CACHE_PATH);
+  } catch {
+    // best-effort cache write; ignore EPERM/EBUSY/ENOENT under concurrency
+  } finally {
+    try {
+      if (fs.existsSync(tmpFile)) fs.rmSync(tmpFile, { force: true });
+    } catch {
+      // ignore cleanup error
+    }
+  }
+}
+
+function probeBinary(name, { dirCache = new Map(), diskCache = undefined, diskUpdates = null } = {}) {
+  const isWin = process.platform === 'win32';
+  const resolvedPath = resolveBinaryOnPath(name, dirCache);
+  if (!resolvedPath) return { available: false, version: null, path: null };
+
+  let stat = null;
+  try {
+    stat = fs.statSync(resolvedPath);
+    if (!stat.isFile()) return { available: false, version: null, path: null };
   } catch {
     return { available: false, version: null, path: null };
   }
 
-  if (!resolvedPath) return { available: false, version: null, path: null };
+  const cacheDisabled = process.env.SP_DISABLE_PROBE_CACHE === '1';
+  const activeDiskCache = cacheDisabled ? null : diskCache !== undefined ? diskCache : readProbeDiskCache();
+  if (activeDiskCache) {
+    const cached = activeDiskCache[resolvedPath];
+    const now = Date.now();
+    if (
+      cached &&
+      typeof cached === 'object' &&
+      cached.mtimeMs === stat.mtimeMs &&
+      cached.size === stat.size &&
+      typeof cached.cachedAt === 'number' &&
+      now >= cached.cachedAt &&
+      now - cached.cachedAt < PROBE_CACHE_TTL_MS
+    ) {
+      const hit = {
+        available: Boolean(cached.available),
+        version: cached.version ?? null,
+        path: resolvedPath,
+      };
+      if (cached.reason) hit.reason = cached.reason;
+      return hit;
+    }
+  }
 
+  let result;
   try {
     let verOut;
     if (isWin && /\.(cmd|bat)$/i.test(resolvedPath)) {
-      verOut = execFileSync('cmd.exe', ['/d', '/c', `"${resolvedPath}"`, '--version'], {
+      verOut = execFileSync('cmd.exe', ['/d', '/c', resolvedPath, '--version'], {
         encoding: 'utf8',
         timeout: 2500,
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -149,27 +298,81 @@ function probeBinary(name) {
       });
     }
     const line = String(verOut || '').split(/\r?\n/).map((l) => l.trim()).find(Boolean) || 'unknown';
-    return { available: true, version: line, path: resolvedPath };
+    result = { available: true, version: line, path: resolvedPath };
   } catch {
-    return { available: false, version: null, path: resolvedPath, reason: 'binary failed --version probe' };
+    result = { available: false, version: null, path: resolvedPath, reason: 'binary failed --version probe' };
   }
+
+  if (!cacheDisabled) {
+    const entry = {
+      available: result.available,
+      version: result.version,
+      ...(result.reason ? { reason: result.reason } : {}),
+      mtimeMs: stat.mtimeMs,
+      size: stat.size,
+      cachedAt: Date.now(),
+    };
+    if (diskUpdates) {
+      diskUpdates[resolvedPath] = entry;
+    } else {
+      writeProbeDiskCache({ [resolvedPath]: entry });
+    }
+  }
+
+  return result;
+}
+
+function cloneHostCapabilities(caps) {
+  return {
+    node: { ...caps.node },
+    git: { ...caps.git },
+    claude: { ...caps.claude },
+    agy: { ...caps.agy },
+    codex: { ...caps.codex },
+    gh: { ...caps.gh },
+    opencode: { ...caps.opencode },
+    cursor: { ...caps.cursor },
+    subagents_via_sp_cli: caps.subagents_via_sp_cli,
+    background_wake_daemon: caps.background_wake_daemon,
+  };
 }
 
 export function detectHostCapabilities() {
-  const opencodeProbe = probeBinary('opencode');
-  const cursorProbe = probeBinary('cursor');
-  return {
+  const pathEnv = process.env.PATH ?? process.env.Path ?? '';
+  const pathextEnv = process.env.PATHEXT ?? process.env.Pathext ?? '';
+  const cacheDisabled = process.env.SP_DISABLE_PROBE_CACHE === '1';
+  const cacheKey = `${process.platform}\0${pathEnv}\0${pathextEnv}\0${cacheDisabled ? '1' : '0'}`;
+
+  if (hostCapabilitiesCache.has(cacheKey)) {
+    return cloneHostCapabilities(hostCapabilitiesCache.get(cacheKey));
+  }
+
+  const dirCache = new Map();
+  const diskCache = cacheDisabled ? null : readProbeDiskCache();
+  const diskUpdates = cacheDisabled ? null : {};
+  const opts = { dirCache, diskCache, diskUpdates };
+
+  const opencodeProbe = probeBinary('opencode', opts);
+  const cursorProbe = probeBinary('cursor', opts);
+  const caps = {
     node: { available: true, version: process.version, path: process.execPath },
-    git: probeBinary('git'),
-    claude: probeBinary('claude'),
-    agy: probeBinary('agy'),
-    codex: probeBinary('codex'),
-    gh: probeBinary('gh'),
+    git: probeBinary('git', opts),
+    claude: probeBinary('claude', opts),
+    agy: probeBinary('agy', opts),
+    codex: probeBinary('codex', opts),
+    gh: probeBinary('gh', opts),
     opencode: { ...opencodeProbe, status: opencodeProbe.available ? 'live' : 'unverified-live' },
     cursor: { ...cursorProbe, status: cursorProbe.available ? 'live' : 'unsupported' },
     subagents_via_sp_cli: false,
     background_wake_daemon: false,
   };
+
+  if (!cacheDisabled && diskUpdates && Object.keys(diskUpdates).length > 0) {
+    writeProbeDiskCache(diskUpdates);
+  }
+
+  hostCapabilitiesCache.set(cacheKey, caps);
+  return cloneHostCapabilities(caps);
 }
 
 function inspectRepoContext(repoDir) {
