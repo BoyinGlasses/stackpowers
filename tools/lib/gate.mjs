@@ -1406,6 +1406,474 @@ function extractCallbackBodySpanFromArg(text, argStart, argEnd) {
   return { bodyStart: bodySearchStart + 1, bodyEnd: brace.endIdx };
 }
 
+function splitTopLevelSemicolonForGate(str) {
+  const parts = [];
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  let quote = null;
+  let start = 0;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (quote) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') { quote = ch; continue; }
+    if (ch === '(') parenDepth++;
+    else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+    else if (ch === '[') bracketDepth++;
+    else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (ch === '{') braceDepth++;
+    else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
+    else if (ch === ';' && parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
+      parts.push(str.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(str.slice(start));
+  return parts;
+}
+
+function isDoWhileTailForGate(masked, whileIdx) {
+  let k = whileIdx - 1;
+  while (k >= 0 && /\s/.test(masked[k])) k--;
+  if (k < 0) return false;
+  if (masked[k] === '}') {
+    let depth = 1;
+    let j = k - 1;
+    while (j >= 0 && depth > 0) {
+      if (masked[j] === '}') depth++;
+      else if (masked[j] === '{') depth--;
+      j--;
+    }
+    if (depth === 0) {
+      const beforeBlock = masked.slice(0, j + 1);
+      if (/(?:^|[^A-Za-z0-9_$.])do\s*$/.test(beforeBlock)) return true;
+    }
+  } else if (masked[k] === ';') {
+    let j = k - 1;
+    let pDepth = 0;
+    while (j >= 0) {
+      const ch = masked[j];
+      if (ch === ')') pDepth++;
+      else if (ch === '(') pDepth = Math.max(0, pDepth - 1);
+      else if (pDepth === 0 && (ch === ';' || ch === '{' || ch === '}')) break;
+      j--;
+    }
+    const stmt = masked.slice(j + 1, k).trimStart();
+    if (/^do(?![A-Za-z0-9_$])/.test(stmt)) return true;
+  }
+  return false;
+}
+
+function isBareBlockStartForGate(text, scanStart, braceIdx) {
+  const before = maskJsStringsWithSpaces(text.slice(scanStart, braceIdx)).trimEnd();
+  if (!before) return true;
+  const lastCh = before[before.length - 1];
+  if (lastCh === ';' || lastCh === '}') return true;
+  if (/[=([,:?&|+\-*/%!~<>^]/.test(lastCh)) return false;
+  if (before.endsWith('=>')) return false;
+  const kwM = before.match(/(?:^|[^A-Za-z0-9_$])([A-Za-z_$][\w$]*)$/);
+  if (kwM) {
+    const kw = kwM[1];
+    if (
+      ['return', 'throw', 'yield', 'await', 'else', 'do', 'try', 'finally', 'case', 'default', 'export', 'const', 'let', 'var', 'new', 'typeof', 'void', 'delete', 'in', 'instanceof'].includes(kw)
+    ) {
+      return false;
+    }
+  }
+  if (lastCh === ')') return false;
+  return true;
+}
+
+function parseTryConstructForGate(text, tryIdx, endLimit) {
+  let k = tryIdx + 3;
+  while (k < endLimit && /\s/.test(text[k])) k++;
+  if (text[k] !== '{') return null;
+  const tryBrace = readBalancedBracesForGate(text, k);
+  if (!tryBrace || tryBrace.endIdx >= endLimit) return null;
+  let cursor = tryBrace.endIdx + 1;
+  let catchSpan = null;
+  let finallySpan = null;
+  const afterTry = text.slice(cursor, endLimit);
+  const catchM = afterTry.match(/^\s*catch(?![A-Za-z0-9_$])/);
+  if (catchM) {
+    let cPos = cursor + catchM[0].length;
+    while (cPos < endLimit && /\s/.test(text[cPos])) cPos++;
+    if (text[cPos] === '(') {
+      const bal = readBalancedParens(text, cPos);
+      if (!bal || bal.endIdx >= endLimit) return null;
+      cPos = bal.endIdx + 1;
+      while (cPos < endLimit && /\s/.test(text[cPos])) cPos++;
+    }
+    if (text[cPos] !== '{') return null;
+    const catchBrace = readBalancedBracesForGate(text, cPos);
+    if (!catchBrace || catchBrace.endIdx >= endLimit) return null;
+    catchSpan = { innerStart: cPos + 1, innerEnd: catchBrace.endIdx };
+    cursor = catchBrace.endIdx + 1;
+  }
+  const afterCatch = text.slice(cursor, endLimit);
+  const finallyM = afterCatch.match(/^\s*finally(?![A-Za-z0-9_$])\s*\{/);
+  if (finallyM) {
+    const finOpen = cursor + finallyM[0].length - 1;
+    const finBrace = readBalancedBracesForGate(text, finOpen);
+    if (!finBrace || finBrace.endIdx >= endLimit) return null;
+    finallySpan = { innerStart: finOpen + 1, innerEnd: finBrace.endIdx };
+    cursor = finBrace.endIdx + 1;
+  }
+  if (!catchSpan && !finallySpan) return null;
+  return {
+    trySpan: { innerStart: k + 1, innerEnd: tryBrace.endIdx },
+    catchSpan,
+    finallySpan,
+    endIdx: cursor,
+  };
+}
+
+function parseDoConstructForGate(text, doIdx, endLimit) {
+  let k = doIdx + 2;
+  while (k < endLimit && /\s/.test(text[k])) k++;
+  if (k >= endLimit) return null;
+  const body = parseGateBranchStatement(text, k);
+  if (!body || body.endIdx >= endLimit) return null;
+  const afterBody = text.slice(body.endIdx, endLimit);
+  const whileM = afterBody.match(/^\s*while\s*\(/);
+  if (!whileM) return null;
+  const openParenIdx = body.endIdx + whileM[0].length - 1;
+  const bal = readBalancedParens(text, openParenIdx);
+  if (!bal || bal.endIdx >= endLimit) return null;
+  let endIdx = bal.endIdx + 1;
+  while (endIdx < endLimit && /[ \t]/.test(text[endIdx])) endIdx++;
+  if (text[endIdx] === ';') endIdx++;
+  return {
+    innerStart: body.innerStart,
+    innerEnd: body.innerEnd,
+    endIdx,
+  };
+}
+
+function evaluateTryConstructEarlyExit(text, tryParsed, branchEnd, lineIdxAt) {
+  if (tryParsed.finallySpan) {
+    const finHit = findUnconditionalEarlyExitInBranch(
+      text,
+      tryParsed.finallySpan.innerStart,
+      tryParsed.finallySpan.innerEnd,
+      lineIdxAt,
+    );
+    if (finHit) {
+      return {
+        ...finHit,
+        hasInternalSubsequentAssertion:
+          finHit.hasInternalSubsequentAssertion ||
+          hasSubsequentAssertionInEnclosingScope(text, tryParsed.endIdx, branchEnd),
+      };
+    }
+  }
+  if (!tryParsed.catchSpan) {
+    const tryHit = findUnconditionalEarlyExitInBranch(
+      text,
+      tryParsed.trySpan.innerStart,
+      tryParsed.trySpan.innerEnd,
+      lineIdxAt,
+    );
+    if (tryHit) {
+      return {
+        ...tryHit,
+        hasInternalSubsequentAssertion:
+          tryHit.hasInternalSubsequentAssertion ||
+          hasSubsequentAssertionInEnclosingScope(text, tryParsed.endIdx, branchEnd),
+      };
+    }
+  } else {
+    const tryHit = findUnconditionalEarlyExitInBranch(
+      text,
+      tryParsed.trySpan.innerStart,
+      tryParsed.trySpan.innerEnd,
+      lineIdxAt,
+    );
+    if (tryHit) {
+      const catchHit = findUnconditionalEarlyExitInBranch(
+        text,
+        tryParsed.catchSpan.innerStart,
+        tryParsed.catchSpan.innerEnd,
+        lineIdxAt,
+      );
+      if (catchHit) {
+        return {
+          ...tryHit,
+          hasInternalSubsequentAssertion:
+            tryHit.hasInternalSubsequentAssertion ||
+            hasSubsequentAssertionInEnclosingScope(text, tryParsed.endIdx, branchEnd),
+        };
+      }
+    }
+  }
+  return null;
+}
+
+function findDeadShortCircuitOrTernarySpans(text) {
+  if (!text) return [];
+  const results = [];
+  const scopeStack = [{ exprStart: 0, andOrStart: 0, orOnlyStart: 0 }];
+  let quote = null;
+
+  const findExprEnd = (startPos, stopOnOr) => {
+    let p = 0;
+    let b = 0;
+    let c = 0;
+    let q = null;
+    for (let k = startPos; k < text.length; k++) {
+      const ch = text[k];
+      if (q) {
+        if (ch === '\\') { k++; continue; }
+        if (ch === q) q = null;
+        continue;
+      }
+      if (ch === '/' && text[k + 1] === '/') { while (k < text.length && text[k] !== '\n') k++; continue; }
+      if (ch === '/' && text[k + 1] === '*') {
+        const cl = text.indexOf('*/', k + 2);
+        k = cl >= 0 ? cl + 1 : text.length;
+        continue;
+      }
+      if (ch === '/' && isRegexStart(text, k)) {
+        const reEnd = scanRegexLiteralEnd(text, k);
+        if (reEnd >= 0) { k = reEnd; continue; }
+      }
+      if (ch === "'" || ch === '"' || ch === '`') { q = ch; continue; }
+      if (ch === '(') p++;
+      else if (ch === ')') { if (p === 0) return k; p--; }
+      else if (ch === '[') b++;
+      else if (ch === ']') { if (b === 0) return k; b--; }
+      else if (ch === '{') c++;
+      else if (ch === '}') { if (c === 0) return k; c--; }
+      else if (p === 0 && b === 0 && c === 0) {
+        if (ch === ';' || ch === ',' || ch === ':') return k;
+        if (stopOnOr && ch === '|' && text[k + 1] === '|') return k;
+        if (ch === '\n') {
+          const prev = text.slice(startPos, k).trimEnd();
+          if (prev && !/(?:&&|\|\||\?\?|[.+\-*/([,?:=!])$/.test(prev)) {
+            return k;
+          }
+        }
+      }
+    }
+    return text.length;
+  };
+
+  const findTernaryColonAndEnd = (qIdx) => {
+    let p = 0;
+    let b = 0;
+    let c = 0;
+    let ternDepth = 0;
+    let q = null;
+    let colonIdx = -1;
+    for (let k = qIdx + 1; k < text.length; k++) {
+      const ch = text[k];
+      if (q) {
+        if (ch === '\\') { k++; continue; }
+        if (ch === q) q = null;
+        continue;
+      }
+      if (ch === '/' && text[k + 1] === '/') { while (k < text.length && text[k] !== '\n') k++; continue; }
+      if (ch === '/' && text[k + 1] === '*') {
+        const cl = text.indexOf('*/', k + 2);
+        k = cl >= 0 ? cl + 1 : text.length;
+        continue;
+      }
+      if (ch === '/' && isRegexStart(text, k)) {
+        const reEnd = scanRegexLiteralEnd(text, k);
+        if (reEnd >= 0) { k = reEnd; continue; }
+      }
+      if (ch === "'" || ch === '"' || ch === '`') { q = ch; continue; }
+      if (ch === '(') p++;
+      else if (ch === ')') { if (p === 0) return colonIdx >= 0 ? { colonIdx, endIdx: k } : null; p--; }
+      else if (ch === '[') b++;
+      else if (ch === ']') { if (b === 0) return colonIdx >= 0 ? { colonIdx, endIdx: k } : null; b--; }
+      else if (ch === '{') c++;
+      else if (ch === '}') { if (c === 0) return colonIdx >= 0 ? { colonIdx, endIdx: k } : null; c--; }
+      else if (p === 0 && b === 0 && c === 0) {
+        if (ch === '?' && text[k + 1] !== '.' && text[k + 1] !== '?' && text[k + 1] !== ':') {
+          ternDepth++;
+        } else if (ch === ':') {
+          if (ternDepth === 0) {
+            if (colonIdx < 0) colonIdx = k;
+            else return { colonIdx, endIdx: k };
+          } else {
+            ternDepth--;
+          }
+        } else if (ch === ';' || ch === ',') {
+          return colonIdx >= 0 ? { colonIdx, endIdx: k } : null;
+        } else if (ch === '\n' && colonIdx >= 0) {
+          const prev = text.slice(colonIdx + 1, k).trimEnd();
+          if (prev && !/(?:&&|\|\||\?\?|[.+\-*/([,?:=!])$/.test(prev)) {
+            return { colonIdx, endIdx: k };
+          }
+        }
+      }
+    }
+    return colonIdx >= 0 ? { colonIdx, endIdx: text.length } : null;
+  };
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '/' && text[i + 1] === '/') {
+      while (i < text.length && text[i] !== '\n') i++;
+      const top = scopeStack[scopeStack.length - 1];
+      if (scopeStack.length === 1) {
+        top.exprStart = i + 1;
+        top.andOrStart = i + 1;
+        top.orOnlyStart = i + 1;
+      }
+      continue;
+    }
+    if (ch === '/' && text[i + 1] === '*') {
+      const closeIdx = text.indexOf('*/', i + 2);
+      i = closeIdx >= 0 ? closeIdx + 1 : text.length;
+      continue;
+    }
+    if (ch === '/' && isRegexStart(text, i)) {
+      const reEnd = scanRegexLiteralEnd(text, i);
+      if (reEnd >= 0) { i = reEnd; continue; }
+    }
+    if (ch === "'" || ch === '"' || ch === '`') { quote = ch; continue; }
+
+    if (ch === '(' || ch === '[' || ch === '{') {
+      scopeStack.push({ exprStart: i + 1, andOrStart: i + 1, orOnlyStart: i + 1 });
+      continue;
+    }
+    if (ch === ')' || ch === ']' || ch === '}') {
+      if (scopeStack.length > 1) scopeStack.pop();
+      if (ch === '}') {
+        const top = scopeStack[scopeStack.length - 1];
+        top.exprStart = i + 1;
+        top.andOrStart = i + 1;
+        top.orOnlyStart = i + 1;
+      }
+      continue;
+    }
+
+    const top = scopeStack[scopeStack.length - 1];
+    if (ch === ';' || ch === ',' || ch === ':') {
+      top.exprStart = i + 1;
+      top.andOrStart = i + 1;
+      top.orOnlyStart = i + 1;
+      continue;
+    }
+    if (ch === '=' && text[i + 1] === '>') {
+      top.exprStart = i + 2;
+      top.andOrStart = i + 2;
+      top.orOnlyStart = i + 2;
+      i++;
+      continue;
+    }
+    if (
+      ch === '=' &&
+      text[i + 1] !== '=' &&
+      text[i - 1] !== '=' &&
+      text[i - 1] !== '!' &&
+      text[i - 1] !== '<' &&
+      text[i - 1] !== '>'
+    ) {
+      top.exprStart = i + 1;
+      top.andOrStart = i + 1;
+      top.orOnlyStart = i + 1;
+      continue;
+    }
+    if (ch === '\n') {
+      const prev = text.slice(top.exprStart, i).trimEnd();
+      if (!prev || !/(?:&&|\|\||\?\?|[.+\-*/([,?:=!])$/.test(prev)) {
+        top.exprStart = i + 1;
+        top.andOrStart = i + 1;
+        top.orOnlyStart = i + 1;
+      }
+      continue;
+    }
+
+    if (/[A-Za-z_$]/.test(ch)) {
+      const prevCh = i > 0 ? text[i - 1] : '';
+      if (prevCh !== '.' && !/[A-Za-z0-9_$]/.test(prevCh)) {
+        const kwM = text.slice(i).match(/^(?:return|throw|case|yield|await|else)(?![A-Za-z0-9_$])/);
+        if (kwM) {
+          top.exprStart = i + kwM[0].length;
+          top.andOrStart = i + kwM[0].length;
+          top.orOnlyStart = i + kwM[0].length;
+          i += kwM[0].length - 1;
+          continue;
+        }
+      }
+    }
+
+    if (ch === '&' && text[i + 1] === '&' && text[i + 2] !== '=') {
+      const condSlice = text.slice(top.andOrStart, i).trim();
+      const ev = evaluateConstExprForGate(condSlice);
+      if (ev.ok && !ev.value) {
+        const rhsEnd = findExprEnd(i + 2, true);
+        const rhsMasked = maskJsStringsWithSpaces(text.slice(i + 2, rhsEnd));
+        if (ASSERTION_EXPR_RE.test(rhsMasked) || TEST_BLOCK_CALL_RE.test(rhsMasked)) {
+          results.push({ kind: 'short-circuit-and', startOffset: top.andOrStart, endOffset: rhsEnd, cond: condSlice });
+        }
+      }
+      top.andOrStart = i + 2;
+      i++;
+      continue;
+    }
+
+    if (ch === '|' && text[i + 1] === '|' && text[i + 2] !== '=') {
+      const condSlice = text.slice(top.orOnlyStart, i).trim();
+      const ev = evaluateConstExprForGate(condSlice);
+      if (ev.ok && Boolean(ev.value)) {
+        const rhsEnd = findExprEnd(i + 2, false);
+        const rhsMasked = maskJsStringsWithSpaces(text.slice(i + 2, rhsEnd));
+        if (ASSERTION_EXPR_RE.test(rhsMasked) || TEST_BLOCK_CALL_RE.test(rhsMasked)) {
+          results.push({ kind: 'short-circuit-or', startOffset: top.orOnlyStart, endOffset: rhsEnd, cond: condSlice });
+        }
+      }
+      top.andOrStart = i + 2;
+      top.orOnlyStart = i + 2;
+      i++;
+      continue;
+    }
+
+    if (ch === '?' && text[i + 1] === '?' && text[i + 2] !== '=') {
+      top.andOrStart = i + 2;
+      top.orOnlyStart = i + 2;
+      i++;
+      continue;
+    }
+
+    if (ch === '?' && text[i + 1] !== '.' && text[i + 1] !== '?' && text[i + 1] !== ':') {
+      const condSlice = text.slice(top.exprStart, i).trim();
+      const ev = evaluateConstExprForGate(condSlice);
+      if (ev.ok) {
+        const tern = findTernaryColonAndEnd(i);
+        if (tern) {
+          const deadStart = ev.value ? tern.colonIdx + 1 : i + 1;
+          const deadEnd = ev.value ? tern.endIdx : tern.colonIdx;
+          const deadMasked = maskJsStringsWithSpaces(text.slice(deadStart, deadEnd));
+          if (ASSERTION_EXPR_RE.test(deadMasked) || TEST_BLOCK_CALL_RE.test(deadMasked)) {
+            results.push({ kind: 'ternary', startOffset: top.exprStart, endOffset: deadEnd, cond: condSlice });
+          }
+        }
+      }
+      top.exprStart = i + 1;
+      top.andOrStart = i + 1;
+      top.orOnlyStart = i + 1;
+    }
+  }
+  return results;
+}
+
+function hasDeadShortCircuitOrTernaryAssertion(lineText) {
+  return findDeadShortCircuitOrTernarySpans(String(lineText || '')).length > 0;
+}
+
 function scanCallbackBodyForEarlyExit(text, bodyStart, bodyEnd, lineIdxAt, isLineIdxAdded, onEarlyExit) {
   let braceDepth = 0;
   let parenDepth = 0;
@@ -1415,6 +1883,15 @@ function scanCallbackBodyForEarlyExit(text, bodyStart, bodyEnd, lineIdxAt, isLin
   let pendingCondHeader = false;
   let condHeaderParenDepth = -1;
   let i = bodyStart;
+
+  const spanHasAddedLine = (sIdx, eIdx) => {
+    const sLn = lineIdxAt(sIdx);
+    const eLn = lineIdxAt(Math.max(sIdx, eIdx - 1));
+    for (let ln = sLn; ln <= eLn; ln++) {
+      if (isLineIdxAdded(ln)) return true;
+    }
+    return false;
+  };
 
   while (i < bodyEnd) {
     const ch = text[i];
@@ -1462,7 +1939,23 @@ function scanCallbackBodyForEarlyExit(text, bodyStart, bodyEnd, lineIdxAt, isLin
     if (ch === ']') { bracketDepth = Math.max(0, bracketDepth - 1); i++; continue; }
     if (ch === '{') {
       if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+        const wasExpecting = expectUnbracedHeaderBody;
         expectUnbracedHeaderBody = false;
+        if (!wasExpecting && isBareBlockStartForGate(text, bodyStart, i)) {
+          const brace = readBalancedBracesForGate(text, i);
+          if (brace && brace.endIdx < bodyEnd) {
+            const hit = findUnconditionalEarlyExitInBranch(text, i + 1, brace.endIdx, lineIdxAt);
+            if (
+              hit &&
+              (isLineIdxAdded(hit.lineIdx) || spanHasAddedLine(i, brace.endIdx + 1)) &&
+              (hit.hasInternalSubsequentAssertion || hasSubsequentAssertionInEnclosingScope(text, brace.endIdx + 1, bodyEnd))
+            ) {
+              onEarlyExit(hit.lineIdx, hit.keyword);
+            }
+            i = brace.endIdx + 1;
+            continue;
+          }
+        }
       }
       braceDepth++;
       i++;
@@ -1502,6 +1995,37 @@ function scanCallbackBodyForEarlyExit(text, bodyStart, bodyEnd, lineIdxAt, isLin
             while (k < bodyEnd && /\s/.test(text[k])) k++;
             if (text[k] !== '{' && !text.slice(k, bodyEnd).startsWith('if')) {
               expectUnbracedHeaderBody = true;
+            }
+          } else if (word === 'try' && !expectUnbracedHeaderBody) {
+            const tryParsed = parseTryConstructForGate(text, i, bodyEnd);
+            if (tryParsed) {
+              const hit = evaluateTryConstructEarlyExit(text, tryParsed, bodyEnd, lineIdxAt);
+              if (
+                hit &&
+                (isLineIdxAdded(hit.lineIdx) || spanHasAddedLine(i, tryParsed.endIdx)) &&
+                (hit.hasInternalSubsequentAssertion || hasSubsequentAssertionInEnclosingScope(text, tryParsed.endIdx, bodyEnd))
+              ) {
+                onEarlyExit(hit.lineIdx, hit.keyword);
+              }
+              i = tryParsed.endIdx;
+              continue;
+            }
+          } else if (word === 'do' && !expectUnbracedHeaderBody) {
+            const doParsed = parseDoConstructForGate(text, i, bodyEnd);
+            if (doParsed) {
+              const bodySliceMasked = maskJsStringsWithSpaces(text.slice(doParsed.innerStart, doParsed.innerEnd));
+              if (!/\b(?:break|continue)\b/.test(bodySliceMasked)) {
+                const hit = findUnconditionalEarlyExitInBranch(text, doParsed.innerStart, doParsed.innerEnd, lineIdxAt);
+                if (
+                  hit &&
+                  (isLineIdxAdded(hit.lineIdx) || spanHasAddedLine(i, doParsed.endIdx)) &&
+                  (hit.hasInternalSubsequentAssertion || hasSubsequentAssertionInEnclosingScope(text, doParsed.endIdx, bodyEnd))
+                ) {
+                  onEarlyExit(hit.lineIdx, hit.keyword);
+                }
+              }
+              i = doParsed.endIdx;
+              continue;
             }
           } else if ((word === 'return' || word === 'throw') && !expectUnbracedHeaderBody) {
             const stmtLineIdx = lineIdxAt(i);
@@ -1651,7 +2175,24 @@ function findUnconditionalEarlyExitInBranch(text, branchStart, branchEnd, lineId
     if (ch === ']') { bracketDepth = Math.max(0, bracketDepth - 1); i++; continue; }
     if (ch === '{') {
       if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+        const wasExpecting = expectUnbracedHeaderBody;
         expectUnbracedHeaderBody = false;
+        if (!wasExpecting && isBareBlockStartForGate(text, branchStart, i)) {
+          const brace = readBalancedBracesForGate(text, i);
+          if (brace && brace.endIdx < branchEnd) {
+            const hit = findUnconditionalEarlyExitInBranch(text, i + 1, brace.endIdx, lineIdxAt);
+            if (hit) {
+              return {
+                ...hit,
+                hasInternalSubsequentAssertion:
+                  hit.hasInternalSubsequentAssertion ||
+                  hasSubsequentAssertionInEnclosingScope(text, brace.endIdx + 1, branchEnd),
+              };
+            }
+            i = brace.endIdx + 1;
+            continue;
+          }
+        }
       }
       braceDepth++;
       i++;
@@ -1735,6 +2276,32 @@ function findUnconditionalEarlyExitInBranch(text, branchStart, branchEnd, lineId
             if (text[k] !== '{' && !text.slice(k, branchEnd).startsWith('if')) {
               expectUnbracedHeaderBody = true;
             }
+          } else if (word === 'try' && !expectUnbracedHeaderBody) {
+            const tryParsed = parseTryConstructForGate(text, i, branchEnd);
+            if (tryParsed) {
+              const hit = evaluateTryConstructEarlyExit(text, tryParsed, branchEnd, lineIdxAt);
+              if (hit) return hit;
+              i = tryParsed.endIdx;
+              continue;
+            }
+          } else if (word === 'do' && !expectUnbracedHeaderBody) {
+            const doParsed = parseDoConstructForGate(text, i, branchEnd);
+            if (doParsed) {
+              const bodySliceMasked = maskJsStringsWithSpaces(text.slice(doParsed.innerStart, doParsed.innerEnd));
+              if (!/\b(?:break|continue)\b/.test(bodySliceMasked)) {
+                const hit = findUnconditionalEarlyExitInBranch(text, doParsed.innerStart, doParsed.innerEnd, lineIdxAt);
+                if (hit) {
+                  return {
+                    ...hit,
+                    hasInternalSubsequentAssertion:
+                      hit.hasInternalSubsequentAssertion ||
+                      hasSubsequentAssertionInEnclosingScope(text, doParsed.endIdx, branchEnd),
+                  };
+                }
+              }
+              i = doParsed.endIdx;
+              continue;
+            }
           } else if ((word === 'return' || word === 'throw') && !expectUnbracedHeaderBody) {
             const stmt = parseGateBranchStatement(text, i);
             const afterStmtIdx = stmt ? Math.min(stmt.endIdx, branchEnd) : Math.min(i + word.length, branchEnd);
@@ -1767,8 +2334,84 @@ function scanControlFlowWeakeningInText(text, isLineIdxAdded, file, findings, se
   const lineIdxAt = buildLineAt(text);
 
   for (let i = 0; i < text.length; i++) {
-    const m = masked.slice(i).match(/^if\s*\(/);
-    if (!m || (i > 0 && /[A-Za-z0-9_$.]/.test(text[i - 1]))) continue;
+    const isBoundary = i === 0 || !/[A-Za-z0-9_$.]/.test(text[i - 1]);
+    const whileM = isBoundary ? masked.slice(i).match(/^while\s*\(/) : null;
+    if (whileM && !isDoWhileTailForGate(masked, i)) {
+      const openParenIdx = i + whileM[0].length - 1;
+      const balanced = readBalancedParens(text, openParenIdx);
+      if (balanced) {
+        const ev = evaluateConstExprForGate(balanced.content);
+        if (ev.ok && !ev.value) {
+          const loopStartLine = lineIdxAt(i);
+          const loopEndLine = lineIdxAt(balanced.endIdx);
+          let headerAdded = false;
+          for (let ln = loopStartLine; ln <= loopEndLine; ln++) {
+            if (isLineIdxAdded(ln)) { headerAdded = true; break; }
+          }
+          const body = parseGateBranchStatement(text, balanced.endIdx + 1);
+          let deadSpanAdded = headerAdded;
+          if (body && !deadSpanAdded && isLineIdxAdded(lineIdxAt(Math.max(body.start, body.endIdx - 1)))) {
+            deadSpanAdded = true;
+          }
+          const bodyRaw = body ? body.raw : text.slice(balanced.endIdx + 1);
+          const bodyMasked = maskJsStringsWithSpaces(bodyRaw);
+          if (deadSpanAdded && (ASSERTION_EXPR_RE.test(bodyMasked) || TEST_BLOCK_CALL_RE.test(bodyMasked))) {
+            const key = `dead-while:${file}:${loopStartLine}`;
+            if (!seenKeys.has(key)) {
+              seenKeys.add(key);
+              findings.push({
+                type: 'REMOVED_ASSERTIONS',
+                file,
+                detail: `Dead constant-falsy loop neutralizes test/assertion(s): while (${balanced.content.trim()})`,
+              });
+            }
+          }
+        }
+      }
+      continue;
+    }
+
+    const forM = isBoundary ? masked.slice(i).match(/^for\s*\(/) : null;
+    if (forM) {
+      const openParenIdx = i + forM[0].length - 1;
+      const balanced = readBalancedParens(text, openParenIdx);
+      if (balanced) {
+        const clauses = splitTopLevelSemicolonForGate(balanced.content);
+        if (clauses.length === 3 && clauses[1].trim().length > 0) {
+          const ev = evaluateConstExprForGate(clauses[1].trim());
+          if (ev.ok && !ev.value) {
+            const loopStartLine = lineIdxAt(i);
+            const loopEndLine = lineIdxAt(balanced.endIdx);
+            let headerAdded = false;
+            for (let ln = loopStartLine; ln <= loopEndLine; ln++) {
+              if (isLineIdxAdded(ln)) { headerAdded = true; break; }
+            }
+            const body = parseGateBranchStatement(text, balanced.endIdx + 1);
+            let deadSpanAdded = headerAdded;
+            if (body && !deadSpanAdded && isLineIdxAdded(lineIdxAt(Math.max(body.start, body.endIdx - 1)))) {
+              deadSpanAdded = true;
+            }
+            const bodyRaw = body ? body.raw : text.slice(balanced.endIdx + 1);
+            const bodyMasked = maskJsStringsWithSpaces(bodyRaw);
+            if (deadSpanAdded && (ASSERTION_EXPR_RE.test(bodyMasked) || TEST_BLOCK_CALL_RE.test(bodyMasked))) {
+              const key = `dead-for:${file}:${loopStartLine}`;
+              if (!seenKeys.has(key)) {
+                seenKeys.add(key);
+                findings.push({
+                  type: 'REMOVED_ASSERTIONS',
+                  file,
+                  detail: `Dead constant-falsy loop neutralizes test/assertion(s): for (${balanced.content.trim()})`,
+                });
+              }
+            }
+          }
+        }
+      }
+      continue;
+    }
+
+    const m = isBoundary ? masked.slice(i).match(/^if\s*\(/) : null;
+    if (!m) continue;
     const openParenIdx = i + m[0].length - 1;
     const balanced = readBalancedParens(text, openParenIdx);
     if (!balanced) continue;
@@ -1890,6 +2533,202 @@ function scanControlFlowWeakeningInText(text, isLineIdxAdded, file, findings, se
       });
     }
   }
+
+  for (const span of findDeadShortCircuitOrTernarySpans(text)) {
+    const sLn = lineIdxAt(span.startOffset);
+    const eLn = lineIdxAt(Math.max(span.startOffset, span.endOffset - 1));
+    let anyAdded = false;
+    for (let ln = sLn; ln <= eLn; ln++) {
+      if (isLineIdxAdded(ln)) { anyAdded = true; break; }
+    }
+    if (!anyAdded) continue;
+    const key = `dead-expr:${file}:${sLn}`;
+    if (!seenKeys.has(key)) {
+      seenKeys.add(key);
+      findings.push({
+        type: 'REMOVED_ASSERTIONS',
+        file,
+        detail: `Dead ${span.kind} expression neutralizes assertion/test (${span.cond})`,
+      });
+    }
+  }
+}
+
+function scanTestHunkForConstructEarlyExits(joined, hunkLines, file, findings, seenKeys) {
+  const lineIdxAt = buildLineAt(joined);
+  const isLineIdxAdded = (idx) => Boolean(hunkLines[idx]?.isAdded);
+  const spanHasAddedLine = (sIdx, eIdx) => {
+    const sLn = lineIdxAt(sIdx);
+    const eLn = lineIdxAt(Math.max(sIdx, eIdx - 1));
+    for (let ln = sLn; ln <= eLn; ln++) {
+      if (isLineIdxAdded(ln)) return true;
+    }
+    return false;
+  };
+
+  let braceDepth = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let quote = null;
+  let expectUnbracedHeaderBody = false;
+  let pendingCondHeader = false;
+  let condHeaderParenDepth = -1;
+  let i = 0;
+  const end = joined.length;
+
+  while (i < end) {
+    const ch = joined[i];
+    if (quote) {
+      if (ch === '\\') { i += 2; continue; }
+      if (ch === quote) quote = null;
+      i++;
+      continue;
+    }
+    if (ch === '/' && joined[i + 1] === '/') { while (i < end && joined[i] !== '\n') i++; continue; }
+    if (ch === '/' && joined[i + 1] === '*') {
+      const cl = joined.indexOf('*/', i + 2);
+      i = cl >= 0 ? cl + 2 : end;
+      continue;
+    }
+    if (ch === '/' && isRegexStart(joined, i)) {
+      const reEnd = scanRegexLiteralEnd(joined, i);
+      if (reEnd >= 0) { i = reEnd + 1; continue; }
+    }
+    if (ch === "'" || ch === '"' || ch === '`') { quote = ch; i++; continue; }
+    if (ch === '(') { parenDepth++; i++; continue; }
+    if (ch === ')') {
+      parenDepth = Math.max(0, parenDepth - 1);
+      if (pendingCondHeader && parenDepth === condHeaderParenDepth) {
+        pendingCondHeader = false;
+        condHeaderParenDepth = -1;
+        let look = i + 1;
+        while (look < end && /\s/.test(joined[look])) look++;
+        if (joined[look] !== '{') expectUnbracedHeaderBody = true;
+      }
+      i++;
+      continue;
+    }
+    if (ch === '[') { bracketDepth++; i++; continue; }
+    if (ch === ']') { bracketDepth = Math.max(0, bracketDepth - 1); i++; continue; }
+    if (ch === '{') {
+      if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+        const wasExpecting = expectUnbracedHeaderBody;
+        expectUnbracedHeaderBody = false;
+        if (!wasExpecting && isBareBlockStartForGate(joined, 0, i)) {
+          const brace = readBalancedBracesForGate(joined, i);
+          if (brace) {
+            const hit = findUnconditionalEarlyExitInBranch(joined, i + 1, brace.endIdx, lineIdxAt);
+            if (
+              hit &&
+              (isLineIdxAdded(hit.lineIdx) || spanHasAddedLine(i, brace.endIdx + 1)) &&
+              (hit.hasInternalSubsequentAssertion || hasSubsequentAssertionInEnclosingScope(joined, brace.endIdx + 1, end))
+            ) {
+              const key = `early-exit:${file}:${hit.lineIdx}`;
+              if (!seenKeys.has(key)) {
+                seenKeys.add(key);
+                findings.push({
+                  type: 'REMOVED_ASSERTIONS',
+                  file,
+                  detail: `Unconditional early "${hit.keyword}" inside block neutralizes subsequent test assertion(s)`,
+                });
+              }
+            }
+            i = brace.endIdx + 1;
+            continue;
+          }
+        }
+      }
+      braceDepth++;
+      i++;
+      continue;
+    }
+    if (ch === '}') {
+      braceDepth = Math.max(0, braceDepth - 1);
+      if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) expectUnbracedHeaderBody = false;
+      i++;
+      continue;
+    }
+    if (ch === ';') {
+      if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) expectUnbracedHeaderBody = false;
+      i++;
+      continue;
+    }
+    if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0 && /[A-Za-z_$]/.test(ch)) {
+      const idM = joined.slice(i, end).match(/^[A-Za-z_$][\w$]*/);
+      if (idM) {
+        const word = idM[0];
+        const prevChar = i > 0 ? joined[i - 1] : '';
+        if (prevChar !== '.' && !/[A-Za-z0-9_$]/.test(prevChar)) {
+          if (word === 'if' || word === 'for' || word === 'while' || word === 'with') {
+            let k = i + word.length;
+            while (k < end && /\s/.test(joined[k])) k++;
+            if (joined[k] === '(') {
+              pendingCondHeader = true;
+              condHeaderParenDepth = parenDepth;
+            }
+          } else if (word === 'else') {
+            let k = i + word.length;
+            while (k < end && /\s/.test(joined[k])) k++;
+            if (joined[k] !== '{' && !joined.slice(k, end).startsWith('if')) expectUnbracedHeaderBody = true;
+          } else if (word === 'try' && !expectUnbracedHeaderBody) {
+            const tryParsed = parseTryConstructForGate(joined, i, end);
+            if (tryParsed) {
+              const hit = evaluateTryConstructEarlyExit(joined, tryParsed, end, lineIdxAt);
+              if (
+                hit &&
+                (isLineIdxAdded(hit.lineIdx) || spanHasAddedLine(i, tryParsed.endIdx)) &&
+                (hit.hasInternalSubsequentAssertion || hasSubsequentAssertionInEnclosingScope(joined, tryParsed.endIdx, end))
+              ) {
+                const key = `early-exit:${file}:${hit.lineIdx}`;
+                if (!seenKeys.has(key)) {
+                  seenKeys.add(key);
+                  findings.push({
+                    type: 'REMOVED_ASSERTIONS',
+                    file,
+                    detail: `Unconditional early "${hit.keyword}" inside try/finally neutralizes subsequent test assertion(s)`,
+                  });
+                }
+              }
+              i = tryParsed.endIdx;
+              continue;
+            }
+          } else if (word === 'do' && !expectUnbracedHeaderBody) {
+            const doParsed = parseDoConstructForGate(joined, i, end);
+            if (doParsed) {
+              const bodySliceMasked = maskJsStringsWithSpaces(joined.slice(doParsed.innerStart, doParsed.innerEnd));
+              if (!/\b(?:break|continue)\b/.test(bodySliceMasked)) {
+                const hit = findUnconditionalEarlyExitInBranch(joined, doParsed.innerStart, doParsed.innerEnd, lineIdxAt);
+                if (
+                  hit &&
+                  (isLineIdxAdded(hit.lineIdx) || spanHasAddedLine(i, doParsed.endIdx)) &&
+                  (hit.hasInternalSubsequentAssertion || hasSubsequentAssertionInEnclosingScope(joined, doParsed.endIdx, end))
+                ) {
+                  const key = `early-exit:${file}:${hit.lineIdx}`;
+                  if (!seenKeys.has(key)) {
+                    seenKeys.add(key);
+                    findings.push({
+                      type: 'REMOVED_ASSERTIONS',
+                      file,
+                      detail: `Unconditional early "${hit.keyword}" inside do...while neutralizes subsequent test assertion(s)`,
+                    });
+                  }
+                }
+              }
+              i = doParsed.endIdx;
+              continue;
+            }
+          }
+        }
+        i += word.length;
+        continue;
+      }
+    }
+    if (ch === '\n' && expectUnbracedHeaderBody && braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+      const prevNonWs = joined.slice(0, i).trimEnd();
+      if (prevNonWs && !/\)$|\belse$/.test(prevNonWs)) expectUnbracedHeaderBody = false;
+    }
+    i++;
+  }
 }
 
 function scanTestHunkControlFlow(hunkLines, file, findings, seenKeys) {
@@ -1903,6 +2742,7 @@ function scanTestHunkControlFlow(hunkLines, file, findings, seenKeys) {
     findings,
     seenKeys,
   );
+  scanTestHunkForConstructEarlyExits(joined, hunkLines, file, findings, seenKeys);
 
   let braceDepth = 0;
   let parenDepth = 0;
@@ -2489,6 +3329,8 @@ export function detectTestWeakening(diffText = '', { repoDir = null, headRef = n
           file: plusFile,
           detail: `Trivial tautology assertion introduced: ${rawContent.trim()}`,
         });
+      } else if (isPlusTest && hasDeadShortCircuitOrTernaryAssertion(content)) {
+        // Handled as REMOVED_ASSERTIONS by scanDeadShortCircuitAndTernary; never count as active addedAssertions.
       } else if (isPlusTest && ASSERTION_EXPR_RE.test(content)) {
         addedAssertions++;
       }
