@@ -25,6 +25,94 @@ function extractNumericPair(line) {
   return { key: m[1].toLowerCase(), value };
 }
 
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  'return',
+  'throw',
+  'case',
+  'yield',
+  'await',
+  'typeof',
+  'void',
+  'delete',
+  'in',
+  'instanceof',
+  'of',
+  'else',
+  'do',
+  'new',
+  'export',
+  'default',
+]);
+
+function prevCodeCharIdx(text, idx) {
+  let i = idx - 1;
+  while (i >= 0) {
+    if (/\s/.test(text[i])) {
+      i--;
+      continue;
+    }
+    if (i >= 1 && text[i] === '/' && text[i - 1] === '*') {
+      const openIdx = text.lastIndexOf('/*', i - 2);
+      if (openIdx >= 0) {
+        i = openIdx - 1;
+        continue;
+      }
+    }
+    return i;
+  }
+  return -1;
+}
+
+function isRegexStart(text, slashIdx) {
+  const prevIdx = prevCodeCharIdx(text, slashIdx);
+  if (prevIdx < 0) return true;
+  const prev = text[prevIdx];
+  if (prev === '+' && prevIdx > 0 && text[prevIdx - 1] === '+') return false;
+  if (prev === '-' && prevIdx > 0 && text[prevIdx - 1] === '-') return false;
+  if ('=([,{:;!?&|~^+-*/%<>}'.includes(prev)) return true;
+  if (/[A-Za-z0-9_$]/.test(prev)) {
+    let start = prevIdx;
+    while (start > 0 && /[A-Za-z0-9_$]/.test(text[start - 1])) {
+      start--;
+    }
+    if (start > 0 && text[start - 1] === '.') return false;
+    const word = text.slice(start, prevIdx + 1);
+    return REGEX_PRECEDING_KEYWORDS.has(word);
+  }
+  return false;
+}
+
+function scanRegexLiteralEnd(text, openSlashIdx) {
+  if (!text || text[openSlashIdx] !== '/') return -1;
+  const next = text[openSlashIdx + 1];
+  if (!next || next === '/' || next === '*' || next === '\n' || next === '\r') return -1;
+  let inClass = false;
+  for (let j = openSlashIdx + 1; j < text.length; j++) {
+    const ch = text[j];
+    if (ch === '\n' || ch === '\r') return -1;
+    if (ch === '\\') {
+      if (j + 1 >= text.length || text[j + 1] === '\n' || text[j + 1] === '\r') return -1;
+      j++;
+      continue;
+    }
+    if (ch === '[') {
+      inClass = true;
+      continue;
+    }
+    if (ch === ']' && inClass) {
+      inClass = false;
+      continue;
+    }
+    if (ch === '/' && !inClass) {
+      while (j + 1 < text.length && /[a-zA-Z]/.test(text[j + 1])) {
+        j++;
+      }
+      return j;
+    }
+  }
+  return -1;
+}
+
 function stripJsComments(line, inBlockComment) {
   let out = '';
   let i = 0;
@@ -68,6 +156,14 @@ function stripJsComments(line, inBlockComment) {
       out += ' ';
       i += 2;
       continue;
+    }
+    if (ch === '/' && isRegexStart(line, i)) {
+      const reEnd = scanRegexLiteralEnd(line, i);
+      if (reEnd >= 0) {
+        out += line.slice(i, reEnd + 1);
+        i = reEnd + 1;
+        continue;
+      }
     }
     if (ch === "'" || ch === '"' || ch === '`') {
       quote = ch;
@@ -127,6 +223,22 @@ function extractBalancedArgs(str, openParenIdx) {
       }
       if (ch === quote) quote = null;
       continue;
+    }
+    if (ch === '/' && str[i + 1] === '/') {
+      while (i < str.length && str[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && str[i + 1] === '*') {
+      const closeIdx = str.indexOf('*/', i + 2);
+      i = closeIdx >= 0 ? closeIdx + 1 : str.length;
+      continue;
+    }
+    if (ch === '/' && isRegexStart(str, i)) {
+      const reEnd = scanRegexLiteralEnd(str, i);
+      if (reEnd >= 0) {
+        i = reEnd;
+        continue;
+      }
     }
     if (ch === "'" || ch === '"' || ch === '`') {
       quote = ch;
@@ -382,36 +494,143 @@ function escapeRegExp(str) {
   return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function buildMemberAccessSrc(namesPattern) {
+  const strLit = String.raw`(?:'(?:${namesPattern})'|"(?:${namesPattern})"|` + '`(?:' + namesPattern + ')`' + ')';
+  return String.raw`(?:\s*(?:\?\s*\.\s*|\.\s*)(?:${namesPattern})\b|\s*(?:\?\s*\.\s*)?\[\s*${strLit}\s*\])`;
+}
+
 const FALSY_OPTION_VALUE_RE = /^(?:(?:false|null|undefined|0+(?:\.0+)?)(?![.xXbBoO\da-fA-F_])|''|""|``)$/;
 const FALSY_OPTION_LOOKAHEAD =
   String.raw`(?!(?:(?:false|null|undefined|0+(?:\.0+)?)\b(?![.xXbBoO\da-fA-F_])|''|""|` +
   '``' +
   String.raw`)\s*(?:[,}]|$))`;
-const SKIP_OPTION_VALUE_RE = new RegExp(String.raw`\bskip\s*:\s*${FALSY_OPTION_LOOKAHEAD}(?:true\b|['"\`]|\S)`);
-const ONLY_OPTION_VALUE_RE = new RegExp(String.raw`\bonly\s*:\s*${FALSY_OPTION_LOOKAHEAD}(?:true\b|['"\`]|\S)`);
+const SKIP_KEY_SRC = String.raw`(?:\bskip\b|'skip'|"skip"|` + '`skip`' + String.raw`|\[\s*(?:'skip'|"skip"|` + '`skip`' + String.raw`)\s*\])`;
+const ONLY_KEY_SRC = String.raw`(?:\bonly\b|'only'|"only"|` + '`only`' + String.raw`|\[\s*(?:'only'|"only"|` + '`only`' + String.raw`)\s*\])`;
+const SKIP_OPTION_VALUE_RE = new RegExp(String.raw`${SKIP_KEY_SRC}\s*:\s*${FALSY_OPTION_LOOKAHEAD}(?:true\b|['"\`]|\S)`);
+const ONLY_OPTION_VALUE_RE = new RegExp(String.raw`${ONLY_KEY_SRC}\s*:\s*${FALSY_OPTION_LOOKAHEAD}(?:true\b|['"\`]|\S)`);
+const OPTION_KEY_VALUE_RE = new RegExp(
+  String.raw`^(?:skip|only|'skip'|"skip"|` +
+    '`skip`' +
+    String.raw`|'only'|"only"|` +
+    '`only`' +
+    String.raw`|\[\s*(?:'(?:skip|only)'|"(?:skip|only)"|` +
+    '`(?:skip|only)`' +
+    String.raw`)\s*\])\s*:\s*([\s\S]+)$`,
+);
 
-function maskJsStringsWithSpaces(text) {
-  let out = '';
-  let quote = null;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (quote) {
-      if (ch === '\\' && i + 1 < text.length) {
-        out += text[i + 1] === '\n' ? ' \n' : '  ';
-        i++;
-        continue;
-      }
-      if (ch === quote) {
-        quote = null;
-        out += ' ';
-        continue;
-      }
-      out += ch === '\n' ? '\n' : ' ';
+const TEST_RUNNER_CALL_RE = new RegExp(
+  String.raw`\b(?:it|test|describe|suite)(?:\s*(?:\?\s*\.\s*|\.\s*)[A-Za-z_$][\w$]*|\s*(?:\?\s*\.\s*)?\[\s*(?:'[^'\n]*'|"[^"\n]*"|` +
+    '`[^`\\n]*`' +
+    String.raw`|\s+)\s*\])?\s*(?:\?\s*\.\s*)?\(`,
+  'g',
+);
+const TEST_SKIP_ONLY_ACCESS_SRC = buildMemberAccessSrc('skip|only');
+const TEST_SKIP_ONLY_TODO_ACCESS_SRC = buildMemberAccessSrc('skip|only|todo');
+const CTX_SKIP_TODO_ACCESS_SRC = buildMemberAccessSrc('skip|todo');
+const TEST_SKIP_ONLY_RE = new RegExp(String.raw`\b(?:it|test|describe)${TEST_SKIP_ONLY_ACCESS_SRC}`);
+const TEST_SKIP_ONLY_TODO_RE = new RegExp(String.raw`\b(?:it|test|describe|suite)${TEST_SKIP_ONLY_TODO_ACCESS_SRC}`);
+const BUILTIN_CTX_SKIP_RE = new RegExp(
+  String.raw`\b(?:this|t|ctx|context)${CTX_SKIP_TODO_ACCESS_SRC}\s*(?:\?\s*\.\s*)?\(`,
+);
+
+const PRESERVED_BRACKET_KEYS = new Set(['skip', 'only', 'todo']);
+const PRESERVED_PROP_KEYS = new Set(['skip', 'only']);
+
+function scanStringLiteralEnd(text, openQuoteIdx) {
+  const quote = text[openQuoteIdx];
+  for (let j = openQuoteIdx + 1; j < text.length; j++) {
+    const ch = text[j];
+    if (ch === '\\' && j + 1 < text.length) {
+      j++;
       continue;
     }
+    if (ch === quote) {
+      return j;
+    }
+  }
+  return text.length - 1;
+}
+
+function isBracketKeyContext(outStr, text, closeQuoteIdx) {
+  let k = outStr.length - 1;
+  while (k >= 0 && /\s/.test(outStr[k])) k--;
+  if (k < 0 || outStr[k] !== '[') return false;
+  let m = closeQuoteIdx + 1;
+  while (m < text.length && /\s/.test(text[m])) m++;
+  return m < text.length && text[m] === ']';
+}
+
+function isObjectColonKeyContext(text, closeQuoteIdx) {
+  let m = closeQuoteIdx + 1;
+  while (m < text.length && /\s/.test(text[m])) m++;
+  return m < text.length && text[m] === ':';
+}
+
+function maskJsStringsWithSpaces(text, { preserveEmptyAndQuoteShell = false } = {}) {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const next = text[i + 1];
+
+    if (ch === '/' && next === '/') {
+      while (i < text.length && text[i] !== '\n') {
+        out += ' ';
+        i++;
+      }
+      if (i < text.length && text[i] === '\n') out += '\n';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      out += '  ';
+      i += 2;
+      while (i < text.length) {
+        if (text[i] === '*' && text[i + 1] === '/') {
+          out += '  ';
+          i++;
+          break;
+        }
+        out += text[i] === '\n' ? '\n' : ' ';
+        i++;
+      }
+      continue;
+    }
+    if (ch === '/' && isRegexStart(text, i)) {
+      const reEnd = scanRegexLiteralEnd(text, i);
+      if (reEnd >= 0) {
+        for (let k = i; k <= reEnd; k++) {
+          out += text[k] === '\n' ? '\n' : ' ';
+        }
+        i = reEnd;
+        continue;
+      }
+    }
+
     if (ch === "'" || ch === '"' || ch === '`') {
-      quote = ch;
-      out += ' ';
+      const endIdx = scanStringLiteralEnd(text, i);
+      const closed = endIdx > i && text[endIdx] === ch;
+      const inner = closed ? text.slice(i + 1, endIdx) : text.slice(i + 1);
+      const keepBracket = closed && PRESERVED_BRACKET_KEYS.has(inner) && isBracketKeyContext(out, text, endIdx);
+      const keepPropKey =
+        preserveEmptyAndQuoteShell &&
+        closed &&
+        PRESERVED_PROP_KEYS.has(inner) &&
+        isObjectColonKeyContext(text, endIdx);
+
+      if (keepBracket || keepPropKey) {
+        out += text.slice(i, endIdx + 1);
+      } else if (preserveEmptyAndQuoteShell) {
+        out += ch;
+        const innerEnd = closed ? endIdx : text.length;
+        for (let k = i + 1; k < innerEnd; k++) {
+          out += text[k] === '\n' ? '\n' : ' ';
+        }
+        if (closed) out += ch;
+      } else {
+        for (let k = i; k <= endIdx; k++) {
+          out += text[k] === '\n' ? '\n' : ' ';
+        }
+      }
+      i = endIdx;
       continue;
     }
     out += ch;
@@ -437,6 +656,22 @@ function extractCallArgSpans(text, openParenIdx) {
       }
       if (ch === quote) quote = null;
       continue;
+    }
+    if (ch === '/' && text[i + 1] === '/') {
+      while (i < text.length && text[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && text[i + 1] === '*') {
+      const closeIdx = text.indexOf('*/', i + 2);
+      i = closeIdx >= 0 ? closeIdx + 1 : text.length;
+      continue;
+    }
+    if (ch === '/' && isRegexStart(text, i)) {
+      const reEnd = scanRegexLiteralEnd(text, i);
+      if (reEnd >= 0) {
+        i = reEnd;
+        continue;
+      }
     }
     if (ch === "'" || ch === '"' || ch === '`') {
       quote = ch;
@@ -482,6 +717,22 @@ function extractObjectPropSpans(text, openBraceIdx, limitEnd) {
       }
       if (ch === quote) quote = null;
       continue;
+    }
+    if (ch === '/' && i + 1 < limitEnd && text[i + 1] === '/') {
+      while (i < limitEnd && text[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && i + 1 < limitEnd && text[i + 1] === '*') {
+      const closeIdx = text.indexOf('*/', i + 2);
+      i = closeIdx >= 0 && closeIdx + 1 < limitEnd ? closeIdx + 1 : limitEnd;
+      continue;
+    }
+    if (ch === '/' && isRegexStart(text, i)) {
+      const reEnd = scanRegexLiteralEnd(text, i);
+      if (reEnd >= 0 && reEnd < limitEnd) {
+        i = reEnd;
+        continue;
+      }
     }
     if (ch === "'" || ch === '"' || ch === '`') {
       quote = ch;
@@ -536,6 +787,22 @@ function readBalancedParens(text, openIdx) {
       }
       if (ch === quote) quote = null;
       continue;
+    }
+    if (ch === '/' && text[i + 1] === '/') {
+      while (i < text.length && text[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && text[i + 1] === '*') {
+      const closeIdx = text.indexOf('*/', i + 2);
+      i = closeIdx >= 0 ? closeIdx + 1 : text.length;
+      continue;
+    }
+    if (ch === '/' && isRegexStart(text, i)) {
+      const reEnd = scanRegexLiteralEnd(text, i);
+      if (reEnd >= 0) {
+        i = reEnd;
+        continue;
+      }
     }
     if (ch === "'" || ch === '"' || ch === '`') {
       quote = ch;
@@ -602,7 +869,7 @@ function extractTestCallbackRanges(fileText) {
   };
 
   const ranges = [];
-  for (const callMatch of masked.matchAll(/\b(?:it|test|describe|suite)(?:\s*\.\s*[A-Za-z_$][\w$]*)?\s*\(/g)) {
+  for (const callMatch of masked.matchAll(TEST_RUNNER_CALL_RE)) {
     const openParenIdx = callMatch.index + callMatch[0].length - 1;
     const argSpans = extractCallArgSpans(stripped, openParenIdx);
     for (const arg of argSpans) {
@@ -679,7 +946,7 @@ function scanTestHunkForSkipAndCtx(hunkLines, file, flaggedLineIndices, findings
     }
   };
 
-  for (const callMatch of masked.matchAll(/\b(?:it|test|describe|suite)(?:\s*\.\s*[A-Za-z_$][\w$]*)?\s*\(/g)) {
+  for (const callMatch of masked.matchAll(TEST_RUNNER_CALL_RE)) {
     const openParenIdx = callMatch.index + callMatch[0].length - 1;
     const argSpans = extractCallArgSpans(joined, openParenIdx);
     for (const arg of argSpans) {
@@ -698,8 +965,8 @@ function scanTestHunkForSkipAndCtx(hunkLines, file, flaggedLineIndices, findings
           if (propTrimmed === 'skip' || propTrimmed === 'only') {
             flagAt(tokenOffset);
           } else {
-            const kv = propTrimmed.match(/^(skip|only)\s*:\s*([\s\S]+)$/);
-            if (kv && !FALSY_OPTION_VALUE_RE.test(kv[2].trim())) {
+            const kv = propTrimmed.match(OPTION_KEY_VALUE_RE);
+            if (kv && !FALSY_OPTION_VALUE_RE.test(kv[1].trim())) {
               flagAt(tokenOffset);
             }
           }
@@ -709,7 +976,10 @@ function scanTestHunkForSkipAndCtx(hunkLines, file, flaggedLineIndices, findings
 
       const ctxParam = extractCallbackParamFromArg(argSlice);
       if (ctxParam) {
-        const ctxRe = new RegExp(String.raw`\b${escapeRegExp(ctxParam)}\s*\.\s*(?:skip|todo)\s*\(`, 'g');
+        const ctxRe = new RegExp(
+          String.raw`\b${escapeRegExp(ctxParam)}${CTX_SKIP_TODO_ACCESS_SRC}\s*(?:\?\s*\.\s*)?\(`,
+          'g',
+        );
         const bodyMasked = masked.slice(arg.start, arg.end);
         for (const ctxCall of bodyMasked.matchAll(ctxRe)) {
           flagAt(arg.start + ctxCall.index);
@@ -763,7 +1033,9 @@ export function detectTestWeakening(diffText = '', { repoDir = null, headRef = n
             if (activeParams.size === 0) continue;
             const maskedLine = maskJsStringsWithSpaces(hl.text);
             for (const param of activeParams) {
-              const ctxRe = new RegExp(String.raw`\b${escapeRegExp(param)}\s*\.\s*(?:skip|todo)\s*\(`);
+              const ctxRe = new RegExp(
+                String.raw`\b${escapeRegExp(param)}${CTX_SKIP_TODO_ACCESS_SRC}\s*(?:\?\s*\.\s*)?\(`,
+              );
               if (ctxRe.test(maskedLine)) {
                 flaggedHunkLineIndices.add(idx);
                 findings.push({
@@ -970,13 +1242,14 @@ export function detectTestWeakening(diffText = '', { repoDir = null, headRef = n
         addedAssertions++;
       }
       const maskedContent = maskJsStringsWithSpaces(content);
+      const optionScanContent = maskJsStringsWithSpaces(content, { preserveEmptyAndQuoteShell: true });
       const hasSkippedMethod =
-        /\b(?:it|test|describe)\.(?:skip|only)\b|\b(?:xit|xtest|xdescribe)\s*\(/.test(content) ||
+        TEST_SKIP_ONLY_RE.test(maskedContent) ||
+        /\b(?:xit|xtest|xdescribe)\s*(?:\?\s*\.\s*)?\(/.test(maskedContent) ||
         (isPlusTest &&
-          (/\b(?:it|test|describe|suite)\.(?:skip|only|todo)\b/.test(content) ||
-            /\b(?:this|t|ctx|context)\s*\.\s*(?:skip|todo)\s*\(/.test(maskedContent)));
+          (TEST_SKIP_ONLY_TODO_RE.test(maskedContent) || BUILTIN_CTX_SKIP_RE.test(maskedContent)));
       const hasSkippedOption =
-        isPlusTest && (SKIP_OPTION_VALUE_RE.test(content) || ONLY_OPTION_VALUE_RE.test(content));
+        isPlusTest && (SKIP_OPTION_VALUE_RE.test(optionScanContent) || ONLY_OPTION_VALUE_RE.test(optionScanContent));
       if (hasSkippedMethod || hasSkippedOption) {
         if (currentHunkIdx >= 0) flaggedHunkLineIndices.add(currentHunkIdx);
         findings.push({
