@@ -386,6 +386,7 @@ export function checkIntegration({
   verifierPath = null,
   verifierRevision = null,
   owner = null,
+  ownerHistory = [],
 } = {}) {
   const absRepo = repoDir ? path.resolve(repoDir) : null;
   if (absRepo && (!fs.existsSync(absRepo) || !fs.statSync(absRepo).isDirectory())) {
@@ -571,6 +572,9 @@ export function checkIntegration({
           resolveContractOwner(resolvedContract),
           isNonEmptyString(resolvedContract?.authority?.owner) ? resolvedContract.authority.owner.trim() : null,
           isNonEmptyString(owner) ? owner.trim() : null,
+          ...(Array.isArray(ownerHistory)
+            ? ownerHistory.map((o) => (isNonEmptyString(o) ? o.trim() : null))
+            : []),
         ].filter(Boolean),
       );
       if (receiptActor && contractOwners.has(receiptActor)) {
@@ -589,6 +593,8 @@ export function checkIntegration({
       headSha: resolvedPrSha || repoHead,
       verifierPath,
       verifierRevision,
+      owner,
+      ownerHistory,
     });
     receiptFresh = freshness.fresh;
     if (!freshness.fresh) {
@@ -821,6 +827,20 @@ export function shipStack({
       continue;
     }
 
+    if (node.state === 'BLOCKED' || node.state === 'NEEDS_FIX' || node.state === 'NEEDS_DECISION') {
+      const entry = {
+        id: node.id,
+        state: node.state,
+        ready: false,
+        exitCode: 1,
+        blockers: [`Task "${node.id}" is in non-shippable state "${node.state}".`],
+      };
+      results.push(entry);
+      if (!blockedAt) blockedAt = node.id;
+      overallExit = 1;
+      continue;
+    }
+
     const unmetDeps = (node.depends_on || []).filter((d) => {
       const st = stateById.get(d);
       return !['ACCEPTED', 'MERGE_READY', 'MERGED'].includes(st);
@@ -911,6 +931,7 @@ export function shipStack({
           receiptPath: receiptRefRes.ok ? receiptRefRes.path : null,
           baseDir: targetRepoDir || resolvedBase,
           owner: isNonEmptyString(node.owner) ? node.owner.trim() : null,
+          ownerHistory: Array.isArray(node.owner_history) ? node.owner_history : [],
         });
 
     const nodeBlockers = [...preBlockers, ...checkRes.blockers];
