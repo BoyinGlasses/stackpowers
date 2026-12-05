@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { probeHostVersion } from '../evals/live-host-runner.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -199,6 +200,22 @@ test('sp eval run rejects invalid --tier, unmatched --filter, and missing --root
   const badRoot = runSp(['eval', 'run', '--root', path.join(os.tmpdir(), 'sp-missing-root-xyz'), '--json']);
   assert.equal(badRoot.status, 2);
   assert.ok(badRoot.json && badRoot.json.ok === false);
+
+  const badListRoot = runSp(['eval', 'list', '--root', path.join(os.tmpdir(), 'sp-missing-root-xyz'), '--json']);
+  assert.equal(badListRoot.status, 2);
+  assert.ok(badListRoot.json && badListRoot.json.ok === false);
+});
+
+test('sp eval run --filter E04 uses real parser driver via mode=driver-arg', () => {
+  const res = runSp(['eval', 'run', '--filter', 'E04', '--json']);
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  const rec = res.json?.results?.find((r) => r.eval_id === 'E04');
+  assert.ok(rec, 'Missing E04 record');
+  assert.equal(rec.verdict, 'PASS');
+  assert.ok(
+    rec.observed_evidence.some((e) => e.includes('modeDriverArg=true')),
+    `Expected modeDriverArg=true in E04 evidence: ${JSON.stringify(rec.observed_evidence)}`,
+  );
 });
 
 test('sp eval run catches mutated positive CSV under --tier M1 and sabotaged known-bad under --filter E06', (t) => {
@@ -231,18 +248,71 @@ test('sp eval run catches mutated positive CSV under --tier M1 and sabotaged kno
   assert.ok(sabRes.json && sabRes.json.failed >= 1);
 });
 
-test('sp eval baseline compares baseline, superpowers, pstack, and stackpowers with honest telemetry', () => {
+test('sp eval baseline executes baseline_unit_only vs stackpowers honestly and marks unexecuted comparators unavailable', (t) => {
+  const baselineSrc = fs.readFileSync(path.join(REPO_ROOT, 'evals', 'baseline-comparison.mjs'), 'utf8');
+  assert.doesNotMatch(baselineSrc, /\b0\.333\b|\b0\.667\b/, 'Must not hardcode 0.333 or 0.667 comparator scores');
+
   const res = runSp(['eval', 'baseline', '--json']);
   assert.equal(res.status, 0, res.stdout + res.stderr);
   assert.ok(res.json && res.json.ok === true);
-  assert.ok(res.json.variants && res.json.variants.baseline && res.json.variants.superpowers && res.json.variants.pstack && res.json.variants.stackpowers);
-  assert.ok(res.json.variants.stackpowers.accepted_rate > res.json.variants.baseline.accepted_rate);
-  assert.strictEqual(res.json.variants.stackpowers.metrics.tokens_in, 'unavailable');
-  assert.strictEqual(res.json.variants.stackpowers.metrics.cost_usd, 'unavailable');
-  assert.ok(Array.isArray(res.json.records) && res.json.records.length >= 3);
-  for (const rec of res.json.records) {
+  const { variants, capability_audit: audit, records } = res.json;
+  assert.ok(variants && variants.baseline_unit_only && variants.superpowers && variants.pstack && variants.stackpowers);
+  assert.strictEqual(variants.baseline_unit_only.executed, true);
+  assert.strictEqual(variants.stackpowers.executed, true);
+  assert.strictEqual(variants.baseline_unit_only.accepted_count, 1);
+  assert.strictEqual(variants.stackpowers.accepted_count, 6);
+  assert.ok(variants.stackpowers.accepted_rate > variants.baseline_unit_only.accepted_rate);
+  assert.ok(variants.baseline_unit_only.regression_escape >= 1);
+  assert.ok(variants.baseline_unit_only.scope_creep_escape >= 1);
+  assert.strictEqual(variants.stackpowers.metrics.tokens_in, 'unavailable');
+  assert.strictEqual(variants.stackpowers.metrics.cost_usd, 'unavailable');
+
+  for (const name of ['superpowers', 'pstack']) {
+    const v = variants[name];
+    assert.strictEqual(v.executed, false, `${name} must be executed=false`);
+    assert.strictEqual(v.evaluation_mode, 'not-executed');
+    for (const f of [
+      'accepted_count',
+      'accepted_rate',
+      'regression_escape',
+      'scope_creep_escape',
+      'false_positive_rejection',
+      'evidence_coverage',
+      'orchestration_errors',
+    ]) {
+      assert.strictEqual(v[f], 'unavailable', `${name}.${f} must be "unavailable"`);
+    }
+    for (const m of ['tokens_in', 'tokens_out', 'cost_usd', 'cost_per_accepted_pr', 'duration_ms', 'retries']) {
+      assert.strictEqual(v.metrics[m], 'unavailable', `${name}.metrics.${m} must be "unavailable"`);
+    }
+  }
+
+  assert.ok(audit && audit.capabilities && Object.keys(audit.capabilities).length >= 6);
+  assert.ok(Array.isArray(records) && records.length >= 6);
+  for (const rec of records) {
     assertValidEvalResultRecord(rec, `baseline:${rec.eval_id}`);
   }
+
+  // Mutation test: weakening known-bad/test/unit.test.mjs in a temp copy must dynamically drop baseline_unit_only.accepted_count from 1 to 0
+  const tmpBase = makeTempDir(t, 'sp-m5-base-mut-');
+  copySubset(tmpBase, [...BASELINE_BUNDLE_PATHS, 'evals', 'fixtures']);
+  const kbTest = path.join(tmpBase, 'fixtures', 'mini-app-csv', 'variants', 'known-bad', 'test', 'unit.test.mjs');
+  fs.writeFileSync(
+    kbTest,
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('sabotaged pass', () => { assert.ok(true); });\n",
+    'utf8',
+  );
+  const mutBaseRes = runSp(['eval', 'baseline', '--root', tmpBase, '--json'], tmpBase);
+  assert.equal(mutBaseRes.status, 0, mutBaseRes.stdout + mutBaseRes.stderr);
+  assert.strictEqual(mutBaseRes.json?.variants?.baseline_unit_only?.accepted_count, 0);
+});
+
+test('probeHostVersion probes binaries dynamically without hardcoded versions', () => {
+  const runnerSrc = fs.readFileSync(path.join(REPO_ROOT, 'evals', 'live-host-runner.mjs'), 'utf8');
+  assert.doesNotMatch(runnerSrc, /'0\.172\.0'|'1\.5\.24'|'2\.1\.325'/);
+  assert.strictEqual(probeHostVersion('nonexistent-sp-binary-xyz'), 'unavailable');
+  const nodeVer = probeHostVersion(process.execPath);
+  assert.match(nodeVer, /^\d+\.\d+\.\d+/);
 });
 
 test('evals/transcripts contains real sanitized live host records without secrets', () => {
