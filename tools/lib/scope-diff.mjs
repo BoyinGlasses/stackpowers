@@ -1216,16 +1216,23 @@ function hasEarlyReturnBeforeGuardInHunks(hunks) {
   if (!Array.isArray(hunks)) return false;
   for (const h of hunks) {
     const addedText = stripJsCommentsFromLines(h.addedLines).text;
-    const removedText = stripJsCommentsFromLines(h.removedLines).text;
     if (!addedText.trim()) continue;
     const cleanedAdded = stripVacuousIfsAndConstComparisons(addedText);
-    if (/\breturn\b/.test(cleanedAdded) && !/\b(?:if|else|for|while)\b/.test(cleanedAdded)) {
-      if (hasRealGuardInLines([cleanedAdded]) && scanScopeForEarlyReturnBeforeGuard(cleanedAdded, 0, cleanedAdded.length, false)) {
+    if (!/\breturn\b/.test(cleanedAdded)) continue;
+
+    const newLinesText = Array.isArray(h.newLines) && h.newLines.length > 0
+      ? stripJsCommentsFromLines(h.newLines.map((l) => l.text)).text
+      : addedText;
+    const fns = extractNamedFunctions(newLinesText);
+    if (fns.length > 0) {
+      if (fns.some((fn) => hasEarlyReturnBeforeGuard(fn))) {
         return true;
       }
-      if (hasRealGuardInLines([removedText]) && !hasRealGuardInLines([cleanedAdded])) {
-        return true;
-      }
+      continue;
+    }
+    const cleanedHunk = stripVacuousIfsAndConstComparisons(newLinesText);
+    if (hasRealGuardInLines([cleanedHunk]) && scanScopeForEarlyReturnBeforeGuard(cleanedHunk, 0, cleanedHunk.length, false)) {
+      return true;
     }
   }
   return false;
@@ -1534,6 +1541,7 @@ export function parseUnifiedDiff(diffText = '') {
         addedLines: [],
         removedLines: [],
         modifiedNewLines: [],
+        newLines: [],
       };
       current.hunks.push(currentHunk);
       continue;
@@ -1574,6 +1582,7 @@ export function parseUnifiedDiff(diffText = '') {
       if (currentHunk) {
         currentHunk.addedLines.push(added);
         currentHunk.modifiedNewLines.push(newLineCursor);
+        currentHunk.newLines.push({ text: added, isAdded: true });
         newLineCursor++;
       }
     } else if (rawLine.startsWith('-') && !rawLine.startsWith('---')) {
@@ -1586,6 +1595,7 @@ export function parseUnifiedDiff(diffText = '') {
       }
     } else if (rawLine.startsWith(' ')) {
       if (currentHunk) {
+        currentHunk.newLines.push({ text: rawLine.slice(1), isAdded: false });
         oldLineCursor++;
         newLineCursor++;
       }
