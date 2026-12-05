@@ -747,16 +747,33 @@ export function transitionTask({
     return reject(1, 'Invalid --evidence path: must be a non-empty string');
   }
 
+  const integrationContextProvided = Boolean(repoDir || ciData || ciPath);
+  const effectiveBase = baseDir || repoDir || (resolvedGraphPath ? path.dirname(resolvedGraphPath) : process.cwd());
+  let effectiveRepoDir = repoDir ? path.resolve(repoDir) : null;
+  let missingWorktreePath = null;
+  const rawEarlyWorktree = worktree !== undefined ? worktree : node.worktree;
+  if (integrationContextProvided && isNonEmptyString(rawEarlyWorktree)) {
+    const wtCandidate = path.isAbsolute(rawEarlyWorktree.trim())
+      ? rawEarlyWorktree.trim()
+      : path.resolve(effectiveBase, rawEarlyWorktree.trim());
+    if (fs.existsSync(wtCandidate) && fs.statSync(wtCandidate).isDirectory()) {
+      effectiveRepoDir = wtCandidate;
+    } else {
+      missingWorktreePath = rawEarlyWorktree.trim();
+    }
+  }
+  const refRepoDir = effectiveRepoDir || repoDir;
+
   // Resolve contract and receipt (explicit flags take precedence; fallback to node.*_ref when resolvable)
   let resolvedContract = contract;
   if (!resolvedContract && contractPath) {
     const cLoaded = readJsonSafe(
-      resolveRefFile(contractPath, { repoDir, graphPath: resolvedGraphPath, baseDir }) || contractPath,
+      resolveRefFile(contractPath, { repoDir: refRepoDir, graphPath: resolvedGraphPath, baseDir }) || contractPath,
     );
     if (!cLoaded.ok) return reject(2, cLoaded.error);
     resolvedContract = cLoaded.data;
   } else if (!resolvedContract && isNonEmptyString(node.contract_ref)) {
-    const cFile = resolveRefFile(node.contract_ref, { repoDir, graphPath: resolvedGraphPath, baseDir });
+    const cFile = resolveRefFile(node.contract_ref, { repoDir: refRepoDir, graphPath: resolvedGraphPath, baseDir });
     if (cFile) {
       const cLoaded = readJsonSafe(cFile);
       if (!cLoaded.ok) return reject(1, `Cannot transition "${id}" to ${to}: ${cLoaded.error}`, { contract_ref: node.contract_ref });
@@ -772,7 +789,7 @@ export function transitionTask({
   let resolvedReceipt = receipt;
   let resolvedReceiptPath = null;
   if (!resolvedReceipt && receiptPath) {
-    resolvedReceiptPath = resolveRefFile(receiptPath, { repoDir, graphPath: resolvedGraphPath, baseDir }) || receiptPath;
+    resolvedReceiptPath = resolveRefFile(receiptPath, { repoDir: refRepoDir, graphPath: resolvedGraphPath, baseDir }) || receiptPath;
     const rLoaded = readJsonSafe(resolvedReceiptPath);
     if (!rLoaded.ok) return reject(2, rLoaded.error);
     resolvedReceipt = rLoaded.data;
@@ -781,7 +798,7 @@ export function transitionTask({
       return reject(1, `Cannot transition "${id}" to ${to}: invalid evidence_ref`);
     }
     if (isNonEmptyString(effectiveEvidenceRef)) {
-      const rFile = resolveRefFile(effectiveEvidenceRef, { repoDir, graphPath: resolvedGraphPath, baseDir });
+      const rFile = resolveRefFile(effectiveEvidenceRef, { repoDir: refRepoDir, graphPath: resolvedGraphPath, baseDir });
       if (!rFile) {
         return reject(1, `Cannot transition "${id}" to ${to}: evidence receipt not found: ${effectiveEvidenceRef}`, {
           evidence_ref: effectiveEvidenceRef,
@@ -797,7 +814,7 @@ export function transitionTask({
       resolvedReceipt = rLoaded.data;
     }
   } else if (!resolvedReceipt && isNonEmptyString(effectiveEvidenceRef)) {
-    const rFile = resolveRefFile(effectiveEvidenceRef, { repoDir, graphPath: resolvedGraphPath, baseDir });
+    const rFile = resolveRefFile(effectiveEvidenceRef, { repoDir: refRepoDir, graphPath: resolvedGraphPath, baseDir });
     if (rFile) {
       resolvedReceiptPath = rFile;
       const rLoaded = readJsonSafe(rFile);
@@ -888,10 +905,42 @@ export function transitionTask({
   }
 
   // 6. Evidence & integration gate checks for VERIFYING->ACCEPTED or MERGE_READY/MERGED when context provided
-  const integrationContextProvided = Boolean(repoDir || ciData || ciPath);
+  if (missingWorktreePath) {
+    return reject(1, `Cannot transition "${id}" to ${to}: worktree "${missingWorktreePath}" does not exist on disk.`);
+  }
+
+  let branchSha = null;
+  if (effectiveRepoDir && isNonEmptyString(nextBranch)) {
+    const branchName = nextBranch.trim();
+    try {
+      const out = execFileSync(
+        'git',
+        ['-C', effectiveRepoDir, 'rev-parse', '--verify', '--quiet', `refs/heads/${branchName}`],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 3000, shell: false },
+      ).trim();
+      if (out) branchSha = out;
+    } catch {
+      branchSha = null;
+    }
+  }
+
+  if (isAcceptOrShip && integrationContextProvided && !resolvedReceipt) {
+    return reject(
+      1,
+      `Cannot transition "${id}" to ${to}: missing evidence receipt (provide --evidence/--receipt or node.evidence_ref).`,
+    );
+  }
+
+  if ((to === 'MERGE_READY' || to === 'MERGED') && effectiveRepoDir && isNonEmptyString(nextBranch) && !branchSha) {
+    return reject(
+      1,
+      `Cannot transition "${id}" to ${to}: branch "${nextBranch.trim()}" does not exist in ${effectiveRepoDir}.`,
+    );
+  }
+
   if (isAcceptOrShip && resolvedReceipt) {
-    const effectiveBase = baseDir || repoDir || (resolvedGraphPath ? path.dirname(resolvedGraphPath) : process.cwd());
-    const val = validateReceipt(resolvedReceipt, { baseDir: effectiveBase });
+    const receiptBase = effectiveRepoDir || effectiveBase;
+    const val = validateReceipt(resolvedReceipt, { baseDir: receiptBase });
     if (!val.valid) {
       return reject(1, `Cannot accept "${id}": invalid evidence receipt (${val.errors.map((e) => e.message).join('; ')})`, {
         violations: val.errors,
@@ -901,8 +950,13 @@ export function transitionTask({
       const code = resolvedReceipt.verdict === 'FAIL' ? 1 : 2;
       return reject(code, `Cannot accept "${id}": evidence receipt verdict is ${resolvedReceipt.verdict}`);
     }
-    if (resolvedContract || repoDir) {
-      const fresh = checkFreshness({ receipt: resolvedReceipt, contract: resolvedContract, repoDir });
+    if (resolvedContract || effectiveRepoDir) {
+      const fresh = checkFreshness({
+        receipt: resolvedReceipt,
+        contract: resolvedContract,
+        repoDir: effectiveRepoDir,
+        headSha: branchSha,
+      });
       if (!fresh.fresh) {
         return reject(1, `Cannot accept "${id}": stale evidence (${fresh.mismatches.map((m) => m.message).join('; ')})`, {
           violations: fresh.mismatches,
@@ -913,16 +967,17 @@ export function transitionTask({
 
   if ((to === 'MERGE_READY' || to === 'MERGED') && integrationContextProvided) {
     const targetEndpoint = to === 'MERGED' ? 'merged' : 'merge-ready';
-    const effectiveBase = baseDir || repoDir || (resolvedGraphPath ? path.dirname(resolvedGraphPath) : process.cwd());
     const intRes = checkIntegration({
-      repoDir,
+      repoDir: effectiveRepoDir,
+      prHead: branchSha,
+      expectedHead: branchSha,
       trunk,
       endpoint: targetEndpoint,
       ciData,
       ciPath,
       contract: resolvedContract,
       receipt: resolvedReceipt,
-      baseDir: effectiveBase,
+      baseDir: effectiveRepoDir || effectiveBase,
     });
     if (intRes.exitCode !== 0) {
       return reject(
