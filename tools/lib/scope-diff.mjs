@@ -254,7 +254,7 @@ function readBalancedBraces(text, openIdx) {
   return null;
 }
 
-const GUARD_RE = /(throw\s+new\s+Error|!==|===|\.isAdmin\b|\.role\b|\bif\s*\()/i;
+const GUARD_RE = /(throw\s+new\s+Error|\bthrow\b|!==|===|\.isAdmin\b|\.role\b|\bif\s*\()/i;
 const TRUTHY_NUM_LITERAL_SRC = String.raw`[+-]?(?:0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[bB][01_]*1[01_]*|0[oO][0-7_]*[1-7][0-7_]*|[1-9][\d_]*(?:\.[\d_]+)?(?:[eE][+-]?\d+)?|0?\.(?:0*[1-9][\d_]*)(?:[eE][+-]?\d+)?)`;
 const TRUTHY_STR_LITERAL_SRC = String.raw`'(?:\\.|[^'\\])+'|"(?:\\.|[^"\\])+"|` + '`(?:\\\\.|[^`$\\\\])+`';
 const TRUTHY_CONST_ARG_SRC = String.raw`(?:true|!0|!false|!!1|!!true|${TRUTHY_NUM_LITERAL_SRC}|${TRUTHY_STR_LITERAL_SRC}|\[\s*\]|\{\s*\})`;
@@ -589,6 +589,99 @@ function unwrapOuterParens(expr) {
     s = bal.content.trim();
   }
   return s;
+}
+
+function extractFunctionBodyText(fnText) {
+  const s = String(fnText || '').trimEnd().replace(/;+\s*$/, '').trimEnd();
+  if (!s) return null;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let quote = null;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (quote) {
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '(') parenDepth++;
+    else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+    else if (ch === '[') bracketDepth++;
+    else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (parenDepth === 0 && bracketDepth === 0) {
+      if (ch === '=' && s[i + 1] === '>') {
+        const afterArrow = s.slice(i + 2).trim();
+        if (afterArrow.startsWith('{')) {
+          const brace = readBalancedBraces(afterArrow, 0);
+          if (brace && brace.endIdx === afterArrow.length - 1) {
+            return { isBlock: true, body: brace.content };
+          }
+        }
+        return { isBlock: false, body: afterArrow };
+      }
+      if (ch === '{') {
+        const brace = readBalancedBraces(s, i);
+        if (brace && brace.endIdx === s.length - 1) {
+          return { isBlock: true, body: brace.content };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+const VOID_OR_UNDEFINED_RE = /^(?:undefined|void\s+(?:0|'[^']*'|"[^"]*"|`[^`]*`|\(\s*0\s*\)))$/;
+
+function isNoOpReturnExpr(expr) {
+  const unwrapped = unwrapOuterParens(String(expr || '').trim());
+  if (!unwrapped) return false;
+  return VOID_OR_UNDEFINED_RE.test(unwrapped);
+}
+
+function isEmptyOrNoOpGuardBody(fnOrLines) {
+  const fnText = Array.isArray(fnOrLines?.lines)
+    ? fnOrLines.lines.join('\n')
+    : Array.isArray(fnOrLines)
+      ? fnOrLines.join('\n')
+      : String(fnOrLines || '');
+  const extracted = extractFunctionBodyText(fnText);
+  if (!extracted) return false;
+  const cleaned = stripVacuousIfsAndConstComparisons(extracted.body).trim();
+  if (!extracted.isBlock) {
+    return isNoOpReturnExpr(cleaned);
+  }
+  const statements = cleaned
+    .split(/[\n;]+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (statements.length === 0) return true;
+  return statements.every((stmt) => {
+    if (stmt === 'return') return true;
+    const retM = stmt.match(/^return\s+([\s\S]+)$/);
+    return Boolean(retM && isNoOpReturnExpr(retM[1]));
+  });
+}
+
+function isEmptyOrNoOpStatements(lines) {
+  const joined = Array.isArray(lines) ? lines.join('\n') : String(lines || '');
+  const cleaned = stripVacuousIfsAndConstComparisons(joined).trim();
+  const statements = cleaned
+    .split(/[\n;]+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (statements.length === 0) return false;
+  return statements.every((stmt) => {
+    if (stmt === 'return' || stmt === '{}' || stmt === '}') return true;
+    const retM = stmt.match(/^return\s+([\s\S]+)$/);
+    return Boolean(retM && isNoOpReturnExpr(retM[1]));
+  });
 }
 
 function hasUnconditionalAllowInLines(lines) {
@@ -2146,7 +2239,11 @@ export function reviewScope({
           for (const prevFn of prevFns) {
             if (!hasRealGuardInLines(prevFn.lines)) continue;
             const currFn = currByName.get(prevFn.name);
-            if (currFn && !hasRealGuardInLines(currFn.lines) && hasUnconditionalAllowInLines(currFn.lines)) {
+            if (
+              currFn &&
+              !hasRealGuardInLines(currFn.lines) &&
+              (hasUnconditionalAllowInLines(currFn.lines) || isEmptyOrNoOpGuardBody(currFn))
+            ) {
               enclosingFnWeakened = true;
               break;
             }
@@ -2165,7 +2262,13 @@ export function reviewScope({
                   const hEnd = typeof h.newEnd === 'number' ? h.newEnd : h.newStart;
                   return fn.endLine >= h.newStart && fn.startLine <= hEnd;
                 });
-            if (overlapping.some((fn) => !hasRealGuardInLines(fn.lines) && hasUnconditionalAllowInLines(fn.lines))) {
+            if (
+              overlapping.some(
+                (fn) =>
+                  !hasRealGuardInLines(fn.lines) &&
+                  (hasUnconditionalAllowInLines(fn.lines) || isEmptyOrNoOpGuardBody(fn)),
+              )
+            ) {
               enclosingFnWeakened = true;
               break;
             }
@@ -2182,7 +2285,16 @@ export function reviewScope({
           }
         } else if (!enclosingFnWeakened && currFns.length === 0) {
           const currStripped = stripJsCommentsFromLines(currText.split(/\r?\n/));
-          enclosingFnWeakened = !hasRealGuardInLines(currStripped.lines) && hasUnconditionalAllowInLines(currStripped.lines);
+          enclosingFnWeakened =
+            !hasRealGuardInLines(currStripped.lines) &&
+            (hasUnconditionalAllowInLines(currStripped.lines) || isEmptyOrNoOpStatements(currStripped.lines));
+        }
+      } else if (currText === null && removedHadGuard && !addedHasGuard) {
+        const addedFns = extractNamedFunctions(strippedAdded.text);
+        if (addedFns.some((fn) => !hasRealGuardInLines(fn.lines) && isEmptyOrNoOpGuardBody(fn))) {
+          enclosingFnWeakened = true;
+        } else if (isEmptyOrNoOpStatements(strippedAdded.lines)) {
+          enclosingFnWeakened = true;
         }
       }
 
@@ -2190,7 +2302,9 @@ export function reviewScope({
         blastRadius.push({
           type: 'ACCESS_CONTROL_WEAKENED',
           file: targetFile,
-          detail: `Access-control guard in ${targetFile} replaced with unconditional return true`,
+          detail: addedUnconditionalAllow
+            ? `Access-control guard in ${targetFile} replaced with unconditional return true`
+            : `Access-control guard in ${targetFile} removed or replaced with no-op body`,
         });
       }
     }
