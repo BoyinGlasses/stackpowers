@@ -1974,6 +1974,39 @@ function scanConciseExprEndForGate(text, startIdx, endLimit) {
   return endLimit;
 }
 
+function isTernaryColonInMasked(masked, colonIdx) {
+  let p = 0;
+  let b = 0;
+  let c = 0;
+  let tern = 0;
+  for (let i = 0; i < colonIdx; i++) {
+    const ch = masked[i];
+    if (ch === '/' && masked[i + 1] === '/') {
+      while (i < colonIdx && masked[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && masked[i + 1] === '*') {
+      const cl = masked.indexOf('*/', i + 2);
+      i = cl >= 0 && cl + 2 <= colonIdx ? cl + 1 : colonIdx;
+      continue;
+    }
+    if (ch === '(') p++;
+    else if (ch === ')') p = Math.max(0, p - 1);
+    else if (ch === '[') b++;
+    else if (ch === ']') b = Math.max(0, b - 1);
+    else if (ch === '{') c++;
+    else if (ch === '}') c = Math.max(0, c - 1);
+    else if (p === 0 && b === 0 && c === 0) {
+      if (ch === '?' && masked[i + 1] !== '?' && !(masked[i + 1] === '.' && !/[0-9]/.test(masked[i + 2] || ''))) {
+        tern++;
+      } else if (ch === ':' && tern > 0) {
+        tern--;
+      }
+    }
+  }
+  return tern > 0;
+}
+
 function extractLeadingLabelsForGate(text, scanStart, stmtIdx) {
   const masked = maskJsStringsWithSpaces(text.slice(scanStart, stmtIdx));
   let pos = masked.length;
@@ -1995,6 +2028,7 @@ function extractLeadingLabelsForGate(text, scanStart, stmtIdx) {
     if (prev >= 0) {
       const pCh = masked[prev];
       if (pCh === '?') break;
+      if (pCh === ':' && isTernaryColonInMasked(masked, prev)) break;
       const beforeWord = masked.slice(0, prev + 1);
       if (/(?:^|[^A-Za-z0-9_$.])case$/.test(beforeWord)) break;
       if (pCh !== ':' && pCh !== ';' && pCh !== '}') {
@@ -2028,6 +2062,12 @@ function skipHorizontalWsAndCommentsForGate(text, pos, endIdx) {
   return k;
 }
 
+const NON_ASI_PREV_TOKENS_FOR_GATE = new Set([
+  '=', '+', '-', '*', '/', '%', '&', '|', '^', '!', '~', '<', '>', '?', ':', ',', '.', '=>', '(', '[',
+  'return', 'throw', 'case', 'yield', 'await', 'typeof', 'void', 'delete', 'in', 'instanceof', 'new',
+  'else', 'do', 'const', 'let', 'var', 'export', 'import', 'of',
+]);
+
 function containsControlFlowReturnForGate(text, startIdx, endIdx, options = {}) {
   const includeOuterBreak = Boolean(options?.includeOuterBreak);
   const localLabels = new Set(options?.localLabels || []);
@@ -2037,8 +2077,13 @@ function containsControlFlowReturnForGate(text, startIdx, endIdx, options = {}) 
   let prevIdentBeforeLast = '';
   let lastClosedParenWasCtrlHeader = false;
   let lastNonWsToken = '';
+  let sawNewlineSinceLastToken = false;
+  let ternaryDepth = 0;
+  let inSwitchCaseExpr = false;
+  let lastColonWasTernary = false;
   const parenMetaStack = [];
-  const braceIsObjStack = [];
+  const bracketStack = [];
+  const braceStack = [];
   let i = startIdx;
 
   while (i < endIdx) {
@@ -2055,7 +2100,9 @@ function containsControlFlowReturnForGate(text, startIdx, endIdx, options = {}) 
     }
     if (ch === '/' && text[i + 1] === '*') {
       const closeIdx = text.indexOf('*/', i + 2);
-      i = closeIdx >= 0 && closeIdx + 2 <= endIdx ? closeIdx + 2 : endIdx;
+      const nextI = closeIdx >= 0 && closeIdx + 2 <= endIdx ? closeIdx + 2 : endIdx;
+      if (text.slice(i + 2, nextI).includes('\n')) sawNewlineSinceLastToken = true;
+      i = nextI;
       continue;
     }
     if (ch === '/' && isRegexStart(text, i)) {
@@ -2063,7 +2110,9 @@ function containsControlFlowReturnForGate(text, startIdx, endIdx, options = {}) 
       if (reEnd >= 0 && reEnd < endIdx) {
         i = reEnd + 1;
         lastClosedParenWasCtrlHeader = false;
-        lastNonWsToken = '/';
+        lastNonWsToken = 'REGEX';
+        sawNewlineSinceLastToken = false;
+        lastColonWasTernary = false;
         continue;
       }
     }
@@ -2072,6 +2121,8 @@ function containsControlFlowReturnForGate(text, startIdx, endIdx, options = {}) 
       expectMethodBrace = false;
       lastClosedParenWasCtrlHeader = false;
       lastNonWsToken = ch;
+      sawNewlineSinceLastToken = false;
+      lastColonWasTernary = false;
       i++;
       continue;
     }
@@ -2087,11 +2138,15 @@ function containsControlFlowReturnForGate(text, startIdx, endIdx, options = {}) 
         prevIdentBeforeLast = '';
         lastClosedParenWasCtrlHeader = false;
         lastNonWsToken = '}';
+        sawNewlineSinceLastToken = false;
+        lastColonWasTernary = false;
         continue;
       }
       expectMethodBrace = false;
       lastClosedParenWasCtrlHeader = false;
       lastNonWsToken = '=>';
+      sawNewlineSinceLastToken = false;
+      lastColonWasTernary = false;
       i += 2;
       continue;
     }
@@ -2105,12 +2160,21 @@ function containsControlFlowReturnForGate(text, startIdx, endIdx, options = {}) 
         lastIdentBeforeParen === 'switch' ||
         lastIdentBeforeParen === 'catch' ||
         (lastIdentBeforeParen === 'await' && prevIdentBeforeLast === 'for');
-      parenMetaStack.push({ isCtrlHeader, hadIdent: Boolean(lastIdentBeforeParen) });
+      parenMetaStack.push({
+        isCtrlHeader,
+        hadIdent: Boolean(lastIdentBeforeParen),
+        prevTernaryDepth: ternaryDepth,
+        prevInSwitchCaseExpr: inSwitchCaseExpr,
+      });
+      ternaryDepth = 0;
+      inSwitchCaseExpr = false;
       lastIdentBeforeParen = '';
       prevIdentBeforeLast = '';
       expectMethodBrace = false;
       lastClosedParenWasCtrlHeader = false;
       lastNonWsToken = '(';
+      sawNewlineSinceLastToken = false;
+      lastColonWasTernary = false;
       i++;
       continue;
     }
@@ -2118,9 +2182,44 @@ function containsControlFlowReturnForGate(text, startIdx, endIdx, options = {}) 
       const meta = parenMetaStack.pop();
       expectMethodBrace = Boolean(meta && meta.hadIdent && !meta.isCtrlHeader);
       lastClosedParenWasCtrlHeader = Boolean(meta && meta.isCtrlHeader);
+      ternaryDepth = meta ? meta.prevTernaryDepth : 0;
+      inSwitchCaseExpr = meta ? meta.prevInSwitchCaseExpr : false;
       lastIdentBeforeParen = '';
       prevIdentBeforeLast = '';
       lastNonWsToken = ')';
+      sawNewlineSinceLastToken = false;
+      lastColonWasTernary = false;
+      i++;
+      continue;
+    }
+    if (ch === '[') {
+      bracketStack.push({
+        prevTernaryDepth: ternaryDepth,
+        prevInSwitchCaseExpr: inSwitchCaseExpr,
+      });
+      ternaryDepth = 0;
+      inSwitchCaseExpr = false;
+      lastIdentBeforeParen = '';
+      prevIdentBeforeLast = '';
+      expectMethodBrace = false;
+      lastClosedParenWasCtrlHeader = false;
+      lastNonWsToken = '[';
+      sawNewlineSinceLastToken = false;
+      lastColonWasTernary = false;
+      i++;
+      continue;
+    }
+    if (ch === ']') {
+      const bMeta = bracketStack.pop();
+      ternaryDepth = bMeta ? bMeta.prevTernaryDepth : 0;
+      inSwitchCaseExpr = bMeta ? bMeta.prevInSwitchCaseExpr : false;
+      lastIdentBeforeParen = '';
+      prevIdentBeforeLast = '';
+      expectMethodBrace = false;
+      lastClosedParenWasCtrlHeader = false;
+      lastNonWsToken = ']';
+      sawNewlineSinceLastToken = false;
+      lastColonWasTernary = false;
       i++;
       continue;
     }
@@ -2133,31 +2232,48 @@ function containsControlFlowReturnForGate(text, startIdx, endIdx, options = {}) 
         prevIdentBeforeLast = '';
         lastClosedParenWasCtrlHeader = false;
         lastNonWsToken = '}';
+        sawNewlineSinceLastToken = false;
+        lastColonWasTernary = false;
         continue;
       }
+      const currentlyInObj = braceStack.length > 0 && braceStack[braceStack.length - 1].isObj;
       const isCtrlBlock =
-        lastClosedParenWasCtrlHeader ||
-        lastNonWsToken === 'else' ||
-        lastNonWsToken === 'do' ||
-        lastNonWsToken === 'try' ||
-        lastNonWsToken === 'finally' ||
-        extractLeadingLabelsForGate(text, startIdx, i).length > 0 ||
-        isBareBlockStartForGate(text, startIdx, i);
-      braceIsObjStack.push(!isCtrlBlock);
+        !currentlyInObj &&
+        !lastColonWasTernary &&
+        (lastClosedParenWasCtrlHeader ||
+          lastNonWsToken === 'else' ||
+          lastNonWsToken === 'do' ||
+          lastNonWsToken === 'try' ||
+          lastNonWsToken === 'finally' ||
+          extractLeadingLabelsForGate(text, startIdx, i).length > 0 ||
+          isBareBlockStartForGate(text, startIdx, i));
+      braceStack.push({
+        isObj: !isCtrlBlock,
+        prevTernaryDepth: ternaryDepth,
+        prevInSwitchCaseExpr: inSwitchCaseExpr,
+      });
+      ternaryDepth = 0;
+      inSwitchCaseExpr = false;
       lastIdentBeforeParen = '';
       prevIdentBeforeLast = '';
       lastClosedParenWasCtrlHeader = false;
       lastNonWsToken = '{';
+      sawNewlineSinceLastToken = false;
+      lastColonWasTernary = false;
       i++;
       continue;
     }
     if (ch === '}') {
-      if (braceIsObjStack.length > 0) braceIsObjStack.pop();
+      const bTop = braceStack.pop();
+      ternaryDepth = bTop ? bTop.prevTernaryDepth : 0;
+      inSwitchCaseExpr = bTop ? bTop.prevInSwitchCaseExpr : false;
       lastIdentBeforeParen = '';
       prevIdentBeforeLast = '';
       lastClosedParenWasCtrlHeader = false;
       expectMethodBrace = false;
       lastNonWsToken = '}';
+      sawNewlineSinceLastToken = false;
+      lastColonWasTernary = false;
       i++;
       continue;
     }
@@ -2168,6 +2284,7 @@ function containsControlFlowReturnForGate(text, startIdx, endIdx, options = {}) 
         const word = idM[0];
         const prevChar = i > startIdx ? text[i - 1] : '';
         const isPropAccess = prevChar === '.';
+        const inObjectLiteral = braceStack.length > 0 && braceStack[braceStack.length - 1].isObj;
         if (!isPropAccess && !/[A-Za-z0-9_$]/.test(prevChar)) {
           if (word === 'function') {
             let k = i + word.length;
@@ -2188,6 +2305,8 @@ function containsControlFlowReturnForGate(text, startIdx, endIdx, options = {}) 
                   prevIdentBeforeLast = '';
                   lastClosedParenWasCtrlHeader = false;
                   lastNonWsToken = '}';
+                  sawNewlineSinceLastToken = false;
+                  lastColonWasTernary = false;
                   continue;
                 }
               }
@@ -2207,12 +2326,34 @@ function containsControlFlowReturnForGate(text, startIdx, endIdx, options = {}) 
               return true;
             }
           }
-          const inObjectLiteral = braceIsObjStack.length > 0 && braceIsObjStack[braceIsObjStack.length - 1];
-          if (includeOuterBreak && parenMetaStack.length === 0 && !inObjectLiteral && word !== 'default') {
+          const isStmtBoundary =
+            lastNonWsToken === '' ||
+            lastNonWsToken === ';' ||
+            lastNonWsToken === '{' ||
+            lastNonWsToken === '}' ||
+            (lastNonWsToken === ':' && !lastColonWasTernary) ||
+            lastNonWsToken === 'else' ||
+            lastClosedParenWasCtrlHeader ||
+            (sawNewlineSinceLastToken && !NON_ASI_PREV_TOKENS_FOR_GATE.has(lastNonWsToken));
+          if (
+            includeOuterBreak &&
+            parenMetaStack.length === 0 &&
+            bracketStack.length === 0 &&
+            !inObjectLiteral &&
+            ternaryDepth === 0 &&
+            !inSwitchCaseExpr &&
+            isStmtBoundary &&
+            word !== 'default'
+          ) {
             const k = skipHorizontalWsAndCommentsForGate(text, i + word.length, endIdx);
             if (text[k] === ':' && /^\s*(?:for|while|do|switch|if|try|\{|[A-Za-z_$][\w$]*\s*:)/.test(text.slice(k + 1, endIdx))) {
               localLabels.add(word);
             }
+          }
+          if (word === 'case' && parenMetaStack.length === 0 && bracketStack.length === 0 && !inObjectLiteral) {
+            inSwitchCaseExpr = true;
+          } else if (word === 'default' && parenMetaStack.length === 0 && bracketStack.length === 0 && !inObjectLiteral) {
+            inSwitchCaseExpr = false;
           }
           prevIdentBeforeLast = lastIdentBeforeParen;
           lastIdentBeforeParen = word;
@@ -2224,16 +2365,41 @@ function containsControlFlowReturnForGate(text, startIdx, endIdx, options = {}) 
         }
         expectMethodBrace = false;
         lastClosedParenWasCtrlHeader = false;
+        sawNewlineSinceLastToken = false;
+        lastColonWasTernary = false;
         i += word.length;
         continue;
       }
     }
 
+    if (ch === '\n') {
+      sawNewlineSinceLastToken = true;
+      i++;
+      continue;
+    }
+
     if (!/\s/.test(ch) && ch !== '*') {
+      const inObjectLiteral = braceStack.length > 0 && braceStack[braceStack.length - 1].isObj;
+      if (ch === '?' && text[i + 1] !== '?' && !(text[i + 1] === '.' && !/[0-9]/.test(text[i + 2] || ''))) {
+        if (!inObjectLiteral) ternaryDepth++;
+        lastColonWasTernary = false;
+      } else if (ch === ':' && !inObjectLiteral) {
+        if (ternaryDepth > 0) {
+          ternaryDepth--;
+          lastColonWasTernary = true;
+        } else {
+          if (inSwitchCaseExpr) inSwitchCaseExpr = false;
+          lastColonWasTernary = false;
+        }
+      } else {
+        if (ch === ';') inSwitchCaseExpr = false;
+        lastColonWasTernary = false;
+      }
       lastIdentBeforeParen = '';
       prevIdentBeforeLast = '';
       lastClosedParenWasCtrlHeader = false;
       lastNonWsToken = ch;
+      sawNewlineSinceLastToken = false;
       if (ch !== '{') expectMethodBrace = false;
     }
     i++;
