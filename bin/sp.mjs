@@ -1187,8 +1187,10 @@ async function main() {
         }
         emit(res, jsonMode, [
           `eval baseline: ${res.ok ? 'PASS' : 'FAIL'}`,
-          ...Object.entries(res.variants || {}).map(
-            ([name, v]) => `  ${name}: accepted=${v.accepted_count}/${v.total_checks} (${v.accepted_rate}) reg_escape=${v.regression_escape} cost=${v.metrics?.cost_usd}`,
+          ...Object.entries(res.variants || {}).map(([name, v]) =>
+            v.executed === false
+              ? `  ${name}: not-executed (accepted=${v.accepted_count}, reg_escape=${v.regression_escape}, cost=${v.metrics?.cost_usd})`
+              : `  ${name}: accepted=${v.accepted_count}/${v.total_checks} (${v.accepted_rate}) reg_escape=${v.regression_escape} cost=${v.metrics?.cost_usd}`,
           ),
           ...(res.out_path ? [`  saved=${res.out_path}`] : []),
         ]);
