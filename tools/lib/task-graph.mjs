@@ -956,11 +956,31 @@ export function transitionTask({
     }
   }
 
-  if (isAcceptOrShip && integrationContextProvided && !resolvedReceipt) {
-    return reject(
-      1,
-      `Cannot transition "${id}" to ${to}: missing evidence receipt (provide --evidence/--receipt or node.evidence_ref).`,
-    );
+  const independentRequired =
+    typeof resolvedContract?.verification === 'object' &&
+    resolvedContract?.verification?.independent_required === true;
+
+  if (isAcceptOrShip && !resolvedReceipt) {
+    if (independentRequired) {
+      return reject(
+        1,
+        `Cannot transition "${id}" to ${to} (E05_INDEPENDENT_RECEIPT_REQUIRED): contract requires independent verification receipt (provide --evidence/--receipt or node.evidence_ref).`,
+        {
+          violations: [
+            {
+              code: 'E05_INDEPENDENT_RECEIPT_REQUIRED',
+              message: `Task "${id}" requires an independent verification evidence receipt to enter ${to}`,
+            },
+          ],
+        },
+      );
+    }
+    if (integrationContextProvided) {
+      return reject(
+        1,
+        `Cannot transition "${id}" to ${to}: missing evidence receipt (provide --evidence/--receipt or node.evidence_ref).`,
+      );
+    }
   }
 
   if (isAcceptOrShip && effectiveRepoDir && isNonEmptyString(nextBranch) && !branchSha) {
@@ -982,9 +1002,6 @@ export function transitionTask({
       const code = resolvedReceipt.verdict === 'FAIL' ? 1 : 2;
       return reject(code, `Cannot accept "${id}": evidence receipt verdict is ${resolvedReceipt.verdict}`);
     }
-    const independentRequired =
-      typeof resolvedContract?.verification === 'object' &&
-      resolvedContract?.verification?.independent_required === true;
     if (independentRequired) {
       const receiptActor = isNonEmptyString(resolvedReceipt.actor) ? resolvedReceipt.actor.trim() : '';
       const owners = new Set(
