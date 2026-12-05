@@ -2400,6 +2400,11 @@ export function reviewScope({
           enclosingFnWeakened = true;
         } else if (isEmptyOrNoOpStatements(strippedAdded.lines)) {
           enclosingFnWeakened = true;
+        } else if (
+          strippedAdded.lines.some((l) => l.trim().length > 0) &&
+          stripVacuousIfsAndConstComparisons(strippedAdded.text).trim() === ''
+        ) {
+          enclosingFnWeakened = true;
         }
       }
 
