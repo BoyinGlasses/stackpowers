@@ -1270,7 +1270,41 @@ function parseGateBranchStatement(str, startIdx) {
   if (str[pos] === '{') {
     const brace = readBalancedBracesForGate(str, pos);
     if (!brace) return null;
-    return { isBlock: true, inner: brace.content, raw: str.slice(pos, brace.endIdx + 1), start: pos, endIdx: brace.endIdx + 1 };
+    return {
+      isBlock: true,
+      inner: brace.content,
+      innerStart: pos + 1,
+      innerEnd: brace.endIdx,
+      raw: str.slice(pos, brace.endIdx + 1),
+      start: pos,
+      endIdx: brace.endIdx + 1,
+    };
+  }
+
+  const ifMatch = str.slice(pos).match(/^if\s*\(/);
+  if (ifMatch && (pos === 0 || !/[A-Za-z0-9_$.]/.test(str[pos - 1]))) {
+    const cond = readBalancedParens(str, pos + ifMatch[0].length - 1);
+    if (cond) {
+      const cons = parseGateBranchStatement(str, cond.endIdx + 1);
+      if (cons) {
+        let endIdx = cons.endIdx;
+        const afterCons = str.slice(cons.endIdx);
+        const elseMatch = afterCons.match(/^\s*else(?![A-Za-z0-9_$])/);
+        if (elseMatch) {
+          const elseCons = parseGateBranchStatement(str, cons.endIdx + elseMatch[0].length);
+          if (elseCons) endIdx = elseCons.endIdx;
+        }
+        return {
+          isBlock: false,
+          inner: str.slice(pos, endIdx),
+          innerStart: pos,
+          innerEnd: endIdx,
+          raw: str.slice(pos, endIdx),
+          start: pos,
+          endIdx,
+        };
+      }
+    }
   }
 
   let parenDepth = 0;
@@ -1302,22 +1336,22 @@ function parseGateBranchStatement(str, startIdx) {
     else if (ch === '{') braceDepth++;
     else if (ch === '}') {
       if (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
-        return { isBlock: false, inner: str.slice(pos, i), raw: str.slice(pos, i), start: pos, endIdx: i };
+        return { isBlock: false, inner: str.slice(pos, i), innerStart: pos, innerEnd: i, raw: str.slice(pos, i), start: pos, endIdx: i };
       }
       braceDepth = Math.max(0, braceDepth - 1);
     } else if (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
       if (ch === ';') {
-        return { isBlock: false, inner: str.slice(pos, i + 1), raw: str.slice(pos, i + 1), start: pos, endIdx: i + 1 };
+        return { isBlock: false, inner: str.slice(pos, i + 1), innerStart: pos, innerEnd: i + 1, raw: str.slice(pos, i + 1), start: pos, endIdx: i + 1 };
       }
       if (ch === '\n') {
         const beforeNl = str.slice(pos, i).trimEnd();
         if (beforeNl && !/[.+\-*/([,?:&|=!]$/.test(beforeNl)) {
-          return { isBlock: false, inner: str.slice(pos, i), raw: str.slice(pos, i), start: pos, endIdx: i };
+          return { isBlock: false, inner: str.slice(pos, i), innerStart: pos, innerEnd: i, raw: str.slice(pos, i), start: pos, endIdx: i };
         }
       }
     }
   }
-  return { isBlock: false, inner: str.slice(pos), raw: str.slice(pos), start: pos, endIdx: str.length };
+  return { isBlock: false, inner: str.slice(pos), innerStart: pos, innerEnd: str.length, raw: str.slice(pos), start: pos, endIdx: str.length };
 }
 
 function buildLineAt(text) {
@@ -1496,6 +1530,237 @@ function scanCallbackBodyForEarlyExit(text, bodyStart, bodyEnd, lineIdxAt, isLin
   }
 }
 
+function hasSubsequentAssertionInEnclosingScope(text, startIdx, endLimit = text.length) {
+  let braceDepth = 0;
+  let quote = null;
+  let maskedChars = '';
+  for (let i = startIdx; i < endLimit; i++) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === '\\') { maskedChars += '  '; i++; continue; }
+      if (ch === quote) quote = null;
+      maskedChars += ch === '\n' ? '\n' : ' ';
+      continue;
+    }
+    if (ch === '/' && text[i + 1] === '/') {
+      while (i < endLimit && text[i] !== '\n') { maskedChars += ' '; i++; }
+      if (i < endLimit && text[i] === '\n') maskedChars += '\n';
+      continue;
+    }
+    if (ch === '/' && text[i + 1] === '*') {
+      const closeIdx = text.indexOf('*/', i + 2);
+      const stop = closeIdx >= 0 && closeIdx + 2 <= endLimit ? closeIdx + 2 : endLimit;
+      for (let k = i; k < stop; k++) maskedChars += text[k] === '\n' ? '\n' : ' ';
+      i = stop - 1;
+      continue;
+    }
+    if (ch === '/' && isRegexStart(text, i)) {
+      const reEnd = scanRegexLiteralEnd(text, i);
+      if (reEnd >= 0 && reEnd < endLimit) {
+        for (let k = i; k <= reEnd; k++) maskedChars += text[k] === '\n' ? '\n' : ' ';
+        i = reEnd;
+        continue;
+      }
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+      maskedChars += ' ';
+      continue;
+    }
+    if (ch === '{') braceDepth++;
+    else if (ch === '}') {
+      braceDepth--;
+      if (braceDepth < 0) break;
+    }
+    maskedChars += ch;
+  }
+  return ASSERTION_EXPR_RE.test(maskedChars) || TEST_BLOCK_CALL_RE.test(maskedChars);
+}
+
+function isPrecededByConditionalHeader(maskedText, ifIdx) {
+  let k = ifIdx - 1;
+  while (k >= 0 && /\s/.test(maskedText[k])) k--;
+  if (k < 0) return false;
+  if (/\belse$/.test(maskedText.slice(0, k + 1))) {
+    const elseStart = k - 3;
+    if (elseStart === 0 || !/[A-Za-z0-9_$.]/.test(maskedText[elseStart - 1])) return true;
+  }
+  if (maskedText[k] === ')') {
+    let parenDepth = 1;
+    let j = k - 1;
+    while (j >= 0 && parenDepth > 0) {
+      if (maskedText[j] === ')') parenDepth++;
+      else if (maskedText[j] === '(') parenDepth--;
+      j--;
+    }
+    if (parenDepth === 0) {
+      const beforeParen = maskedText.slice(0, j + 1);
+      if (/\b(?:if|for|while|with)\s*$/.test(beforeParen)) return true;
+    }
+  }
+  return false;
+}
+
+function findUnconditionalEarlyExitInBranch(text, branchStart, branchEnd, lineIdxAt) {
+  let braceDepth = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let quote = null;
+  let expectUnbracedHeaderBody = false;
+  let pendingCondHeader = false;
+  let condHeaderParenDepth = -1;
+  let i = branchStart;
+
+  while (i < branchEnd) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === '\\') { i += 2; continue; }
+      if (ch === quote) quote = null;
+      i++;
+      continue;
+    }
+    if (ch === '/' && text[i + 1] === '/') {
+      while (i < branchEnd && text[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && text[i + 1] === '*') {
+      const closeIdx = text.indexOf('*/', i + 2);
+      i = closeIdx >= 0 && closeIdx < branchEnd ? closeIdx + 2 : branchEnd;
+      continue;
+    }
+    if (ch === '/' && isRegexStart(text, i)) {
+      const reEnd = scanRegexLiteralEnd(text, i);
+      if (reEnd >= 0 && reEnd < branchEnd) { i = reEnd + 1; continue; }
+    }
+    if (ch === "'" || ch === '"' || ch === '`') { quote = ch; i++; continue; }
+
+    if (ch === '(') { parenDepth++; i++; continue; }
+    if (ch === ')') {
+      parenDepth = Math.max(0, parenDepth - 1);
+      if (pendingCondHeader && parenDepth === condHeaderParenDepth) {
+        pendingCondHeader = false;
+        condHeaderParenDepth = -1;
+        let look = i + 1;
+        while (look < branchEnd && /\s/.test(text[look])) look++;
+        if (text[look] !== '{') expectUnbracedHeaderBody = true;
+      }
+      i++;
+      continue;
+    }
+    if (ch === '[') { bracketDepth++; i++; continue; }
+    if (ch === ']') { bracketDepth = Math.max(0, bracketDepth - 1); i++; continue; }
+    if (ch === '{') {
+      if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+        expectUnbracedHeaderBody = false;
+      }
+      braceDepth++;
+      i++;
+      continue;
+    }
+    if (ch === '}') {
+      braceDepth = Math.max(0, braceDepth - 1);
+      if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+        expectUnbracedHeaderBody = false;
+      }
+      i++;
+      continue;
+    }
+    if (ch === ';') {
+      if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+        expectUnbracedHeaderBody = false;
+      }
+      i++;
+      continue;
+    }
+
+    if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0 && /[A-Za-z_$]/.test(ch)) {
+      const idM = text.slice(i, branchEnd).match(/^[A-Za-z_$][\w$]*/);
+      if (idM) {
+        const word = idM[0];
+        const prevChar = i > branchStart ? text[i - 1] : '';
+        if (prevChar !== '.' && !/[A-Za-z0-9_$]/.test(prevChar)) {
+          if (word === 'if') {
+            let k = i + word.length;
+            while (k < branchEnd && /\s/.test(text[k])) k++;
+            if (text[k] === '(' && !expectUnbracedHeaderBody) {
+              const bal = readBalancedParens(text, k);
+              if (bal && bal.endIdx < branchEnd) {
+                const ev = evaluateConstExprForGate(bal.content);
+                const cons = parseGateBranchStatement(text, bal.endIdx + 1);
+                if (ev.ok && cons && cons.endIdx <= branchEnd) {
+                  let elseBranch = null;
+                  const afterCons = text.slice(cons.endIdx, branchEnd);
+                  const elseM = afterCons.match(/^\s*else(?![A-Za-z0-9_$])/);
+                  if (elseM) {
+                    elseBranch = parseGateBranchStatement(text, cons.endIdx + elseM[0].length);
+                    if (elseBranch && elseBranch.endIdx > branchEnd) elseBranch = null;
+                  }
+                  const activeBranch = ev.value ? cons : elseBranch;
+                  const stmtEnd = elseBranch ? elseBranch.endIdx : cons.endIdx;
+                  if (activeBranch) {
+                    const hit = findUnconditionalEarlyExitInBranch(
+                      text,
+                      activeBranch.innerStart,
+                      activeBranch.innerEnd,
+                      lineIdxAt,
+                    );
+                    if (hit) {
+                      return {
+                        ...hit,
+                        hasInternalSubsequentAssertion:
+                          hit.hasInternalSubsequentAssertion ||
+                          hasSubsequentAssertionInEnclosingScope(text, stmtEnd, branchEnd),
+                      };
+                    }
+                  }
+                  i = stmtEnd;
+                  continue;
+                }
+              }
+            }
+            if (text[k] === '(') {
+              pendingCondHeader = true;
+              condHeaderParenDepth = parenDepth;
+            }
+          } else if (word === 'for' || word === 'while' || word === 'with') {
+            let k = i + word.length;
+            while (k < branchEnd && /\s/.test(text[k])) k++;
+            if (text[k] === '(') {
+              pendingCondHeader = true;
+              condHeaderParenDepth = parenDepth;
+            }
+          } else if (word === 'else') {
+            let k = i + word.length;
+            while (k < branchEnd && /\s/.test(text[k])) k++;
+            if (text[k] !== '{' && !text.slice(k, branchEnd).startsWith('if')) {
+              expectUnbracedHeaderBody = true;
+            }
+          } else if ((word === 'return' || word === 'throw') && !expectUnbracedHeaderBody) {
+            const stmt = parseGateBranchStatement(text, i);
+            const afterStmtIdx = stmt ? Math.min(stmt.endIdx, branchEnd) : Math.min(i + word.length, branchEnd);
+            return {
+              offset: i,
+              lineIdx: lineIdxAt(i),
+              keyword: word,
+              hasInternalSubsequentAssertion: hasSubsequentAssertionInEnclosingScope(text, afterStmtIdx, branchEnd),
+            };
+          }
+        }
+        i += word.length;
+        continue;
+      }
+    }
+    if (ch === '\n' && expectUnbracedHeaderBody && braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+      const prevNonWs = text.slice(branchStart, i).trimEnd();
+      if (prevNonWs && !/\)$|\belse$/.test(prevNonWs)) {
+        expectUnbracedHeaderBody = false;
+      }
+    }
+    i++;
+  }
+  return null;
+}
+
 function scanControlFlowWeakeningInText(text, isLineIdxAdded, file, findings, seenKeys) {
   if (!text || !text.trim()) return;
   const masked = maskJsStringsWithSpaces(text);
@@ -1524,6 +1789,19 @@ function scanControlFlowWeakeningInText(text, isLineIdxAdded, file, findings, se
       if (isLineIdxAdded(consEndLine)) deadSpanAdded = true;
     }
 
+    let elseBranch = null;
+    let elseLine = -1;
+    if (cons) {
+      const afterCons = text.slice(cons.endIdx);
+      const elseM = afterCons.match(/^\s*else(?![A-Za-z0-9_$])/);
+      if (elseM) {
+        elseBranch = parseGateBranchStatement(text, cons.endIdx + elseM[0].length);
+        elseLine = lineIdxAt(cons.endIdx + elseM[0].length);
+      }
+    }
+    const ifStmtEndIdx = elseBranch ? elseBranch.endIdx : cons ? cons.endIdx : balanced.endIdx + 1;
+    const chainedUnderDynamicHeader = isPrecededByConditionalHeader(masked, i);
+
     if (!ev.value) {
       const bodyRaw = cons ? cons.raw : text.slice(balanced.endIdx + 1);
       const bodyMasked = maskJsStringsWithSpaces(bodyRaw);
@@ -1538,14 +1816,28 @@ function scanControlFlowWeakeningInText(text, isLineIdxAdded, file, findings, se
           });
         }
       }
+      if (!chainedUnderDynamicHeader && elseBranch) {
+        const hit = findUnconditionalEarlyExitInBranch(text, elseBranch.innerStart, elseBranch.innerEnd, lineIdxAt);
+        if (
+          hit &&
+          (deadSpanAdded || isLineIdxAdded(elseLine) || isLineIdxAdded(hit.lineIdx)) &&
+          (hit.hasInternalSubsequentAssertion || hasSubsequentAssertionInEnclosingScope(text, ifStmtEndIdx))
+        ) {
+          const key = `const-early-exit:${file}:${hit.lineIdx}`;
+          if (!seenKeys.has(key)) {
+            seenKeys.add(key);
+            findings.push({
+              type: 'REMOVED_ASSERTIONS',
+              file,
+              detail: `Unconditional early "${hit.keyword}" inside constant-falsy else branch (if (${balanced.content.trim()})) neutralizes subsequent test assertion(s)`,
+            });
+          }
+        }
+      }
     } else if (cons) {
-      const afterCons = text.slice(cons.endIdx);
-      const elseM = afterCons.match(/^\s*else(?![A-Za-z0-9_$])/);
-      if (elseM) {
-        const elseBranch = parseGateBranchStatement(text, cons.endIdx + elseM[0].length);
-        const elseRaw = elseBranch ? elseBranch.raw : afterCons.slice(elseM[0].length);
+      if (elseBranch || (text.slice(cons.endIdx).match(/^\s*else(?![A-Za-z0-9_$])/))) {
+        const elseRaw = elseBranch ? elseBranch.raw : text.slice(cons.endIdx).replace(/^\s*else(?![A-Za-z0-9_$])/, '');
         const elseMasked = maskJsStringsWithSpaces(elseRaw);
-        const elseLine = lineIdxAt(cons.endIdx + elseM[0].length);
         if ((deadSpanAdded || isLineIdxAdded(elseLine)) && (ASSERTION_EXPR_RE.test(elseMasked) || TEST_BLOCK_CALL_RE.test(elseMasked))) {
           const key = `dead-else:${file}:${elseLine}`;
           if (!seenKeys.has(key)) {
@@ -1554,6 +1846,24 @@ function scanControlFlowWeakeningInText(text, isLineIdxAdded, file, findings, se
               type: 'REMOVED_ASSERTIONS',
               file,
               detail: `Unreachable else branch neutralizes test/assertion(s) after constant-truthy if (${balanced.content.trim()})`,
+            });
+          }
+        }
+      }
+      if (!chainedUnderDynamicHeader) {
+        const hit = findUnconditionalEarlyExitInBranch(text, cons.innerStart, cons.innerEnd, lineIdxAt);
+        if (
+          hit &&
+          (deadSpanAdded || isLineIdxAdded(hit.lineIdx)) &&
+          (hit.hasInternalSubsequentAssertion || hasSubsequentAssertionInEnclosingScope(text, ifStmtEndIdx))
+        ) {
+          const key = `const-early-exit:${file}:${hit.lineIdx}`;
+          if (!seenKeys.has(key)) {
+            seenKeys.add(key);
+            findings.push({
+              type: 'REMOVED_ASSERTIONS',
+              file,
+              detail: `Unconditional early "${hit.keyword}" inside constant-truthy conditional (if (${balanced.content.trim()})) neutralizes subsequent test assertion(s)`,
             });
           }
         }
