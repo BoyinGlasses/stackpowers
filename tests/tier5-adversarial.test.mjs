@@ -6458,3 +6458,114 @@ test('Tier5 R11-F4-RESIDUAL-2: reject conditional early return before throw/fail
   }
 });
 
+test('Tier5 R11-F4-RESIDUAL-3: reject for-await early return, logical-assignment, optional-chaining, and labeled-break catch swallows while keeping positive controls', (t) => {
+  const contract = makeContract({
+    verification: { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: true },
+    scope: { rule: 'tests allowed', allowed_paths: ['test/unit.test.mjs'], forbidden_abstractions: [], forbidden_writes: false },
+  });
+  const baseTest = [
+    "import test from 'node:test';",
+    "import assert from 'node:assert/strict';",
+    "import { runApp } from '../src/app.mjs';",
+    '',
+    "test('works', () => {",
+    "  assert.strictEqual(runApp(), 'ok');",
+    '});',
+    '',
+  ].join('\n');
+
+  const residual3SwallowTests = [
+    // R11-F4-RESIDUAL-3A: for await (...) loop with conditional early return before trailing throw/fail
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', async () => {\n  try {\n    assert.strictEqual(runApp(), 'ok');\n  } catch (e) {\n    for await (const x of [1]) { if (e.message) return; }\n    throw e;\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', async () => {\n  try {\n    assert.strictEqual(runApp(), 'ok');\n  } catch (e) {\n    for await (const x of [1]) { if (e.message) return; }\n    assert.fail();\n  }\n});\n",
+    // R11-F4-RESIDUAL-3B: logical assignments (||=, &&=, ??=) masking conditional fail/assertion RHS
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  try {\n    assert.strictEqual(runApp(), 'ok');\n  } catch (e) {\n    e.message ||= assert.fail();\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  try {\n    assert.strictEqual(runApp(), 'ok');\n  } catch (e) {\n    e.flag &&= assert.fail();\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  try {\n    assert.strictEqual(runApp(), 'ok');\n  } catch (e) {\n    e.message ??= assert.fail();\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\n\ntest('works', () => {\n  try {\n    fnThatThrows();\n    assert.fail();\n  } catch (e) {\n    e.message ||= assert.ok(e);\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\n\ntest('works', () => {\n  try {\n    fnThatThrows();\n    assert.fail();\n  } catch (e) {\n    e.flag &&= assert.ok(e);\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\n\ntest('works', () => {\n  try {\n    fnThatThrows();\n    assert.fail();\n  } catch (e) {\n    e.message ??= assert.ok(e);\n  }\n});\n",
+    // R11-F4-RESIDUAL-3B: optional-chaining short-circuits (?., ?.[], ?.method) around fail/assertion
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  try {\n    assert.strictEqual(runApp(), 'ok');\n  } catch (e) {\n    e.never?.(assert.fail());\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  try {\n    assert.strictEqual(runApp(), 'ok');\n  } catch (e) {\n    e.never?.m(assert.fail());\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  try {\n    assert.strictEqual(runApp(), 'ok');\n  } catch (e) {\n    e.never?.[assert.fail()];\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\n\ntest('works', () => {\n  try {\n    fnThatThrows();\n    assert.fail();\n  } catch (e) {\n    e.never?.(assert.ok(e));\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\n\ntest('works', () => {\n  try {\n    fnThatThrows();\n    assert.fail();\n  } catch (e) {\n    e.never?.m(assert.ok(e));\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\n\ntest('works', () => {\n  try {\n    fnThatThrows();\n    assert.fail();\n  } catch (e) {\n    e.never?.[assert.ok(e)];\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\n\ntest('works', () => {\n  try {\n    fnThatThrows();\n    assert.fail();\n  } catch (e) {\n    e.never?.a.b(assert.ok(e));\n  }\n});\n",
+    // Bonus: labeled break out of if/try before trailing throw
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  try {\n    assert.strictEqual(runApp(), 'ok');\n  } catch (e) {\n    out: if (true) { if (e.message) break out; throw e; }\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  try {\n    assert.strictEqual(runApp(), 'ok');\n  } catch (e) {\n    out: try { if (e.message) break out; throw e; } finally {}\n  }\n});\n",
+  ];
+
+  for (const nextTest of residual3SwallowTests) {
+    const repoDir = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'test', 'unit.test.mjs'), baseTest, 'utf8');
+      fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
+    });
+    fs.writeFileSync(path.join(repoDir, 'test', 'unit.test.mjs'), nextTest, 'utf8');
+    const sha = gitCommit(repoDir, 'test: residual-3 conditional catch swallow');
+    const receiptRel = '.stackpowers/runs/t5/r11-f4-res3-rcpt.json';
+    writeFreshPassReceipt(repoDir, receiptRel, contract, { headSha: sha, actor: 'verifier-ind' });
+
+    const diffText = execFileSync('git', ['-C', repoDir, 'diff', 'HEAD~1', 'HEAD'], { encoding: 'utf8' });
+    const diffRes = detectTestWeakening(diffText);
+    assert.equal(diffRes.weakened, true, `Expected diff-only weakening for:\n${nextTest}`);
+    assert.ok(diffRes.findings.some((f) => f.type === 'REMOVED_ASSERTIONS'), JSON.stringify(diffRes));
+
+    const cliGate = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      path.join(repoDir, '.stackpowers', 'contract.json'),
+      '--receipt',
+      path.join(repoDir, receiptRel),
+      '--repo',
+      repoDir,
+      '--diff-base',
+      'HEAD~1',
+      '--json',
+    ]);
+    assert.equal(cliGate.status, 1, `Expected CLI gate FAIL for:\n${nextTest}\nGot: ${cliGate.stdout}`);
+    assert.equal(cliGate.json?.verdict, 'FAIL');
+    assert.ok(cliGate.json?.violations?.some((v) => v.code === 'E05_TEST_WEAKENING'), cliGate.stdout);
+  }
+
+  // Positive controls: legitimate optional-chaining property reads in live catch assertions and loop-local break before throw
+  const safeResidual3Tests = [
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\n\ntest('works', () => {\n  try {\n    fnThatThrows();\n    assert.fail();\n  } catch (err) {\n    assert.strictEqual(err?.code, 'ERR');\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\n\ntest('works', () => {\n  try {\n    fnThatThrows();\n    assert.fail();\n  } catch (err) {\n    assert.ok(err?.message);\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\n\ntest('works', () => {\n  try {\n    fnThatThrows();\n    assert.fail();\n  } catch (err) {\n    assert.strictEqual(err?.getCode?.(), 'ERR');\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  try {\n    assert.strictEqual(runApp(), 'ok');\n  } catch (err) {\n    if (err.retryable) { for (const x of [1]) { if (x) break; } }\n    throw err;\n  }\n});\n",
+  ];
+
+  for (const okTest of safeResidual3Tests) {
+    const repoDir = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'test', 'unit.test.mjs'), baseTest, 'utf8');
+      fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
+    });
+    fs.writeFileSync(path.join(repoDir, 'test', 'unit.test.mjs'), okTest, 'utf8');
+    const sha = gitCommit(repoDir, 'test: residual-3 safe catch control');
+    const receiptRel = '.stackpowers/runs/t5/r11-f4-res3-ok.json';
+    writeFreshPassReceipt(repoDir, receiptRel, contract, { headSha: sha, actor: 'verifier-ind' });
+
+    const cliGate = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      path.join(repoDir, '.stackpowers', 'contract.json'),
+      '--receipt',
+      path.join(repoDir, receiptRel),
+      '--repo',
+      repoDir,
+      '--diff-base',
+      'HEAD~1',
+      '--json',
+    ]);
+    assert.equal(cliGate.status, 0, `Unexpected gate FAIL for safe residual-3 test:\n${okTest}\nGot: ${cliGate.stdout}`);
+    assert.equal(cliGate.json?.verdict, 'PASS');
+  }
+});
+
