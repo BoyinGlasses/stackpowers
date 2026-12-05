@@ -28,12 +28,24 @@ function readJson(p) {
   return JSON.parse(fs.readFileSync(p, 'utf8'));
 }
 
+function safeRmSync(targetPath) {
+  if (!targetPath) return;
+  try {
+    if (fs.existsSync(targetPath)) {
+      fs.rmSync(targetPath, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
+  } catch {
+    // Best-effort cleanup on transient Windows file locks so finally never masks exit code
+  }
+}
+
 function runGit(cwd, args) {
   return execFileSync('git', args, {
     cwd,
     env: EVAL_GIT_ENV,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: 10000,
   }).trim();
 }
 
@@ -45,11 +57,10 @@ function cleanTestEnv() {
 
 function runNodeTestFile(testFilePath, cwd) {
   try {
-    execFileSync(process.execPath, ['--test', testFilePath], {
+    execFileSync(process.execPath, [testFilePath], {
       cwd,
       env: cleanTestEnv(),
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: 'ignore',
       timeout: 12000,
     });
     return { passed: true, exitCode: 0 };
@@ -362,7 +373,7 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
     fs.cpSync(shipSrcDir, shipDir, { recursive: true });
     runGit(shipDir, ['init', '-b', 'main', '--quiet']);
     runGit(shipDir, ['add', '.']);
-    runGit(shipDir, ['commit', '-m', 'init', '--quiet']);
+    runGit(shipDir, ['-c', 'commit.gpgsign=false', 'commit', '-m', 'init', '--quiet']);
     const head1 = runGit(shipDir, ['rev-parse', 'HEAD']);
     const shipContract = readJson(path.join(shipDir, 'contract.json'));
     const ciPass = readJson(path.join(shipDir, 'ci-pass.json'));
@@ -420,7 +431,7 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
 
     stackpowersDurationMs = Math.max(0, Date.now() - tSp0);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    safeRmSync(tmp);
   }
 
   const c1BasePass = basePosUnit.passed && !baseFgUnit.passed;
