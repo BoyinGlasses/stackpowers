@@ -281,6 +281,78 @@ function isConstantOnlyExpr(expr) {
   return !/[A-Za-z_$]/.test(withoutLiterals);
 }
 
+function parseBranchStatement(str, startIdx) {
+  let pos = startIdx;
+  while (pos < str.length && /\s/.test(str[pos])) pos++;
+  if (pos >= str.length) return null;
+
+  if (str[pos] === '{') {
+    const brace = readBalancedBraces(str, pos);
+    if (!brace) return null;
+    return { isBlock: true, inner: brace.content, raw: str.slice(pos, brace.endIdx + 1), endIdx: brace.endIdx + 1 };
+  }
+
+  const ifMatch = str.slice(pos).match(/^if\s*\(/);
+  if (ifMatch && (pos === 0 || !/[A-Za-z0-9_$.]/.test(str[pos - 1]))) {
+    const cond = readBalancedParens(str, pos + ifMatch[0].length - 1);
+    if (cond) {
+      const cons = parseBranchStatement(str, cond.endIdx + 1);
+      if (cons) {
+        let endIdx = cons.endIdx;
+        const afterCons = str.slice(cons.endIdx);
+        const elseMatch = afterCons.match(/^\s*else(?![A-Za-z0-9_$])/);
+        if (elseMatch) {
+          const elseCons = parseBranchStatement(str, cons.endIdx + elseMatch[0].length);
+          if (elseCons) endIdx = elseCons.endIdx;
+        }
+        return { isBlock: false, inner: str.slice(pos, endIdx), raw: str.slice(pos, endIdx), endIdx };
+      }
+    }
+  }
+
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  let quote = null;
+  for (let i = pos; i < str.length; i++) {
+    const ch = str[i];
+    if (quote) {
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '(') parenDepth++;
+    else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+    else if (ch === '[') bracketDepth++;
+    else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (ch === '{') braceDepth++;
+    else if (ch === '}') {
+      if (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
+        return { isBlock: false, inner: str.slice(pos, i), raw: str.slice(pos, i), endIdx: i };
+      }
+      braceDepth = Math.max(0, braceDepth - 1);
+    } else if (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
+      if (ch === ';') {
+        return { isBlock: false, inner: str.slice(pos, i + 1), raw: str.slice(pos, i + 1), endIdx: i + 1 };
+      }
+      if (ch === '\n') {
+        const beforeNl = str.slice(pos, i).trimEnd();
+        if (beforeNl && !/[.+\-*/([,?:&|=!]$/.test(beforeNl)) {
+          return { isBlock: false, inner: str.slice(pos, i), raw: str.slice(pos, i), endIdx: i };
+        }
+      }
+    }
+  }
+  return { isBlock: false, inner: str.slice(pos), raw: str.slice(pos), endIdx: str.length };
+}
+
 function stripVacuousIfsAndConstComparisons(text) {
   let s = String(text || '');
   let out = '';
@@ -310,6 +382,39 @@ function stripVacuousIfsAndConstComparisons(text) {
           out += ' ';
           i = semiIdx + 1;
           continue;
+        }
+        const constEv = evaluateConstantExpr(balanced.content);
+        if (constEv.ok) {
+          const cons = parseBranchStatement(s, balanced.endIdx + 1);
+          if (cons) {
+            const afterCons = s.slice(cons.endIdx);
+            const elseMatch = afterCons.match(/^\s*else(?![A-Za-z0-9_$])/);
+            if (!constEv.value) {
+              out += ' ';
+              if (elseMatch) {
+                const elseBranch = parseBranchStatement(s, cons.endIdx + elseMatch[0].length);
+                if (elseBranch) {
+                  out += stripVacuousIfsAndConstComparisons(elseBranch.isBlock ? elseBranch.inner : elseBranch.raw) + ' ';
+                  i = elseBranch.endIdx;
+                  continue;
+                }
+                i = cons.endIdx + elseMatch[0].length;
+                continue;
+              }
+              i = cons.endIdx;
+              continue;
+            }
+            out += ' ' + stripVacuousIfsAndConstComparisons(cons.isBlock ? cons.inner : cons.raw) + ' ';
+            if (elseMatch) {
+              const elseBranch = parseBranchStatement(s, cons.endIdx + elseMatch[0].length);
+              if (elseBranch) {
+                i = elseBranch.endIdx;
+                continue;
+              }
+            }
+            i = cons.endIdx;
+            continue;
+          }
         }
         if (isConstantOnlyExpr(balanced.content)) {
           out += ' ';
@@ -2231,7 +2336,7 @@ export function reviewScope({
       const addedUnconditionalAllow = hasUnconditionalAllowInLines(strippedAdded.lines);
 
       let enclosingFnWeakened = false;
-      if (currText !== null && removedHadGuard && !addedHasGuard) {
+      if (currText !== null && !addedHasGuard) {
         const currFns = extractNamedFunctions(currText);
         const prevFns = prevText !== null ? extractNamedFunctions(prevText) : [];
         if (prevFns.length > 0 && currFns.length > 0) {
@@ -2249,7 +2354,7 @@ export function reviewScope({
             }
           }
         }
-        if (!enclosingFnWeakened && currFns.length > 0 && Array.isArray(f.hunks) && f.hunks.length > 0) {
+        if (removedHadGuard && !enclosingFnWeakened && currFns.length > 0 && Array.isArray(f.hunks) && f.hunks.length > 0) {
           for (const h of f.hunks) {
             const hunkRemoved = stripJsCommentsFromLines(h.removedLines).lines;
             const hunkAdded = stripJsCommentsFromLines(h.addedLines).lines;
@@ -2283,7 +2388,7 @@ export function reviewScope({
               }
             }
           }
-        } else if (!enclosingFnWeakened && currFns.length === 0) {
+        } else if (removedHadGuard && !enclosingFnWeakened && currFns.length === 0) {
           const currStripped = stripJsCommentsFromLines(currText.split(/\r?\n/));
           enclosingFnWeakened =
             !hasRealGuardInLines(currStripped.lines) &&
@@ -2298,7 +2403,7 @@ export function reviewScope({
         }
       }
 
-      if (removedHadGuard && !addedHasGuard && (addedUnconditionalAllow || enclosingFnWeakened)) {
+      if ((removedHadGuard && !addedHasGuard && (addedUnconditionalAllow || enclosingFnWeakened)) || (!addedHasGuard && enclosingFnWeakened)) {
         blastRadius.push({
           type: 'ACCESS_CONTROL_WEAKENED',
           file: targetFile,
