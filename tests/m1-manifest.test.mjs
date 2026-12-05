@@ -128,13 +128,39 @@ test('sp validate rejects extra YAML frontmatter keys, unsafe bash hooks, root A
   }
 });
 
-test('unimplemented M2-M5 subcommands explicitly exit non-zero (code 2)', () => {
+test('M2-M5 CLI dispatch enforces subcommands, unknown-subcommand errors, eval help/list, and unknown-command exit 2', () => {
   for (const cmd of ['scope', 'verify', 'checkpoint', 'context', 'budget', 'task', 'graph', 'integration', 'eval']) {
-    const res = runSp([cmd, '--json']);
-    assert.equal(res.status, 2, `Expected exit 2 for unimplemented command ${cmd}`);
-    const parsed = JSON.parse(res.stdout);
-    assert.equal(parsed.status, 'UNIMPLEMENTED');
+    const bare = runSp([cmd, '--json']);
+    assert.equal(bare.status, 2, `Expected exit 2 for bare command ${cmd}`);
+    const bareParsed = JSON.parse(bare.stdout);
+    assert.equal(bareParsed.ok, false);
+    assert.equal(bareParsed.command, cmd);
+    assert.match(bareParsed.error || bareParsed.message || '', /requires a subcommand/i);
+
+    const badSub = runSp([cmd, 'unknown-subcommand', '--json']);
+    assert.equal(badSub.status, 2, `Expected exit 2 for unknown ${cmd} subcommand`);
+    const badSubParsed = JSON.parse(badSub.stdout);
+    assert.equal(badSubParsed.ok, false);
+    assert.match(badSubParsed.error || '', new RegExp(`Unknown ${cmd} subcommand`, 'i'));
   }
+
+  const evalHelp = runSp(['eval', '--help', '--json']);
+  assert.equal(evalHelp.status, 0, evalHelp.stdout + evalHelp.stderr);
+  const evalHelpParsed = JSON.parse(evalHelp.stdout);
+  assert.equal(evalHelpParsed.ok, true);
+  assert.equal(evalHelpParsed.command, 'eval');
+  assert.match(evalHelpParsed.usage || '', /eval run/);
+
+  const evalList = runSp(['eval', 'list', '--json']);
+  assert.equal(evalList.status, 0, evalList.stdout + evalList.stderr);
+  const evalListParsed = JSON.parse(evalList.stdout);
+  assert.equal(evalListParsed.ok, true);
+
+  const unknownCmd = runSp(['unknown-command', '--json']);
+  assert.equal(unknownCmd.status, 2);
+  const unknownCmdParsed = JSON.parse(unknownCmd.stdout);
+  assert.equal(unknownCmdParsed.ok, false);
+  assert.match(unknownCmdParsed.error || '', /Unknown command/i);
 });
 
 test('live host validators (claude & agy) succeed when binaries exist', () => {
