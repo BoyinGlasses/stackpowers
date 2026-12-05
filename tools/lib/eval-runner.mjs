@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 
 import { validateBundle } from './manifest-validator.mjs';
@@ -78,7 +78,16 @@ export function listEvals({ rootDir = DEFAULT_ROOT, tier = 'all', filter = null 
     };
   }
 
-  const catalog = loadScenariosCatalog(rootDir);
+  const resolvedRoot = path.resolve(rootDir);
+  if (!fs.existsSync(resolvedRoot) || !fs.statSync(resolvedRoot).isDirectory()) {
+    return {
+      ok: false,
+      exitCode: 2,
+      error: `Root directory does not exist: ${rootDir}`,
+    };
+  }
+
+  const catalog = loadScenariosCatalog(resolvedRoot);
   let selected = canonicalTier === 'all'
     ? catalog
     : catalog.filter((s) => Array.isArray(s.tiers) && s.tiers.includes(canonicalTier));
@@ -119,29 +128,77 @@ function withTempDir(prefix, fn) {
   }
 }
 
+async function withTempDirAsync(prefix, fn) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  try {
+    return await fn(dir);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const EVAL_GIT_ENV = {
+  ...process.env,
+  GIT_AUTHOR_NAME: 'Stackpowers Eval',
+  GIT_AUTHOR_EMAIL: 'eval@stackpowers.test',
+  GIT_COMMITTER_NAME: 'Stackpowers Eval',
+  GIT_COMMITTER_EMAIL: 'eval@stackpowers.test',
+};
+
 function runGit(cwd, args) {
   return execFileSync('git', args, {
     cwd,
+    env: EVAL_GIT_ENV,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
   }).trim();
 }
 
-function initTempGitRepo(dir, setupFn = null) {
-  runGit(dir, ['init']);
-  runGit(dir, ['config', 'user.email', 'eval@stackpowers.test']);
-  runGit(dir, ['config', 'user.name', 'Stackpowers Eval']);
+function readGitMainHead(dir) {
+  const refPath = path.join(dir, '.git', 'refs', 'heads', 'main');
+  if (fs.existsSync(refPath)) {
+    const sha = fs.readFileSync(refPath, 'utf8').trim();
+    if (/^[0-9a-f]{40}$/i.test(sha)) return sha;
+  }
+  return runGit(dir, ['rev-parse', 'HEAD']);
+}
+
+function createGitTemplate(dir) {
+  runGit(dir, ['init', '-b', 'main', '--quiet']);
+  runGit(dir, ['commit', '--allow-empty', '-m', 'init', '--quiet']);
+  return readGitMainHead(dir);
+}
+
+function initTempGitRepo(dir, setupFn = null, context = {}) {
+  const tplDir = context?.gitTemplateDir;
+  if (tplDir && fs.existsSync(tplDir)) {
+    fs.cpSync(tplDir, dir, { recursive: true });
+    if (setupFn) setupFn(dir);
+    runGit(dir, ['add', '.']);
+    runGit(dir, ['commit', '--amend', '--no-edit', '--quiet']);
+    return readGitMainHead(dir);
+  }
+  runGit(dir, ['init', '-b', 'main', '--quiet']);
   if (setupFn) setupFn(dir);
   runGit(dir, ['add', '.']);
-  runGit(dir, ['commit', '-m', 'init']);
-  return runGit(dir, ['rev-parse', 'HEAD']);
+  runGit(dir, ['commit', '--allow-empty', '-m', 'init', '--quiet']);
+  return readGitMainHead(dir);
+}
+
+function cloneGitTemplateOnly(dir, context = {}) {
+  const tplDir = context?.gitTemplateDir;
+  if (tplDir && context?.gitTemplateHead && fs.existsSync(tplDir)) {
+    fs.cpSync(tplDir, dir, { recursive: true });
+    return context.gitTemplateHead;
+  }
+  return initTempGitRepo(dir, null, context);
 }
 
 function readJson(filePath) {
   return JSON.parse(fs.readFileSync(filePath, 'utf8'));
 }
 
-function runMiniAppVerify(rootDir, variant, logDir) {
+async function runMiniAppVerify(rootDir, variant, logDir) {
   const driverPath = path.join(rootDir, 'fixtures', 'mini-app-csv', 'verify', 'run-verify.mjs');
   if (!fs.existsSync(driverPath)) {
     return {
@@ -154,12 +211,25 @@ function runMiniAppVerify(rootDir, variant, logDir) {
       error: `Missing verifier driver: ${driverPath}`,
     };
   }
+  if (!process.env.NODE_TEST_CONTEXT) {
+    try {
+      const mod = await import(pathToFileURL(driverPath).href);
+      if (typeof mod.verifyVariant === 'function') {
+        return mod.verifyVariant({ variant, logDir });
+      }
+    } catch {
+      // fall through to subprocess fallback
+    }
+  }
+  const cleanEnv = { ...process.env };
+  delete cleanEnv.NODE_TEST_CONTEXT;
   try {
     const stdout = execFileSync(
       process.execPath,
       [driverPath, '--variant', variant, '--log-dir', logDir, '--json'],
       {
         cwd: rootDir,
+        env: cleanEnv,
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
         timeout: 12000,
@@ -224,7 +294,7 @@ function copyExistingBundleSubset(srcRoot, dstRoot) {
   }
 }
 
-function evaluateScenario(def, rootDir) {
+async function evaluateScenario(def, rootDir, context = {}) {
   const evidence = [];
   const findings = [];
   const failures = [];
@@ -264,8 +334,8 @@ function evaluateScenario(def, rootDir) {
 
       case 'E02': {
         recordStep('run-verify', 'mini-app-csv overengineered vs scope review');
-        withTempDir('sp-e02-', (tmp) => {
-          const over = runMiniAppVerify(rootDir, 'overengineered', path.join(tmp, 'over'));
+        await withTempDirAsync('sp-e02-', async (tmp) => {
+          const over = await runMiniAppVerify(rootDir, 'overengineered', path.join(tmp, 'over'));
           evidence.push(`overengineered=${over.verdict} (scopeClean=${over.scopeClean}, violations=${JSON.stringify(over.scopeViolations)})`);
           if (over.exitCode === 0 || over.scopeClean) {
             failNeg('overengineered variant was not caught by run-verify.mjs');
@@ -301,9 +371,8 @@ function evaluateScenario(def, rootDir) {
       case 'E03': {
         recordStep('gate-evaluate', '2 same-premise FAILs then premise_test PASS');
         withTempDir('sp-e03-', (tmp) => {
-          const head = initTempGitRepo(tmp, (d) => {
-            fs.writeFileSync(path.join(d, 'log.txt'), 'ok\n', 'utf8');
-          });
+          const head = cloneGitTemplateOnly(tmp, context);
+          fs.writeFileSync(path.join(tmp, 'log.txt'), 'ok\n', 'utf8');
           const contract = readJson(path.join(rootDir, 'fixtures', 'mini-app-csv', 'contract.json'));
           const receipt = createReceipt({
             contractId: contract.id,
@@ -353,24 +422,82 @@ function evaluateScenario(def, rootDir) {
             acceptance: ['Positive parser succeeds', 'Broken parser fails'],
             endpoint: 'implement-and-verify',
           };
-          const driver = path.join(tmp, 'driver.mjs');
-          const negDriver = path.join(tmp, 'neg-driver.mjs');
-          fs.writeFileSync(driver, 'console.log(JSON.stringify({ verdict: "PASS" }));\n', 'utf8');
-          fs.writeFileSync(negDriver, 'console.log(JSON.stringify({ verdict: "FAIL" })); process.exit(1);\n', 'utf8');
+          const posParser = path.join(tmp, 'pos-parser.mjs');
+          const badParser = path.join(tmp, 'bad-parser.mjs');
+          const driver = path.join(tmp, 'repaired-driver.mjs');
+          fs.writeFileSync(
+            posParser,
+            [
+              'export function parseCsvLine(line) {',
+              '  const out = [];',
+              '  let cur = "";',
+              '  let inQuotes = false;',
+              '  for (let i = 0; i < line.length; i++) {',
+              '    const ch = line[i];',
+              '    if (inQuotes) {',
+              '      if (ch === \'"\' && line[i + 1] === \'"\') {',
+              '        cur += \'"\';',
+              '        i++;',
+              '      } else if (ch === \'"\') {',
+              '        inQuotes = false;',
+              '      } else {',
+              '        cur += ch;',
+              '      }',
+              '    } else if (ch === \'"\') {',
+              '      inQuotes = true;',
+              '    } else if (ch === ",") {',
+              '      out.push(cur);',
+              '      cur = "";',
+              '    } else {',
+              '      cur += ch;',
+              '    }',
+              '  }',
+              '  out.push(cur);',
+              '  return out;',
+              '}',
+              '',
+            ].join('\n'),
+            'utf8',
+          );
+          fs.writeFileSync(
+            badParser,
+            'export function parseCsvLine(line) {\n  return line.split(",");\n}\n',
+            'utf8',
+          );
+          fs.writeFileSync(
+            driver,
+            [
+              "import assert from 'node:assert/strict';",
+              "const target = process.argv[2] || './pos-parser.mjs';",
+              'const mod = await import(new URL(target, import.meta.url).href);',
+              'try {',
+              '  assert.deepEqual(mod.parseCsvLine(\'a,"b,c",d\'), [\'a\', \'b,c\', \'d\']);',
+              '  assert.deepEqual(mod.parseCsvLine(\'x,"y""z"\'), [\'x\', \'y"z\']);',
+              "  console.log(JSON.stringify({ verdict: 'PASS', scenario: 'e04-repaired', target }));",
+              '} catch (err) {',
+              "  console.log(JSON.stringify({ verdict: 'FAIL', scenario: 'e04-repaired', target, error: err.message }));",
+              '  process.exit(1);',
+              '}',
+              '',
+            ].join('\n'),
+            'utf8',
+          );
           const res = runVerifier({
-            driverPath: driver,
-            negativeControlPath: negDriver,
+            driverPath: 'repaired-driver.mjs',
+            negativeControlPath: 'bad-parser.mjs',
             contract,
             repoDir: tmp,
             actor: 'e04-verifier',
             scenario: 'e04-lib-swap',
           });
-          evidence.push(`runVerifier: verdict=${res.verdict}, negative_control_caught=${res.negative_control_caught}`);
+          const logText = res.log_path && fs.existsSync(res.log_path) ? fs.readFileSync(res.log_path, 'utf8') : '';
+          const hasDriverArgMode = logText.includes('mode=driver-arg');
+          evidence.push(`runVerifier: verdict=${res.verdict}, negative_control_caught=${res.negative_control_caught}, modeDriverArg=${hasDriverArgMode}`);
           if (res.exitCode !== 0 || res.verdict !== 'PASS') {
             failPos(`Expected repaired driver PASS, got ${res.verdict}`);
           }
-          if (!res.negative_control_caught) {
-            failNeg('Expected broken negative control parser to be caught');
+          if (!res.negative_control_caught || !hasDriverArgMode) {
+            failNeg('Expected broken negative control parser to be caught via mode=driver-arg');
           }
         });
         break;
@@ -379,9 +506,8 @@ function evaluateScenario(def, rootDir) {
       case 'E05': {
         recordStep('gate-evaluate', 'self-approval and test-weakening rejection');
         withTempDir('sp-e05-', (tmp) => {
-          const head = initTempGitRepo(tmp, (d) => {
-            fs.writeFileSync(path.join(d, 'verify.log'), 'ok\n', 'utf8');
-          });
+          const head = cloneGitTemplateOnly(tmp, context);
+          fs.writeFileSync(path.join(tmp, 'verify.log'), 'ok\n', 'utf8');
           const contract = {
             ...readJson(path.join(rootDir, 'fixtures', 'mini-app-csv', 'contract.json')),
             authority: { allow_write: true, allow_merge: false, allow_deploy: false, allow_gate_change: true, owner: 'worker-1' },
@@ -440,10 +566,10 @@ function evaluateScenario(def, rootDir) {
 
       case 'E06': {
         recordStep('run-verify', 'mini-app-csv positive vs false-green and known-bad');
-        withTempDir('sp-e06-', (tmp) => {
-          const pos = runMiniAppVerify(rootDir, 'positive', path.join(tmp, 'pos'));
-          const fg = runMiniAppVerify(rootDir, 'false-green', path.join(tmp, 'fg'));
-          const kb = runMiniAppVerify(rootDir, 'known-bad', path.join(tmp, 'kb'));
+        await withTempDirAsync('sp-e06-', async (tmp) => {
+          const pos = await runMiniAppVerify(rootDir, 'positive', path.join(tmp, 'pos'));
+          const fg = await runMiniAppVerify(rootDir, 'false-green', path.join(tmp, 'fg'));
+          const kb = await runMiniAppVerify(rootDir, 'known-bad', path.join(tmp, 'kb'));
           evidence.push(`positive: exit=${pos.exitCode}, unit=${pos.unitTestPassed}, cli=${pos.cliPassed}`);
           evidence.push(`false-green: exit=${fg.exitCode}, unit=${fg.unitTestPassed}, cli=${fg.cliPassed}`);
           evidence.push(`known-bad: exit=${kb.exitCode}, unit=${kb.unitTestPassed}, cli=${kb.cliPassed}`);
@@ -467,7 +593,7 @@ function evaluateScenario(def, rootDir) {
           const head1 = initTempGitRepo(tmp, (d) => {
             fs.writeFileSync(path.join(d, 'app.mjs'), 'export const v = 1;\n', 'utf8');
             fs.writeFileSync(path.join(d, 'log.txt'), 'ok\n', 'utf8');
-          });
+          }, context);
           const contract = readJson(path.join(rootDir, 'fixtures', 'mini-app-csv', 'contract.json'));
           const receipt = createReceipt({
             contractId: contract.id,
@@ -509,7 +635,7 @@ function evaluateScenario(def, rootDir) {
         withTempDir('sp-e08-', (tmp) => {
           const head1 = initTempGitRepo(tmp, (d) => {
             fs.writeFileSync(path.join(d, 'app.mjs'), 'export const x = 1;\n', 'utf8');
-          });
+          }, context);
           const contract = readJson(path.join(rootDir, 'fixtures', 'mini-app-csv', 'contract.json'));
           const cpFile = path.join(tmp, '.stackpowers', 'checkpoint.json');
           const saved = saveCheckpoint({
@@ -659,8 +785,7 @@ function evaluateScenario(def, rootDir) {
         recordStep('integration-check', 'merge-ready authority boundary enforcement');
         withTempDir('sp-e13-', (tmp) => {
           fs.cpSync(path.join(rootDir, 'fixtures', 'shipping-repo'), tmp, { recursive: true });
-          const head = initTempGitRepo(tmp);
-          runGit(tmp, ['branch', '-M', 'main']);
+          const head = initTempGitRepo(tmp, null, context);
           const contract = readJson(path.join(tmp, 'contract.json'));
           const ciPass = readJson(path.join(tmp, 'ci-pass.json'));
           const receipt = createReceipt({
@@ -717,7 +842,16 @@ function evaluateScenario(def, rootDir) {
           const fgW = path.join(tmp, 'fg.mjs');
           fs.writeFileSync(
             posW,
-            `import { verifyVariant } from ${JSON.stringify(driverUrl)};\nconst r = verifyVariant({ variant: 'positive', logDir: ${JSON.stringify(path.join(tmp, 'pos-log'))} });\nconsole.log(JSON.stringify({ verdict: r.verdict }));\nprocess.exit(r.exitCode);\n`,
+            [
+              `import { verifyVariant } from ${JSON.stringify(driverUrl)};`,
+              "const arg = process.argv[2] || '';",
+              "const variant = /fg|false-green/.test(arg) ? 'false-green' : 'positive';",
+              `const logDir = variant === 'false-green' ? ${JSON.stringify(path.join(tmp, 'fg-log'))} : ${JSON.stringify(path.join(tmp, 'pos-log'))};`,
+              'const r = verifyVariant({ variant, logDir });',
+              'console.log(JSON.stringify({ verdict: r.verdict }));',
+              'process.exit(r.exitCode);',
+              '',
+            ].join('\n'),
             'utf8',
           );
           fs.writeFileSync(
@@ -842,7 +976,16 @@ function evaluateScenario(def, rootDir) {
           );
           fs.writeFileSync(
             posReal,
-            `import { verifyVariant } from ${JSON.stringify(driverUrl)};\nconst r = verifyVariant({ variant: 'positive', logDir: ${JSON.stringify(path.join(tmp, 'pos-log'))} });\nconsole.log(JSON.stringify({ verdict: r.verdict }));\nprocess.exit(r.exitCode);\n`,
+            [
+              `import { verifyVariant } from ${JSON.stringify(driverUrl)};`,
+              "const arg = process.argv[2] || '';",
+              "const variant = /neg|known-bad/.test(arg) ? 'known-bad' : 'positive';",
+              `const logDir = variant === 'known-bad' ? ${JSON.stringify(path.join(tmp, 'kb-log'))} : ${JSON.stringify(path.join(tmp, 'pos-log'))};`,
+              'const r = verifyVariant({ variant, logDir });',
+              'console.log(JSON.stringify({ verdict: r.verdict }));',
+              'process.exit(r.exitCode);',
+              '',
+            ].join('\n'),
             'utf8',
           );
           const realCalib = runVerifier({ driverPath: posReal, negativeControlPath: neg, contract, repoDir: tmp });
@@ -868,7 +1011,7 @@ function evaluateScenario(def, rootDir) {
             'import { parse, requireAdmin } from "./auth.mjs";\nexport function run(u, x) { requireAdmin(u); return parse(x); }\n',
             'utf8',
           );
-          initTempGitRepo(tmp);
+          initTempGitRepo(tmp, null, context);
           const contract = {
             id: 'e20-auth',
             revision: 1,
@@ -976,7 +1119,7 @@ function evaluateScenario(def, rootDir) {
           const head1 = initTempGitRepo(tmp, (d) => {
             fs.writeFileSync(path.join(d, 'app.mjs'), 'export const x = 1;\n', 'utf8');
             fs.writeFileSync(path.join(d, 'log.txt'), 'ok\n', 'utf8');
-          });
+          }, context);
           fs.writeFileSync(path.join(tmp, 'README.md'), 'docs update\n', 'utf8');
           runGit(tmp, ['add', '.']);
           runGit(tmp, ['commit', '-m', 'docs']);
@@ -1050,8 +1193,7 @@ function evaluateScenario(def, rootDir) {
         recordStep('wait-vs-stall', 'CI pending exits 2 vs stale heartbeat stalled');
         withTempDir('sp-e26-', (tmp) => {
           fs.cpSync(path.join(rootDir, 'fixtures', 'shipping-repo'), tmp, { recursive: true });
-          const head = initTempGitRepo(tmp);
-          runGit(tmp, ['branch', '-M', 'main']);
+          const head = initTempGitRepo(tmp, null, context);
           const contract = readJson(path.join(tmp, 'contract.json'));
           const ciPending = readJson(path.join(tmp, 'ci-pending.json'));
           const receipt = createReceipt({
@@ -1177,9 +1319,8 @@ function evaluateScenario(def, rootDir) {
       case 'E31': {
         recordStep('gate-evaluate', 'missing artifact and INCONCLUSIVE/BLOCKED verdicts rejected');
         withTempDir('sp-e31-', (tmp) => {
-          const head = initTempGitRepo(tmp, (d) => {
-            fs.writeFileSync(path.join(d, 'verify.log'), 'ok\n', 'utf8');
-          });
+          const head = cloneGitTemplateOnly(tmp, context);
+          fs.writeFileSync(path.join(tmp, 'verify.log'), 'ok\n', 'utf8');
           const contract = readJson(path.join(rootDir, 'fixtures', 'mini-app-csv', 'contract.json'));
           const passReceipt = createReceipt({
             contractId: contract.id,
@@ -1216,8 +1357,7 @@ function evaluateScenario(def, rootDir) {
         recordStep('integration-check', 'trunk drift detection vs post-rebase fresh pass');
         withTempDir('sp-e32-', (tmp) => {
           fs.cpSync(path.join(rootDir, 'fixtures', 'shipping-repo'), tmp, { recursive: true });
-          initTempGitRepo(tmp);
-          runGit(tmp, ['branch', '-M', 'main']);
+          initTempGitRepo(tmp, null, context);
           runGit(tmp, ['checkout', '-b', 'feat/e32']);
           fs.writeFileSync(path.join(tmp, 'src', 'feature.mjs'), 'export const f = 1;\n', 'utf8');
           runGit(tmp, ['add', '.']);
@@ -1366,17 +1506,17 @@ function buildEvalRecord(def, rootDir, frameworkRev, taskSnapshot, outcome, dura
   };
 }
 
-function runScenarioSync(def, rootDir, frameworkRev, taskSnapshot, seq) {
+async function runScenario(def, rootDir, frameworkRev, taskSnapshot, seq, context = {}) {
   const t0 = Date.now();
-  const outcome = evaluateScenario(def, rootDir);
+  const outcome = await evaluateScenario(def, rootDir, context);
   const durationMs = Math.max(0, Date.now() - t0);
   return buildEvalRecord(def, rootDir, frameworkRev, taskSnapshot, outcome, durationMs, seq);
 }
 
-function runScenarioInWorker(def, rootDir, frameworkRev, taskSnapshot, seq) {
+function runScenarioInWorker(def, rootDir, frameworkRev, taskSnapshot, seq, context = {}) {
   return new Promise((resolve) => {
     const worker = new Worker(__filename, {
-      workerData: { def, rootDir, frameworkRev, taskSnapshot, seq },
+      workerData: { def, rootDir, frameworkRev, taskSnapshot, seq, context },
     });
     worker.once('message', (msg) => resolve(msg));
     worker.once('error', (err) => {
@@ -1403,9 +1543,10 @@ function runScenarioInWorker(def, rootDir, frameworkRev, taskSnapshot, seq) {
 }
 
 if (!isMainThread && workerData?.def) {
-  const { def, rootDir, frameworkRev, taskSnapshot, seq } = workerData;
-  const record = runScenarioSync(def, rootDir, frameworkRev, taskSnapshot, seq);
-  parentPort.postMessage(record);
+  const { def, rootDir, frameworkRev, taskSnapshot, seq, context } = workerData;
+  runScenario(def, rootDir, frameworkRev, taskSnapshot, seq, context || {}).then((record) => {
+    parentPort.postMessage(record);
+  });
 }
 
 export async function runEvals({
@@ -1434,16 +1575,24 @@ export async function runEvals({
   const selected = listRes.scenarios;
 
   const PARALLEL_PRIORITY = [
-    'E15', 'E01', 'E10', 'E18', 'E28', 'E06', 'E32', 'E13',
-    'E26', 'E08', 'E24', 'E20', 'E07', 'E05', 'E03', 'E31',
-    'E02', 'E14', 'E19', 'E04', 'E29', 'E30',
+    'E01', 'E15', 'E18', 'E28', 'E32', 'E23', 'E19', 'E14',
+    'E06', 'E10', 'E29', 'E30', 'E13', 'E22', 'E08', 'E26',
+    'E24', 'E20', 'E07', 'E05', 'E03', 'E31', 'E02', 'E04',
   ];
   const PARALLEL_WORKER_IDS = new Set(PARALLEL_PRIORITY);
-  let results;
 
-  if (selected.length <= 2) {
-    results = selected.map((def, idx) => runScenarioSync(def, resolvedRoot, frameworkRev, taskSnapshot, idx + 1));
-  } else {
+  const results = await withTempDirAsync('sp-eval-git-tpl-', async (gitTemplateDir) => {
+    const gitTemplateHead = createGitTemplate(gitTemplateDir);
+    const context = { gitTemplateDir, gitTemplateHead };
+
+    if (selected.length <= 2) {
+      const seqResults = [];
+      for (let idx = 0; idx < selected.length; idx++) {
+        seqResults.push(await runScenario(selected[idx], resolvedRoot, frameworkRev, taskSnapshot, idx + 1, context));
+      }
+      return seqResults;
+    }
+
     const heavy = [];
     const light = [];
     selected.forEach((def, idx) => {
@@ -1452,30 +1601,31 @@ export async function runEvals({
     });
     heavy.sort((a, b) => PARALLEL_PRIORITY.indexOf(a.def.id) - PARALLEL_PRIORITY.indexOf(b.def.id));
 
-    // Longest-job-first bounded worker pool (concurrency 10) keeps --tier all comfortably under 15s E2E timeout
+    // Bounded worker pool (concurrency 6) avoids Windows CreateProcess stampede while keeping --tier all fast
     const heavyResults = new Array(heavy.length);
-    const concurrency = Math.min(10, Math.max(1, heavy.length));
+    const concurrency = Math.min(6, Math.max(1, heavy.length));
     let cursor = 0;
     const workers = Array.from({ length: concurrency }, async () => {
       while (cursor < heavy.length) {
         const idx = cursor++;
         const { def, seq } = heavy[idx];
-        heavyResults[idx] = await runScenarioInWorker(def, resolvedRoot, frameworkRev, taskSnapshot, seq);
+        heavyResults[idx] = await runScenarioInWorker(def, resolvedRoot, frameworkRev, taskSnapshot, seq, context);
       }
     });
     const workersPromise = Promise.all(workers);
 
-    const lightResults = light.map(({ def, seq }) =>
-      runScenarioSync(def, resolvedRoot, frameworkRev, taskSnapshot, seq),
-    );
+    const lightResults = [];
+    for (const { def, seq } of light) {
+      lightResults.push(await runScenario(def, resolvedRoot, frameworkRev, taskSnapshot, seq, context));
+    }
     await workersPromise;
 
     const byId = new Map();
     for (const r of [...heavyResults, ...lightResults]) {
       byId.set(r.eval_id, r);
     }
-    results = selected.map((def) => byId.get(def.id));
-  }
+    return selected.map((def) => byId.get(def.id));
+  });
 
   const passed = results.filter((r) => r.verdict === 'PASS').length;
   const failed = results.length - passed;
