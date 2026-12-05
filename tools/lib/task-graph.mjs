@@ -931,7 +931,7 @@ export function transitionTask({
     );
   }
 
-  if ((to === 'MERGE_READY' || to === 'MERGED') && effectiveRepoDir && isNonEmptyString(nextBranch) && !branchSha) {
+  if (isAcceptOrShip && effectiveRepoDir && isNonEmptyString(nextBranch) && !branchSha) {
     return reject(
       1,
       `Cannot transition "${id}" to ${to}: branch "${nextBranch.trim()}" does not exist in ${effectiveRepoDir}.`,
@@ -1088,43 +1088,102 @@ export function reconcileGraph(graph, { repoDir = null, baseDir = null } = {}) {
 
   for (const node of graph.nodes) {
     const nodeIssues = [];
-    if (absRepo && isNonEmptyString(node.branch) && ACTIVE_BRANCH_STATES.has(node.state)) {
-      try {
-        execFileSync('git', ['-C', absRepo, 'show-ref', '--verify', '--quiet', `refs/heads/${node.branch}`], {
-          stdio: ['ignore', 'ignore', 'ignore'],
-          timeout: 3000,
-          shell: false,
-        });
-      } catch {
-        nodeIssues.push({ code: 'BRANCH_MISSING', message: `Active branch "${node.branch}" does not exist in ${absRepo}` });
-      }
-    }
-
+    let nodeRepoDir = absRepo;
     if (isNonEmptyString(node.worktree) && ACTIVE_BRANCH_STATES.has(node.state)) {
-      const wtAbs = path.isAbsolute(node.worktree) ? node.worktree : path.resolve(effectiveBase, node.worktree);
-      if (!fs.existsSync(wtAbs)) {
+      const wtAbs = path.isAbsolute(node.worktree.trim())
+        ? node.worktree.trim()
+        : path.resolve(effectiveBase, node.worktree.trim());
+      if (fs.existsSync(wtAbs) && fs.statSync(wtAbs).isDirectory()) {
+        nodeRepoDir = wtAbs;
+      } else {
+        nodeRepoDir = null;
         nodeIssues.push({ code: 'WORKTREE_MISSING', message: `Worktree path "${node.worktree}" missing on disk` });
       }
     }
 
+    let branchSha = null;
+    if (nodeRepoDir && isNonEmptyString(node.branch)) {
+      const branchName = node.branch.trim();
+      try {
+        const out = execFileSync(
+          'git',
+          ['-C', nodeRepoDir, 'rev-parse', '--verify', '--quiet', `refs/heads/${branchName}`],
+          { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 3000, shell: false },
+        ).trim();
+        if (out) branchSha = out;
+      } catch {
+        branchSha = null;
+      }
+      if (!branchSha && ACTIVE_BRANCH_STATES.has(node.state)) {
+        nodeIssues.push({ code: 'BRANCH_MISSING', message: `Active branch "${node.branch}" does not exist in ${nodeRepoDir}` });
+      }
+    }
+
     if (isNonEmptyString(node.evidence_ref) && ['ACCEPTED', 'MERGE_READY', 'MERGED'].includes(node.state)) {
-      const evAbs = path.isAbsolute(node.evidence_ref) ? node.evidence_ref : path.resolve(effectiveBase, node.evidence_ref);
+      const evRefDir = nodeRepoDir || absRepo;
+      const evAbs =
+        resolveRefFile(node.evidence_ref, { repoDir: evRefDir, baseDir: effectiveBase }) ||
+        (path.isAbsolute(node.evidence_ref) ? node.evidence_ref : path.resolve(effectiveBase, node.evidence_ref));
       const rLoaded = readJsonSafe(evAbs);
       if (!rLoaded.ok) {
         nodeIssues.push({ code: 'EVIDENCE_MISSING', message: rLoaded.error });
       } else {
-        const val = validateReceipt(rLoaded.data, { baseDir: effectiveBase });
+        const val = validateReceipt(rLoaded.data, { baseDir: evRefDir || effectiveBase });
         if (!val.valid) {
           nodeIssues.push({ code: 'EVIDENCE_INVALID', message: val.errors.map((e) => e.message).join('; ') });
-        } else if (absRepo) {
-          const fresh = checkFreshness({
-            receipt: rLoaded.data,
-            repoDir: absRepo,
-            owner: node.owner ?? null,
-            ownerHistory: Array.isArray(node.owner_history) ? node.owner_history : [],
-          });
-          if (!fresh.fresh) {
-            nodeIssues.push({ code: 'EVIDENCE_STALE', message: fresh.mismatches.map((m) => m.message).join('; ') });
+        } else if (rLoaded.data.verdict !== 'PASS') {
+          nodeIssues.push({ code: 'E31_NON_PASS_VERDICT', message: `Evidence receipt verdict is ${rLoaded.data.verdict}, expected PASS` });
+        } else {
+          let resolvedContract = null;
+          const effectiveContractRef = node.contract_ref ?? graph.contract_ref ?? null;
+          if (isNonEmptyString(effectiveContractRef)) {
+            const cFile = resolveRefFile(effectiveContractRef, { repoDir: evRefDir, baseDir: effectiveBase });
+            if (cFile) {
+              const cLoaded = readJsonSafe(cFile);
+              if (!cLoaded.ok) {
+                nodeIssues.push({ code: 'CONTRACT_INVALID', message: cLoaded.error });
+              } else {
+                resolvedContract = cLoaded.data;
+              }
+            } else if (absRepo) {
+              nodeIssues.push({ code: 'CONTRACT_MISSING', message: `Contract ref not found: ${effectiveContractRef}` });
+            }
+          }
+
+          const independentRequired =
+            typeof resolvedContract?.verification === 'object' &&
+            resolvedContract?.verification?.independent_required === true;
+          if (independentRequired) {
+            const receiptActor = isNonEmptyString(rLoaded.data?.actor) ? rLoaded.data.actor.trim() : '';
+            const owners = new Set(
+              [
+                ...resolveContractOwners(resolvedContract),
+                isNonEmptyString(node.owner) ? node.owner.trim() : null,
+                ...(Array.isArray(node.owner_history)
+                  ? node.owner_history.map((o) => (isNonEmptyString(o) ? o.trim() : null))
+                  : []),
+              ].filter(Boolean),
+            );
+            if (receiptActor && owners.has(receiptActor)) {
+              nodeIssues.push({
+                code: 'E05_SELF_APPROVAL',
+                message: `Actor "${receiptActor}" cannot self-approve task "${node.id}" requiring independent verification`,
+              });
+            }
+          }
+
+          if (absRepo && nodeRepoDir && !(isNonEmptyString(node.branch) && !branchSha && node.state !== 'MERGED')) {
+            const fresh = checkFreshness({
+              receipt: rLoaded.data,
+              contract: resolvedContract,
+              repoDir: nodeRepoDir,
+              headSha: branchSha,
+              owner: node.owner ?? null,
+              ownerHistory: Array.isArray(node.owner_history) ? node.owner_history : [],
+            });
+            if (!fresh.fresh) {
+              nodeIssues.push({ code: 'EVIDENCE_STALE', message: fresh.mismatches.map((m) => m.message).join('; ') });
+            }
           }
         }
       }

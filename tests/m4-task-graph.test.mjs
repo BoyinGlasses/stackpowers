@@ -166,6 +166,7 @@ test('invalidateDownstream propagates transitively, blocks MERGE_READY/MERGED, a
       'utf8',
     );
   });
+  execFileSync('git', ['-C', repoDir, 'branch', 'feat/left'], { stdio: 'ignore' });
 
   const graphPath = path.join(repoDir, '.stackpowers', 'task-graph.json');
   const receiptPath = path.join(repoDir, '.stackpowers', 'runs', 'b', 'receipt.json');
@@ -527,6 +528,7 @@ test('regression E07/E27/E09: missing evidence_ref/contract_ref, --clear-invalid
     fs.mkdirSync(path.join(dir, '.stackpowers', 'runs', 'r1'), { recursive: true });
     fs.writeFileSync(path.join(dir, '.stackpowers', 'runs', 'r1', 'verify.log'), 'PASS\n', 'utf8');
   });
+  execFileSync('git', ['-C', repoDir, 'branch', 'feat/b'], { stdio: 'ignore' });
   const receipt = createReceipt({
     contractId: 'reg-tg-01',
     contractRevision: 1,
