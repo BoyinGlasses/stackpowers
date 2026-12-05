@@ -5472,6 +5472,44 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
     return { openBracketIdx: pos, closeBracketIdx: br.endIdx, exprEnd };
   };
 
+  const isUndefinedLiteralExpr = (startPos, limitEnd) => {
+    let pos = skipWsAndCommentsForward(text, startPos, limitEnd);
+    let lim = limitEnd;
+    while (pos < lim && text[pos] === '(') {
+      const bal = readBalancedParens(text, pos);
+      if (!bal || bal.endIdx >= lim) break;
+      const afterBal = skipWsAndCommentsForward(text, bal.endIdx + 1, lim);
+      if (afterBal < lim) break;
+      pos = skipWsAndCommentsForward(text, pos + 1, bal.endIdx);
+      lim = bal.endIdx;
+    }
+    if (pos >= lim) return false;
+    const slice = text.slice(pos, lim);
+    if (/^undefined(?![A-Za-z0-9_$])/.test(slice)) {
+      return skipWsAndCommentsForward(text, pos + 9, lim) >= lim;
+    }
+    if (/^void(?![A-Za-z0-9_$])/.test(slice)) {
+      const argPos = skipWsAndCommentsForward(text, pos + 4, lim);
+      if (argPos >= lim) return false;
+      if (text[argPos] === '(') {
+        const bal = readBalancedParens(text, argPos);
+        if (!bal || bal.endIdx >= lim) return false;
+        return skipWsAndCommentsForward(text, bal.endIdx + 1, lim) >= lim;
+      }
+      const primM = text.slice(argPos, lim).match(/^(?:\d+|true|false|null|undefined|[A-Za-z_$][\w$]*)(?![A-Za-z0-9_$])/);
+      if (primM) {
+        return skipWsAndCommentsForward(text, argPos + primM[0].length, lim) >= lim;
+      }
+      if (text[argPos] === "'" || text[argPos] === '"' || text[argPos] === '`') {
+        const qEnd = scanStringLiteralEnd(text, argPos);
+        if (qEnd < lim && text[qEnd] === text[argPos]) {
+          return skipWsAndCommentsForward(text, qEnd + 1, lim) >= lim;
+        }
+      }
+    }
+    return false;
+  };
+
   const collectArrayCallableElements = (containerName, declStart, declEnd, openBracketIdx, closeBracketIdx, scope, propPrefix = []) => {
     const elems = extractArrayElementSpans(text, openBracketIdx, closeBracketIdx + 1);
     let hasSpreadBefore = false;
@@ -5961,6 +5999,7 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
                       const defFn = parseCallableRhs(afterId + 1, prop.end);
                       if (defFn) {
                         defaultCallables.push({
+                          propKey: keyTok.propName,
                           name: idM[1],
                           declStart: afterId,
                           declEnd: defFn.exprEnd,
@@ -5979,6 +6018,7 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
                   const defFn = parseCallableRhs(ak + 1, prop.end);
                   if (defFn) {
                     defaultCallables.push({
+                      propKey: keyTok.propName,
                       name: keyTok.propName,
                       declStart: ak,
                       declEnd: defFn.exprEnd,
@@ -5997,6 +6037,7 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
                 let declEnd = objRhs.exprEnd;
                 const afterSemi = skipWsAndCommentsForward(text, declEnd, text.length);
                 if (text[afterSemi] === ';') declEnd = afterSemi + 1;
+                const rhsNonUndefinedKeys = new Set();
                 for (const rProp of extractObjectPropSpans(text, objRhs.openBraceIdx, objRhs.closeBraceIdx + 1)) {
                   const rpStart = skipWsAndCommentsForward(text, rProp.start, rProp.end);
                   if (rpStart >= rProp.end || text.slice(rpStart, rpStart + 3) === '...') continue;
@@ -6019,6 +6060,15 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
                   const rKey = parsePropKeyToken(rCur, rProp.end);
                   if (!rKey) continue;
                   const rAfterKey = skipWsAndCommentsForward(text, rKey.endIdx, rProp.end);
+                  let isUndefVal = false;
+                  if (text[rAfterKey] === ':' && !rAsync && !rAcc) {
+                    isUndefVal = isUndefinedLiteralExpr(rAfterKey + 1, rProp.end);
+                  }
+                  if (isUndefVal) {
+                    rhsNonUndefinedKeys.delete(rKey.propName);
+                  } else {
+                    rhsNonUndefinedKeys.add(rKey.propName);
+                  }
                   let cEnd = -1;
                   let bStart = -1;
                   let bEnd = -1;
@@ -6080,10 +6130,32 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
                     });
                   }
                 }
+                for (const dc of defaultCallables) {
+                  const overridden = rhsNonUndefinedKeys.has(dc.propKey);
+                  candidates.push({
+                    kind: 'fn',
+                    name: overridden ? null : dc.name,
+                    declStart: dc.declStart,
+                    declEnd: dc.declEnd,
+                    bodyStart: dc.bodyStart,
+                    bodyEnd: dc.bodyEnd,
+                    scopeStart: scope.start,
+                    scopeEnd: scope.end,
+                  });
+                }
                 cur = skipWsAndCommentsForward(text, declEnd, text.length);
               } else {
                 for (const dc of defaultCallables) {
-                  candidates.push({ ...dc, kind: 'fn', scopeStart: scope.start, scopeEnd: scope.end });
+                  candidates.push({
+                    kind: 'fn',
+                    name: dc.name,
+                    declStart: dc.declStart,
+                    declEnd: dc.declEnd,
+                    bodyStart: dc.bodyStart,
+                    bodyEnd: dc.bodyEnd,
+                    scopeStart: scope.start,
+                    scopeEnd: scope.end,
+                  });
                 }
                 cur = skipWsAndCommentsForward(text, scanConciseExprEndForGate(text, rhsStart, text.length), text.length);
               }
@@ -6100,6 +6172,7 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
             if (!patBr) break;
             const bindingMap = new Map();
             let hasRest = false;
+            const defaultCallables = [];
             const elems = extractArrayElementSpans(text, cur, patBr.endIdx + 1);
             for (let eIdx = 0; eIdx < elems.length; eIdx++) {
               const es = skipWsAndCommentsForward(text, elems[eIdx].start, elems[eIdx].end);
@@ -6112,6 +6185,19 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
                   bindingMap.set(eIdx, { localName: idM[1], offset: es });
                   ignoredIdOffsets.add(es);
                   varDeclScopes.push({ name: idM[1], scope });
+                  if (text[afterId] === '=') {
+                    const defFn = parseCallableRhs(afterId + 1, elems[eIdx].end);
+                    if (defFn) {
+                      defaultCallables.push({
+                        index: eIdx,
+                        name: idM[1],
+                        declStart: afterId,
+                        declEnd: defFn.exprEnd,
+                        bodyStart: defFn.bodyStart,
+                        bodyEnd: defFn.bodyEnd,
+                      });
+                    }
+                  }
                 }
               }
             }
@@ -6125,10 +6211,18 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
                 if (text[afterSemi] === ';') declEnd = afterSemi + 1;
                 const rhsElems = extractArrayElementSpans(text, arrRhs.openBracketIdx, arrRhs.closeBracketIdx + 1);
                 let spreadSeen = false;
+                let spreadAt = Infinity;
+                const suppliedIndices = new Set();
                 for (let rIdx = 0; rIdx < rhsElems.length; rIdx++) {
                   const rs = skipWsAndCommentsForward(text, rhsElems[rIdx].start, rhsElems[rIdx].end);
                   if (rs >= rhsElems[rIdx].end) continue;
-                  if (text.slice(rs, rs + 3) === '...') { spreadSeen = true; continue; }
+                  if (text.slice(rs, rs + 3) === '...') {
+                    if (!spreadSeen) { spreadSeen = true; spreadAt = rIdx; }
+                    continue;
+                  }
+                  if (!spreadSeen && !isUndefinedLiteralExpr(rs, rhsElems[rIdx].end)) {
+                    suppliedIndices.add(rIdx);
+                  }
                   const pr = parseCallableRhs(rs, rhsElems[rIdx].end);
                   if (!pr) continue;
                   const bound = !spreadSeen ? bindingMap.get(rIdx) : null;
@@ -6156,8 +6250,33 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
                     });
                   }
                 }
+                for (const dc of defaultCallables) {
+                  const overridden = dc.index < spreadAt && suppliedIndices.has(dc.index);
+                  candidates.push({
+                    kind: 'fn',
+                    name: overridden ? null : dc.name,
+                    declStart: dc.declStart,
+                    declEnd: dc.declEnd,
+                    bodyStart: dc.bodyStart,
+                    bodyEnd: dc.bodyEnd,
+                    scopeStart: scope.start,
+                    scopeEnd: scope.end,
+                  });
+                }
                 cur = skipWsAndCommentsForward(text, declEnd, text.length);
               } else {
+                for (const dc of defaultCallables) {
+                  candidates.push({
+                    kind: 'fn',
+                    name: dc.name,
+                    declStart: dc.declStart,
+                    declEnd: dc.declEnd,
+                    bodyStart: dc.bodyStart,
+                    bodyEnd: dc.bodyEnd,
+                    scopeStart: scope.start,
+                    scopeEnd: scope.end,
+                  });
+                }
                 cur = skipWsAndCommentsForward(text, scanConciseExprEndForGate(text, rhsStart, text.length), text.length);
               }
             } else {
