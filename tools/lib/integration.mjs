@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { checkFreshness, resolveGitHead, validateReceipt } from './evidence.mjs';
+import { checkFreshness, resolveContractOwner, resolveGitHead, validateReceipt } from './evidence.mjs';
 
 export const ENDPOINT_ORDER = [
   'explain',
@@ -385,6 +385,7 @@ export function checkIntegration({
   baseDir = null,
   verifierPath = null,
   verifierRevision = null,
+  owner = null,
 } = {}) {
   const absRepo = repoDir ? path.resolve(repoDir) : null;
   if (absRepo && (!fs.existsSync(absRepo) || !fs.statSync(absRepo).isDirectory())) {
@@ -542,6 +543,7 @@ export function checkIntegration({
   // Receipt validation & freshness check (E07)
   let receiptValid = null;
   let receiptFresh = null;
+  let selfApproval = false;
   if (resolvedReceipt) {
     const val = validateReceipt(resolvedReceipt, { baseDir: effectiveBaseDir });
     receiptValid = val.valid;
@@ -557,6 +559,27 @@ export function checkIntegration({
     } else if (resolvedReceipt.verdict === 'INCONCLUSIVE' || resolvedReceipt.verdict === 'BLOCKED') {
       hasWaitOrBlock = true;
       blockers.push(`Evidence receipt verdict is ${resolvedReceipt.verdict}; cannot authorize integration.`);
+    }
+
+    const independentRequired =
+      typeof resolvedContract?.verification === 'object' &&
+      resolvedContract?.verification?.independent_required === true;
+    if (independentRequired) {
+      const receiptActor = isNonEmptyString(resolvedReceipt.actor) ? resolvedReceipt.actor.trim() : '';
+      const contractOwners = new Set(
+        [
+          resolveContractOwner(resolvedContract),
+          isNonEmptyString(resolvedContract?.authority?.owner) ? resolvedContract.authority.owner.trim() : null,
+          isNonEmptyString(owner) ? owner.trim() : null,
+        ].filter(Boolean),
+      );
+      if (receiptActor && contractOwners.has(receiptActor)) {
+        selfApproval = true;
+        hasHardFailure = true;
+        blockers.push(
+          `Self-approval forbidden (E05_SELF_APPROVAL): actor "${receiptActor}" cannot approve contract requiring independent verification.`,
+        );
+      }
     }
 
     const freshness = checkFreshness({
@@ -654,6 +677,7 @@ export function checkIntegration({
     ci_checks: ciEval.checks,
     receipt_valid: receiptValid,
     receipt_fresh: receiptFresh,
+    self_approval: selfApproval,
     blockers,
     warnings,
   };
@@ -664,13 +688,15 @@ export function babysitPR(options = {}) {
   let action = 'ready-to-proceed';
   if (!integration.authority_ok) {
     action = 'stop-at-authority';
+  } else if (integration.self_approval) {
+    action = 'independent-verification-required';
   } else if (integration.ci_status === 'fail') {
     action = 'fix-ci';
   } else if (integration.trunk_drift || !integration.head_fresh) {
     action = 'rebase-and-reverify';
   } else if (integration.ci_status === 'pending') {
     action = 'wait-for-ci';
-  } else if (integration.blocked) {
+  } else if (integration.blocked || !integration.ready) {
     action = 'resolve-blocker';
   }
 
@@ -876,6 +902,7 @@ export function shipStack({
           contractPath: contractRefRes.ok ? contractRefRes.path : null,
           receiptPath: receiptRefRes.ok ? receiptRefRes.path : null,
           baseDir: targetRepoDir || resolvedBase,
+          owner: isNonEmptyString(node.owner) ? node.owner.trim() : null,
         });
 
     const nodeBlockers = [...preBlockers, ...checkRes.blockers];
