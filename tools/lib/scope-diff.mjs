@@ -2051,7 +2051,10 @@ export function reviewScope({
   }
 
   // 5. E05 Test / threshold weakening detection
-  const weakening = detectTestWeakening(resolvedDiff);
+  const weakening = detectTestWeakening(resolvedDiff, {
+    repoDir: effectiveRepoRoot,
+    headRef: typeof diffText !== 'string' && gitRoot ? effectiveHead : null,
+  });
   const thresholdWeakening = weakening.findings.map((finding) => ({ ...finding }));
 
   // 6. E20 Blast radius: broken exported consumer contracts & weakened access-control guards
