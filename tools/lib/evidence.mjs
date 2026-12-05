@@ -104,13 +104,23 @@ function isNonEmptyString(v) {
   return typeof v === 'string' && v.trim().length > 0;
 }
 
-export function resolveContractOwner(contract) {
-  if (!contract || typeof contract !== 'object') return null;
-  if (isNonEmptyString(contract.owner)) return contract.owner.trim();
-  if (contract.authority && typeof contract.authority === 'object' && isNonEmptyString(contract.authority.owner)) {
-    return contract.authority.owner.trim();
+export function resolveContractOwners(contract) {
+  if (!contract || typeof contract !== 'object') return [];
+  const owners = [];
+  if (isNonEmptyString(contract.owner)) {
+    owners.push(contract.owner.trim());
   }
-  return null;
+  if (contract.authority && typeof contract.authority === 'object' && isNonEmptyString(contract.authority.owner)) {
+    const authOwner = contract.authority.owner.trim();
+    if (!owners.includes(authOwner)) {
+      owners.push(authOwner);
+    }
+  }
+  return owners;
+}
+
+export function resolveContractOwner(contract) {
+  return resolveContractOwners(contract)[0] ?? null;
 }
 
 export function validateReceipt(receipt, { baseDir = process.cwd() } = {}) {
@@ -343,7 +353,7 @@ export function checkFreshness({
   // and must NEVER bypass a contract_id mismatch)
   const hasContractIdMismatch = mismatches.some((m) => m.field === 'contract_id');
   const eq = receipt?.equivalence_justification;
-  const contractOwner = resolveContractOwner(contract);
+  const contractOwners = new Set(resolveContractOwners(contract));
   const approvedBy = isNonEmptyString(eq?.approved_by) ? eq.approved_by.trim() : null;
   const actor = isNonEmptyString(receipt?.actor) ? receipt.actor.trim() : null;
   const hasJustification =
@@ -352,7 +362,7 @@ export function checkFreshness({
     typeof eq === 'object' &&
     isNonEmptyString(eq.reason) &&
     Boolean(approvedBy) &&
-    (!contractOwner || approvedBy !== contractOwner) &&
+    !contractOwners.has(approvedBy) &&
     approvedBy !== actor;
 
   if (hasJustification) {
