@@ -1439,6 +1439,160 @@
       "executor": "host",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend"
+    },
+    {
+      "id": "improve-workflow",
+      "kind": "skill",
+      "path": "skills/improve-workflow/SKILL.md",
+      "routes": ["workflow-eval", "feature", "bug-fix", "refactor", "autonomous-run", "program-orchestration"],
+      "rigor_min": "engineered",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve",
+      "activation_cues": [
+        "evaluate skill or workflow",
+        "compare agent baselines",
+        "encode recurring failures into structural levers",
+        "hillclimb frozen benchmark"
+      ],
+      "skip_when": [
+        "Active feature/bug gates mid-run, one-off human slips without recurrence, or read-only product questions"
+      ],
+      "outputs": [
+        "calibrated structural lever or skill diff",
+        "schema-valid eval-result record",
+        "retain or discard hillclimb verdict"
+      ]
+    },
+    {
+      "id": "correct",
+      "kind": "reference",
+      "path": "skills/improve-workflow/SKILL.md",
+      "routes": ["workflow-eval", "bug-fix", "feature", "refactor"],
+      "rigor_min": "engineered",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "automate",
+      "kind": "reference",
+      "path": "skills/improve-workflow/SKILL.md",
+      "routes": ["workflow-eval", "refactor", "feature"],
+      "rigor_min": "engineered",
+      "executor": "T0",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "write-skill",
+      "kind": "reference",
+      "path": "skills/improve-workflow/SKILL.md",
+      "routes": ["workflow-eval"],
+      "rigor_min": "engineered",
+      "executor": "adaptive",
+      "upstream_source": "superpowers",
+      "upstream_decision": "extend"
+    },
+    {
+      "id": "evaluate-skill",
+      "kind": "reference",
+      "path": "skills/improve-workflow/SKILL.md",
+      "routes": ["workflow-eval"],
+      "rigor_min": "engineered",
+      "executor": "adaptive",
+      "upstream_source": "addyosmani",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "evaluate-agents",
+      "kind": "reference",
+      "path": "skills/improve-workflow/SKILL.md",
+      "routes": ["workflow-eval"],
+      "rigor_min": "engineered",
+      "executor": "adaptive",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend"
+    },
+    {
+      "id": "optimize-workflow",
+      "kind": "reference",
+      "path": "skills/improve-workflow/SKILL.md",
+      "routes": ["workflow-eval"],
+      "rigor_min": "engineered",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "reflect",
+      "kind": "reference",
+      "path": "skills/improve-workflow/SKILL.md",
+      "routes": ["workflow-eval"],
+      "rigor_min": "engineered",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "hillclimb",
+      "kind": "reference",
+      "path": "skills/improve-workflow/SKILL.md",
+      "routes": ["workflow-eval"],
+      "rigor_min": "engineered",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "evaluate-workflow",
+      "kind": "playbook",
+      "path": "playbooks/evaluate-workflow.md",
+      "routes": ["workflow-eval"],
+      "rigor_min": "engineered",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "route-workflow-eval",
+      "kind": "playbook",
+      "path": "playbooks/route-workflow-eval.md",
+      "routes": ["workflow-eval"],
+      "rigor_min": "engineered",
+      "executor": "adaptive",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend"
+    },
+    {
+      "id": "eval-runner",
+      "kind": "tool",
+      "path": "tools/lib/eval-runner.mjs",
+      "routes": ["workflow-eval"],
+      "rigor_min": "engineered",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": [
+        "sp eval list",
+        "sp eval run",
+        "sp eval baseline"
+      ]
+    },
+    {
+      "id": "package-release",
+      "kind": "tool",
+      "path": "tools/package-release.mjs",
+      "routes": ["pr-finishing", "workflow-eval"],
+      "rigor_min": "verified",
+      "executor": "T0",
+      "upstream_source": "superpowers",
+      "upstream_decision": "improve",
+      "activation_cues": [
+        "package-release",
+        "SHA256SUMS.txt",
+        "release-manifest.json"
+      ]
     }
   ]
 }
