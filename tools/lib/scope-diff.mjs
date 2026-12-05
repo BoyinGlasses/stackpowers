@@ -254,7 +254,74 @@ function readBalancedBraces(text, openIdx) {
   return null;
 }
 
-const GUARD_RE = /(throw\s+new\s+Error|\bthrow\b|!==|===|\.isAdmin\b|\.role\b|\bif\s*\()/i;
+function maskJsStringsSimple(text) {
+  const s = String(text || '');
+  let out = '';
+  let quote = null;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < s.length) {
+        out += '  ';
+        i++;
+        continue;
+      }
+      if (ch === quote) {
+        quote = null;
+        out += ch;
+      } else {
+        out += ch === '\n' ? '\n' : ' ';
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function hasReturnedBooleanGuardExpr(text) {
+  const s = String(text || '');
+  for (const m of s.matchAll(/(?:\breturn\s+|=>\s*(?:\{\s*return\s+)?)\(?\s*Boolean\s*\(/g)) {
+    const openIdx = m.index + m[0].length - 1;
+    const bal = readBalancedParens(s, openIdx);
+    if (bal && bal.content.trim() && !isConstantOnlyExpr(bal.content)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasRealGuardEnforcement(cleanedText) {
+  const masked = maskJsStringsSimple(cleanedText);
+  if (
+    /(?:^|[^A-Za-z0-9_$.])throw(?![A-Za-z0-9_$])/.test(masked) ||
+    /\breturn\s+(?:false\b|!1\b)/.test(masked) ||
+    /\b(?:res|reply|response)\s*\.\s*(?:status|code|sendStatus|writeHead)\s*\(\s*[45]\d\d\b/i.test(masked) ||
+    /\b(?:res|reply|response|ctx)\s*\.\s*(?:status|statusCode)\s*=\s*[45]\d\d\b/i.test(masked) ||
+    /\breturn\s+(?:new\s+Response|Response\.json|NextResponse\.json)\b[\s\S]*?\bstatus\s*:\s*[45]\d\d\b/i.test(masked) ||
+    /\b(?:next|reject)\s*\(\s*(?!(?:null|undefined)\s*\))[^)\s]/.test(masked) ||
+    /\b(?:abort|deny|forbid)\s*\(/i.test(masked) ||
+    /\bprocess\.exit\s*\(\s*[1-9]\d*\s*\)/.test(masked) ||
+    hasReturnedBooleanGuardExpr(masked)
+  ) {
+    return true;
+  }
+  const extracted = extractFunctionBodyText(masked);
+  const bodyToScan = extracted
+    ? extracted.body
+    : masked.replace(/\b(?:async\s+)?function(?:\s*\*)?\s+[A-Za-z_$][\w$]*\s*\(/g, ' ');
+  for (const m of bodyToScan.matchAll(/\b([A-Za-z_$][\w$]*)\s*\(/g)) {
+    if (!isExternalGuardHelperName(m[1])) continue;
+    const openIdx = m.index + m[0].length - 1;
+    const bal = readBalancedParens(bodyToScan, openIdx);
+    if (bal && /^\s*\{/.test(bodyToScan.slice(bal.endIdx + 1))) continue;
+    return true;
+  }
+  return false;
+}
 const TRUTHY_NUM_LITERAL_SRC = String.raw`[+-]?(?:0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[bB][01_]*1[01_]*|0[oO][0-7_]*[1-7][0-7_]*|[1-9][\d_]*(?:\.[\d_]+)?(?:[eE][+-]?\d+)?|0?\.(?:0*[1-9][\d_]*)(?:[eE][+-]?\d+)?)`;
 const TRUTHY_STR_LITERAL_SRC = String.raw`'(?:\\.|[^'\\])+'|"(?:\\.|[^"\\])+"|` + '`(?:\\\\.|[^`$\\\\])+`';
 const TRUTHY_CONST_ARG_SRC = String.raw`(?:true|!0|!false|!!1|!!true|${TRUTHY_NUM_LITERAL_SRC}|${TRUTHY_STR_LITERAL_SRC}|\[\s*\]|\{\s*\})`;
@@ -447,15 +514,26 @@ function isNonSwallowingCatchBody(catchText) {
   return false;
 }
 
+function hasSideEffectGuardEnforcement(text) {
+  const s = maskJsStringsSimple(String(text || '').trim());
+  if (!s) return false;
+  if (/\b(?:res|reply|response)\s*\.\s*(?:status|code|sendStatus|writeHead)\s*\(\s*[45]\d\d\b/i.test(s)) return true;
+  if (/\b(?:res|reply|response|ctx)\s*\.\s*(?:status|statusCode)\s*=\s*[45]\d\d\b/i.test(s)) return true;
+  if (/\b(?:next|reject)\s*\(\s*(?!(?:null|undefined)\s*\))[^)\s]/.test(s)) return true;
+  if (/\b(?:abort|deny|forbid)\s*\(/i.test(s)) return true;
+  if (/\bprocess\.exit\s*\(\s*[1-9]\d*\s*\)/.test(s)) return true;
+  for (const m of s.matchAll(/\b([A-Za-z_$][\w$]*)\s*\(/g)) {
+    if (isExternalGuardHelperName(m[1])) return true;
+  }
+  return false;
+}
+
 function hasNonThrowGuardEnforcement(text) {
   const s = String(text || '').trim();
   if (!s) return false;
   if (/\breturn\b/.test(s)) return true;
-  if (/\b(?:res|reply|response)\s*\.\s*(?:status|code|sendStatus)\s*\(\s*[45]\d\d\b/i.test(s)) return true;
+  if (hasSideEffectGuardEnforcement(s)) return true;
   if (hasBooleanGuardExpr(s)) return true;
-  for (const m of s.matchAll(/\b([A-Za-z_$][\w$]*)\s*\(/g)) {
-    if (isExternalGuardHelperName(m[1])) return true;
-  }
   return false;
 }
 
@@ -497,16 +575,21 @@ function stripVacuousIfsAndConstComparisons(text) {
           if (finallyBrace) cursor = finallyBrace.endIdx + 1;
         }
 
-        if (catchBrace) {
+        if (catchBrace || finallyBrace) {
           const strippedTry = stripVacuousIfsAndConstComparisons(tryBrace.content);
-          const strippedCatch = stripVacuousIfsAndConstComparisons(catchBrace.content);
+          const strippedCatch = catchBrace ? stripVacuousIfsAndConstComparisons(catchBrace.content) : null;
           const strippedFinally = finallyBrace ? stripVacuousIfsAndConstComparisons(finallyBrace.content) : '';
-          if (!isNonSwallowingCatchBody(strippedCatch)) {
+          const finallyHasUncondReturn = Boolean(
+            finallyBrace && scanScopeForEarlyReturnBeforeGuard(strippedFinally, 0, strippedFinally.length, true),
+          );
+          if (finallyHasUncondReturn) {
+            out += ` ${strippedFinally} `;
+          } else if (catchBrace && !isNonSwallowingCatchBody(strippedCatch)) {
             const neutralizedTry = stripVacuousIfsAndConstComparisons(neutralizeThrowStatements(strippedTry));
             const keptTry = hasNonThrowGuardEnforcement(neutralizedTry) ? neutralizedTry : '';
             out += ` ${keptTry} ${strippedFinally} `;
           } else {
-            out += ` try { ${strippedTry} } catch { ${strippedCatch} }${finallyBrace ? ` finally { ${strippedFinally} }` : ''} `;
+            out += ` try { ${strippedTry} }${strippedCatch !== null ? ` catch { ${strippedCatch} }` : ''}${finallyBrace ? ` finally { ${strippedFinally} }` : ''} `;
           }
           i = cursor;
           continue;
@@ -668,7 +751,7 @@ function stripVacuousIfsAndConstComparisons(text) {
 
 function hasRealGuardInLines(lines) {
   const joined = Array.isArray(lines) ? lines.join('\n') : String(lines || '');
-  return GUARD_RE.test(stripVacuousIfsAndConstComparisons(joined));
+  return hasRealGuardEnforcement(stripVacuousIfsAndConstComparisons(joined));
 }
 
 const UNKNOWN_CONST_VAL = Symbol('UNKNOWN_CONST_VAL');
@@ -1677,8 +1760,8 @@ function hasDelegatedOrBooleanGuardText(text, currByName = null, visited = new S
   const cleaned = stripVacuousIfsAndConstComparisons(String(text || '')).trim();
   if (!cleaned) return false;
   if (hasUnconditionalAllowInLines([cleaned])) return false;
-  if (GUARD_RE.test(cleaned)) return true;
-  if (hasBooleanGuardExpr(cleaned)) return true;
+  if (hasRealGuardEnforcement(cleaned)) return true;
+  if (hasReturnedBooleanGuardExpr(cleaned)) return true;
   for (const m of cleaned.matchAll(/\b([A-Za-z_$][\w$]*)\s*\(/g)) {
     const calleeName = m[1];
     if (CONTROL_FLOW_KEYWORDS.has(calleeName) || calleeName === 'Boolean') continue;
@@ -1862,7 +1945,18 @@ function scanScopeForEarlyReturnBeforeGuard(text, startIdx, endIdx, hasSubsequen
                 const outerHasGuard = hasSubsequentGuardInOuter || hasRealGuardInLines([afterStmt]);
                 if (finallyBrace) {
                   const finOpen = cursor - finallyBrace.content.length - 1;
-                  if (scanScopeForEarlyReturnBeforeGuard(text, finOpen + 1, finallyBrace.endIdx, outerHasGuard)) {
+                  const finHasOwnGuard = hasRealGuardInLines([finallyBrace.content]);
+                  const tryOrCatchHasGuard =
+                    hasRealGuardInLines([tryBrace.content]) ||
+                    (catchBrace && hasRealGuardInLines([catchBrace.content]));
+                  if (
+                    scanScopeForEarlyReturnBeforeGuard(
+                      text,
+                      finOpen + 1,
+                      finallyBrace.endIdx,
+                      outerHasGuard || (!finHasOwnGuard && tryOrCatchHasGuard),
+                    )
+                  ) {
                     return true;
                   }
                 }
@@ -3571,18 +3665,39 @@ export function reviewScope({
         if (hasEarlyReturnBeforeGuardInHunks(f.hunks)) {
           enclosingFnWeakened = true;
           weaknessDetail = `Access-control guard in ${targetFile} bypassed by unconditional early return`;
-        } else if (removedHadGuard && !addedHasGuard) {
+        } else {
           const addedFns = extractNamedFunctions(strippedAdded.text);
-          if (addedFns.some((fn) => isWeakenedGuardFn(fn))) {
-            enclosingFnWeakened = true;
-          } else if (isEmptyOrNoOpStatements(strippedAdded.lines)) {
-            enclosingFnWeakened = true;
-          } else if (
-            strippedAdded.lines.some((l) => l.trim().length > 0) &&
-            (stripVacuousIfsAndConstComparisons(strippedAdded.text).trim() === '' ||
-              !hasDelegatedOrBooleanGuardText(strippedAdded.text))
+          const hunkFns = Array.isArray(f.hunks)
+            ? f.hunks.flatMap((h) =>
+                Array.isArray(h.newLines) && h.newLines.length > 0
+                  ? extractNamedFunctions(stripJsCommentsFromLines(h.newLines.map((l) => l.text)).text)
+                  : [],
+              )
+            : [];
+          const candidateFns = hunkFns.length > 0 ? hunkFns : addedFns;
+          const fnByName = new Map(candidateFns.map((fn) => [fn.name, fn]));
+          const removedFnNames = new Set(extractNamedFunctions(strippedRemoved.text).map((fn) => fn.name));
+          if (
+            candidateFns.some(
+              (fn) =>
+                (removedFnNames.has(fn.name) ||
+                  /(require|verify|check|authorize)(?:Admin|Auth|Role|Perm|Access|Tenant)/i.test(fn.name)) &&
+                isWeakenedGuardFn(fn, fnByName),
+            )
           ) {
             enclosingFnWeakened = true;
+          } else if (removedHadGuard && !addedHasGuard) {
+            if (addedFns.some((fn) => isWeakenedGuardFn(fn, fnByName))) {
+              enclosingFnWeakened = true;
+            } else if (isEmptyOrNoOpStatements(strippedAdded.lines)) {
+              enclosingFnWeakened = true;
+            } else if (
+              strippedAdded.lines.some((l) => l.trim().length > 0) &&
+              (stripVacuousIfsAndConstComparisons(strippedAdded.text).trim() === '' ||
+                !hasDelegatedOrBooleanGuardText(strippedAdded.text, fnByName))
+            ) {
+              enclosingFnWeakened = true;
+            }
           }
         }
       }
