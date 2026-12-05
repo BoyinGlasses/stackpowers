@@ -822,25 +822,36 @@ export function shipStack({
     }
 
     let targetRepoDir = repoDir ? path.resolve(repoDir) : null;
+    const preBlockers = [];
+    let worktreeMissing = false;
     if (isNonEmptyString(node.worktree)) {
       const wtCandidate = path.isAbsolute(node.worktree.trim())
         ? node.worktree.trim()
         : path.resolve(resolvedBase, node.worktree.trim());
       if (fs.existsSync(wtCandidate) && fs.statSync(wtCandidate).isDirectory()) {
         targetRepoDir = wtCandidate;
+      } else {
+        targetRepoDir = null;
+        worktreeMissing = true;
+        preBlockers.push(`Worktree "${node.worktree.trim()}" for "${node.id}" does not exist on disk.`);
       }
     }
 
-    const refBases = [targetRepoDir, resolvedBase, repoDir ? path.resolve(repoDir) : null];
-    const contractRefRes = resolveShipNodeRef(node.contract_ref, refBases, node.id, 'contract_ref');
-    const receiptRefRes = resolveShipNodeRef(node.evidence_ref, refBases, node.id, 'evidence_ref');
+    const refBases = worktreeMissing
+      ? []
+      : [targetRepoDir, resolvedBase, repoDir ? path.resolve(repoDir) : null];
+    const contractRefRes = worktreeMissing
+      ? { ok: true, path: null }
+      : resolveShipNodeRef(node.contract_ref, refBases, node.id, 'contract_ref');
+    const receiptRefRes = worktreeMissing
+      ? { ok: true, path: null }
+      : resolveShipNodeRef(node.evidence_ref, refBases, node.id, 'evidence_ref');
 
-    const preBlockers = [];
     if (!contractRefRes.ok) preBlockers.push(contractRefRes.error);
     if (!receiptRefRes.ok) preBlockers.push(receiptRefRes.error);
 
     let branchSha = null;
-    if (targetRepoDir && isNonEmptyString(node.branch) && resolveGitHead(targetRepoDir)) {
+    if (!worktreeMissing && targetRepoDir && isNonEmptyString(node.branch) && resolveGitHead(targetRepoDir)) {
       const branchName = node.branch.trim();
       const headRefRes = runGit(targetRepoDir, ['rev-parse', '--verify', '--quiet', `refs/heads/${branchName}`]);
       const rawRefRes = headRefRes.ok && headRefRes.stdout ? headRefRes : runGit(targetRepoDir, ['rev-parse', '--verify', '--quiet', branchName]);
@@ -851,19 +862,21 @@ export function shipStack({
       }
     }
 
-    const checkRes = checkIntegration({
-      repoDir: targetRepoDir,
-      prHead: branchSha,
-      expectedHead: branchSha,
-      trunk,
-      endpoint,
-      authority,
-      ciPath,
-      ciData,
-      contractPath: contractRefRes.ok ? contractRefRes.path : null,
-      receiptPath: receiptRefRes.ok ? receiptRefRes.path : null,
-      baseDir: targetRepoDir || resolvedBase,
-    });
+    const checkRes = worktreeMissing
+      ? { ready: false, exitCode: 1, blockers: [] }
+      : checkIntegration({
+          repoDir: targetRepoDir,
+          prHead: branchSha,
+          expectedHead: branchSha,
+          trunk,
+          endpoint,
+          authority,
+          ciPath,
+          ciData,
+          contractPath: contractRefRes.ok ? contractRefRes.path : null,
+          receiptPath: receiptRefRes.ok ? receiptRefRes.path : null,
+          baseDir: targetRepoDir || resolvedBase,
+        });
 
     const nodeBlockers = [...preBlockers, ...checkRes.blockers];
     const nodeReady = preBlockers.length === 0 && checkRes.ready;
