@@ -855,7 +855,7 @@ async function main() {
 
       if (sub === 'ready') {
         const { graph } = resolveGraphArgAndLoad(flags, repoDir, jsonMode, 'task ready');
-        const res = computeReadyQueue(graph);
+        const res = computeReadyQueue(graph, { repoDir });
         emit(res, jsonMode, [
           `task ready: graph=${res.graph_id || 'unknown'} ready=[${res.ready.join(', ')}]`,
           ...(res.errors || []).map((e) => `  ERROR [${e.code}] ${e.message}`),
@@ -865,7 +865,7 @@ async function main() {
 
       if (sub === 'list') {
         const { graph } = resolveGraphArgAndLoad(flags, repoDir, jsonMode, 'task list');
-        const res = listTasks(graph);
+        const res = listTasks(graph, { repoDir });
         emit(res, jsonMode, [
           `task list: graph=${res.graph_id || 'unknown'} total=${res.node_count} ready=[${res.ready.join(', ')}]`,
           ...res.tasks.map((t) => `  ${t.id}: state=${t.state} owner=${t.owner || 'none'} branch=${t.branch}`),
@@ -974,7 +974,7 @@ async function main() {
 
       if (sub === 'ready') {
         const { graph } = resolveGraphArgAndLoad(flags, repoDir, jsonMode, 'graph ready');
-        const res = computeReadyQueue(graph);
+        const res = computeReadyQueue(graph, { repoDir });
         emit(res, jsonMode, [
           `graph ready: graph=${res.graph_id || 'unknown'} ready=[${res.ready.join(', ')}]`,
           ...(res.errors || []).map((e) => `  ERROR [${e.code}] ${e.message}`),
@@ -992,6 +992,7 @@ async function main() {
           ciData,
           stallThresholdMs: staleMsArg !== null ? Number(staleMsArg) : 300000,
           now: nowArg,
+          repoDir,
         });
         emit(res, jsonMode, [
           res.error
