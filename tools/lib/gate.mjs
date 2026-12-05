@@ -631,7 +631,7 @@ function isBracketKeyContext(outStr, text, closeQuoteIdx) {
 }
 
 const TEST_BLOCK_CALL_RE = /\b(?:it|test|describe|suite)\s*(?:\?\s*\.\s*|\.\s*[A-Za-z_$][\w$]*\s*)?\(/;
-const ASSERTION_EXPR_RE = /\b(assert(?:\.\w+)?|expect\s*\(|\.toThrow|\.rejects|strictEqual|deepStrictEqual)\b/;
+const ASSERTION_EXPR_RE = /(?:\bassert(?:\.\w+)?\b|\bexpect\s*\(|\.(?:toThrow|rejects)\b|\b(?:strictEqual|deepStrictEqual)\b)/;
 const TRIVIAL_FALSY_GETTER_BODY_RE =
   /^(?:[\s;]*|return(?:\s+(?:false|null|undefined|0+(?:\.0+)?(?![.xXbBoO\da-fA-F_])|''|""|``))?[\s;]*)$/;
 
@@ -1911,6 +1911,90 @@ function parseDoConstructForGate(text, doIdx, endLimit) {
   };
 }
 
+function stripBalancedCalls(text, re) {
+  let out = String(text || '');
+  const ranges = [];
+  for (const m of out.matchAll(re)) {
+    const openIdx = m.index + m[0].length - 1;
+    const bal = extractBalancedArgs(out, openIdx);
+    if (bal) ranges.push([m.index, bal.endIdx + 1]);
+  }
+  if (ranges.length === 0) return out;
+  const chars = out.split('');
+  for (const [lo, hi] of ranges) {
+    for (let k = lo; k < hi; k++) {
+      if (chars[k] !== '\n' && chars[k] !== '\r') chars[k] = ' ';
+    }
+  }
+  return chars.join('');
+}
+
+function evaluateTryAssertionSwallowing(text, tryParsed, lineIdxAt) {
+  if (!tryParsed) return null;
+  const tryInner = text.slice(tryParsed.trySpan.innerStart, tryParsed.trySpan.innerEnd);
+  const tryMasked = maskJsStringsWithSpaces(tryInner);
+  const tryHasAnyAssertion = ASSERTION_EXPR_RE.test(tryMasked) || TEST_BLOCK_CALL_RE.test(tryMasked);
+
+  let catchInner = '';
+  let catchMasked = '';
+  let catchHasAnyAssertion = false;
+  if (tryParsed.catchSpan) {
+    catchInner = text.slice(tryParsed.catchSpan.innerStart, tryParsed.catchSpan.innerEnd);
+    catchMasked = maskJsStringsWithSpaces(catchInner);
+    catchHasAnyAssertion = ASSERTION_EXPR_RE.test(catchMasked) || TEST_BLOCK_CALL_RE.test(catchMasked);
+  }
+
+  if (tryParsed.finallySpan) {
+    const finHit = findUnconditionalEarlyExitInBranch(
+      text,
+      tryParsed.finallySpan.innerStart,
+      tryParsed.finallySpan.innerEnd,
+      lineIdxAt,
+    );
+    if (finHit && finHit.keyword === 'return' && (tryHasAnyAssertion || catchHasAnyAssertion)) {
+      const deadSpans = [{ startOffset: tryParsed.trySpan.innerStart, endOffset: tryParsed.trySpan.innerEnd }];
+      if (tryParsed.catchSpan) {
+        deadSpans.push({ startOffset: tryParsed.catchSpan.innerStart, endOffset: tryParsed.catchSpan.innerEnd });
+      }
+      return {
+        kind: 'finally-return',
+        lineIdx: finHit.lineIdx,
+        keyword: 'return',
+        detail: 'Unconditional "return" inside finally discards test assertion failure(s) in try/catch',
+        deadSpans,
+      };
+    }
+  }
+
+  if (tryParsed.catchSpan && tryHasAnyAssertion) {
+    const catchRethrowsOrFails =
+      /(?:^|[^A-Za-z0-9_$.])throw(?![A-Za-z0-9_$])|\bassert\s*\.\s*fail\s*\(|\bexpect\s*\.\s*unreachable\s*\(|\bprocess\.exit\s*\(\s*[1-9]\d*\s*\)/.test(
+        catchMasked,
+      );
+    if (!catchRethrowsOrFails) {
+      const tryWithoutFail = stripBalancedCalls(
+        tryMasked,
+        /\b(?:assert\s*\.\s*fail|expect\s*\.\s*unreachable)\s*\(/g,
+      );
+      const tryHasNonFailAssertion =
+        ASSERTION_EXPR_RE.test(tryWithoutFail) || TEST_BLOCK_CALL_RE.test(tryWithoutFail);
+      const catchHasNonTrivialAssertion =
+        catchHasAnyAssertion && !isTrivialTautology(catchInner);
+      if (tryHasNonFailAssertion || !catchHasNonTrivialAssertion) {
+        return {
+          kind: 'catch-swallow',
+          lineIdx: lineIdxAt(tryParsed.trySpan.innerStart),
+          keyword: 'catch',
+          detail: 'try/catch block swallows test assertion failure(s) without rethrowing or failing',
+          deadSpans: [{ startOffset: tryParsed.trySpan.innerStart, endOffset: tryParsed.trySpan.innerEnd }],
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
 function evaluateTryConstructEarlyExit(text, tryParsed, branchEnd, lineIdxAt) {
   if (tryParsed.finallySpan) {
     const finHit = findUnconditionalEarlyExitInBranch(
@@ -2252,7 +2336,7 @@ function hasDeadShortCircuitOrTernaryAssertion(lineText) {
   return findDeadShortCircuitOrTernarySpans(String(lineText || '')).length > 0;
 }
 
-function scanCallbackBodyForEarlyExit(text, bodyStart, bodyEnd, lineIdxAt, isLineIdxAdded, onEarlyExit) {
+function scanCallbackBodyForEarlyExit(text, bodyStart, bodyEnd, lineIdxAt, isLineIdxAdded, onEarlyExit, onDeadSpan = null) {
   let braceDepth = 0;
   let parenDepth = 0;
   let bracketDepth = 0;
@@ -2384,6 +2468,13 @@ function scanCallbackBodyForEarlyExit(text, bodyStart, bodyEnd, lineIdxAt, isLin
                 (hit.hasInternalSubsequentAssertion || hasSubsequentAssertionInEnclosingScope(text, tryParsed.endIdx, bodyEnd))
               ) {
                 onEarlyExit(hit.lineIdx, hit.keyword);
+              }
+              const swallow = evaluateTryAssertionSwallowing(text, tryParsed, lineIdxAt);
+              if (swallow && spanHasAddedLine(i, tryParsed.endIdx)) {
+                onEarlyExit(swallow.lineIdx, swallow.keyword, swallow.detail, swallow.kind);
+                if (onDeadSpan) {
+                  for (const sp of swallow.deadSpans) onDeadSpan(sp.startOffset, sp.endOffset);
+                }
               }
               i = tryParsed.endIdx;
               continue;
@@ -3245,17 +3336,27 @@ function scanControlFlowWeakeningInText(text, isLineIdxAdded, file, findings, se
     for (const arg of argSpans) {
       const span = extractCallbackBodySpanFromArg(text, arg.start, arg.end);
       if (!span) continue;
-      scanCallbackBodyForEarlyExit(text, span.bodyStart, span.bodyEnd, lineIdxAt, isLineIdxAdded, (stmtLineIdx, kw) => {
-        const key = `early-exit:${file}:${stmtLineIdx}`;
-        if (!seenKeys.has(key)) {
-          seenKeys.add(key);
-          findings.push({
-            type: 'REMOVED_ASSERTIONS',
-            file,
-            detail: `Unconditional early "${kw}" neutralizes subsequent test assertion(s)`,
-          });
-        }
-      });
+      scanCallbackBodyForEarlyExit(
+        text,
+        span.bodyStart,
+        span.bodyEnd,
+        lineIdxAt,
+        isLineIdxAdded,
+        (stmtLineIdx, kw, customDetail = null, swallowKind = null) => {
+          const key = swallowKind
+            ? `${swallowKind}:${file}:${stmtLineIdx}`
+            : `early-exit:${file}:${stmtLineIdx}`;
+          if (!seenKeys.has(key)) {
+            seenKeys.add(key);
+            findings.push({
+              type: 'REMOVED_ASSERTIONS',
+              file,
+              detail: customDetail || `Unconditional early "${kw}" neutralizes subsequent test assertion(s)`,
+            });
+          }
+        },
+        recordDeadSpan,
+      );
     }
   }
 
@@ -3280,7 +3381,7 @@ function scanControlFlowWeakeningInText(text, isLineIdxAdded, file, findings, se
   }
 }
 
-function scanTestHunkForConstructEarlyExits(joined, hunkLines, file, findings, seenKeys) {
+function scanTestHunkForConstructEarlyExits(joined, hunkLines, file, findings, seenKeys, deadNewLineSet = null) {
   const lineIdxAt = buildLineAt(joined);
   const isLineIdxAdded = (idx) => Boolean(hunkLines[idx]?.isAdded);
   const spanHasAddedLine = (sIdx, eIdx) => {
@@ -3415,6 +3516,29 @@ function scanTestHunkForConstructEarlyExits(joined, hunkLines, file, findings, s
                   });
                 }
               }
+              const swallow = evaluateTryAssertionSwallowing(joined, tryParsed, lineIdxAt);
+              if (swallow && spanHasAddedLine(i, tryParsed.endIdx)) {
+                const newLn = hunkLines[swallow.lineIdx]?.newLine || swallow.lineIdx;
+                const key = `${swallow.kind}:${file}:${newLn}`;
+                if (!seenKeys.has(key)) {
+                  seenKeys.add(key);
+                  findings.push({
+                    type: 'REMOVED_ASSERTIONS',
+                    file,
+                    detail: swallow.detail,
+                  });
+                }
+                if (deadNewLineSet) {
+                  for (const sp of swallow.deadSpans) {
+                    const sLn = lineIdxAt(sp.startOffset);
+                    const eLn = lineIdxAt(Math.max(sp.startOffset, sp.endOffset - 1));
+                    for (let ln = sLn; ln <= eLn; ln++) {
+                      const hl = hunkLines[ln];
+                      if (hl?.isAdded && hl.newLine) deadNewLineSet.add(hl.newLine);
+                    }
+                  }
+                }
+              }
               i = tryParsed.endIdx;
               continue;
             }
@@ -3470,6 +3594,114 @@ function maskSpansInTextPreservingLines(text, spans) {
   return chars.join('');
 }
 
+function scanTestHunkMultiLineTautologies(hunkLines, file, findings, seenKeys, deadNewLineSet) {
+  if (!Array.isArray(hunkLines) || hunkLines.length === 0) return;
+  const joined = hunkLines.map((l) => l.text).join('\n');
+  if (!joined.trim()) return;
+  const masked = maskJsStringsWithSpaces(joined);
+  const lineIdxAt = buildLineAt(joined);
+
+  const recordMultiLineTautology = (startOffset, endOffset) => {
+    const startLine = lineIdxAt(startOffset);
+    const endLine = lineIdxAt(Math.max(startOffset, endOffset - 1));
+    if (endLine <= startLine) return;
+    let hasAdded = false;
+    for (let ln = startLine; ln <= endLine; ln++) {
+      if (hunkLines[ln]?.isAdded) {
+        hasAdded = true;
+        break;
+      }
+    }
+    if (!hasAdded) return;
+    const startNewLine = hunkLines[startLine]?.newLine || startLine;
+    const key = `trivial-ml:${file}:${startNewLine}`;
+    if (!seenKeys.has(key)) {
+      seenKeys.add(key);
+      findings.push({
+        type: 'TRIVIAL_ASSERTION',
+        file,
+        detail: `Trivial tautology assertion introduced: ${hunkLines[startLine].raw.trim()}`,
+      });
+    }
+    if (deadNewLineSet) {
+      for (let ln = startLine; ln <= endLine; ln++) {
+        const hl = hunkLines[ln];
+        if (hl?.isAdded && hl.newLine) deadNewLineSet.add(hl.newLine);
+      }
+    }
+  };
+
+  for (const callMatch of masked.matchAll(/\bassert(?:\.ok)?\s*\(/g)) {
+    const parsed = extractBalancedArgs(joined, callMatch.index + callMatch[0].length - 1);
+    if (parsed && parsed.args.length >= 1 && isTrivialTruthyExpr(parsed.args[0])) {
+      recordMultiLineTautology(callMatch.index, parsed.endIdx + 1);
+    }
+  }
+
+  for (const eqMatch of masked.matchAll(
+    /\bassert\.(strictEqual|equal|deepStrictEqual|deepEqual|notStrictEqual|notEqual|notDeepStrictEqual|notDeepEqual)\s*\(/g,
+  )) {
+    const parsed = extractBalancedArgs(joined, eqMatch.index + eqMatch[0].length - 1);
+    if (!parsed || parsed.args.length < 2 || !parsed.args[0]) continue;
+    if (normalizeExpr(parsed.args[0]) === normalizeExpr(parsed.args[1])) {
+      recordMultiLineTautology(eqMatch.index, parsed.endIdx + 1);
+      continue;
+    }
+    const method = eqMatch[1];
+    const isNot = method.startsWith('not');
+    const mode =
+      method === 'strictEqual' || method === 'notStrictEqual'
+        ? 'strict'
+        : method === 'equal' || method === 'notEqual'
+          ? 'loose'
+          : method === 'deepStrictEqual' || method === 'notDeepStrictEqual'
+            ? 'deepStrict'
+            : 'deepLoose';
+    const evA = evaluateConstExprForGate(parsed.args[0]);
+    const evB = evaluateConstExprForGate(parsed.args[1]);
+    if (evA.ok && evB.ok) {
+      const eq = evalConstValuesEqual(evA.value, evB.value, mode);
+      if (isNot ? !eq : eq) recordMultiLineTautology(eqMatch.index, parsed.endIdx + 1);
+    }
+  }
+
+  for (const expMatch of masked.matchAll(/\bexpect\s*\(/g)) {
+    const parsed = extractBalancedArgs(joined, expMatch.index + expMatch[0].length - 1);
+    if (!parsed || parsed.args.length !== 1) continue;
+    const rest = joined.slice(parsed.endIdx + 1);
+    const restMasked = masked.slice(parsed.endIdx + 1);
+    const truthyM = restMasked.match(/^\s*\.\s*toBeTruthy\s*\(\s*\)/);
+    if (truthyM && isTrivialTruthyExpr(parsed.args[0])) {
+      recordMultiLineTautology(expMatch.index, parsed.endIdx + 1 + truthyM[0].length);
+      continue;
+    }
+    const falsyM = restMasked.match(/^\s*\.\s*toBeFalsy\s*\(\s*\)/);
+    if (falsyM && isTrivialFalsyExpr(parsed.args[0])) {
+      recordMultiLineTautology(expMatch.index, parsed.endIdx + 1 + falsyM[0].length);
+      continue;
+    }
+    const matcherMatch = restMasked.match(/^\s*(\.\s*not\s*)?\.\s*(toBe|toEqual|toStrictEqual)\s*\(/);
+    if (matcherMatch) {
+      const rhsParsed = extractBalancedArgs(rest, matcherMatch[0].length - 1);
+      if (rhsParsed && rhsParsed.args.length >= 1 && parsed.args[0]) {
+        const endOff = parsed.endIdx + 1 + rhsParsed.endIdx + 1;
+        if (normalizeExpr(parsed.args[0]) === normalizeExpr(rhsParsed.args[0])) {
+          recordMultiLineTautology(expMatch.index, endOff);
+          continue;
+        }
+        const isNot = Boolean(matcherMatch[1]);
+        const mode = matcherMatch[2] === 'toBe' ? 'strict' : 'deepStrict';
+        const evA = evaluateConstExprForGate(parsed.args[0]);
+        const evB = evaluateConstExprForGate(rhsParsed.args[0]);
+        if (evA.ok && evB.ok) {
+          const eq = evalConstValuesEqual(evA.value, evB.value, mode);
+          if (isNot ? !eq : eq) recordMultiLineTautology(expMatch.index, endOff);
+        }
+      }
+    }
+  }
+}
+
 function scanTestHunkControlFlow(hunkLines, file, findings, seenKeys, deadNewLineSet = null) {
   if (!Array.isArray(hunkLines) || hunkLines.length === 0) return;
   const joined = hunkLines.map((l) => l.text).join('\n');
@@ -3492,7 +3724,8 @@ function scanTestHunkControlFlow(hunkLines, file, findings, seenKeys, deadNewLin
       }
     }
   }
-  scanTestHunkForConstructEarlyExits(joined, hunkLines, file, findings, seenKeys);
+  scanTestHunkForConstructEarlyExits(joined, hunkLines, file, findings, seenKeys, deadNewLineSet);
+  scanTestHunkMultiLineTautologies(hunkLines, file, findings, seenKeys, deadNewLineSet);
 
   let braceDepth = 0;
   let parenDepth = 0;
