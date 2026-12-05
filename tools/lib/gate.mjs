@@ -506,15 +506,15 @@ const FALSY_OPTION_LOOKAHEAD =
   String.raw`)\s*(?:[,}]|$))`;
 const SKIP_KEY_SRC = String.raw`(?:\bskip\b|'skip'|"skip"|` + '`skip`' + String.raw`|\[\s*(?:'skip'|"skip"|` + '`skip`' + String.raw`)\s*\])`;
 const ONLY_KEY_SRC = String.raw`(?:\bonly\b|'only'|"only"|` + '`only`' + String.raw`|\[\s*(?:'only'|"only"|` + '`only`' + String.raw`)\s*\])`;
+const TODO_KEY_SRC = String.raw`(?:\btodo\b|'todo'|"todo"|` + '`todo`' + String.raw`|\[\s*(?:'todo'|"todo"|` + '`todo`' + String.raw`)\s*\])`;
 const SKIP_OPTION_VALUE_RE = new RegExp(String.raw`${SKIP_KEY_SRC}\s*:\s*${FALSY_OPTION_LOOKAHEAD}(?:true\b|['"\`]|\S)`);
 const ONLY_OPTION_VALUE_RE = new RegExp(String.raw`${ONLY_KEY_SRC}\s*:\s*${FALSY_OPTION_LOOKAHEAD}(?:true\b|['"\`]|\S)`);
+const TODO_OPTION_VALUE_RE = new RegExp(String.raw`${TODO_KEY_SRC}\s*:\s*${FALSY_OPTION_LOOKAHEAD}(?:true\b|['"\`]|\S)`);
 const OPTION_KEY_VALUE_RE = new RegExp(
-  String.raw`^(?:skip|only|'skip'|"skip"|` +
-    '`skip`' +
-    String.raw`|'only'|"only"|` +
-    '`only`' +
-    String.raw`|\[\s*(?:'(?:skip|only)'|"(?:skip|only)"|` +
-    '`(?:skip|only)`' +
+  String.raw`^(?:skip|only|todo|'(?:skip|only|todo)'|"(?:skip|only|todo)"|` +
+    '`(?:skip|only|todo)`' +
+    String.raw`|\[\s*(?:'(?:skip|only|todo)'|"(?:skip|only|todo)"|` +
+    '`(?:skip|only|todo)`' +
     String.raw`)\s*\])\s*:\s*([\s\S]+)$`,
 );
 
@@ -534,7 +534,7 @@ const BUILTIN_CTX_SKIP_RE = new RegExp(
 );
 
 const PRESERVED_BRACKET_KEYS = new Set(['skip', 'only', 'todo']);
-const PRESERVED_PROP_KEYS = new Set(['skip', 'only']);
+const PRESERVED_PROP_KEYS = new Set(['skip', 'only', 'todo']);
 
 function scanStringLiteralEnd(text, openQuoteIdx) {
   const quote = text[openQuoteIdx];
@@ -962,7 +962,7 @@ function scanTestHunkForSkipAndCtx(hunkLines, file, flaggedLineIndices, findings
           const propLeadingWs = propRaw.length - propRaw.trimStart().length;
           const propTrimmed = propRaw.trim();
           const tokenOffset = prop.start + propLeadingWs;
-          if (propTrimmed === 'skip' || propTrimmed === 'only') {
+          if (propTrimmed === 'skip' || propTrimmed === 'only' || propTrimmed === 'todo') {
             flagAt(tokenOffset);
           } else {
             const kv = propTrimmed.match(OPTION_KEY_VALUE_RE);
@@ -1249,7 +1249,10 @@ export function detectTestWeakening(diffText = '', { repoDir = null, headRef = n
         (isPlusTest &&
           (TEST_SKIP_ONLY_TODO_RE.test(maskedContent) || BUILTIN_CTX_SKIP_RE.test(maskedContent)));
       const hasSkippedOption =
-        isPlusTest && (SKIP_OPTION_VALUE_RE.test(optionScanContent) || ONLY_OPTION_VALUE_RE.test(optionScanContent));
+        isPlusTest &&
+        (SKIP_OPTION_VALUE_RE.test(optionScanContent) ||
+          ONLY_OPTION_VALUE_RE.test(optionScanContent) ||
+          TODO_OPTION_VALUE_RE.test(optionScanContent));
       if (hasSkippedMethod || hasSkippedOption) {
         if (currentHunkIdx >= 0) flaggedHunkLineIndices.add(currentHunkIdx);
         findings.push({
