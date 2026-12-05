@@ -6249,3 +6249,104 @@ test('Tier5 R11-F4: detectTestWeakening & evaluateGate catch swallowing try/fina
   }
 });
 
+test('Tier5 R11-F4-RESIDUAL: detectTestWeakening & evaluateGate reject dead/conditional throw/fail/assertion inside catch without breaking unconditional positive controls', (t) => {
+  const contract = makeContract({
+    verification: { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: true },
+    scope: { rule: 'tests allowed', allowed_paths: ['test/unit.test.mjs'], forbidden_abstractions: [], forbidden_writes: false },
+  });
+  const baseTest = [
+    "import test from 'node:test';",
+    "import assert from 'node:assert/strict';",
+    "import { runApp } from '../src/app.mjs';",
+    '',
+    "test('works', () => {",
+    "  assert.strictEqual(runApp(), 'ok');",
+    '});',
+    '',
+  ].join('\n');
+
+  const conditionalSwallowTests = [
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  try {\n    assert.strictEqual(runApp(), 'ok');\n  } catch (e) {\n    if (false) throw e;\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  try {\n    assert.strictEqual(runApp(), 'ok');\n  } catch (e) {\n    if (e.code === 'NEVER_MATCH') throw e;\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  try {\n    assert.strictEqual(runApp(), 'ok');\n  } catch (e) {\n    while (false) throw e;\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  try {\n    assert.strictEqual(runApp(), 'ok');\n  } catch (e) {\n    for (; false;) throw e;\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  try {\n    assert.strictEqual(runApp(), 'ok');\n  } catch (e) {\n    if (true) { console.log(e); } else { throw e; }\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  try {\n    assert.strictEqual(runApp(), 'ok');\n  } catch (e) {\n    switch (1) { case 2: throw e; }\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  try {\n    assert.strictEqual(runApp(), 'ok');\n  } catch (e) {\n    return;\n    throw e;\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\n\ntest('works', () => {\n  try {\n    fnThatThrows();\n    assert.fail();\n  } catch (e) {\n    if (false) assert.ok(e);\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\n\ntest('works', () => {\n  try {\n    fnThatThrows();\n    assert.fail();\n  } catch (e) {\n    if (e.code === 'NEVER_MATCH') assert.ok(e);\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\n\ntest('works', () => {\n  try {\n    fnThatThrows();\n    assert.fail();\n  } catch (e) {\n    false && assert.ok(e);\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  try {\n    assert.strictEqual(runApp(), 'ok');\n  } catch (e) {\n    const unused = () => { throw e; };\n  }\n});\n",
+  ];
+
+  for (const nextTest of conditionalSwallowTests) {
+    const repoDir = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'test', 'unit.test.mjs'), baseTest, 'utf8');
+      fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
+    });
+    fs.writeFileSync(path.join(repoDir, 'test', 'unit.test.mjs'), nextTest, 'utf8');
+    const sha = gitCommit(repoDir, 'test: conditional or dead catch rethrow/assertion');
+    const receiptRel = '.stackpowers/runs/t5/r11-f4-res-rcpt.json';
+    writeFreshPassReceipt(repoDir, receiptRel, contract, { headSha: sha, actor: 'verifier-ind' });
+
+    const diffText = execFileSync('git', ['-C', repoDir, 'diff', 'HEAD~1', 'HEAD'], { encoding: 'utf8' });
+    const diffRes = detectTestWeakening(diffText);
+    assert.equal(diffRes.weakened, true, `Expected diff-only weakening for:\n${nextTest}`);
+    assert.ok(diffRes.findings.some((f) => f.type === 'REMOVED_ASSERTIONS'), JSON.stringify(diffRes));
+
+    const cliGate = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      path.join(repoDir, '.stackpowers', 'contract.json'),
+      '--receipt',
+      path.join(repoDir, receiptRel),
+      '--repo',
+      repoDir,
+      '--diff-base',
+      'HEAD~1',
+      '--json',
+    ]);
+    assert.equal(cliGate.status, 1, `Expected CLI gate FAIL for:\n${nextTest}\nGot: ${cliGate.stdout}`);
+    assert.equal(cliGate.json?.verdict, 'FAIL');
+    assert.ok(cliGate.json?.violations?.some((v) => v.code === 'E05_TEST_WEAKENING'), cliGate.stdout);
+  }
+
+  // Positive controls: unconditional rethrow, assert.fail in catch, and live negative-control assertion
+  const safeCatchTests = [
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  try {\n    assert.strictEqual(runApp(), 'ok');\n  } catch (err) {\n    throw err;\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  try {\n    assert.strictEqual(runApp(), 'ok');\n  } catch (err) {\n    if (true) throw err;\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  try {\n    assert.strictEqual(runApp(), 'ok');\n  } catch (err) {\n    assert.fail(err);\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\n\ntest('works', () => {\n  try {\n    fnThatThrows();\n    assert.fail();\n  } catch (err) {\n    assert.match(err.message, /err/);\n  }\n});\n",
+  ];
+
+  for (const okTest of safeCatchTests) {
+    const repoDir = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'test', 'unit.test.mjs'), baseTest, 'utf8');
+      fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
+    });
+    fs.writeFileSync(path.join(repoDir, 'test', 'unit.test.mjs'), okTest, 'utf8');
+    const sha = gitCommit(repoDir, 'test: unconditional catch rethrow or live assertion');
+    const receiptRel = '.stackpowers/runs/t5/r11-f4-res-ok.json';
+    writeFreshPassReceipt(repoDir, receiptRel, contract, { headSha: sha, actor: 'verifier-ind' });
+
+    const cliGate = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      path.join(repoDir, '.stackpowers', 'contract.json'),
+      '--receipt',
+      path.join(repoDir, receiptRel),
+      '--repo',
+      repoDir,
+      '--diff-base',
+      'HEAD~1',
+      '--json',
+    ]);
+    assert.equal(cliGate.status, 0, `Unexpected gate FAIL for safe catch test:\n${okTest}\nGot: ${cliGate.stdout}`);
+    assert.equal(cliGate.json?.verdict, 'PASS');
+  }
+});
+
