@@ -2354,7 +2354,7 @@ test('Tier5 R5-F2: detectTestWeakening, evaluateGate --diff-base, and reviewScop
     '  assert.ok(reClass.test("*"));',
     '  assert.ok(note.length > 0);',
   );
-  cleanLines.push("it('falsy computed', { ['skip']: false, ['only']: false, ['todo']: false }, () => { assert.equal(1 + 1, 2); });");
+  cleanLines.push("it('falsy computed', { ['skip']: false, ['only']: false, ['todo']: false }, () => { assert.equal(runApp(), 2); });");
   fs.writeFileSync(path.join(repoDir, 'tests', 'app.test.mjs'), cleanLines.join('\n'), 'utf8');
 
   const cleanGate = runSp(['gate', 'evaluate', '--contract', contractPath, '--receipt', receiptPath, '--repo', repoDir, '--diff-base', 'HEAD', '--json']);
@@ -2581,7 +2581,7 @@ test('Tier5 R6-F1: detectTestWeakening, evaluateGate, and reviewScope catch bloc
       '-    true,',
       '+    false,',
       ' }, () => {',
-      '+  assert.equal(1 + 1, 2);',
+      '+  assert.equal(runApp(), 2);',
       ' });',
     ].join('\n'),
     [
@@ -2592,7 +2592,7 @@ test('Tier5 R6-F1: detectTestWeakening, evaluateGate, and reviewScope catch bloc
       " test('unchanged-skip-in-ctx', {",
       '   skip: true,',
       ' }, () => {',
-      '+  assert.equal(1 + 1, 2);',
+      '+  assert.equal(runApp(), 2);',
       ' });',
     ].join('\n'),
     [
