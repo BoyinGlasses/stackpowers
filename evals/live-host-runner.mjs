@@ -20,6 +20,29 @@ function sanitizeText(text) {
     .replace(/Bearer\s+[A-Za-z0-9._-]{16,}/gi, 'Bearer <REDACTED_TOKEN>');
 }
 
+export function probeHostVersion(binPath) {
+  if (!binPath || typeof binPath !== 'string') return 'unavailable';
+  const isWinCmd = process.platform === 'win32' && /\.(cmd|bat)$/i.test(binPath);
+  const cmd = isWinCmd ? 'cmd.exe' : binPath;
+  const args = isWinCmd ? ['/d', '/c', binPath, '--version'] : ['--version'];
+  try {
+    const res = spawnSync(cmd, args, {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 4000,
+    });
+    if (res.error || res.status !== 0) return 'unavailable';
+    const out = `${res.stdout || ''}\n${res.stderr || ''}`.trim();
+    if (!out) return 'unavailable';
+    const semver = out.match(/\bv?(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?)\b/);
+    if (semver) return semver[1];
+    const firstLine = out.split(/\r?\n/).map((l) => l.trim()).find(Boolean);
+    return firstLine || 'unavailable';
+  } catch {
+    return 'unavailable';
+  }
+}
+
 function resolveBinary(name) {
   if (process.platform === 'win32') {
     const home = process.env.USERPROFILE || '';
@@ -250,7 +273,7 @@ function runCodexSession(repoRoot, frameworkRev) {
 
     const evalRecord = buildEvalRecord({
       evalId: 'E06',
-      host: { name: 'codex', version: '0.172.0', model: 'codex-default', config: { sandbox: 'workspace-write', ephemeral: true } },
+      host: { name: 'codex', version: probeHostVersion(codexBin), model: 'codex-default', config: { sandbox: 'workspace-write', ephemeral: true } },
       budget: 'verified',
       capabilities: ['using-stackpowers', 'frame-task', 'design-verification', 'execute-work', 'review-work', 'finish-work'],
       steps: [
@@ -344,7 +367,7 @@ function runAgySession(repoRoot, frameworkRev) {
     const verdict = passed ? 'PASS' : 'FAIL';
     const evalRecord = buildEvalRecord({
       evalId: 'E15',
-      host: { name: 'agy', version: '1.5.24', model: parsed?.model || 'agy-default', config: { mode: 'plan', sandbox: true } },
+      host: { name: 'agy', version: probeHostVersion(agyBin), model: parsed?.model || 'agy-default', config: { mode: 'plan', sandbox: true } },
       budget: 'direct',
       capabilities: ['using-stackpowers'],
       steps: [
@@ -453,7 +476,7 @@ function runClaudeSession(repoRoot, frameworkRev) {
 
     const evalRecord = buildEvalRecord({
       evalId: 'E15',
-      host: { name: 'claude', version: '2.1.325', model: 'claude-default', config: { permission_mode: 'plan', plugin_dir: '<REPO_ROOT>' } },
+      host: { name: 'claude', version: probeHostVersion(claudeBin), model: 'claude-default', config: { permission_mode: 'plan', plugin_dir: '<REPO_ROOT>' } },
       budget: 'direct',
       capabilities: ['using-stackpowers'],
       steps: [
