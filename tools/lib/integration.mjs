@@ -785,6 +785,27 @@ function resolveShipNodeRef(refVal, searchBases, nodeId, label) {
   }
 }
 
+const SHIP_TASK_STATES = new Set([
+  'PENDING',
+  'READY',
+  'RUNNING',
+  'VERIFYING',
+  'ACCEPTED',
+  'MERGE_READY',
+  'MERGED',
+  'NEEDS_FIX',
+  'BLOCKED',
+  'NEEDS_DECISION',
+]);
+const NON_SHIPPABLE_SHIP_STATES = new Set([
+  'READY',
+  'RUNNING',
+  'VERIFYING',
+  'NEEDS_FIX',
+  'BLOCKED',
+  'NEEDS_DECISION',
+]);
+
 export function shipStack({
   graph,
   repoDir = null,
@@ -803,6 +824,40 @@ export function shipStack({
       error: 'Invalid or missing task graph for shipStack',
       results: [],
     };
+  }
+
+  const seenNodeIds = new Set();
+  for (let i = 0; i < graph.nodes.length; i++) {
+    const n = graph.nodes[i];
+    if (!n || typeof n !== 'object' || Array.isArray(n)) {
+      return {
+        ok: false,
+        exitCode: 1,
+        ready: false,
+        error: `SCHEMA_INVALID_NODE: Task node at index ${i} must be an object`,
+        results: [],
+      };
+    }
+    if (!isNonEmptyString(n.id)) {
+      return {
+        ok: false,
+        exitCode: 1,
+        ready: false,
+        error: `MISSING_NODE_ID: Task node at index ${i} is missing a non-empty id`,
+        results: [],
+      };
+    }
+    const trimmedId = n.id.trim();
+    if (seenNodeIds.has(trimmedId)) {
+      return {
+        ok: false,
+        exitCode: 1,
+        ready: false,
+        error: `DUPLICATE_NODE_ID: Duplicate task node id "${trimmedId}" in task graph`,
+        results: [],
+      };
+    }
+    seenNodeIds.add(trimmedId);
   }
 
   const { hasCycle, order } = topoSortNodes(graph.nodes);
@@ -869,13 +924,17 @@ export function shipStack({
       }
     }
 
-    if (node.state === 'BLOCKED' || node.state === 'NEEDS_FIX' || node.state === 'NEEDS_DECISION') {
+    if (!isNonEmptyString(node.state) || !SHIP_TASK_STATES.has(node.state) || NON_SHIPPABLE_SHIP_STATES.has(node.state)) {
+      const stateMsg =
+        !isNonEmptyString(node.state) || !SHIP_TASK_STATES.has(node.state)
+          ? `SCHEMA_BAD_STATE: Task "${node.id}" has unknown state "${node.state}".`
+          : `Task "${node.id}" is in non-shippable state "${node.state}".`;
       const entry = {
         id: node.id,
         state: node.state,
         ready: false,
         exitCode: 1,
-        blockers: [...ownershipBlockers, `Task "${node.id}" is in non-shippable state "${node.state}".`],
+        blockers: [...ownershipBlockers, stateMsg],
       };
       results.push(entry);
       if (!blockedAt) blockedAt = node.id;
