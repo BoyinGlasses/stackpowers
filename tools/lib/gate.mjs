@@ -560,11 +560,14 @@ export function detectTestWeakening(diffText = '') {
       }
       const hasSkippedMethod =
         /\b(?:it|test|describe)\.(?:skip|only)\b|\b(?:xit|xtest|xdescribe)\s*\(/.test(content) ||
-        (isPlusTest && /\b(?:it|test|describe)\.todo\b/.test(content));
+        (isPlusTest &&
+          (/\b(?:it|test|describe|suite)\.(?:skip|only|todo)\b/.test(content) ||
+            /\b(?:t|ctx|context)\.(?:skip|todo)\s*\(/.test(content)));
       const hasSkippedOption =
         isPlusTest &&
         (/\bskip\s*:\s*(?!(?:false|null|undefined|0+(?:\.0+)?)\b(?![.xXbBoO\da-fA-F_])|''|""|``)(?:true\b|['"`]|\S)/.test(content) ||
-          /\bonly\s*:\s*true\b/.test(content));
+          /\bonly\s*:\s*(?!(?:false|null|undefined|0+(?:\.0+)?)\b(?![.xXbBoO\da-fA-F_])|''|""|``)(?:true\b|['"`]|\S)/.test(content) ||
+          /\b(?:it|test|describe|suite)\s*\([^)]*,\s*\{[^}]*\b(?:skip|only)\b(?:\s*[,}])/.test(content));
       if (hasSkippedMethod || hasSkippedOption) {
         findings.push({
           type: 'SKIPPED_TEST',
