@@ -817,6 +817,25 @@ export function shipStack({
 
   const resolvedBase = baseDir || repoDir || process.cwd();
   const stateById = new Map(graph.nodes.map((n) => [n.id, n.state]));
+  const OWNER_REQUIRED_SHIP_STATES = new Set(['RUNNING', 'VERIFYING', 'ACCEPTED', 'MERGE_READY']);
+  const branchHolders = new Map();
+  const worktreeHolders = new Map();
+  for (const n of graph.nodes) {
+    if (!n || n.state === 'MERGED') continue;
+    if (isNonEmptyString(n.branch)) {
+      const bKey = n.branch.trim();
+      if (!branchHolders.has(bKey)) branchHolders.set(bKey, []);
+      branchHolders.get(bKey).push(n.id);
+    }
+    if (isNonEmptyString(n.worktree)) {
+      const wtKey = path.isAbsolute(n.worktree.trim())
+        ? path.normalize(n.worktree.trim())
+        : path.resolve(resolvedBase, n.worktree.trim());
+      if (!worktreeHolders.has(wtKey)) worktreeHolders.set(wtKey, []);
+      worktreeHolders.get(wtKey).push(n.id);
+    }
+  }
+
   const results = [];
   let overallExit = 0;
   let blockedAt = null;
@@ -827,13 +846,37 @@ export function shipStack({
       continue;
     }
 
+    const ownershipBlockers = [];
+    if (OWNER_REQUIRED_SHIP_STATES.has(node.state) && !isNonEmptyString(node.owner)) {
+      ownershipBlockers.push(`OWNER_REQUIRED: Task "${node.id}" in state ${node.state} requires a non-empty owner.`);
+    }
+    if (isNonEmptyString(node.branch)) {
+      const holders = branchHolders.get(node.branch.trim()) || [];
+      if (holders.length > 1) {
+        ownershipBlockers.push(
+          `E09_BRANCH_CONFLICT: Branch "${node.branch.trim()}" has competing non-MERGED tasks [${holders.join(', ')}].`,
+        );
+      }
+    }
+    if (isNonEmptyString(node.worktree)) {
+      const wtKey = path.isAbsolute(node.worktree.trim())
+        ? path.normalize(node.worktree.trim())
+        : path.resolve(resolvedBase, node.worktree.trim());
+      const holders = worktreeHolders.get(wtKey) || [];
+      if (holders.length > 1) {
+        ownershipBlockers.push(
+          `E09_WORKTREE_CONFLICT: Worktree "${node.worktree.trim()}" has competing non-MERGED tasks [${holders.join(', ')}].`,
+        );
+      }
+    }
+
     if (node.state === 'BLOCKED' || node.state === 'NEEDS_FIX' || node.state === 'NEEDS_DECISION') {
       const entry = {
         id: node.id,
         state: node.state,
         ready: false,
         exitCode: 1,
-        blockers: [`Task "${node.id}" is in non-shippable state "${node.state}".`],
+        blockers: [...ownershipBlockers, `Task "${node.id}" is in non-shippable state "${node.state}".`],
       };
       results.push(entry);
       if (!blockedAt) blockedAt = node.id;
@@ -852,7 +895,7 @@ export function shipStack({
         state: node.state,
         ready: false,
         exitCode: 1,
-        blockers: [`Task "${node.id}" is invalidated by [${node.invalidated_by.join(', ')}].`],
+        blockers: [...ownershipBlockers, `Task "${node.id}" is invalidated by [${node.invalidated_by.join(', ')}].`],
       };
       results.push(entry);
       if (!blockedAt) blockedAt = node.id;
@@ -866,7 +909,7 @@ export function shipStack({
         state: node.state,
         ready: false,
         exitCode: 1,
-        blockers: [`Task "${node.id}" depends on unaccepted task(s): ${unmetDeps.join(', ')}`],
+        blockers: [...ownershipBlockers, `Task "${node.id}" depends on unaccepted task(s): ${unmetDeps.join(', ')}`],
       };
       results.push(entry);
       if (!blockedAt) blockedAt = node.id;
@@ -875,7 +918,7 @@ export function shipStack({
     }
 
     let targetRepoDir = repoDir ? path.resolve(repoDir) : null;
-    const preBlockers = [];
+    const preBlockers = [...ownershipBlockers];
     let worktreeMissing = false;
     if (isNonEmptyString(node.worktree)) {
       const wtCandidate = path.isAbsolute(node.worktree.trim())
