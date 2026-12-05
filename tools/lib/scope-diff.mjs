@@ -41,6 +41,102 @@ function normalizePosix(p) {
   return String(p || '').replace(/\\/g, '/').replace(/^\.\//, '');
 }
 
+function unquoteGitPath(rawToken) {
+  const s = String(rawToken || '').trim();
+  if (!s.startsWith('"')) return s;
+  const bytes = [];
+  let i = 1;
+  while (i < s.length) {
+    const ch = s[i];
+    if (ch === '"') break;
+    if (ch === '\\' && i + 1 < s.length) {
+      const next = s[i + 1];
+      if (next >= '0' && next <= '7') {
+        const octM = s.slice(i + 1, i + 4).match(/^[0-7]{1,3}/);
+        if (octM) {
+          bytes.push(parseInt(octM[0], 8));
+          i += 1 + octM[0].length;
+          continue;
+        }
+      }
+      if (next === 'x' && /^[0-9a-fA-F]{2}/.test(s.slice(i + 2, i + 4))) {
+        bytes.push(parseInt(s.slice(i + 2, i + 4), 16));
+        i += 4;
+        continue;
+      }
+      const escMap = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, '\\': 92 };
+      if (escMap[next] !== undefined) {
+        bytes.push(escMap[next]);
+      } else {
+        for (const b of Buffer.from(next, 'utf8')) bytes.push(b);
+      }
+      i += 2;
+      continue;
+    }
+    const cp = s.codePointAt(i);
+    const chFull = String.fromCodePoint(cp);
+    for (const b of Buffer.from(chFull, 'utf8')) bytes.push(b);
+    i += chFull.length;
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
+
+function parseDiffHeaderPath(rawPath, prefixToStrip = null) {
+  let decoded = unquoteGitPath(rawPath);
+  if (prefixToStrip && decoded.startsWith(prefixToStrip)) {
+    decoded = decoded.slice(prefixToStrip.length);
+  }
+  return normalizePosix(decoded);
+}
+
+function readGitDiffToken(str, startIdx) {
+  let pos = startIdx;
+  while (pos < str.length && /\s/.test(str[pos])) pos++;
+  if (pos >= str.length) return null;
+  if (str[pos] === '"') {
+    let i = pos + 1;
+    while (i < str.length) {
+      if (str[i] === '\\') { i += 2; continue; }
+      if (str[i] === '"') {
+        return { token: str.slice(pos, i + 1), nextIdx: i + 1 };
+      }
+      i++;
+    }
+    return { token: str.slice(pos), nextIdx: str.length };
+  }
+  let end = pos;
+  while (end < str.length && !/\s/.test(str[end])) end++;
+  return { token: str.slice(pos, end), nextIdx: end };
+}
+
+function parseGitDiffHeaderPaths(rest) {
+  const s = String(rest || '').trim();
+  if (!s) return null;
+  if (s.startsWith('"')) {
+    const first = readGitDiffToken(s, 0);
+    if (!first) return null;
+    const second = readGitDiffToken(s, first.nextIdx);
+    if (!second) return null;
+    return {
+      oldFile: parseDiffHeaderPath(first.token, 'a/'),
+      newFile: parseDiffHeaderPath(second.token, 'b/'),
+    };
+  }
+  const qSplit = s.match(/^a\/(.+?)\s+("b\/.+")$/);
+  if (qSplit) {
+    return {
+      oldFile: normalizePosix(qSplit[1]),
+      newFile: parseDiffHeaderPath(qSplit[2], 'b/'),
+    };
+  }
+  const m = s.match(/^a\/(.+?)\s+b\/(.+)$/);
+  if (!m) return null;
+  return {
+    oldFile: normalizePosix(m[1]),
+    newFile: normalizePosix(m[2]),
+  };
+}
+
 function isDeferredWorkPath(filePath) {
   const norm = normalizePosix(filePath);
   return norm === '.stackpowers/deferred-work.md' || norm === 'deferred-work.md' || norm.endsWith('/deferred-work.md');
@@ -294,8 +390,212 @@ function hasReturnedBooleanGuardExpr(text) {
   return false;
 }
 
+function stripUncalledLocalFunctionsForGuard(text) {
+  const s = String(text || '');
+  if (!s.trim()) return s;
+  const masked = maskJsStringsSimple(s);
+  const candidates = [];
+
+  const isExportedBefore = (idx) => {
+    const before = masked.slice(Math.max(0, idx - 64), idx).trimEnd();
+    return /(?:^|[;{}\n])\s*export(?:\s+default)?$/.test(before);
+  };
+
+  const isStmtBoundary = (idx) => {
+    const before = masked.slice(0, idx).trimEnd();
+    if (!before) return true;
+    const lastCh = before[before.length - 1];
+    if (lastCh === ';' || lastCh === '{' || lastCh === '}') return true;
+    if (/(?:^|[^A-Za-z0-9_$.])else$/.test(before)) return true;
+    const lastNl = masked.slice(0, idx).lastIndexOf('\n');
+    if (lastNl >= 0 && !masked.slice(lastNl + 1, idx).trim()) {
+      if (!/[=([,:?&|+\-*/%!~<>^]$/.test(before) && !before.endsWith('=>')) return true;
+    }
+    return false;
+  };
+
+  let quote = null;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (quote) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') { quote = ch; continue; }
+    if (!/[A-Za-z_$]/.test(ch)) continue;
+    const prevCh = i > 0 ? s[i - 1] : '';
+    if (prevCh === '.' || /[A-Za-z0-9_$]/.test(prevCh)) continue;
+    const slice = s.slice(i);
+
+    const fnDeclM = slice.match(/^(?:async\s+)?function(?:\s*\*)?\s+([A-Za-z_$][\w$]*)\s*\(/);
+    if (fnDeclM && isStmtBoundary(i) && !isExportedBefore(i)) {
+      const bal = readBalancedParens(s, i + fnDeclM[0].length - 1);
+      if (bal) {
+        let bPos = bal.endIdx + 1;
+        while (bPos < s.length && /\s/.test(s[bPos])) bPos++;
+        if (s[bPos] === '{') {
+          const brace = readBalancedBraces(s, bPos);
+          if (brace) {
+            candidates.push({ name: fnDeclM[1], declStart: i, declEnd: brace.endIdx + 1 });
+            i += fnDeclM[0].length - 1;
+            continue;
+          }
+        }
+      }
+    }
+
+    const varDeclM = slice.match(/^(?:const|let|var)(?![A-Za-z0-9_$])\s+/);
+    if (varDeclM && isStmtBoundary(i) && !isExportedBefore(i)) {
+      const cur = i + varDeclM[0].length;
+      const nameM = s.slice(cur).match(/^([A-Za-z_$][\w$]*)\s*=(?!=)/);
+      if (nameM) {
+        let rhsPos = cur + nameM[0].length;
+        while (rhsPos < s.length && /\s/.test(s[rhsPos])) rhsPos++;
+        let rhsLimit = s.length;
+        let wrappedClose = -1;
+        if (s[rhsPos] === '(') {
+          const wBal = readBalancedParens(s, rhsPos);
+          if (wBal) {
+            let afterW = wBal.endIdx + 1;
+            while (afterW < s.length && /\s/.test(s[afterW])) afterW++;
+            if (afterW >= s.length || s[afterW] === ';' || s[afterW] === '\n' || s[afterW] === '}') {
+              const innerStart = rhsPos + 1;
+              if (/^\s*(?:async\s+)?(?:function(?:\s*\*)?|\(|[A-Za-z_$][\w$]*\s*=>)/.test(s.slice(innerStart, wBal.endIdx))) {
+                wrappedClose = wBal.endIdx;
+                rhsPos = innerStart;
+                while (rhsPos < wBal.endIdx && /\s/.test(s[rhsPos])) rhsPos++;
+                rhsLimit = wBal.endIdx;
+              }
+            }
+          }
+        }
+        let cPos = rhsPos;
+        const asyncM = s.slice(cPos, rhsLimit).match(/^async(?![A-Za-z0-9_$])\s*/);
+        if (asyncM) {
+          cPos += asyncM[0].length;
+          while (cPos < rhsLimit && /\s/.test(s[cPos])) cPos++;
+        }
+        let exprEnd = -1;
+        const fnExprM = s.slice(cPos, rhsLimit).match(/^function(?:\s*\*)?(?:\s+[A-Za-z_$][\w$]*)?\s*\(/);
+        if (fnExprM) {
+          const bal = readBalancedParens(s, cPos + fnExprM[0].length - 1);
+          if (bal && bal.endIdx < rhsLimit) {
+            let bPos = bal.endIdx + 1;
+            while (bPos < rhsLimit && /\s/.test(s[bPos])) bPos++;
+            if (s[bPos] === '{') {
+              const brace = readBalancedBraces(s, bPos);
+              if (brace && brace.endIdx < rhsLimit) exprEnd = brace.endIdx + 1;
+            }
+          }
+        } else if (s[cPos] === '(') {
+          const bal = readBalancedParens(s, cPos);
+          if (bal && bal.endIdx < rhsLimit) {
+            let aPos = bal.endIdx + 1;
+            while (aPos < rhsLimit && /\s/.test(s[aPos])) aPos++;
+            if (s.slice(aPos, aPos + 2) === '=>') {
+              let bPos = aPos + 2;
+              while (bPos < rhsLimit && /\s/.test(s[bPos])) bPos++;
+              exprEnd = (readArrowArrowBodyEnd(s.slice(0, rhsLimit), bPos) ?? -1);
+              if (exprEnd >= 0) {
+                if (s[bPos] === '{') exprEnd += 1;
+                else if (s[exprEnd] === ';') exprEnd += 1;
+              }
+            }
+          }
+        } else {
+          const singleM = s.slice(cPos, rhsLimit).match(/^[A-Za-z_$][\w$]*\s*=>/);
+          if (singleM) {
+            let bPos = cPos + singleM[0].length;
+            while (bPos < rhsLimit && /\s/.test(s[bPos])) bPos++;
+            exprEnd = (readArrowArrowBodyEnd(s.slice(0, rhsLimit), bPos) ?? -1);
+            if (exprEnd >= 0) {
+              if (s[bPos] === '{') exprEnd += 1;
+              else if (s[exprEnd] === ';') exprEnd += 1;
+            }
+          }
+        }
+        if (exprEnd >= 0) {
+          if (wrappedClose >= 0) exprEnd = wrappedClose + 1;
+          let afterExpr = exprEnd;
+          while (afterExpr < s.length && /\s/.test(s[afterExpr])) afterExpr++;
+          if (s[afterExpr] !== '(' && s[afterExpr] !== '.' && s[afterExpr] !== '?') {
+            if (s[afterExpr] === ';') exprEnd = afterExpr + 1;
+            candidates.push({ name: nameM[1], declStart: i, declEnd: exprEnd });
+            i = cur + nameM[0].length;
+            continue;
+          }
+        }
+      }
+    }
+  }
+
+  if (candidates.length === 0) return s;
+
+  const deadIndices = new Set();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const maskedChars = masked.split('');
+    for (const deadIdx of deadIndices) {
+      const dc = candidates[deadIdx];
+      for (let k = dc.declStart; k < dc.declEnd; k++) {
+        if (maskedChars[k] !== '\n' && maskedChars[k] !== '\r') maskedChars[k] = ' ';
+      }
+    }
+    const liveMasked = maskedChars.join('');
+
+    for (let idx = 0; idx < candidates.length; idx++) {
+      if (deadIndices.has(idx)) continue;
+      const c = candidates[idx];
+      const outside =
+        liveMasked.slice(0, c.declStart) +
+        liveMasked.slice(c.declStart, c.declEnd).replace(/[^\r\n]/g, ' ') +
+        liveMasked.slice(c.declEnd);
+      const idRe = new RegExp(String.raw`\b${escapeRegex(c.name)}\b`, 'g');
+      let referenced = false;
+      for (const m of outside.matchAll(idRe)) {
+        const pos = m.index;
+        let prevIdx = pos - 1;
+        while (prevIdx >= 0 && /\s/.test(outside[prevIdx])) prevIdx--;
+        const prevCh = prevIdx >= 0 ? outside[prevIdx] : '';
+        if (prevCh === '.') continue;
+        let nextIdx = pos + c.name.length;
+        while (nextIdx < outside.length && /\s/.test(outside[nextIdx])) nextIdx++;
+        const nextCh = nextIdx < outside.length ? outside[nextIdx] : '';
+        if (nextCh === ':' && (prevCh === '{' || prevCh === ',')) continue;
+        referenced = true;
+        break;
+      }
+      if (!referenced) {
+        deadIndices.add(idx);
+        changed = true;
+      }
+    }
+  }
+
+  if (deadIndices.size === 0) return s;
+  const outChars = s.split('');
+  for (const deadIdx of deadIndices) {
+    const dc = candidates[deadIdx];
+    for (let k = dc.declStart; k < dc.declEnd; k++) {
+      if (outChars[k] !== '\n' && outChars[k] !== '\r') outChars[k] = ' ';
+    }
+  }
+  return outChars.join('');
+}
+
 function hasRealGuardEnforcement(cleanedText) {
-  const masked = maskJsStringsSimple(cleanedText);
+  const rawMasked = maskJsStringsSimple(cleanedText);
+  const rawTrim = rawMasked.trimStart();
+  const looksLikeSingleFn =
+    /^(?:export\s+(?:default\s+)?)?(?:async\s+)?function(?:\s*\*)?\b/.test(rawTrim) ||
+    /^(?:export\s+(?:default\s+)?)?(?:(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=\s*)?(?:async\s+)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/.test(rawTrim);
+  const extracted = looksLikeSingleFn ? extractFunctionBodyText(rawMasked) : null;
+  const effectiveRaw = extracted
+    ? stripUncalledLocalFunctionsForGuard(extracted.body)
+    : stripUncalledLocalFunctionsForGuard(rawMasked);
+  const masked = maskJsStringsSimple(effectiveRaw);
   if (
     /(?:^|[^A-Za-z0-9_$.])throw(?![A-Za-z0-9_$])/.test(masked) ||
     /\breturn\s+(?:false\b|!1\b)/.test(masked) ||
@@ -309,9 +609,8 @@ function hasRealGuardEnforcement(cleanedText) {
   ) {
     return true;
   }
-  const extracted = extractFunctionBodyText(masked);
   const bodyToScan = extracted
-    ? extracted.body
+    ? masked
     : masked.replace(/\b(?:async\s+)?function(?:\s*\*)?\s+[A-Za-z_$][\w$]*\s*\(/g, ' ');
   for (const m of bodyToScan.matchAll(/\b([A-Za-z_$][\w$]*)\s*\(/g)) {
     if (!isExternalGuardHelperName(m[1])) continue;
@@ -1757,7 +2056,8 @@ function hasBooleanGuardExpr(text) {
 }
 
 function hasDelegatedOrBooleanGuardText(text, currByName = null, visited = new Set()) {
-  const cleaned = stripVacuousIfsAndConstComparisons(String(text || '')).trim();
+  const cleanedRaw = stripVacuousIfsAndConstComparisons(String(text || '')).trim();
+  const cleaned = stripUncalledLocalFunctionsForGuard(cleanedRaw).trim();
   if (!cleaned) return false;
   if (hasUnconditionalAllowInLines([cleaned])) return false;
   if (hasRealGuardEnforcement(cleaned)) return true;
@@ -1819,6 +2119,47 @@ function isBareBlockStartForGuard(text, scanStart, braceIdx) {
   }
   if (lastCh === ')') return false;
   return true;
+}
+
+function isLoopGuaranteedToEnterForGuard(word, headerContent) {
+  const raw = String(headerContent || '').trim();
+  if (word === 'while') {
+    const ev = evaluateConstantExpr(raw);
+    return ev.ok && Boolean(ev.value);
+  }
+  if (word === 'for') {
+    const clauses = splitTopLevelSemicolon(raw);
+    if (clauses.length === 3) {
+      const condRaw = clauses[1].trim();
+      if (!condRaw) return true;
+      const bindings = new Map();
+      const initClean = clauses[0].trim().replace(/^(?:let|var|const)\s+/, '');
+      for (const part of splitTopLevelComma(initClean)) {
+        const m = part.trim().match(/^([A-Za-z_$][\w$]*)\s*=\s*([\s\S]+)$/);
+        if (!m) continue;
+        const evInit = evaluateConstantExpr(m[2].trim());
+        if (evInit.ok) bindings.set(m[1], evInit.value);
+      }
+      let condSubst = condRaw;
+      if (bindings.size > 0) {
+        condSubst = condRaw.replace(/\b([A-Za-z_$][\w$]*)\b/g, (full, id, off) => {
+          if (off > 0 && condRaw[off - 1] === '.') return full;
+          if (!bindings.has(id)) return full;
+          const v = bindings.get(id);
+          return typeof v === 'string' ? JSON.stringify(v) : String(v);
+        });
+      }
+      const evCond = evaluateConstantExpr(condSubst);
+      return evCond.ok && Boolean(evCond.value);
+    }
+    const ofM = raw.match(/\bof\s+([\s\S]+)$/);
+    if (ofM) {
+      const rhs = ofM[1].trim();
+      if (rhs.startsWith('[') && rhs.endsWith(']') && rhs.slice(1, -1).trim().length > 0) return true;
+      if (/^(['"`])[^'"`]+\1$/.test(rhs)) return true;
+    }
+  }
+  return false;
 }
 
 function scanScopeForEarlyReturnBeforeGuard(text, startIdx, endIdx, hasSubsequentGuardInOuter) {
@@ -1890,6 +2231,40 @@ function scanScopeForEarlyReturnBeforeGuard(text, startIdx, endIdx, hasSubsequen
         const word = idM[0];
         const prevChar = i > startIdx ? text[i - 1] : '';
         if (prevChar !== '.' && !/[A-Za-z0-9_$]/.test(prevChar)) {
+          if ((word === 'for' || word === 'while') && !expectUnbracedHeaderBody) {
+            let k = i + word.length;
+            while (k < endIdx && /\s/.test(text[k])) k++;
+            if (word === 'for') {
+              const awaitM = text.slice(k, endIdx).match(/^await(?![A-Za-z0-9_$])\s*/);
+              if (awaitM) k += awaitM[0].length;
+            }
+            if (text[k] === '(') {
+              const bal = readBalancedParens(text, k);
+              if (bal && bal.endIdx < endIdx) {
+                const loopBody = parseBranchStatement(text, bal.endIdx + 1);
+                if (loopBody && loopBody.endIdx <= endIdx) {
+                  const afterLoop = text.slice(loopBody.endIdx, endIdx);
+                  const outerHasGuard = hasSubsequentGuardInOuter || hasRealGuardInLines([afterLoop]);
+                  const bodyInner = loopBody.isBlock
+                    ? text.slice(loopBody.endIdx - loopBody.inner.length - 1, loopBody.endIdx - 1)
+                    : loopBody.raw;
+                  if (
+                    isLoopGuaranteedToEnterForGuard(word, bal.content) &&
+                    !/\b(?:break|continue)\b/.test(maskJsStringsSimple(bodyInner)) &&
+                    !hasRealGuardInLines([bodyInner])
+                  ) {
+                    const innerStart = loopBody.isBlock ? loopBody.endIdx - loopBody.inner.length - 1 : loopBody.endIdx - loopBody.raw.length;
+                    const innerEnd = loopBody.isBlock ? loopBody.endIdx - 1 : loopBody.endIdx;
+                    if (scanScopeForEarlyReturnBeforeGuard(text, innerStart, innerEnd, outerHasGuard)) {
+                      return true;
+                    }
+                  }
+                  i = loopBody.endIdx;
+                  continue;
+                }
+              }
+            }
+          }
           if (word === 'if' || word === 'for' || word === 'while' || word === 'with' || word === 'switch' || word === 'catch') {
             let k = i + word.length;
             while (k < endIdx && /\s/.test(text[k])) k++;
@@ -2322,11 +2697,11 @@ export function parseUnifiedDiff(diffText = '') {
     if (rawLine.startsWith('diff --git ')) {
       pushCurrent();
       const rest = rawLine.slice('diff --git '.length);
-      const m = rest.match(/^a\/(.+?)\s+b\/(.+)$/);
+      const parsedHeader = parseGitDiffHeaderPaths(rest);
       current = {
-        oldFile: m ? normalizePosix(m[1]) : null,
-        newFile: m ? normalizePosix(m[2]) : null,
-        file: m ? normalizePosix(m[2]) : null,
+        oldFile: parsedHeader ? parsedHeader.oldFile : null,
+        newFile: parsedHeader ? parsedHeader.newFile : null,
+        file: parsedHeader ? parsedHeader.newFile : null,
         status: 'modified',
         renameFrom: null,
         renameTo: null,
@@ -2380,11 +2755,11 @@ export function parseUnifiedDiff(diffText = '') {
     } else if (rawLine.startsWith('deleted file mode')) {
       current.status = 'deleted';
     } else if (rawLine.startsWith('rename from ')) {
-      current.renameFrom = normalizePosix(rawLine.slice('rename from '.length).trim());
+      current.renameFrom = parseDiffHeaderPath(rawLine.slice('rename from '.length));
       current.oldFile = current.renameFrom;
       current.status = 'renamed';
     } else if (rawLine.startsWith('rename to ')) {
-      current.renameTo = normalizePosix(rawLine.slice('rename to '.length).trim());
+      current.renameTo = parseDiffHeaderPath(rawLine.slice('rename to '.length));
       current.newFile = current.renameTo;
       current.file = current.renameTo;
       current.status = 'renamed';
@@ -2393,7 +2768,7 @@ export function parseUnifiedDiff(diffText = '') {
         current.oldFile = null;
         current.status = 'added';
       } else {
-        current.oldFile = normalizePosix(rawLine.replace(/^---\s+(?:a\/)?/, '').trim());
+        current.oldFile = parseDiffHeaderPath(rawLine.slice(4), 'a/');
       }
     } else if (rawLine.startsWith('+++ ')) {
       if (rawLine.startsWith('+++ /dev/null')) {
@@ -2401,7 +2776,7 @@ export function parseUnifiedDiff(diffText = '') {
         current.status = 'deleted';
         current.file = current.oldFile;
       } else {
-        current.newFile = normalizePosix(rawLine.replace(/^\+\+\+\s+(?:b\/)?/, '').trim());
+        current.newFile = parseDiffHeaderPath(rawLine.slice(4), 'b/');
         current.file = current.newFile;
       }
     } else if (rawLine.startsWith('+') && !rawLine.startsWith('+++')) {
@@ -3271,8 +3646,8 @@ export function reviewScope({
     }
     effectiveHead = targetHead;
     const diffArgs = effectiveBase
-      ? ['-C', effectiveRepoRoot, 'diff', '--find-renames', effectiveBase, effectiveHead]
-      : ['-C', effectiveRepoRoot, 'diff', '--find-renames', `${effectiveHead}~1`, effectiveHead];
+      ? ['-C', effectiveRepoRoot, '-c', 'core.quotePath=false', 'diff', '--find-renames', effectiveBase, effectiveHead]
+      : ['-C', effectiveRepoRoot, '-c', 'core.quotePath=false', 'diff', '--find-renames', `${effectiveHead}~1`, effectiveHead];
     try {
       resolvedDiff = execFileSync('git', diffArgs, {
         encoding: 'utf8',
@@ -3291,11 +3666,15 @@ export function reviewScope({
   } else if (gitRoot) {
     const headCheck = verifyGitRef(effectiveRepoRoot, 'HEAD');
     if (headCheck.ok) {
-      resolvedDiff = execFileSync('git', ['-C', effectiveRepoRoot, 'diff', '--find-renames', 'HEAD'], {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-        timeout: 10000,
-      });
+      resolvedDiff = execFileSync(
+        'git',
+        ['-C', effectiveRepoRoot, '-c', 'core.quotePath=false', 'diff', '--find-renames', 'HEAD'],
+        {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+          timeout: 10000,
+        },
+      );
     }
     const untrackedDiff = buildUntrackedDiffs(effectiveRepoRoot, resolvedDiff);
     if (untrackedDiff) {
