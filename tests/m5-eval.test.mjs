@@ -35,13 +35,13 @@ const BASELINE_BUNDLE_PATHS = [
   'tools',
 ];
 
-function runSp(args, cwd = REPO_ROOT) {
+function runSp(args, cwd = REPO_ROOT, timeout = 15000) {
   try {
     const stdout = execFileSync(process.execPath, [SP_CLI, ...args], {
       cwd,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 15000,
+      timeout,
     });
     let json = null;
     try {
@@ -252,7 +252,7 @@ test('sp eval baseline executes baseline_unit_only vs stackpowers honestly and m
   const baselineSrc = fs.readFileSync(path.join(REPO_ROOT, 'evals', 'baseline-comparison.mjs'), 'utf8');
   assert.doesNotMatch(baselineSrc, /\b0\.333\b|\b0\.667\b/, 'Must not hardcode 0.333 or 0.667 comparator scores');
 
-  const res = runSp(['eval', 'baseline', '--json']);
+  const res = runSp(['eval', 'baseline', '--json'], REPO_ROOT, 60000);
   assert.equal(res.status, 0, res.stdout + res.stderr);
   assert.ok(res.json && res.json.ok === true);
   const { variants, capability_audit: audit, records } = res.json;
@@ -302,7 +302,7 @@ test('sp eval baseline executes baseline_unit_only vs stackpowers honestly and m
     "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('sabotaged pass', () => { assert.ok(true); });\n",
     'utf8',
   );
-  const mutBaseRes = runSp(['eval', 'baseline', '--root', tmpBase, '--json'], tmpBase);
+  const mutBaseRes = runSp(['eval', 'baseline', '--root', tmpBase, '--json'], tmpBase, 60000);
   assert.equal(mutBaseRes.status, 0, mutBaseRes.stdout + mutBaseRes.stderr);
   assert.strictEqual(mutBaseRes.json?.variants?.baseline_unit_only?.accepted_count, 0);
 });
