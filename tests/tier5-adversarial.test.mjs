@@ -6679,3 +6679,106 @@ test('Tier5 R11-F4-RESIDUAL-4: reject nested outer-labeled break across for/for-
   }
 });
 
+test('Tier5 R11-F4-RESIDUAL-5: reject ternary/switch-case/nested-object localLabels spoofs while keeping nested-object and ternary positive controls', (t) => {
+  const contract = makeContract({
+    verification: { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: true },
+    scope: { rule: 'tests allowed', allowed_paths: ['test/unit.test.mjs'], forbidden_abstractions: [], forbidden_writes: false },
+  });
+  const baseTest = [
+    "import test from 'node:test';",
+    "import assert from 'node:assert/strict';",
+    "import { runApp } from '../src/app.mjs';",
+    '',
+    "test('works', () => {",
+    "  assert.strictEqual(runApp(), 'ok');",
+    '});',
+    '',
+  ].join('\n');
+
+  const residual5SwallowTests = [
+    // adv_ternary_colon_label_spoof
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  const out = 1;\n  try {\n    assert.strictEqual(runApp(), 'ok');\n  } catch (e) {\n    out: try { for (const x of [1]) { const d = e.x ? out : { a: 1 }; if (e.message) break out; } throw e; } finally {}\n  }\n});\n",
+    // adv_switch_case_label_spoof
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  const out = 1;\n  try {\n    assert.strictEqual(runApp(), 'ok');\n  } catch (e) {\n    out: try { switch (1) { case out: { } case 1: if (e.message) break out; } throw e; } finally {}\n  }\n});\n",
+    // adv_switch_case_for_spoof
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  const out = 1;\n  try {\n    assert.strictEqual(runApp(), 'ok');\n  } catch (e) {\n    out: try { switch (1) { case out: for (const x of [1]) { if (e.message) break out; } } throw e; } finally {}\n  }\n});\n",
+    // adv_nested_obj_newline_spoof
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  try {\n    assert.strictEqual(runApp(), 'ok');\n  } catch (e) {\n    out: try { for (const x of [1]) { const o = { a: {\n out: { b: 1 } } }; if (e.message) break out; } throw e; } finally {}\n  }\n});\n",
+    // Nested ternary colon before multiline object literal with label-like key
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  const a = 1;\n  const b = 2;\n  const y = 3;\n  try {\n    assert.strictEqual(runApp(), 'ok');\n  } catch (e) {\n    out: try { for (const x of [1]) { const d = e.x ? a ? b : y : {\n out: { b: 1 } }; if (e.message) break out; } throw e; } finally {}\n  }\n});\n",
+    // Array literal containing multiline object literal with label-like key
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  try {\n    assert.strictEqual(runApp(), 'ok');\n  } catch (e) {\n    out: try { for (const x of [1]) { const arr = [\n {\n out: { b: 1 } }\n]; if (e.message) break out; } throw e; } finally {}\n  }\n});\n",
+  ];
+
+  for (const nextTest of residual5SwallowTests) {
+    const repoDir = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'test', 'unit.test.mjs'), baseTest, 'utf8');
+      fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
+    });
+    fs.writeFileSync(path.join(repoDir, 'test', 'unit.test.mjs'), nextTest, 'utf8');
+    const sha = gitCommit(repoDir, 'test: residual-5 spoofed localLabels catch swallow');
+    const receiptRel = '.stackpowers/runs/t5/r11-f4-res5-rcpt.json';
+    writeFreshPassReceipt(repoDir, receiptRel, contract, { headSha: sha, actor: 'verifier-ind' });
+
+    const diffText = execFileSync('git', ['-C', repoDir, 'diff', 'HEAD~1', 'HEAD'], { encoding: 'utf8' });
+    const diffRes = detectTestWeakening(diffText);
+    assert.equal(diffRes.weakened, true, `Expected diff-only weakening for:\n${nextTest}`);
+    assert.ok(diffRes.findings.some((f) => f.type === 'REMOVED_ASSERTIONS'), JSON.stringify(diffRes));
+
+    const cliGate = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      path.join(repoDir, '.stackpowers', 'contract.json'),
+      '--receipt',
+      path.join(repoDir, receiptRel),
+      '--repo',
+      repoDir,
+      '--diff-base',
+      'HEAD~1',
+      '--json',
+    ]);
+    assert.equal(cliGate.status, 1, `Expected CLI gate FAIL for:\n${nextTest}\nGot: ${cliGate.stdout}`);
+    assert.equal(cliGate.json?.verdict, 'FAIL');
+    assert.ok(cliGate.json?.violations?.some((v) => v.code === 'E05_TEST_WEAKENING'), cliGate.stdout);
+  }
+
+  const safeResidual5Tests = [
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  try {\n    assert.strictEqual(runApp(), 'ok');\n  } catch (e) {\n    out: for (const x of [1]) { if (e.message) break out; } throw e;\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  try {\n    assert.strictEqual(runApp(), 'ok');\n  } catch (err) {\n    if (err.retryable) { for (const x of [1]) { if (x) break; } } throw err;\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  try {\n    assert.strictEqual(runApp(), 'ok');\n  } catch (err) {\n    const obj = { a: 1 }; if (err.retryable) { const b = { c: 2 }; } throw err;\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  try {\n    assert.strictEqual(runApp(), 'ok');\n  } catch (e) {\n    const o = { a: {\n out: { b: 1 } } };\n    out: for (const x of [1]) { if (e.message) break out; }\n    throw e;\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  try {\n    assert.strictEqual(runApp(), 'ok');\n  } catch (e) {\n    const v = e.x ? 1 : 0;\n    out: for (const x of [1]) { if (v) break out; }\n    throw e;\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  try {\n    assert.strictEqual(runApp(), 'ok');\n  } catch (e) {\n    switch (1) {\n      case 1:\n        lbl: for (const x of [1]) { if (e.message) break lbl; }\n    }\n    throw e;\n  }\n});\n",
+  ];
+
+  for (const okTest of safeResidual5Tests) {
+    const repoDir = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'test', 'unit.test.mjs'), baseTest, 'utf8');
+      fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
+    });
+    fs.writeFileSync(path.join(repoDir, 'test', 'unit.test.mjs'), okTest, 'utf8');
+    const sha = gitCommit(repoDir, 'test: residual-5 safe control');
+    const receiptRel = '.stackpowers/runs/t5/r11-f4-res5-ok.json';
+    writeFreshPassReceipt(repoDir, receiptRel, contract, { headSha: sha, actor: 'verifier-ind' });
+
+    const cliGate = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      path.join(repoDir, '.stackpowers', 'contract.json'),
+      '--receipt',
+      path.join(repoDir, receiptRel),
+      '--repo',
+      repoDir,
+      '--diff-base',
+      'HEAD~1',
+      '--json',
+    ]);
+    assert.equal(cliGate.status, 0, `Unexpected gate FAIL for safe residual-5 test:\n${okTest}\nGot: ${cliGate.stdout}`);
+    assert.equal(cliGate.json?.verdict, 'PASS');
+  }
+});
+
