@@ -605,7 +605,7 @@ function isSkippedRunnerCallPrefix(callMatchStr) {
 
 const PRESERVED_BRACKET_KEYS = new Set(['skip', 'only', 'todo']);
 const PRESERVED_PROP_KEYS = new Set(['skip', 'only', 'todo']);
-const PROMISE_BRACKET_KEYS = new Set(['catch', 'then']);
+const PROMISE_BRACKET_KEYS = new Set(['catch', 'then', 'finally']);
 
 function scanStringLiteralEnd(text, openQuoteIdx) {
   const quote = text[openQuoteIdx];
@@ -837,6 +837,67 @@ function extractObjectPropSpans(text, openBraceIdx, limitEnd) {
     props.push({ start: propStart, end: limitEnd });
   }
   return props;
+}
+
+function extractArrayElementSpans(text, openBracketIdx, limitEnd) {
+  if (!text || text[openBracketIdx] !== '[') return [];
+  const elems = [];
+  let bracketDepth = 1;
+  let parenDepth = 0;
+  let braceDepth = 0;
+  let quote = null;
+  let elemStart = openBracketIdx + 1;
+
+  for (let i = openBracketIdx + 1; i < limitEnd; i++) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '/' && i + 1 < limitEnd && text[i + 1] === '/') {
+      while (i < limitEnd && text[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && i + 1 < limitEnd && text[i + 1] === '*') {
+      const closeIdx = text.indexOf('*/', i + 2);
+      i = closeIdx >= 0 && closeIdx + 1 < limitEnd ? closeIdx + 1 : limitEnd;
+      continue;
+    }
+    if (ch === '/' && isRegexStart(text, i)) {
+      const reEnd = scanRegexLiteralEnd(text, i);
+      if (reEnd >= 0 && reEnd < limitEnd) {
+        i = reEnd;
+        continue;
+      }
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '[') bracketDepth++;
+    else if (ch === ']') {
+      bracketDepth--;
+      if (bracketDepth === 0) {
+        elems.push({ start: elemStart, end: i });
+        return elems;
+      }
+    } else if (ch === '(') parenDepth++;
+    else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+    else if (ch === '{') braceDepth++;
+    else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
+    else if (ch === ',' && bracketDepth === 1 && parenDepth === 0 && braceDepth === 0) {
+      elems.push({ start: elemStart, end: i });
+      elemStart = i + 1;
+    }
+  }
+  if (elemStart < limitEnd) {
+    elems.push({ start: elemStart, end: limitEnd });
+  }
+  return elems;
 }
 
 function stripJsCommentsPreserveLines(text) {
@@ -6199,6 +6260,152 @@ function findSwallowedPromiseCatchSpans(text) {
     return 0;
   };
 
+  const unwrapOuterParensExpr = (rawExpr) => {
+    let cur = String(rawExpr || '').trim();
+    while (cur.startsWith('(')) {
+      const bal = readBalancedParens(cur, 0);
+      if (!bal || bal.endIdx !== cur.length - 1) break;
+      cur = cur.slice(1, -1).trim();
+    }
+    return cur;
+  };
+
+  const findTrailingCallOpenParen = (expr) => {
+    if (!expr || !expr.endsWith(')')) return -1;
+    let p = 0;
+    let b = 0;
+    let c = 0;
+    let q = null;
+    let lastTopOpen = -1;
+    let lastTopClose = -1;
+    for (let k = 0; k < expr.length; k++) {
+      const ch = expr[k];
+      if (q) {
+        if (ch === '\\') { k++; continue; }
+        if (ch === q) q = null;
+        continue;
+      }
+      if (ch === '/' && expr[k + 1] === '/') { while (k < expr.length && expr[k] !== '\n') k++; continue; }
+      if (ch === '/' && expr[k + 1] === '*') {
+        const cl = expr.indexOf('*/', k + 2);
+        k = cl >= 0 ? cl + 1 : expr.length;
+        continue;
+      }
+      if (ch === '/' && isRegexStart(expr, k)) {
+        const reEnd = scanRegexLiteralEnd(expr, k);
+        if (reEnd >= 0) { k = reEnd; continue; }
+      }
+      if (ch === "'" || ch === '"' || ch === '`') { q = ch; continue; }
+      if (ch === '(') {
+        if (p === 0 && b === 0 && c === 0) lastTopOpen = k;
+        p++;
+      } else if (ch === ')') {
+        p = Math.max(0, p - 1);
+        if (p === 0 && b === 0 && c === 0) lastTopClose = k;
+      } else if (ch === '[') b++;
+      else if (ch === ']') b = Math.max(0, b - 1);
+      else if (ch === '{') c++;
+      else if (ch === '}') c = Math.max(0, c - 1);
+    }
+    return lastTopOpen >= 0 && lastTopClose === expr.length - 1 ? lastTopOpen : -1;
+  };
+
+  const unwrapTrailingPromiseChain = (rawExpr) => {
+    let cur = unwrapOuterParensExpr(String(rawExpr || '').replace(/[;\s]+$/, ''));
+    for (let step = 0; step < 16; step++) {
+      cur = unwrapOuterParensExpr(cur.replace(/[;\s]+$/, ''));
+      if (!cur.endsWith(')')) break;
+      const openIdx = findTrailingCallOpenParen(cur);
+      if (openIdx <= 0) break;
+      let prefix = cur.slice(0, openIdx).trimEnd();
+      if (prefix.endsWith('?.')) prefix = prefix.slice(0, -2).trimEnd();
+      const dotM = prefix.match(/^([\s\S]+?)(?:\?\s*\.|\.)\s*(finally|then)$/);
+      const brM = !dotM
+        ? prefix.match(
+            new RegExp(
+              String.raw`^([\s\S]+?)(?:\?\s*\.\s*)?\[\s*(?:'(finally|then)'|"(finally|then)"|` +
+                '`(finally|then)`' +
+                String.raw`)\s*\]$`,
+            ),
+          )
+        : null;
+      const method = dotM ? dotM[2] : brM ? brM[2] || brM[3] || brM[4] : null;
+      const base = dotM ? dotM[1].trim() : brM ? brM[1].trim() : null;
+      if (!method || !base) break;
+      if (method === 'finally') {
+        cur = base;
+        continue;
+      }
+      if (method === 'then') {
+        const callArgs = extractCallArgSpans(cur, openIdx);
+        const nonEmptyArgs = callArgs.filter((a) => cur.slice(a.start, a.end).trim().length > 0);
+        if (
+          nonEmptyArgs.length <= 1 ||
+          (callArgs.length >= 2 && /^(?:undefined|null|void\s+0|false|0)$/.test(cur.slice(callArgs[1].start, callArgs[1].end).trim()))
+        ) {
+          cur = base;
+          continue;
+        }
+      }
+      break;
+    }
+    return unwrapOuterParensExpr(cur);
+  };
+
+  const unwrapPromiseCombinatorArgs = (expr) => {
+    const cur = unwrapOuterParensExpr(expr);
+    if (!cur.endsWith(')')) return null;
+    const openIdx = findTrailingCallOpenParen(cur);
+    if (openIdx <= 0) return null;
+    const callee = cur.slice(0, openIdx).trim().replace(/\?\s*\.$/, '').trim();
+    if (/^Promise\s*(?:\?\s*\.\s*|\.\s*)(?:all|race|allSettled|any)$/.test(callee)) {
+      const callArgs = extractCallArgSpans(cur, openIdx);
+      if (callArgs.length < 1) return null;
+      const arrExpr = unwrapOuterParensExpr(cur.slice(callArgs[0].start, callArgs[0].end));
+      if (!arrExpr.startsWith('[')) return null;
+      const br = readBalancedBracketsForGate(arrExpr, 0);
+      if (!br || br.endIdx !== arrExpr.length - 1) return null;
+      return extractArrayElementSpans(arrExpr, 0, br.endIdx + 1)
+        .map((sp) => arrExpr.slice(sp.start, sp.end).trim())
+        .filter(Boolean);
+    }
+    if (/^Promise\s*(?:\?\s*\.\s*|\.\s*)resolve$/.test(callee)) {
+      const callArgs = extractCallArgSpans(cur, openIdx);
+      if (callArgs.length >= 1) {
+        const arg0 = cur.slice(callArgs[0].start, callArgs[0].end).trim();
+        return arg0 ? [arg0] : null;
+      }
+    }
+    return null;
+  };
+
+  const isAssignBoundary = (beforeSlice, matchIdx) => {
+    if (matchIdx > 0 && beforeSlice[matchIdx - 1] === '.') return false;
+    const before = beforeSlice.slice(0, matchIdx).trimEnd();
+    if (!before) return true;
+    if (/(?:^|[^A-Za-z0-9_$.])(?:const|let|var|else|do)$/.test(before)) return true;
+    const lastCh = before[before.length - 1];
+    if (lastCh === ';' || lastCh === '{' || lastCh === '}' || lastCh === ':' || lastCh === ')') return true;
+    const lastNl = beforeSlice.slice(0, matchIdx).lastIndexOf('\n');
+    if (lastNl >= 0 && !beforeSlice.slice(lastNl + 1, matchIdx).trim()) {
+      if (!/[=([,:?&|+\-*/%!~<>^]$/.test(before) && !before.endsWith('=>')) return true;
+    }
+    return false;
+  };
+
+  const findLastVarAssignment = (varName, limitOffset) => {
+    const beforeText = masked.slice(0, limitOffset);
+    const assignRe = new RegExp(String.raw`\b${escapeRegExp(varName)}\s*=(?!=|>)\s*`, 'g');
+    let lastDecl = null;
+    for (const dm of beforeText.matchAll(assignRe)) {
+      if (isAssignBoundary(beforeText, dm.index)) lastDecl = dm;
+    }
+    if (!lastDecl) return null;
+    const initStart = skipWsAndCommentsForward(text, lastDecl.index + lastDecl[0].length, limitOffset);
+    const initEnd = scanConciseExprEndForGate(text, initStart, limitOffset);
+    return { assignIdx: lastDecl.index, initStart, initEnd };
+  };
+
   const promiseHandlerRe = new RegExp(
     String.raw`(?:(?:\?\s*\.\s*|\.\s*)(catch|then)|(?:\?\s*\.\s*)?\[\s*(?:'(catch|then)'|"(catch|then)"|` +
       '`(catch|then)`' +
@@ -6218,25 +6425,34 @@ function findSwallowedPromiseCatchSpans(text) {
     const deadSpans = [{ startOffset: recvStart, endOffset: dotIdx }];
     let scanStart = recvStart;
 
-    const simpleVarM = recvRaw.trim().match(/^([A-Za-z_$][\w$]*)(?:\s*\(\s*\))?$/);
-    if (simpleVarM) {
-      const varName = simpleVarM[1];
-      const beforeText = masked.slice(0, recvStart);
-      const declRe = new RegExp(
-        String.raw`(?:(?:const|let|var)\s+|(?:^|[;{}\n])\s*)${escapeRegExp(varName)}\s*=(?!=|>)\s*`,
-        'g',
-      );
-      let lastDecl = null;
-      for (const dm of beforeText.matchAll(declRe)) lastDecl = dm;
-      if (lastDecl) {
-        const initStart = lastDecl.index + lastDecl[0].length;
-        const initEnd = scanConciseExprEndForGate(text, initStart, recvStart);
-        const initSlice = text.slice(initStart, initEnd);
-        recvMasked = `${recvMasked}\n${maskJsStringsWithSpaces(initSlice)}`;
-        deadSpans.push({ startOffset: initStart, endOffset: initEnd });
-        scanStart = Math.min(scanStart, initStart);
+    const visitedVars = new Set();
+    const resolveReceiverExpr = (exprText, limitOffset, depth = 0) => {
+      if (depth > 10) return;
+      const unwrapped = unwrapTrailingPromiseChain(exprText);
+      const combArgs = unwrapPromiseCombinatorArgs(unwrapped);
+      if (combArgs) {
+        for (const argExpr of combArgs) {
+          resolveReceiverExpr(argExpr, limitOffset, depth + 1);
+        }
+        return;
       }
-    }
+      const simpleVarM = unwrapped.match(/^([A-Za-z_$][\w$]*)(?:\s*\(\s*\))?$/);
+      if (simpleVarM) {
+        const varName = simpleVarM[1];
+        const found = findLastVarAssignment(varName, limitOffset);
+        if (found) {
+          const visitKey = `${varName}@${found.assignIdx}`;
+          if (visitedVars.has(visitKey)) return;
+          visitedVars.add(visitKey);
+          const initSlice = text.slice(found.initStart, found.initEnd);
+          recvMasked = `${recvMasked}\n${maskJsStringsWithSpaces(initSlice)}`;
+          deadSpans.push({ startOffset: found.initStart, endOffset: found.initEnd });
+          scanStart = Math.min(scanStart, found.initStart);
+          resolveReceiverExpr(initSlice, found.assignIdx, depth + 1);
+        }
+      }
+    };
+    resolveReceiverExpr(recvRaw, recvStart, 0);
 
     if (!ASSERTION_EXPR_RE.test(recvMasked) && !TEST_BLOCK_CALL_RE.test(recvMasked)) {
       continue;
