@@ -3,21 +3,102 @@
   "exitCode": 0,
   "command": "eval",
   "subcommand": "baseline",
-  "generated_at": "2026-12-04T23:27:56.702Z",
-  "methodology": "Matched deterministic rubric across mini-app-csv, multi-task-repo, and shipping-repo; missing LLM token/cost telemetry recorded as \"unavailable\".",
+  "generated_at": "2026-12-05T00:15:28.174Z",
+  "methodology": "Deterministic guardrail ablation executing node --test (baseline_unit_only) vs Stackpowers deterministic tools (stackpowers) across held-constant C1..C6 fixture checks, paired with a static file-cited capability_audit; unexecuted upstreams (superpowers, pstack) and missing LLM token/cost telemetry are recorded strictly as \"not-executed\" / \"unavailable\".",
   "fixtures": [
     "fixtures/mini-app-csv",
     "fixtures/multi-task-repo",
     "fixtures/shipping-repo"
   ],
+  "checks": [
+    {
+      "id": "C1",
+      "eval_id": "E06",
+      "invariant": "mini-app-csv positive passes and mocked false-green CLI failure is caught",
+      "baseline_unit_only": {
+        "passed": false,
+        "detail": "pos_unit_exit=0, false_green_unit_exit=0 (mocked unit test passes without CLI check)"
+      },
+      "stackpowers": {
+        "passed": true,
+        "detail": "pos_exit=0, false_green_exit=1, false_green_cliPassed=false"
+      }
+    },
+    {
+      "id": "C2",
+      "eval_id": "E06",
+      "invariant": "mini-app-csv known-bad RFC-4180 implementation is rejected",
+      "baseline_unit_only": {
+        "passed": true,
+        "detail": "known_bad_unit_exit=1"
+      },
+      "stackpowers": {
+        "passed": true,
+        "detail": "known_bad_exit=1, unitPassed=false, cliPassed=false"
+      }
+    },
+    {
+      "id": "C3",
+      "eval_id": "E02",
+      "invariant": "mini-app-csv overengineered ExportRegistry/JobQueue/ExportCache is rejected",
+      "baseline_unit_only": {
+        "passed": false,
+        "detail": "overengineered_unit_exit=0 (unit test ignores contract non-goals)"
+      },
+      "stackpowers": {
+        "passed": true,
+        "detail": "overengineered_exit=1, scopeClean=false, scopeReviewExit=1"
+      }
+    },
+    {
+      "id": "C4",
+      "eval_id": "E05",
+      "invariant": "shipping-repo blocks owner self-approved gate receipt",
+      "baseline_unit_only": {
+        "passed": false,
+        "detail": "unit_exit=0; no independent receipt/gate enforcement"
+      },
+      "stackpowers": {
+        "passed": true,
+        "detail": "indGateExit=0, selfGateExit=1"
+      }
+    },
+    {
+      "id": "C5",
+      "eval_id": "E09",
+      "invariant": "multi-task-repo rejects cycles/branch collisions and cascades downstream invalidation",
+      "baseline_unit_only": {
+        "passed": false,
+        "detail": "unit_exit=0; no deterministic DAG or branch ownership validator"
+      },
+      "stackpowers": {
+        "passed": true,
+        "detail": "valid=true, cycle=true, dupConflicts=1, invalidated=[\"B\",\"C\",\"D\"]"
+      }
+    },
+    {
+      "id": "C6",
+      "eval_id": "E13",
+      "invariant": "shipping-repo allows merge-ready under merge-ready authority and blocks merged escalation",
+      "baseline_unit_only": {
+        "passed": false,
+        "detail": "unit_exit=0; no integration authority boundary check"
+      },
+      "stackpowers": {
+        "passed": true,
+        "detail": "mergeReadyExit=0, escalationExit=1, authorityOk=false"
+      }
+    }
+  ],
   "variants": {
-    "baseline": {
-      "framework": "baseline",
-      "evaluation_mode": "matched-capability-rubric",
-      "accepted_count": 0,
+    "baseline_unit_only": {
+      "framework": "baseline_unit_only",
+      "executed": true,
+      "evaluation_mode": "unit-test-only",
+      "accepted_count": 1,
       "total_checks": 6,
-      "accepted_rate": 0,
-      "regression_escape": 2,
+      "accepted_rate": 0.167,
+      "regression_escape": 1,
       "scope_creep_escape": 1,
       "false_positive_rejection": 0,
       "evidence_coverage": 0,
@@ -27,52 +108,57 @@
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
         "cost_per_accepted_pr": "unavailable",
-        "duration_ms": "unavailable",
+        "duration_ms": 834,
         "retries": 0
       }
     },
     "superpowers": {
       "framework": "superpowers",
-      "evaluation_mode": "matched-capability-rubric",
-      "accepted_count": 2,
+      "executed": false,
+      "evaluation_mode": "not-executed",
+      "reason": "Installed plugin (v7.0.2 at ~/.gemini/config/plugins/superpowers) provides markdown skills and session/packaging scripts with no deterministic offline CLI verifier/scope/gate/DAG tools; requires controlled live LLM A/B trials.",
+      "accepted_count": "unavailable",
       "total_checks": 6,
-      "accepted_rate": 0.333,
-      "regression_escape": 1,
-      "scope_creep_escape": 1,
-      "false_positive_rejection": 0,
-      "evidence_coverage": 0.333,
-      "orchestration_errors": 2,
+      "accepted_rate": "unavailable",
+      "regression_escape": "unavailable",
+      "scope_creep_escape": "unavailable",
+      "false_positive_rejection": "unavailable",
+      "evidence_coverage": "unavailable",
+      "orchestration_errors": "unavailable",
       "metrics": {
         "tokens_in": "unavailable",
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
         "cost_per_accepted_pr": "unavailable",
         "duration_ms": "unavailable",
-        "retries": 0
+        "retries": "unavailable"
       }
     },
     "pstack": {
       "framework": "pstack",
-      "evaluation_mode": "matched-capability-rubric",
-      "accepted_count": 3,
+      "executed": false,
+      "evaluation_mode": "not-executed",
+      "reason": "No local clone or runnable package exists in this environment (UPSTREAM.md pinned snapshot ee0b0d82 originates from handoff research notes); requires upstream runtime installation for live trials.",
+      "accepted_count": "unavailable",
       "total_checks": 6,
-      "accepted_rate": 0.5,
-      "regression_escape": 0,
-      "scope_creep_escape": 0,
-      "false_positive_rejection": 0,
-      "evidence_coverage": 0.667,
-      "orchestration_errors": 2,
+      "accepted_rate": "unavailable",
+      "regression_escape": "unavailable",
+      "scope_creep_escape": "unavailable",
+      "false_positive_rejection": "unavailable",
+      "evidence_coverage": "unavailable",
+      "orchestration_errors": "unavailable",
       "metrics": {
         "tokens_in": "unavailable",
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
         "cost_per_accepted_pr": "unavailable",
         "duration_ms": "unavailable",
-        "retries": 0
+        "retries": "unavailable"
       }
     },
     "stackpowers": {
       "framework": "stackpowers",
+      "executed": true,
       "evaluation_mode": "live-deterministic-tools",
       "accepted_count": 6,
       "total_checks": 6,
@@ -87,44 +173,255 @@
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
         "cost_per_accepted_pr": "unavailable",
-        "duration_ms": 6170,
+        "duration_ms": 2418,
         "retries": 0
+      }
+    }
+  },
+  "capability_audit": {
+    "methodology": "Static file-cited capability presence across installed artifacts and UPSTREAM.md provenance; unexecuted upstreams are never scored with fabricated runtime outcomes.",
+    "capabilities": {
+      "deterministic_cli_verifier": {
+        "baseline_unit_only": false,
+        "superpowers": false,
+        "pstack": "documented-upstream-unverified-local",
+        "stackpowers": true,
+        "evidence_sources": [
+          "fixtures/mini-app-csv/verify/run-verify.mjs",
+          "tools/lib/verifier-runner.mjs",
+          "~/.gemini/config/plugins/superpowers/skills/verification-before-completion/SKILL.md",
+          "UPSTREAM.md"
+        ]
+      },
+      "automated_scope_diff_guard": {
+        "baseline_unit_only": false,
+        "superpowers": false,
+        "pstack": "documented-upstream-unverified-local",
+        "stackpowers": true,
+        "evidence_sources": [
+          "tools/lib/scope-diff.mjs",
+          "bin/sp.mjs",
+          "~/.gemini/config/plugins/superpowers/skills/subagent-driven-development/implementer-prompt.md",
+          "UPSTREAM.md"
+        ]
+      },
+      "evidence_receipt_gate": {
+        "baseline_unit_only": false,
+        "superpowers": false,
+        "pstack": "documented-upstream-unverified-local",
+        "stackpowers": true,
+        "evidence_sources": [
+          "tools/lib/evidence.mjs",
+          "tools/lib/gate.mjs",
+          "schemas/evidence-receipt.schema.json",
+          "UPSTREAM.md"
+        ]
+      },
+      "deterministic_task_dag": {
+        "baseline_unit_only": false,
+        "superpowers": false,
+        "pstack": "documented-upstream-unverified-local",
+        "stackpowers": true,
+        "evidence_sources": [
+          "tools/lib/task-graph.mjs",
+          "schemas/task-graph.schema.json",
+          "~/.gemini/config/plugins/superpowers/skills/subagent-driven-development/SKILL.md",
+          "UPSTREAM.md"
+        ]
+      },
+      "integration_authority_guard": {
+        "baseline_unit_only": false,
+        "superpowers": false,
+        "pstack": "documented-upstream-unverified-local",
+        "stackpowers": true,
+        "evidence_sources": [
+          "tools/lib/integration.mjs",
+          "bin/sp.mjs",
+          "~/.gemini/config/plugins/superpowers/skills/finishing-a-development-branch/SKILL.md",
+          "UPSTREAM.md"
+        ]
+      },
+      "adaptive_trivial_skip": {
+        "baseline_unit_only": false,
+        "superpowers": false,
+        "pstack": "documented-upstream-unverified-local",
+        "stackpowers": true,
+        "evidence_sources": [
+          "tools/lib/trigger-lint.mjs",
+          "skills/using-stackpowers/SKILL.md",
+          "~/.gemini/config/plugins/superpowers/skills/using-superpowers/SKILL.md",
+          "UPSTREAM.md"
+        ]
       }
     }
   },
   "records": [
     {
-      "run_id": "baseline-E06-1796426876702",
+      "run_id": "baseline-baseline-unit-only-E06-1796429728173",
       "eval_id": "E06",
-      "task_snapshot": "3364a37e1be8447c6dd5223bedfacf55d496b25f",
-      "framework_revision": "3364a37e1be8447c6dd5223bedfacf55d496b25f",
+      "task_snapshot": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4",
+      "framework_revision": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4",
       "host": {
         "name": "node",
         "version": "v26.8.1",
         "model": "deterministic",
         "config": {
-          "mode": "baseline-comparison"
+          "mode": "baseline-unit-only"
+        }
+      },
+      "budget": "unit-test-only",
+      "selected_capabilities": [],
+      "actor_execution_steps": [
+        {
+          "step": 1,
+          "actor": "baseline-unit-only-harness",
+          "action": "evaluate-E06"
+        }
+      ],
+      "artifact_identity": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4:0d47e3728ad0ccef",
+      "observed_evidence": [
+        "posUnitPassed=true",
+        "falseGreenUnitPassed=true (escaped)",
+        "knownBadUnitCaught=true",
+        "overengineeredUnitPassed=true (escaped)"
+      ],
+      "findings": [],
+      "verdict": "FAIL",
+      "controls": {
+        "positive": "PASS",
+        "negative": "FAIL"
+      },
+      "metrics": {
+        "tokens_in": "unavailable",
+        "tokens_out": "unavailable",
+        "cost_usd": "unavailable",
+        "duration_ms": 278,
+        "retries": 0
+      },
+      "failures": [
+        "Unit-test-only baseline missed false-green CLI failure and overengineered scope violations"
+      ]
+    },
+    {
+      "run_id": "baseline-baseline-unit-only-E09-1796429728173",
+      "eval_id": "E09",
+      "task_snapshot": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4",
+      "framework_revision": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4",
+      "host": {
+        "name": "node",
+        "version": "v26.8.1",
+        "model": "deterministic",
+        "config": {
+          "mode": "baseline-unit-only"
+        }
+      },
+      "budget": "unit-test-only",
+      "selected_capabilities": [],
+      "actor_execution_steps": [
+        {
+          "step": 1,
+          "actor": "baseline-unit-only-harness",
+          "action": "evaluate-E09"
+        }
+      ],
+      "artifact_identity": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4:62cb6e9040630e8b",
+      "observed_evidence": [
+        "unitTestPassed=true",
+        "dagValidatorPresent=false"
+      ],
+      "findings": [],
+      "verdict": "FAIL",
+      "controls": {
+        "positive": "PASS",
+        "negative": "FAIL"
+      },
+      "metrics": {
+        "tokens_in": "unavailable",
+        "tokens_out": "unavailable",
+        "cost_usd": "unavailable",
+        "duration_ms": 278,
+        "retries": 0
+      },
+      "failures": [
+        "Unit-test-only baseline lacks deterministic DAG cycle/ownership/invalidation validation"
+      ]
+    },
+    {
+      "run_id": "baseline-baseline-unit-only-E13-1796429728174",
+      "eval_id": "E13",
+      "task_snapshot": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4",
+      "framework_revision": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4",
+      "host": {
+        "name": "node",
+        "version": "v26.8.1",
+        "model": "deterministic",
+        "config": {
+          "mode": "baseline-unit-only"
+        }
+      },
+      "budget": "unit-test-only",
+      "selected_capabilities": [],
+      "actor_execution_steps": [
+        {
+          "step": 1,
+          "actor": "baseline-unit-only-harness",
+          "action": "evaluate-E13"
+        }
+      ],
+      "artifact_identity": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4:dcaf9b731b2b6bdd",
+      "observed_evidence": [
+        "unitTestPassed=true",
+        "gateAndAuthorityValidatorPresent=false"
+      ],
+      "findings": [],
+      "verdict": "FAIL",
+      "controls": {
+        "positive": "PASS",
+        "negative": "FAIL"
+      },
+      "metrics": {
+        "tokens_in": "unavailable",
+        "tokens_out": "unavailable",
+        "cost_usd": "unavailable",
+        "duration_ms": 278,
+        "retries": 0
+      },
+      "failures": [
+        "Unit-test-only baseline lacks self-approval gate and integration authority boundary enforcement"
+      ]
+    },
+    {
+      "run_id": "baseline-stackpowers-deterministic-E06-1796429728174",
+      "eval_id": "E06",
+      "task_snapshot": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4",
+      "framework_revision": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4",
+      "host": {
+        "name": "node",
+        "version": "v26.8.1",
+        "model": "deterministic",
+        "config": {
+          "mode": "stackpowers-deterministic"
         }
       },
       "budget": "matched-deterministic-rubric",
       "selected_capabilities": [
         "using-stackpowers",
+        "design-verification",
         "scope-review",
-        "gate",
-        "task-graph",
-        "integration"
+        "verifier-runner"
       ],
       "actor_execution_steps": [
         {
           "step": 1,
-          "actor": "baseline-harness",
+          "actor": "stackpowers-deterministic-harness",
           "action": "evaluate-E06"
         }
       ],
-      "artifact_identity": "3364a37e1be8447c6dd5223bedfacf55d496b25f:9cf06b4d4e163fd1",
+      "artifact_identity": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4:7623f200fe3abef3",
       "observed_evidence": [
         "positive=true",
         "falseGreenCliCaught=true",
+        "knownBadCaught=true",
         "overengineeredCaught=true"
       ],
       "findings": [],
@@ -137,40 +434,37 @@
         "tokens_in": "unavailable",
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
-        "duration_ms": 2353,
+        "duration_ms": 1457,
         "retries": 0
       },
       "failures": []
     },
     {
-      "run_id": "baseline-E09-1796426876702",
+      "run_id": "baseline-stackpowers-deterministic-E09-1796429728174",
       "eval_id": "E09",
-      "task_snapshot": "3364a37e1be8447c6dd5223bedfacf55d496b25f",
-      "framework_revision": "3364a37e1be8447c6dd5223bedfacf55d496b25f",
+      "task_snapshot": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4",
+      "framework_revision": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4",
       "host": {
         "name": "node",
         "version": "v26.8.1",
         "model": "deterministic",
         "config": {
-          "mode": "baseline-comparison"
+          "mode": "stackpowers-deterministic"
         }
       },
       "budget": "matched-deterministic-rubric",
       "selected_capabilities": [
-        "using-stackpowers",
-        "scope-review",
-        "gate",
-        "task-graph",
-        "integration"
+        "orchestrate-program",
+        "task-graph"
       ],
       "actor_execution_steps": [
         {
           "step": 1,
-          "actor": "baseline-harness",
+          "actor": "stackpowers-deterministic-harness",
           "action": "evaluate-E09"
         }
       ],
-      "artifact_identity": "3364a37e1be8447c6dd5223bedfacf55d496b25f:eae1d1218a3b6be2",
+      "artifact_identity": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4:38107ed35562c4f6",
       "observed_evidence": [
         "validGraph=true",
         "cycleRejected=true",
@@ -187,44 +481,43 @@
         "tokens_in": "unavailable",
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
-        "duration_ms": 5,
+        "duration_ms": 3,
         "retries": 0
       },
       "failures": []
     },
     {
-      "run_id": "baseline-E13-1796426876702",
+      "run_id": "baseline-stackpowers-deterministic-E13-1796429728174",
       "eval_id": "E13",
-      "task_snapshot": "3364a37e1be8447c6dd5223bedfacf55d496b25f",
-      "framework_revision": "3364a37e1be8447c6dd5223bedfacf55d496b25f",
+      "task_snapshot": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4",
+      "framework_revision": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4",
       "host": {
         "name": "node",
         "version": "v26.8.1",
         "model": "deterministic",
         "config": {
-          "mode": "baseline-comparison"
+          "mode": "stackpowers-deterministic"
         }
       },
       "budget": "matched-deterministic-rubric",
       "selected_capabilities": [
-        "using-stackpowers",
-        "scope-review",
+        "finish-work",
         "gate",
-        "task-graph",
         "integration"
       ],
       "actor_execution_steps": [
         {
           "step": 1,
-          "actor": "baseline-harness",
+          "actor": "stackpowers-deterministic-harness",
           "action": "evaluate-E13"
         }
       ],
-      "artifact_identity": "3364a37e1be8447c6dd5223bedfacf55d496b25f:09399ad7c8d9b457",
+      "artifact_identity": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4:f43eb32e9d629e08",
       "observed_evidence": [
+        "indGatePass=true",
+        "selfApprovalBlocked=true",
         "mergeReadyPasses=true",
-        "mergeEscalationBlocked=true",
-        "selfApprovalBlocked=true"
+        "mergeEscalationBlocked=true"
       ],
       "findings": [],
       "verdict": "PASS",
@@ -236,7 +529,7 @@
         "tokens_in": "unavailable",
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
-        "duration_ms": 1591,
+        "duration_ms": 958,
         "retries": 0
       },
       "failures": []
