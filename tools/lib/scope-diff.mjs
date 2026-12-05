@@ -353,6 +353,112 @@ function parseBranchStatement(str, startIdx) {
   return { isBlock: false, inner: str.slice(pos), raw: str.slice(pos), endIdx: str.length };
 }
 
+function neutralizeThrowStatements(text) {
+  const s = String(text || '');
+  let out = '';
+  let i = 0;
+  let quote = null;
+
+  while (i < s.length) {
+    const ch = s[i];
+    if (quote) {
+      out += ch;
+      if (ch === '\\' && i + 1 < s.length) {
+        out += s[i + 1];
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      i++;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+      out += ch;
+      i++;
+      continue;
+    }
+    const isBoundary = i === 0 || !/[A-Za-z0-9_$.]/.test(s[i - 1]);
+    if (isBoundary && /^throw(?![A-Za-z0-9_$])/.test(s.slice(i))) {
+      let j = i + 5;
+      let p = 0;
+      let b = 0;
+      let c = 0;
+      let q = null;
+      let endedWithSemi = false;
+      while (j < s.length) {
+        const cj = s[j];
+        if (q) {
+          if (cj === '\\' && j + 1 < s.length) { j += 2; continue; }
+          if (cj === q) q = null;
+          j++;
+          continue;
+        }
+        if (cj === "'" || cj === '"' || cj === '`') { q = cj; j++; continue; }
+        if (cj === '(') p++;
+        else if (cj === ')') p = Math.max(0, p - 1);
+        else if (cj === '[') b++;
+        else if (cj === ']') b = Math.max(0, b - 1);
+        else if (cj === '{') c++;
+        else if (cj === '}') {
+          if (p === 0 && b === 0 && c === 0) break;
+          c = Math.max(0, c - 1);
+        } else if (p === 0 && b === 0 && c === 0) {
+          if (cj === ';') {
+            endedWithSemi = true;
+            j++;
+            break;
+          }
+          if (cj === '\n') {
+            const prev = s.slice(i + 5, j).trimEnd();
+            if (prev && !/[.+\-*/([,?:&|=!]$/.test(prev)) {
+              break;
+            }
+          }
+        }
+        j++;
+      }
+      out += endedWithSemi ? '; ' : ' ';
+      i = j;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+function isNonSwallowingCatchBody(catchText) {
+  const cleaned = String(catchText || '').trim();
+  if (!cleaned) return false;
+  if (/(?:^|[^A-Za-z0-9_$.])throw(?![A-Za-z0-9_$])/.test(cleaned)) return true;
+  if (hasUnconditionalAllowInLines([cleaned])) return false;
+  if (/\breturn\s+(?:false\b|!1\b|Boolean\s*\(\s*false\s*\))/.test(cleaned)) return true;
+  if (/\b(?:res|reply|response)\s*\.\s*(?:status|code|sendStatus)\s*\(\s*[45]\d\d\b/i.test(cleaned)) return true;
+  if (/\breturn\s+(?:new\s+Response|Response\.json|NextResponse\.json)\b[\s\S]*\bstatus\s*:\s*[45]\d\d\b/i.test(cleaned)) {
+    return true;
+  }
+  if (/\b(?:next|reject)\s*\(\s*[^)\s]/.test(cleaned)) return true;
+  if (/\b(?:abort|deny|forbid)\s*\(/i.test(cleaned)) return true;
+  if (/\bprocess\.exit\s*\(\s*[1-9]\d*\s*\)/.test(cleaned)) return true;
+  for (const m of cleaned.matchAll(/\b([A-Za-z_$][\w$]*)\s*\(/g)) {
+    if (isExternalGuardHelperName(m[1])) return true;
+  }
+  return false;
+}
+
+function hasNonThrowGuardEnforcement(text) {
+  const s = String(text || '').trim();
+  if (!s) return false;
+  if (/\breturn\b/.test(s)) return true;
+  if (/\b(?:res|reply|response)\s*\.\s*(?:status|code|sendStatus)\s*\(\s*[45]\d\d\b/i.test(s)) return true;
+  if (hasBooleanGuardExpr(s)) return true;
+  for (const m of s.matchAll(/\b([A-Za-z_$][\w$]*)\s*\(/g)) {
+    if (isExternalGuardHelperName(m[1])) return true;
+  }
+  return false;
+}
+
 function stripVacuousIfsAndConstComparisons(text) {
   let s = String(text || '');
   let out = '';
@@ -360,6 +466,53 @@ function stripVacuousIfsAndConstComparisons(text) {
   while (i < s.length) {
     const rest = s.slice(i);
     const isBoundary = i === 0 || !/[A-Za-z0-9_$.]/.test(s[i - 1]);
+
+    const tryM = isBoundary ? rest.match(/^try(?![A-Za-z0-9_$])\s*\{/) : null;
+    if (tryM) {
+      const tryBrace = readBalancedBraces(s, i + tryM[0].length - 1);
+      if (tryBrace) {
+        let cursor = tryBrace.endIdx + 1;
+        let catchBrace = null;
+        let finallyBrace = null;
+        const afterTry = s.slice(cursor);
+        const catchHeadM = afterTry.match(/^\s*catch(?![A-Za-z0-9_$])\s*/);
+        if (catchHeadM) {
+          let cPos = cursor + catchHeadM[0].length;
+          if (s[cPos] === '(') {
+            const catchParam = readBalancedParens(s, cPos);
+            if (catchParam) {
+              cPos = catchParam.endIdx + 1;
+              while (cPos < s.length && /\s/.test(s[cPos])) cPos++;
+            }
+          }
+          if (s[cPos] === '{') {
+            catchBrace = readBalancedBraces(s, cPos);
+            if (catchBrace) cursor = catchBrace.endIdx + 1;
+          }
+        }
+        const afterCatch = s.slice(cursor);
+        const finallyM = afterCatch.match(/^\s*finally(?![A-Za-z0-9_$])\s*\{/);
+        if (finallyM) {
+          finallyBrace = readBalancedBraces(s, cursor + finallyM[0].length - 1);
+          if (finallyBrace) cursor = finallyBrace.endIdx + 1;
+        }
+
+        if (catchBrace) {
+          const strippedTry = stripVacuousIfsAndConstComparisons(tryBrace.content);
+          const strippedCatch = stripVacuousIfsAndConstComparisons(catchBrace.content);
+          const strippedFinally = finallyBrace ? stripVacuousIfsAndConstComparisons(finallyBrace.content) : '';
+          if (!isNonSwallowingCatchBody(strippedCatch)) {
+            const neutralizedTry = stripVacuousIfsAndConstComparisons(neutralizeThrowStatements(strippedTry));
+            const keptTry = hasNonThrowGuardEnforcement(neutralizedTry) ? neutralizedTry : '';
+            out += ` ${keptTry} ${strippedFinally} `;
+          } else {
+            out += ` try { ${strippedTry} } catch { ${strippedCatch} }${finallyBrace ? ` finally { ${strippedFinally} }` : ''} `;
+          }
+          i = cursor;
+          continue;
+        }
+      }
+    }
 
     const doM = isBoundary ? rest.match(/^do(?![A-Za-z0-9_$])/) : null;
     if (doM) {
