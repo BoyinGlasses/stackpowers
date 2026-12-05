@@ -1,0 +1,707 @@
+#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { validateBundle } from './lib/manifest-validator.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const DEFAULT_ROOT = path.resolve(__dirname, '..');
+
+const VALID_HOSTS = new Set(['all', 'unified', 'claude', 'agy', 'codex', 'opencode']);
+const VALUE_FLAGS = new Set(['root', 'out', 'version', 'host']);
+const BOOLEAN_FLAGS = new Set(['verify-hosts', 'json', 'help']);
+
+const REQUIRED_SOURCE_DIRS = [
+  'schemas',
+  'skills/using-stackpowers',
+  'templates',
+  'registry',
+  'bin',
+  'tools',
+];
+const REQUIRED_SOURCE_FILES = [
+  'package.json',
+  'skills/using-stackpowers/SKILL.md',
+];
+
+const COMMON_FILES = ['LICENSE', 'UPSTREAM.md', 'README.md', 'CHANGELOG.md', 'package.json'];
+const COMMON_DIRS = [
+  'assets',
+  'bin',
+  'tools',
+  'schemas',
+  'templates',
+  'registry',
+  'skills',
+  'playbooks',
+  'principles',
+  'lenses',
+  'roles',
+  'adapters',
+  'integrations',
+  'docs',
+];
+
+const SKIP_NAMES = new Set(['.git', '.stackpowers', 'dist', 'node_modules', '.DS_Store', 'Thumbs.db']);
+
+function usageText() {
+  return [
+    'Usage: node tools/package-release.mjs [options]',
+    '',
+    'Options:',
+    '  --root <dir>       Source repository root (default: repo root)',
+    '  --out <dir>        Output directory for staged bundles (default: <root>/dist)',
+    '  --version <ver>    Release version override (default: package.json version)',
+    '  --host <target>    Target bundle: all|unified|claude|agy|codex|opencode (default: all)',
+    '  --verify-hosts     Run live claude/agy strict plugin validators and OpenCode ESM check',
+    '  --json             Emit structured JSON output',
+    '  --help, -h         Show this help message and exit 0',
+  ].join('\n');
+}
+
+function parseCliArgs(argv) {
+  const flags = {};
+  const errors = [];
+
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i];
+    if (token === '-h' || token === '--help') {
+      flags.help = true;
+      continue;
+    }
+    if (!token.startsWith('--')) {
+      errors.push(`Unexpected positional argument: ${token}`);
+      continue;
+    }
+
+    const eqIdx = token.indexOf('=');
+    const key = eqIdx > 2 ? token.slice(2, eqIdx) : token.slice(2);
+
+    if (VALUE_FLAGS.has(key)) {
+      if (eqIdx > 2) {
+        const val = token.slice(eqIdx + 1);
+        if (!val.trim()) {
+          errors.push(`Flag --${key} requires a non-empty value`);
+        } else {
+          flags[key] = val;
+        }
+      } else {
+        const next = argv[i + 1];
+        if (next === undefined || next.startsWith('-')) {
+          errors.push(`Flag --${key} requires a value`);
+        } else if (!next.trim()) {
+          errors.push(`Flag --${key} requires a non-empty value`);
+          i++;
+        } else {
+          flags[key] = next;
+          i++;
+        }
+      }
+      continue;
+    }
+
+    if (BOOLEAN_FLAGS.has(key)) {
+      if (eqIdx > 2) {
+        const raw = token.slice(eqIdx + 1).trim().toLowerCase();
+        if (raw === 'true' || raw === '1' || raw === 'yes') {
+          flags[key] = true;
+        } else if (raw === 'false' || raw === '0' || raw === 'no') {
+          flags[key] = false;
+        } else {
+          errors.push(`Invalid boolean value for --${key}: ${token.slice(eqIdx + 1)}`);
+        }
+      } else {
+        flags[key] = true;
+      }
+      continue;
+    }
+
+    errors.push(`Unknown option: --${key}`);
+  }
+
+  return { flags, errors };
+}
+
+function toPosix(relPath) {
+  return relPath.split(path.sep).join('/');
+}
+
+function isSameOrInside(candidateAbs, parentAbs) {
+  const rel = path.relative(parentAbs, candidateAbs);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function copyFileIfPresent(srcRoot, dstRoot, relPath) {
+  const src = path.join(srcRoot, relPath);
+  if (!fs.existsSync(src) || !fs.statSync(src).isFile()) return false;
+  const dst = path.join(dstRoot, relPath);
+  fs.mkdirSync(path.dirname(dst), { recursive: true });
+  fs.copyFileSync(src, dst);
+  return true;
+}
+
+function copyDirRecursive(srcDir, dstDir, { excludeDirs = new Set(), excludeRelPaths = new Set(), srcRoot, outDirAbs }) {
+  if (!fs.existsSync(srcDir) || !fs.statSync(srcDir).isDirectory()) return;
+  if (outDirAbs && isSameOrInside(srcDir, outDirAbs)) return;
+
+  fs.mkdirSync(dstDir, { recursive: true });
+  const entries = fs.readdirSync(srcDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+
+  for (const entry of entries) {
+    if (SKIP_NAMES.has(entry.name)) continue;
+    const srcAbs = path.join(srcDir, entry.name);
+    if (outDirAbs && isSameOrInside(srcAbs, outDirAbs)) continue;
+
+    const relFromRoot = toPosix(path.relative(srcRoot, srcAbs));
+    if (excludeRelPaths.has(relFromRoot)) continue;
+
+    const dstAbs = path.join(dstDir, entry.name);
+    if (entry.isDirectory()) {
+      if (excludeDirs.has(relFromRoot)) continue;
+      copyDirRecursive(srcAbs, dstAbs, { excludeDirs, excludeRelPaths, srcRoot, outDirAbs });
+    } else if (entry.isFile()) {
+      fs.copyFileSync(srcAbs, dstAbs);
+    }
+  }
+}
+
+function copyCommonContent(srcRoot, dstRoot, outDirAbs) {
+  for (const fileRel of COMMON_FILES) {
+    copyFileIfPresent(srcRoot, dstRoot, fileRel);
+  }
+  for (const dirRel of COMMON_DIRS) {
+    copyDirRecursive(path.join(srcRoot, dirRel), path.join(dstRoot, dirRel), {
+      srcRoot,
+      outDirAbs,
+    });
+  }
+}
+
+function stageUnifiedBundle(srcRoot, dstRoot, outDirAbs) {
+  fs.rmSync(dstRoot, { recursive: true, force: true });
+  copyCommonContent(srcRoot, dstRoot, outDirAbs);
+
+  for (const fileRel of ['plugin.json', 'hooks.json', 'index.js', 'evals/README.md', 'evals/scenarios.json']) {
+    copyFileIfPresent(srcRoot, dstRoot, fileRel);
+  }
+
+  for (const dirRel of ['.claude-plugin', '.codex-plugin', '.agents', '.opencode', 'hooks', 'rules']) {
+    copyDirRecursive(path.join(srcRoot, dirRel), path.join(dstRoot, dirRel), {
+      excludeDirs: new Set(['.agents/teamwork']),
+      srcRoot,
+      outDirAbs,
+    });
+  }
+}
+
+function stageClaudeBundle(srcRoot, dstRoot, outDirAbs) {
+  fs.rmSync(dstRoot, { recursive: true, force: true });
+  copyCommonContent(srcRoot, dstRoot, outDirAbs);
+
+  copyFileIfPresent(srcRoot, dstRoot, '.claude-plugin/plugin.json');
+  copyFileIfPresent(srcRoot, dstRoot, 'hooks/hooks.json');
+  copyFileIfPresent(srcRoot, dstRoot, 'hooks/session-start.mjs');
+}
+
+function stageAgyBundle(srcRoot, dstRoot, outDirAbs) {
+  fs.rmSync(dstRoot, { recursive: true, force: true });
+  copyCommonContent(srcRoot, dstRoot, outDirAbs);
+
+  copyFileIfPresent(srcRoot, dstRoot, 'plugin.json');
+  copyFileIfPresent(srcRoot, dstRoot, 'hooks.json');
+  copyFileIfPresent(srcRoot, dstRoot, 'hooks/session-start.mjs');
+  copyDirRecursive(path.join(srcRoot, 'rules'), path.join(dstRoot, 'rules'), {
+    srcRoot,
+    outDirAbs,
+  });
+}
+
+function stageCodexBundle(srcRoot, dstRoot, outDirAbs) {
+  fs.rmSync(dstRoot, { recursive: true, force: true });
+  copyCommonContent(srcRoot, dstRoot, outDirAbs);
+
+  for (const dirRel of ['.codex-plugin', '.agents']) {
+    copyDirRecursive(path.join(srcRoot, dirRel), path.join(dstRoot, dirRel), {
+      excludeDirs: new Set(['.agents/teamwork']),
+      srcRoot,
+      outDirAbs,
+    });
+  }
+}
+
+function stageOpencodeBundle(srcRoot, dstRoot, outDirAbs) {
+  fs.rmSync(dstRoot, { recursive: true, force: true });
+  copyCommonContent(srcRoot, dstRoot, outDirAbs);
+
+  copyFileIfPresent(srcRoot, dstRoot, 'index.js');
+  copyDirRecursive(path.join(srcRoot, '.opencode'), path.join(dstRoot, '.opencode'), {
+    srcRoot,
+    outDirAbs,
+  });
+}
+
+function collectFilesWithSha256(baseDir, filterFn = null) {
+  const results = [];
+  if (!fs.existsSync(baseDir)) return results;
+
+  function walk(current) {
+    const entries = fs.readdirSync(current, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.isFile()) {
+        const relPath = toPosix(path.relative(baseDir, full));
+        if (filterFn && !filterFn(relPath, full)) continue;
+        const hash = crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex');
+        results.push({ relPath, sha256: hash });
+      }
+    }
+  }
+
+  walk(baseDir);
+  results.sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
+  return results;
+}
+
+function computeBundleDigest(bundleDir) {
+  const files = collectFilesWithSha256(bundleDir);
+  const canonical = files.map((f) => `${f.sha256}  ${f.relPath}\n`).join('');
+  const digest = crypto.createHash('sha256').update(canonical).digest('hex');
+  return { fileCount: files.length, digest };
+}
+
+function readGitCommit(rootDir) {
+  try {
+    const sha = execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd: rootDir,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim();
+    return sha || 'unavailable';
+  } catch {
+    return 'unavailable';
+  }
+}
+
+function readSupportStatuses(rootDir) {
+  const statuses = {
+    claude: 'live-tested',
+    agy: 'live-tested',
+    codex: 'live-tested',
+    opencode: 'unverified-live',
+    cursor: 'unsupported',
+  };
+  const matrixPath = path.join(rootDir, 'adapters', 'MATRIX.md');
+  if (!fs.existsSync(matrixPath)) return statuses;
+
+  const text = fs.readFileSync(matrixPath, 'utf8');
+  if (/\*\*OpenCode[^|]*\|\s*[^|]*\|\s*`([^`]+)`/i.test(text)) {
+    statuses.opencode = RegExp.$1;
+  }
+  if (/\*\*Cursor[^|]*\|\s*[^|]*\|\s*`([^`]+)`/i.test(text)) {
+    statuses.cursor = RegExp.$1;
+  }
+  for (const [label, key] of [
+    ['Claude Code', 'claude'],
+    ['Antigravity', 'agy'],
+    ['Codex CLI', 'codex'],
+  ]) {
+    const re = new RegExp(`\\*\\*${label}[^|]*\\|\\s*[^|]*\\|\\s*\`([^\`]+)\``, 'i');
+    const m = text.match(re);
+    if (m) statuses[key] = m[1];
+  }
+  return statuses;
+}
+
+function resolveHostBinary(name) {
+  const candidates = [];
+  if (process.platform === 'win32') {
+    const home = process.env.USERPROFILE || '';
+    const localAppData = process.env.LOCALAPPDATA || '';
+    if (name === 'claude' && home) {
+      candidates.push(path.join(home, '.local', 'bin', 'claude.exe'));
+    }
+    if (name === 'agy' && localAppData) {
+      candidates.push(
+        path.join(localAppData, 'agy', 'bin', 'agy.exe'),
+        path.join(localAppData, 'agy', 'bin', 'agy.cmd'),
+      );
+    }
+  }
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return name;
+}
+
+function runHostVerifier(host, hostDir) {
+  if (host === 'claude') {
+    const bin = resolveHostBinary('claude');
+    const stdout = execFileSync(bin, ['plugin', 'validate', '--profile', 'directory', '--strict', '--json', hostDir], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const parsed = JSON.parse(stdout);
+    const errors = parsed?.manifest?.errors || [];
+    const warnings = parsed?.manifest?.warnings || [];
+    const findings = parsed?.directory?.findings || [];
+    if (!parsed?.success || errors.length > 0 || warnings.length > 0 || findings.length > 0) {
+      throw new Error(`Claude plugin validate failed: ${stdout}`);
+    }
+    return { ok: true, validator: bin, findingsCount: 0 };
+  }
+
+  if (host === 'agy') {
+    const bin = resolveHostBinary('agy');
+    const stdout = execFileSync(bin, ['plugin', 'validate', '--strict', '--json', hostDir], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const parsed = JSON.parse(stdout);
+    const findings = parsed?.findings || [];
+    if (findings.length > 0) {
+      throw new Error(`Antigravity plugin validate reported findings: ${stdout}`);
+    }
+    return { ok: true, validator: bin, findingsCount: 0 };
+  }
+
+  if (host === 'opencode') {
+    const entryUrl = pathToFileURL(path.join(hostDir, 'index.js')).href;
+    execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        'import(process.argv[1]).then((m) => { if (!m.default && !m.StackpowersPlugin) process.exit(1); });',
+        entryUrl,
+      ],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    return { ok: true, validator: 'node-esm-import', status: 'structural-import-only' };
+  }
+
+  if (host === 'codex') {
+    const pluginJsonPath = path.join(hostDir, '.codex-plugin', 'plugin.json');
+    const marketJsonPath = path.join(hostDir, '.agents', 'plugins', 'marketplace.json');
+    const plugin = JSON.parse(fs.readFileSync(pluginJsonPath, 'utf8'));
+    JSON.parse(fs.readFileSync(marketJsonPath, 'utf8'));
+    if (!plugin.skills || !fs.existsSync(path.resolve(hostDir, plugin.skills))) {
+      throw new Error(`Codex skills path missing in ${hostDir}`);
+    }
+    return { ok: true, validator: 'codex-manifest-check' };
+  }
+
+  return { ok: true };
+}
+
+export function prevalidateSource(rootDir) {
+  const errors = [];
+
+  for (const relDir of REQUIRED_SOURCE_DIRS) {
+    const abs = path.join(rootDir, relDir);
+    if (!fs.existsSync(abs) || !fs.statSync(abs).isDirectory()) {
+      errors.push({
+        code: 'MISSING_REQUIRED_DIR',
+        file: relDir,
+        message: `Missing required directory: ${relDir}`,
+      });
+    }
+  }
+
+  for (const relFile of REQUIRED_SOURCE_FILES) {
+    const abs = path.join(rootDir, relFile);
+    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+      errors.push({
+        code: 'MISSING_REQUIRED_FILE',
+        file: relFile,
+        message: `Missing required file: ${relFile}`,
+      });
+    }
+  }
+
+  const validation = validateBundle({ rootDir, strict: true });
+  const seenKeys = new Set(errors.map((e) => `${e.code}:${e.file}`));
+  for (const err of validation.errors) {
+    const key = `${err.code}:${err.file}`;
+    if (!seenKeys.has(key)) {
+      errors.push(err);
+      seenKeys.add(key);
+    }
+  }
+
+  const valid = errors.length === 0 && validation.warnings.length === 0 && validation.valid === true;
+  return {
+    valid,
+    errors,
+    warnings: validation.warnings,
+  };
+}
+
+export function packageRelease({
+  rootDir = DEFAULT_ROOT,
+  outDir = null,
+  version = null,
+  host = 'all',
+  verifyHosts = false,
+} = {}) {
+  const resolvedRoot = path.resolve(rootDir);
+  if (!fs.existsSync(resolvedRoot) || !fs.statSync(resolvedRoot).isDirectory()) {
+    return {
+      ok: false,
+      valid: false,
+      exitCode: 2,
+      error: `Source root directory does not exist: ${rootDir}`,
+      errors: [{ code: 'INVALID_ROOT', file: '.', message: `Source root directory does not exist: ${rootDir}` }],
+      warnings: [],
+    };
+  }
+
+  if (!VALID_HOSTS.has(host)) {
+    return {
+      ok: false,
+      valid: false,
+      exitCode: 2,
+      error: `Unknown --host value "${host}". Expected one of: ${[...VALID_HOSTS].join(', ')}`,
+      errors: [],
+      warnings: [],
+    };
+  }
+
+  const pre = prevalidateSource(resolvedRoot);
+  if (!pre.valid) {
+    const missingDesc = [...pre.errors, ...pre.warnings].map((item) => item.message || item.file).join('; ');
+    return {
+      ok: false,
+      valid: false,
+      exitCode: 1,
+      rootDir: resolvedRoot,
+      error: `Source pre-validation failed: ${missingDesc}`,
+      errors: pre.errors,
+      warnings: pre.warnings,
+    };
+  }
+
+  const pkg = JSON.parse(fs.readFileSync(path.join(resolvedRoot, 'package.json'), 'utf8'));
+  const resolvedVersion = version || pkg.version || '0.1.0';
+  const resolvedOut = path.resolve(outDir || path.join(resolvedRoot, 'dist'));
+  fs.mkdirSync(resolvedOut, { recursive: true });
+
+  const includeUnified = host === 'all' || host === 'unified';
+  const targetHosts =
+    host === 'all' ? ['claude', 'agy', 'codex', 'opencode'] : host === 'unified' ? [] : [host];
+
+  if (host === 'all') {
+    fs.rmSync(path.join(resolvedOut, 'unified'), { recursive: true, force: true });
+    fs.rmSync(path.join(resolvedOut, 'hosts'), { recursive: true, force: true });
+  }
+
+  let bundleDir = null;
+  let unifiedInfo = null;
+  if (includeUnified) {
+    bundleDir = path.join(resolvedOut, 'unified');
+    stageUnifiedBundle(resolvedRoot, bundleDir, resolvedOut);
+    const selfVal = validateBundle({ rootDir: bundleDir, strict: true });
+    if (!selfVal.valid) {
+      return {
+        ok: false,
+        valid: false,
+        exitCode: 1,
+        rootDir: resolvedRoot,
+        bundleDir,
+        error: `Staged unified bundle failed strict self-validation`,
+        errors: selfVal.errors,
+        warnings: selfVal.warnings,
+      };
+    }
+    const stats = computeBundleDigest(bundleDir);
+    unifiedInfo = {
+      staged: true,
+      dir: bundleDir,
+      relDir: 'unified',
+      fileCount: stats.fileCount,
+      digest: stats.digest,
+    };
+  }
+
+  const supportStatuses = readSupportStatuses(resolvedRoot);
+  const hostsMeta = {};
+  const stagers = {
+    claude: stageClaudeBundle,
+    agy: stageAgyBundle,
+    codex: stageCodexBundle,
+    opencode: stageOpencodeBundle,
+  };
+
+  for (const h of targetHosts) {
+    const hostDir = path.join(resolvedOut, 'hosts', h);
+    stagers[h](resolvedRoot, hostDir, resolvedOut);
+    const stats = computeBundleDigest(hostDir);
+    hostsMeta[h] = {
+      staged: true,
+      dir: hostDir,
+      relDir: `hosts/${h}`,
+      supportStatus: supportStatuses[h] || 'unknown',
+      fileCount: stats.fileCount,
+      digest: stats.digest,
+    };
+    if (verifyHosts) {
+      try {
+        hostsMeta[h].liveValidation = runHostVerifier(h, hostDir);
+      } catch (err) {
+        return {
+          ok: false,
+          valid: false,
+          exitCode: 1,
+          rootDir: resolvedRoot,
+          outDir: resolvedOut,
+          bundleDir,
+          error: `Host verification failed for ${h}: ${err.message}`,
+          errors: [{ code: 'HOST_VERIFY_FAILED', file: `hosts/${h}`, message: err.message }],
+          warnings: [],
+        };
+      }
+    }
+  }
+
+  if (host === 'all') {
+    hostsMeta.cursor = {
+      staged: false,
+      dir: null,
+      relDir: null,
+      supportStatus: supportStatuses.cursor || 'unsupported',
+      fileCount: 0,
+      digest: null,
+      note: 'Cursor is unsupported/unverified in this environment (no binary or manifest).',
+    };
+  }
+
+  const checksumsFile = path.join(resolvedOut, 'SHA256SUMS.txt');
+  const manifestFile = path.join(resolvedOut, 'release-manifest.json');
+  const stagedFilesCount =
+    (unifiedInfo ? unifiedInfo.fileCount : 0) +
+    Object.values(hostsMeta).reduce((acc, item) => acc + (item.staged ? item.fileCount : 0), 0);
+
+  const manifest = {
+    name: pkg.name || 'stackpowers',
+    version: resolvedVersion,
+    source_commit: readGitCommit(resolvedRoot),
+    bundleDir,
+    outDir: resolvedOut,
+    unified: unifiedInfo,
+    hosts: hostsMeta,
+    checksumsFile,
+    manifestFile,
+    stagedFileCount: stagedFilesCount,
+    fileCount: stagedFilesCount + 1,
+  };
+
+  fs.writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+
+  const allHashed = collectFilesWithSha256(resolvedOut, (relPath) => relPath !== 'SHA256SUMS.txt');
+  const checksumLines = allHashed.map((entry) => `${entry.sha256}  ${entry.relPath}`);
+  fs.writeFileSync(checksumsFile, `${checksumLines.join('\n')}\n`, 'utf8');
+
+  if (allHashed.length !== manifest.fileCount) {
+    manifest.fileCount = allHashed.length;
+    fs.writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+    const updatedHashed = collectFilesWithSha256(resolvedOut, (relPath) => relPath !== 'SHA256SUMS.txt');
+    fs.writeFileSync(
+      checksumsFile,
+      `${updatedHashed.map((entry) => `${entry.sha256}  ${entry.relPath}`).join('\n')}\n`,
+      'utf8',
+    );
+  }
+
+  return {
+    ok: true,
+    valid: true,
+    exitCode: 0,
+    name: manifest.name,
+    version: resolvedVersion,
+    source_commit: manifest.source_commit,
+    outDir: resolvedOut,
+    bundleDir,
+    hosts: hostsMeta,
+    checksumsFile,
+    manifestFile,
+    fileCount: allHashed.length,
+  };
+}
+
+function emitOutput(payload, jsonMode, isError = false) {
+  if (jsonMode) {
+    process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
+    return;
+  }
+  const stream = isError ? process.stderr : process.stdout;
+  if (isError) {
+    stream.write(`Error: ${payload.error || 'Packaging failed'}\n`);
+    for (const err of payload.errors || []) {
+      stream.write(`  - [${err.code || 'ERROR'}] ${err.file ? `${err.file}: ` : ''}${err.message}\n`);
+    }
+    for (const warn of payload.warnings || []) {
+      stream.write(`  - [${warn.code || 'WARN'}] ${warn.file ? `${warn.file}: ` : ''}${warn.message}\n`);
+    }
+  } else {
+    stream.write(`Packaged ${payload.name} v${payload.version} -> ${payload.outDir}\n`);
+    if (payload.bundleDir) stream.write(`  unified:   ${payload.bundleDir}\n`);
+    for (const [hostName, info] of Object.entries(payload.hosts || {})) {
+      if (info.staged) {
+        stream.write(`  host:${hostName.padEnd(8)} ${info.dir} (${info.supportStatus}, ${info.fileCount} files)\n`);
+      } else {
+        stream.write(`  host:${hostName.padEnd(8)} not staged (${info.supportStatus})\n`);
+      }
+    }
+    stream.write(`  checksums: ${payload.checksumsFile}\n`);
+    stream.write(`  manifest:  ${payload.manifestFile}\n`);
+  }
+}
+
+export function main(argv = process.argv.slice(2)) {
+  const jsonMode = argv.includes('--json') || argv.some((a) => a.startsWith('--json=true'));
+  const { flags, errors: parseErrors } = parseCliArgs(argv);
+
+  if (flags.help) {
+    if (jsonMode) {
+      process.stdout.write(`${JSON.stringify({ ok: true, usage: usageText() }, null, 2)}\n`);
+    } else {
+      process.stdout.write(`${usageText()}\n`);
+    }
+    process.exit(0);
+  }
+
+  if (parseErrors.length > 0) {
+    const payload = {
+      ok: false,
+      valid: false,
+      error: parseErrors.join('; '),
+      errors: parseErrors.map((msg) => ({ code: 'INVALID_CLI', file: '', message: msg })),
+      warnings: [],
+    };
+    emitOutput(payload, Boolean(flags.json), true);
+    process.exit(2);
+  }
+
+  const result = packageRelease({
+    rootDir: flags.root || DEFAULT_ROOT,
+    outDir: flags.out || null,
+    version: flags.version || null,
+    host: flags.host || 'all',
+    verifyHosts: Boolean(flags['verify-hosts']),
+  });
+
+  emitOutput(result, Boolean(flags.json), !result.ok);
+  process.exit(result.exitCode ?? (result.ok ? 0 : 1));
+}
+
+const isDirectExecution =
+  typeof process.argv[1] === 'string' &&
+  pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
+
+if (isDirectExecution) {
+  main();
+}
