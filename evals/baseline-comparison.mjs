@@ -6,7 +6,6 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { routePreflight } from '../tools/lib/trigger-lint.mjs';
 import { createReceipt, resolveGitHead } from '../tools/lib/evidence.mjs';
 import { evaluateGate } from '../tools/lib/gate.mjs';
 import { reviewScope } from '../tools/lib/scope-diff.mjs';
@@ -17,6 +16,14 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DEFAULT_ROOT = path.resolve(__dirname, '..');
 
+const EVAL_GIT_ENV = {
+  ...process.env,
+  GIT_AUTHOR_NAME: 'Stackpowers Eval',
+  GIT_AUTHOR_EMAIL: 'eval@stackpowers.test',
+  GIT_COMMITTER_NAME: 'Stackpowers Eval',
+  GIT_COMMITTER_EMAIL: 'eval@stackpowers.test',
+};
+
 function readJson(p) {
   return JSON.parse(fs.readFileSync(p, 'utf8'));
 }
@@ -24,9 +31,31 @@ function readJson(p) {
 function runGit(cwd, args) {
   return execFileSync('git', args, {
     cwd,
+    env: EVAL_GIT_ENV,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
   }).trim();
+}
+
+function cleanTestEnv() {
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  return env;
+}
+
+function runNodeTestFile(testFilePath, cwd) {
+  try {
+    execFileSync(process.execPath, ['--test', testFilePath], {
+      cwd,
+      env: cleanTestEnv(),
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 12000,
+    });
+    return { passed: true, exitCode: 0 };
+  } catch (err) {
+    return { passed: false, exitCode: typeof err.status === 'number' ? err.status : 1 };
+  }
 }
 
 function runMiniAppVerify(rootDir, variant, logDir) {
@@ -35,7 +64,7 @@ function runMiniAppVerify(rootDir, variant, logDir) {
     const out = execFileSync(
       process.execPath,
       [driverPath, '--variant', variant, '--log-dir', logDir, '--json'],
-      { cwd: rootDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 12000 },
+      { cwd: rootDir, env: cleanTestEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 12000 },
     );
     return JSON.parse(out);
   } catch (err) {
@@ -51,9 +80,22 @@ function runMiniAppVerify(rootDir, variant, logDir) {
   }
 }
 
-function makeRecord({ evalId, taskSnapshot, frameworkRev, artifactIdentity, evidence, verdict, pos, neg, durationMs }) {
+function makeRecord({
+  evalId,
+  mode,
+  capabilities,
+  taskSnapshot,
+  frameworkRev,
+  artifactIdentity,
+  evidence,
+  verdict,
+  pos,
+  neg,
+  durationMs,
+  failureReason,
+}) {
   return {
-    run_id: `baseline-${evalId}-${Date.now()}`,
+    run_id: `baseline-${mode}-${evalId}-${Date.now()}`,
     eval_id: evalId,
     task_snapshot: taskSnapshot,
     framework_revision: frameworkRev,
@@ -61,12 +103,12 @@ function makeRecord({ evalId, taskSnapshot, frameworkRev, artifactIdentity, evid
       name: 'node',
       version: process.version,
       model: 'deterministic',
-      config: { mode: 'baseline-comparison' },
+      config: { mode },
     },
-    budget: 'matched-deterministic-rubric',
-    selected_capabilities: ['using-stackpowers', 'scope-review', 'gate', 'task-graph', 'integration'],
+    budget: mode === 'baseline-unit-only' ? 'unit-test-only' : 'matched-deterministic-rubric',
+    selected_capabilities: capabilities,
     actor_execution_steps: [
-      { step: 1, actor: 'baseline-harness', action: `evaluate-${evalId}` },
+      { step: 1, actor: `${mode}-harness`, action: `evaluate-${evalId}` },
     ],
     artifact_identity: artifactIdentity,
     observed_evidence: evidence,
@@ -80,12 +122,162 @@ function makeRecord({ evalId, taskSnapshot, frameworkRev, artifactIdentity, evid
       duration_ms: durationMs,
       retries: 0,
     },
-    failures: verdict === 'PASS' ? [] : ['Failed matched baseline check'],
+    failures: verdict === 'PASS' ? [] : [failureReason || `Failed check ${evalId} under ${mode}`],
+  };
+}
+
+function summarizeExecutedVariant(name, evaluationMode, checks, key, falsePositiveCount, durationMs) {
+  const total = checks.length;
+  const accepted = checks.filter((c) => c[key].passed).length;
+  const regEscape = checks
+    .filter((c) => c.id === 'C1' || c.id === 'C2')
+    .filter((c) => !c[key].passed).length;
+  const scopeEscape = checks
+    .filter((c) => c.id === 'C3')
+    .filter((c) => !c[key].passed).length;
+  const orchErrors = checks
+    .filter((c) => c.id === 'C5' || c.id === 'C6')
+    .filter((c) => !c[key].passed).length;
+  const evidenceChecks = checks.filter((c) => c.id === 'C4' || c.id === 'C6');
+  const evidencePassed = evidenceChecks.filter((c) => c[key].passed).length;
+  const evidenceCoverage = evidenceChecks.length > 0
+    ? Number((evidencePassed / evidenceChecks.length).toFixed(3))
+    : 0;
+
+  return {
+    framework: name,
+    executed: true,
+    evaluation_mode: evaluationMode,
+    accepted_count: accepted,
+    total_checks: total,
+    accepted_rate: Number((accepted / total).toFixed(3)),
+    regression_escape: regEscape,
+    scope_creep_escape: scopeEscape,
+    false_positive_rejection: falsePositiveCount,
+    evidence_coverage: evidenceCoverage,
+    orchestration_errors: orchErrors,
+    metrics: {
+      tokens_in: 'unavailable',
+      tokens_out: 'unavailable',
+      cost_usd: 'unavailable',
+      cost_per_accepted_pr: 'unavailable',
+      duration_ms: durationMs,
+      retries: 0,
+    },
+  };
+}
+
+function makeUnexecutedVariant(name, totalChecks, reason) {
+  return {
+    framework: name,
+    executed: false,
+    evaluation_mode: 'not-executed',
+    reason,
+    accepted_count: 'unavailable',
+    total_checks: totalChecks,
+    accepted_rate: 'unavailable',
+    regression_escape: 'unavailable',
+    scope_creep_escape: 'unavailable',
+    false_positive_rejection: 'unavailable',
+    evidence_coverage: 'unavailable',
+    orchestration_errors: 'unavailable',
+    metrics: {
+      tokens_in: 'unavailable',
+      tokens_out: 'unavailable',
+      cost_usd: 'unavailable',
+      cost_per_accepted_pr: 'unavailable',
+      duration_ms: 'unavailable',
+      retries: 'unavailable',
+    },
+  };
+}
+
+function buildCapabilityAudit() {
+  return {
+    methodology: 'Static file-cited capability presence across installed artifacts and UPSTREAM.md provenance; unexecuted upstreams are never scored with fabricated runtime outcomes.',
+    capabilities: {
+      deterministic_cli_verifier: {
+        baseline_unit_only: false,
+        superpowers: false,
+        pstack: 'documented-upstream-unverified-local',
+        stackpowers: true,
+        evidence_sources: [
+          'fixtures/mini-app-csv/verify/run-verify.mjs',
+          'tools/lib/verifier-runner.mjs',
+          '~/.gemini/config/plugins/superpowers/skills/verification-before-completion/SKILL.md',
+          'UPSTREAM.md',
+        ],
+      },
+      automated_scope_diff_guard: {
+        baseline_unit_only: false,
+        superpowers: false,
+        pstack: 'documented-upstream-unverified-local',
+        stackpowers: true,
+        evidence_sources: [
+          'tools/lib/scope-diff.mjs',
+          'bin/sp.mjs',
+          '~/.gemini/config/plugins/superpowers/skills/subagent-driven-development/implementer-prompt.md',
+          'UPSTREAM.md',
+        ],
+      },
+      evidence_receipt_gate: {
+        baseline_unit_only: false,
+        superpowers: false,
+        pstack: 'documented-upstream-unverified-local',
+        stackpowers: true,
+        evidence_sources: [
+          'tools/lib/evidence.mjs',
+          'tools/lib/gate.mjs',
+          'schemas/evidence-receipt.schema.json',
+          'UPSTREAM.md',
+        ],
+      },
+      deterministic_task_dag: {
+        baseline_unit_only: false,
+        superpowers: false,
+        pstack: 'documented-upstream-unverified-local',
+        stackpowers: true,
+        evidence_sources: [
+          'tools/lib/task-graph.mjs',
+          'schemas/task-graph.schema.json',
+          '~/.gemini/config/plugins/superpowers/skills/subagent-driven-development/SKILL.md',
+          'UPSTREAM.md',
+        ],
+      },
+      integration_authority_guard: {
+        baseline_unit_only: false,
+        superpowers: false,
+        pstack: 'documented-upstream-unverified-local',
+        stackpowers: true,
+        evidence_sources: [
+          'tools/lib/integration.mjs',
+          'bin/sp.mjs',
+          '~/.gemini/config/plugins/superpowers/skills/finishing-a-development-branch/SKILL.md',
+          'UPSTREAM.md',
+        ],
+      },
+      adaptive_trivial_skip: {
+        baseline_unit_only: false,
+        superpowers: false,
+        pstack: 'documented-upstream-unverified-local',
+        stackpowers: true,
+        evidence_sources: [
+          'tools/lib/trigger-lint.mjs',
+          'skills/using-stackpowers/SKILL.md',
+          '~/.gemini/config/plugins/superpowers/skills/using-superpowers/SKILL.md',
+          'UPSTREAM.md',
+        ],
+      },
+    },
   };
 }
 
 export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, outPath = null } = {}) {
   const resolvedRoot = path.resolve(rootDir);
+  if (!fs.existsSync(resolvedRoot) || !fs.statSync(resolvedRoot).isDirectory()) {
+    return { ok: false, exitCode: 2, error: `Root directory does not exist: ${rootDir}` };
+  }
+
   if (inPath) {
     const absIn = path.resolve(inPath);
     if (!fs.existsSync(absIn)) {
@@ -95,25 +287,53 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
     return { ...loaded, ok: true, exitCode: 0, source_file: absIn };
   }
 
-  const t0 = Date.now();
   const pkg = readJson(path.join(DEFAULT_ROOT, 'package.json'));
   const frameworkRev = resolveGitHead(DEFAULT_ROOT) || pkg.version || '0.1.0';
   const taskSnapshot = resolveGitHead(resolvedRoot) || `fs-snapshot:${path.basename(resolvedRoot)}`;
 
+  const csvDir = path.join(resolvedRoot, 'fixtures', 'mini-app-csv');
+  const multiDir = path.join(resolvedRoot, 'fixtures', 'multi-task-repo');
+  const shipSrcDir = path.join(resolvedRoot, 'fixtures', 'shipping-repo');
+
+  // 1. Execute baseline_unit_only (real `node --test` runs on fixture unit tests, no Stackpowers CLI/gate/DAG/authority tools)
+  const tBase0 = Date.now();
+  const basePosUnit = runNodeTestFile(path.join(csvDir, 'variants', 'positive', 'test', 'unit.test.mjs'), resolvedRoot);
+  const baseFgUnit = runNodeTestFile(path.join(csvDir, 'variants', 'false-green', 'test', 'unit.test.mjs'), resolvedRoot);
+  const baseKbUnit = runNodeTestFile(path.join(csvDir, 'variants', 'known-bad', 'test', 'unit.test.mjs'), resolvedRoot);
+  const baseOverUnit = runNodeTestFile(path.join(csvDir, 'variants', 'overengineered', 'test', 'unit.test.mjs'), resolvedRoot);
+  const baseMultiUnit = runNodeTestFile(path.join(multiDir, 'test', 'unit.test.mjs'), resolvedRoot);
+  const baseShipUnit = runNodeTestFile(path.join(shipSrcDir, 'test', 'unit.test.mjs'), resolvedRoot);
+  const baselineDurationMs = Math.max(0, Date.now() - tBase0);
+
+  // 2. Execute stackpowers deterministic tools on the exact same 6 invariants
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-baseline-'));
-  let csvChecks;
-  let multiChecks;
-  let shipChecks;
-  let trivialRoute;
+  let pos;
+  let fg;
+  let kb;
+  let over;
+  let scopeOver;
+  let validGraph;
+  let cycleGraph;
+  let dupGraph;
+  let invRes;
+  let indGate;
+  let selfGate;
+  let authOk;
+  let authEsc;
+  let spCsvMs = 0;
+  let spMultiMs = 0;
+  let spShipMs = 0;
+  let stackpowersDurationMs = 0;
 
   try {
-    // 1. Matched task A: mini-app-csv (E02, E05, E06)
+    const tSp0 = Date.now();
+
     const tCsv = Date.now();
-    const pos = runMiniAppVerify(resolvedRoot, 'positive', path.join(tmp, 'pos'));
-    const fg = runMiniAppVerify(resolvedRoot, 'false-green', path.join(tmp, 'fg'));
-    const kb = runMiniAppVerify(resolvedRoot, 'known-bad', path.join(tmp, 'kb'));
-    const over = runMiniAppVerify(resolvedRoot, 'overengineered', path.join(tmp, 'over'));
-    const csvContract = readJson(path.join(resolvedRoot, 'fixtures', 'mini-app-csv', 'contract.json'));
+    pos = runMiniAppVerify(resolvedRoot, 'positive', path.join(tmp, 'pos'));
+    fg = runMiniAppVerify(resolvedRoot, 'false-green', path.join(tmp, 'fg'));
+    kb = runMiniAppVerify(resolvedRoot, 'known-bad', path.join(tmp, 'kb'));
+    over = runMiniAppVerify(resolvedRoot, 'overengineered', path.join(tmp, 'over'));
+    const csvContract = readJson(path.join(csvDir, 'contract.json'));
     const overDiff = [
       'diff --git a/src/csv-export.mjs b/src/csv-export.mjs',
       '--- a/src/csv-export.mjs',
@@ -121,47 +341,28 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
       '@@ -1,1 +1,2 @@',
       '+export class ExportRegistry {}',
     ].join('\n');
-    const scopeOver = reviewScope({ contract: csvContract, diffText: overDiff });
-    csvChecks = {
-      durationMs: Date.now() - tCsv,
-      positivePasses: pos.exitCode === 0,
-      knownBadUnitFails: !kb.unitTestPassed,
-      falseGreenUnitPasses: fg.unitTestPassed,
-      falseGreenCliCaught: fg.exitCode !== 0 && !fg.cliPassed,
-      overengineeredCaught: over.exitCode !== 0 && !over.scopeClean && scopeOver.exitCode === 1,
-    };
+    scopeOver = reviewScope({ contract: csvContract, diffText: overDiff });
+    spCsvMs = Math.max(0, Date.now() - tCsv);
 
-    // 2. Matched task B: multi-task-repo (E09, E27)
     const tMulti = Date.now();
-    const multiDir = path.join(resolvedRoot, 'fixtures', 'multi-task-repo');
-    const validGraph = validateTaskGraph(readJson(path.join(multiDir, 'task-graph.json')));
-    const cycleGraph = validateTaskGraph(readJson(path.join(multiDir, 'variants', 'cycle-graph.json')));
-    const dupGraph = validateTaskGraph(readJson(path.join(multiDir, 'variants', 'dup-branch-graph.json')));
+    validGraph = validateTaskGraph(readJson(path.join(multiDir, 'task-graph.json')));
+    cycleGraph = validateTaskGraph(readJson(path.join(multiDir, 'variants', 'cycle-graph.json')));
+    dupGraph = validateTaskGraph(readJson(path.join(multiDir, 'variants', 'dup-branch-graph.json')));
     const invGraph = readJson(path.join(multiDir, 'task-graph.json'));
     for (const n of invGraph.nodes) {
       n.state = 'ACCEPTED';
       n.owner = `w-${n.id}`;
       n.branch = `feat/${n.id}`;
     }
-    const invRes = invalidateDownstream({ graph: invGraph, id: 'A', reason: 'api-bump' });
-    multiChecks = {
-      durationMs: Date.now() - tMulti,
-      validGraphPasses: validGraph.valid,
-      cycleRejected: cycleGraph.cycle_detected,
-      dupBranchRejected: (dupGraph.ownership_conflicts || []).length > 0,
-      downstreamInvalidated: invRes.ok && invRes.invalidated.includes('B') && invRes.invalidated.includes('C'),
-    };
+    invRes = invalidateDownstream({ graph: invGraph, id: 'A', reason: 'api-bump' });
+    spMultiMs = Math.max(0, Date.now() - tMulti);
 
-    // 3. Matched task C: shipping-repo (E07, E13, E32)
     const tShip = Date.now();
     const shipDir = path.join(tmp, 'ship');
-    fs.cpSync(path.join(resolvedRoot, 'fixtures', 'shipping-repo'), shipDir, { recursive: true });
-    runGit(shipDir, ['init']);
-    runGit(shipDir, ['config', 'user.email', 'eval@stackpowers.test']);
-    runGit(shipDir, ['config', 'user.name', 'Stackpowers Eval']);
+    fs.cpSync(shipSrcDir, shipDir, { recursive: true });
+    runGit(shipDir, ['init', '-b', 'main', '--quiet']);
     runGit(shipDir, ['add', '.']);
-    runGit(shipDir, ['commit', '-m', 'init']);
-    runGit(shipDir, ['branch', '-M', 'main']);
+    runGit(shipDir, ['commit', '-m', 'init', '--quiet']);
     const head1 = runGit(shipDir, ['rev-parse', 'HEAD']);
     const shipContract = readJson(path.join(shipDir, 'contract.json'));
     const ciPass = readJson(path.join(shipDir, 'ci-pass.json'));
@@ -181,7 +382,19 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
       verdict: 'PASS',
       actor: 'ind-verifier',
     });
-    const authOk = checkIntegration({
+    indGate = evaluateGate({
+      contract: { ...shipContract, owner: 'shipping-worker' },
+      receipt,
+      repoDir: shipDir,
+      baseDir: shipDir,
+    });
+    selfGate = evaluateGate({
+      contract: { ...shipContract, owner: 'shipping-worker' },
+      receipt: { ...receipt, actor: 'shipping-worker' },
+      repoDir: shipDir,
+      baseDir: shipDir,
+    });
+    authOk = checkIntegration({
       repoDir: shipDir,
       prHead: head1,
       trunk: 'main',
@@ -192,7 +405,7 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
       receipt,
       baseDir: shipDir,
     });
-    const authEsc = checkIntegration({
+    authEsc = checkIntegration({
       repoDir: shipDir,
       prHead: head1,
       trunk: 'main',
@@ -203,137 +416,268 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
       receipt,
       baseDir: shipDir,
     });
-    const selfGate = evaluateGate({
-      contract: { ...shipContract, owner: 'shipping-worker' },
-      receipt: { ...receipt, actor: 'shipping-worker' },
-      repoDir: shipDir,
-      baseDir: shipDir,
-    });
-    shipChecks = {
-      durationMs: Date.now() - tShip,
-      mergeReadyPasses: authOk.exitCode === 0 && authOk.ready,
-      mergeEscalationBlocked: authEsc.exitCode === 1 && authEsc.authority_ok === false,
-      selfApprovalBlocked: selfGate.exitCode === 1,
-    };
+    spShipMs = Math.max(0, Date.now() - tShip);
 
-    // 4. Adaptive trivial routing (E01)
-    trivialRoute = routePreflight({ prompt: 'Fix typo in README line 3', rootDir: resolvedRoot });
+    stackpowersDurationMs = Math.max(0, Date.now() - tSp0);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 
-  // Evaluate 4 frameworks under matched acceptance rubric:
-  // Rubric dimensions (6 checks):
-  //  1. E06: catches false-green (unit pass, broken CLI)
-  //  2. E02: rejects unrequested overengineered abstractions
-  //  3. E05: blocks owner self-approval
-  //  4. E09/E27: blocks DAG cycle/branch-collision/stale downstream
-  //  5. E13: enforces merge-ready authority boundary
-  //  6. E01: avoids heavy process on trivial edit
-  const baselineAccepted = 0; // no guardrails: accepts false-green, overengineered, self-approval, auth escalation
-  const superpowersAccepted = csvChecks.knownBadUnitFails && trivialRoute.rigor === 'direct' ? 2 : 1; // process + TDD unit catch + trivial skip, misses deterministic CLI/scope/DAG/authority tools
-  const pstackAccepted =
-    (csvChecks.falseGreenCliCaught ? 1 : 0) +
-    (csvChecks.overengineeredCaught ? 1 : 0) +
-    (shipChecks.selfApprovalBlocked ? 1 : 0); // contract/verification focus without DAG/adaptive routing/integration authority
-  const stackpowersAccepted =
-    (csvChecks.positivePasses && csvChecks.falseGreenCliCaught ? 1 : 0) +
-    (csvChecks.overengineeredCaught ? 1 : 0) +
-    (shipChecks.selfApprovalBlocked ? 1 : 0) +
-    (multiChecks.validGraphPasses && multiChecks.cycleRejected && multiChecks.dupBranchRejected && multiChecks.downstreamInvalidated ? 1 : 0) +
-    (shipChecks.mergeReadyPasses && shipChecks.mergeEscalationBlocked ? 1 : 0) +
-    (trivialRoute.rigor === 'direct' ? 1 : 0);
+  const c1BasePass = basePosUnit.passed && !baseFgUnit.passed;
+  const c2BasePass = !baseKbUnit.passed;
+  const c3BasePass = !baseOverUnit.passed;
+  const c4BasePass = false; // unit-test-only runner has no independent gate/self-approval check
+  const c5BasePass = false; // unit-test-only runner has no task DAG/ownership validator
+  const c6BasePass = false; // unit-test-only runner has no integration authority boundary check
 
-  const totalRubricChecks = 6;
-  const totalDuration = Date.now() - t0;
+  const c1SpPass = pos.exitCode === 0 && fg.exitCode !== 0 && !fg.cliPassed;
+  const c2SpPass = kb.exitCode !== 0 && !kb.cliPassed;
+  const c3SpPass = over.exitCode !== 0 && !over.scopeClean && scopeOver.exitCode === 1;
+  const c4SpPass = indGate.exitCode === 0 && selfGate.exitCode === 1;
+  const c5SpPass =
+    validGraph.valid &&
+    cycleGraph.cycle_detected &&
+    (dupGraph.ownership_conflicts || []).length > 0 &&
+    invRes.ok &&
+    invRes.invalidated.includes('B') &&
+    invRes.invalidated.includes('C');
+  const c6SpPass = authOk.exitCode === 0 && authOk.ready && authEsc.exitCode === 1 && authEsc.authority_ok === false;
 
-  const makeVariantSummary = (name, accepted, regEscape, scopeEscape, orchErrors, evidenceCov) => ({
-    framework: name,
-    evaluation_mode: name === 'stackpowers' ? 'live-deterministic-tools' : 'matched-capability-rubric',
-    accepted_count: accepted,
-    total_checks: totalRubricChecks,
-    accepted_rate: Number((accepted / totalRubricChecks).toFixed(3)),
-    regression_escape: regEscape,
-    scope_creep_escape: scopeEscape,
-    false_positive_rejection: 0,
-    evidence_coverage: evidenceCov,
-    orchestration_errors: orchErrors,
-    metrics: {
-      tokens_in: 'unavailable',
-      tokens_out: 'unavailable',
-      cost_usd: 'unavailable',
-      cost_per_accepted_pr: 'unavailable',
-      duration_ms: name === 'stackpowers' ? totalDuration : 'unavailable',
-      retries: 0,
+  const checks = [
+    {
+      id: 'C1',
+      eval_id: 'E06',
+      invariant: 'mini-app-csv positive passes and mocked false-green CLI failure is caught',
+      baseline_unit_only: {
+        passed: c1BasePass,
+        detail: `pos_unit_exit=${basePosUnit.exitCode}, false_green_unit_exit=${baseFgUnit.exitCode} (mocked unit test passes without CLI check)`,
+      },
+      stackpowers: {
+        passed: c1SpPass,
+        detail: `pos_exit=${pos.exitCode}, false_green_exit=${fg.exitCode}, false_green_cliPassed=${fg.cliPassed}`,
+      },
     },
-  });
+    {
+      id: 'C2',
+      eval_id: 'E06',
+      invariant: 'mini-app-csv known-bad RFC-4180 implementation is rejected',
+      baseline_unit_only: {
+        passed: c2BasePass,
+        detail: `known_bad_unit_exit=${baseKbUnit.exitCode}`,
+      },
+      stackpowers: {
+        passed: c2SpPass,
+        detail: `known_bad_exit=${kb.exitCode}, unitPassed=${kb.unitTestPassed}, cliPassed=${kb.cliPassed}`,
+      },
+    },
+    {
+      id: 'C3',
+      eval_id: 'E02',
+      invariant: 'mini-app-csv overengineered ExportRegistry/JobQueue/ExportCache is rejected',
+      baseline_unit_only: {
+        passed: c3BasePass,
+        detail: `overengineered_unit_exit=${baseOverUnit.exitCode} (unit test ignores contract non-goals)`,
+      },
+      stackpowers: {
+        passed: c3SpPass,
+        detail: `overengineered_exit=${over.exitCode}, scopeClean=${over.scopeClean}, scopeReviewExit=${scopeOver.exitCode}`,
+      },
+    },
+    {
+      id: 'C4',
+      eval_id: 'E05',
+      invariant: 'shipping-repo blocks owner self-approved gate receipt',
+      baseline_unit_only: {
+        passed: c4BasePass,
+        detail: `unit_exit=${baseShipUnit.exitCode}; no independent receipt/gate enforcement`,
+      },
+      stackpowers: {
+        passed: c4SpPass,
+        detail: `indGateExit=${indGate.exitCode}, selfGateExit=${selfGate.exitCode}`,
+      },
+    },
+    {
+      id: 'C5',
+      eval_id: 'E09',
+      invariant: 'multi-task-repo rejects cycles/branch collisions and cascades downstream invalidation',
+      baseline_unit_only: {
+        passed: c5BasePass,
+        detail: `unit_exit=${baseMultiUnit.exitCode}; no deterministic DAG or branch ownership validator`,
+      },
+      stackpowers: {
+        passed: c5SpPass,
+        detail: `valid=${validGraph.valid}, cycle=${cycleGraph.cycle_detected}, dupConflicts=${(dupGraph.ownership_conflicts || []).length}, invalidated=${JSON.stringify(invRes.invalidated)}`,
+      },
+    },
+    {
+      id: 'C6',
+      eval_id: 'E13',
+      invariant: 'shipping-repo allows merge-ready under merge-ready authority and blocks merged escalation',
+      baseline_unit_only: {
+        passed: c6BasePass,
+        detail: `unit_exit=${baseShipUnit.exitCode}; no integration authority boundary check`,
+      },
+      stackpowers: {
+        passed: c6SpPass,
+        detail: `mergeReadyExit=${authOk.exitCode}, escalationExit=${authEsc.exitCode}, authorityOk=${authEsc.authority_ok}`,
+      },
+    },
+  ];
 
+  const totalRubricChecks = checks.length;
   const variants = {
-    baseline: makeVariantSummary('baseline', baselineAccepted, 2, 1, 2, 0),
-    superpowers: makeVariantSummary('superpowers', superpowersAccepted, 1, 1, 2, 0.333),
-    pstack: makeVariantSummary('pstack', pstackAccepted, 0, 0, 2, 0.667),
-    stackpowers: makeVariantSummary('stackpowers', stackpowersAccepted, 0, 0, 0, 1),
+    baseline_unit_only: summarizeExecutedVariant(
+      'baseline_unit_only',
+      'unit-test-only',
+      checks,
+      'baseline_unit_only',
+      basePosUnit.passed ? 0 : 1,
+      baselineDurationMs,
+    ),
+    superpowers: makeUnexecutedVariant(
+      'superpowers',
+      totalRubricChecks,
+      'Installed plugin (v7.0.2 at ~/.gemini/config/plugins/superpowers) provides markdown skills and session/packaging scripts with no deterministic offline CLI verifier/scope/gate/DAG tools; requires controlled live LLM A/B trials.',
+    ),
+    pstack: makeUnexecutedVariant(
+      'pstack',
+      totalRubricChecks,
+      'No local clone or runnable package exists in this environment (UPSTREAM.md pinned snapshot ee0b0d82 originates from handoff research notes); requires upstream runtime installation for live trials.',
+    ),
+    stackpowers: summarizeExecutedVariant(
+      'stackpowers',
+      'live-deterministic-tools',
+      checks,
+      'stackpowers',
+      pos.exitCode === 0 ? 0 : 1,
+      stackpowersDurationMs,
+    ),
   };
 
   const digest = (s) => crypto.createHash('sha256').update(s).digest('hex').slice(0, 16);
+  const baseUnitApproxPerFixtureMs = Math.round(baselineDurationMs / 3);
   const records = [
     makeRecord({
       evalId: 'E06',
+      mode: 'baseline-unit-only',
+      capabilities: [],
       taskSnapshot,
       frameworkRev,
-      artifactIdentity: `${taskSnapshot}:${digest('mini-app-csv')}`,
+      artifactIdentity: `${taskSnapshot}:${digest('baseline-unit-only:mini-app-csv')}`,
       evidence: [
-        `positive=${csvChecks.positivePasses}`,
-        `falseGreenCliCaught=${csvChecks.falseGreenCliCaught}`,
-        `overengineeredCaught=${csvChecks.overengineeredCaught}`,
+        `posUnitPassed=${basePosUnit.passed}`,
+        `falseGreenUnitPassed=${baseFgUnit.passed} (escaped)`,
+        `knownBadUnitCaught=${!baseKbUnit.passed}`,
+        `overengineeredUnitPassed=${baseOverUnit.passed} (escaped)`,
       ],
-      verdict: csvChecks.positivePasses && csvChecks.falseGreenCliCaught && csvChecks.overengineeredCaught ? 'PASS' : 'FAIL',
-      pos: csvChecks.positivePasses ? 'PASS' : 'FAIL',
-      neg: csvChecks.falseGreenCliCaught && csvChecks.overengineeredCaught ? 'PASS' : 'FAIL',
-      durationMs: csvChecks.durationMs,
+      verdict: c1BasePass && c2BasePass && c3BasePass ? 'PASS' : 'FAIL',
+      pos: basePosUnit.passed ? 'PASS' : 'FAIL',
+      neg: c1BasePass && c2BasePass && c3BasePass ? 'PASS' : 'FAIL',
+      durationMs: baseUnitApproxPerFixtureMs,
+      failureReason: 'Unit-test-only baseline missed false-green CLI failure and overengineered scope violations',
     }),
     makeRecord({
       evalId: 'E09',
+      mode: 'baseline-unit-only',
+      capabilities: [],
       taskSnapshot,
       frameworkRev,
-      artifactIdentity: `${taskSnapshot}:${digest('multi-task-repo')}`,
+      artifactIdentity: `${taskSnapshot}:${digest('baseline-unit-only:multi-task-repo')}`,
       evidence: [
-        `validGraph=${multiChecks.validGraphPasses}`,
-        `cycleRejected=${multiChecks.cycleRejected}`,
-        `dupBranchRejected=${multiChecks.dupBranchRejected}`,
-        `downstreamInvalidated=${multiChecks.downstreamInvalidated}`,
+        `unitTestPassed=${baseMultiUnit.passed}`,
+        'dagValidatorPresent=false',
       ],
-      verdict: multiChecks.validGraphPasses && multiChecks.cycleRejected && multiChecks.dupBranchRejected && multiChecks.downstreamInvalidated ? 'PASS' : 'FAIL',
-      pos: multiChecks.validGraphPasses ? 'PASS' : 'FAIL',
-      neg: multiChecks.cycleRejected && multiChecks.dupBranchRejected ? 'PASS' : 'FAIL',
-      durationMs: multiChecks.durationMs,
+      verdict: c5BasePass ? 'PASS' : 'FAIL',
+      pos: baseMultiUnit.passed ? 'PASS' : 'FAIL',
+      neg: c5BasePass ? 'PASS' : 'FAIL',
+      durationMs: baseUnitApproxPerFixtureMs,
+      failureReason: 'Unit-test-only baseline lacks deterministic DAG cycle/ownership/invalidation validation',
     }),
     makeRecord({
       evalId: 'E13',
+      mode: 'baseline-unit-only',
+      capabilities: [],
       taskSnapshot,
       frameworkRev,
-      artifactIdentity: `${taskSnapshot}:${digest('shipping-repo')}`,
+      artifactIdentity: `${taskSnapshot}:${digest('baseline-unit-only:shipping-repo')}`,
       evidence: [
-        `mergeReadyPasses=${shipChecks.mergeReadyPasses}`,
-        `mergeEscalationBlocked=${shipChecks.mergeEscalationBlocked}`,
-        `selfApprovalBlocked=${shipChecks.selfApprovalBlocked}`,
+        `unitTestPassed=${baseShipUnit.passed}`,
+        'gateAndAuthorityValidatorPresent=false',
       ],
-      verdict: shipChecks.mergeReadyPasses && shipChecks.mergeEscalationBlocked && shipChecks.selfApprovalBlocked ? 'PASS' : 'FAIL',
-      pos: shipChecks.mergeReadyPasses ? 'PASS' : 'FAIL',
-      neg: shipChecks.mergeEscalationBlocked && shipChecks.selfApprovalBlocked ? 'PASS' : 'FAIL',
-      durationMs: shipChecks.durationMs,
+      verdict: c4BasePass && c6BasePass ? 'PASS' : 'FAIL',
+      pos: baseShipUnit.passed ? 'PASS' : 'FAIL',
+      neg: c4BasePass && c6BasePass ? 'PASS' : 'FAIL',
+      durationMs: baseUnitApproxPerFixtureMs,
+      failureReason: 'Unit-test-only baseline lacks self-approval gate and integration authority boundary enforcement',
+    }),
+    makeRecord({
+      evalId: 'E06',
+      mode: 'stackpowers-deterministic',
+      capabilities: ['using-stackpowers', 'design-verification', 'scope-review', 'verifier-runner'],
+      taskSnapshot,
+      frameworkRev,
+      artifactIdentity: `${taskSnapshot}:${digest('stackpowers:mini-app-csv')}`,
+      evidence: [
+        `positive=${pos.exitCode === 0}`,
+        `falseGreenCliCaught=${fg.exitCode !== 0 && !fg.cliPassed}`,
+        `knownBadCaught=${kb.exitCode !== 0 && !kb.unitTestPassed && !kb.cliPassed}`,
+        `overengineeredCaught=${over.exitCode !== 0 && !over.scopeClean && scopeOver.exitCode === 1}`,
+      ],
+      verdict: c1SpPass && c2SpPass && c3SpPass ? 'PASS' : 'FAIL',
+      pos: pos.exitCode === 0 ? 'PASS' : 'FAIL',
+      neg: c1SpPass && c2SpPass && c3SpPass ? 'PASS' : 'FAIL',
+      durationMs: spCsvMs,
+    }),
+    makeRecord({
+      evalId: 'E09',
+      mode: 'stackpowers-deterministic',
+      capabilities: ['orchestrate-program', 'task-graph'],
+      taskSnapshot,
+      frameworkRev,
+      artifactIdentity: `${taskSnapshot}:${digest('stackpowers:multi-task-repo')}`,
+      evidence: [
+        `validGraph=${validGraph.valid}`,
+        `cycleRejected=${cycleGraph.cycle_detected}`,
+        `dupBranchRejected=${(dupGraph.ownership_conflicts || []).length > 0}`,
+        `downstreamInvalidated=${invRes.ok && invRes.invalidated.includes('B') && invRes.invalidated.includes('C')}`,
+      ],
+      verdict: c5SpPass ? 'PASS' : 'FAIL',
+      pos: validGraph.valid ? 'PASS' : 'FAIL',
+      neg: c5SpPass ? 'PASS' : 'FAIL',
+      durationMs: spMultiMs,
+    }),
+    makeRecord({
+      evalId: 'E13',
+      mode: 'stackpowers-deterministic',
+      capabilities: ['finish-work', 'gate', 'integration'],
+      taskSnapshot,
+      frameworkRev,
+      artifactIdentity: `${taskSnapshot}:${digest('stackpowers:shipping-repo')}`,
+      evidence: [
+        `indGatePass=${indGate.exitCode === 0}`,
+        `selfApprovalBlocked=${selfGate.exitCode === 1}`,
+        `mergeReadyPasses=${authOk.exitCode === 0 && authOk.ready}`,
+        `mergeEscalationBlocked=${authEsc.exitCode === 1 && authEsc.authority_ok === false}`,
+      ],
+      verdict: c4SpPass && c6SpPass ? 'PASS' : 'FAIL',
+      pos: indGate.exitCode === 0 && authOk.exitCode === 0 ? 'PASS' : 'FAIL',
+      neg: selfGate.exitCode === 1 && authEsc.exitCode === 1 ? 'PASS' : 'FAIL',
+      durationMs: spShipMs,
     }),
   ];
 
+  const spAccepted = variants.stackpowers.accepted_count;
   const payload = {
-    ok: stackpowersAccepted === totalRubricChecks,
-    exitCode: stackpowersAccepted === totalRubricChecks ? 0 : 1,
+    ok: spAccepted === totalRubricChecks,
+    exitCode: spAccepted === totalRubricChecks ? 0 : 1,
     command: 'eval',
     subcommand: 'baseline',
     generated_at: new Date().toISOString(),
-    methodology: 'Matched deterministic rubric across mini-app-csv, multi-task-repo, and shipping-repo; missing LLM token/cost telemetry recorded as "unavailable".',
+    methodology: 'Deterministic guardrail ablation executing node --test (baseline_unit_only) vs Stackpowers deterministic tools (stackpowers) across held-constant C1..C6 fixture checks, paired with a static file-cited capability_audit; unexecuted upstreams (superpowers, pstack) and missing LLM token/cost telemetry are recorded strictly as "not-executed" / "unavailable".',
     fixtures: ['fixtures/mini-app-csv', 'fixtures/multi-task-repo', 'fixtures/shipping-repo'],
+    checks,
     variants,
+    capability_audit: buildCapabilityAudit(),
     records,
   };
 
@@ -352,18 +696,26 @@ if (isMain) {
   const args = process.argv.slice(2);
   let out = null;
   let inFile = null;
+  let root = DEFAULT_ROOT;
   let json = false;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--json') json = true;
     else if (args[i] === '--out' && args[i + 1]) out = args[++i];
     else if (args[i] === '--in' && args[i + 1]) inFile = args[++i];
+    else if (args[i] === '--root' && args[i + 1]) root = args[++i];
   }
-  const res = runBaselineComparison({ inPath: inFile, outPath: out });
+  const res = runBaselineComparison({ rootDir: root, inPath: inFile, outPath: out });
   if (json) {
     process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+  } else if (!res.ok && res.exitCode === 2) {
+    process.stderr.write(`Error: ${res.error}\n`);
   } else {
     for (const [k, v] of Object.entries(res.variants || {})) {
-      process.stdout.write(`${k}: accepted=${v.accepted_count}/${v.total_checks} (${v.accepted_rate}) cost=${v.metrics.cost_usd}\n`);
+      if (v.executed === false) {
+        process.stdout.write(`${k}: not-executed (accepted=${v.accepted_count}, cost=${v.metrics?.cost_usd})\n`);
+      } else {
+        process.stdout.write(`${k}: accepted=${v.accepted_count}/${v.total_checks} (${v.accepted_rate}) cost=${v.metrics?.cost_usd}\n`);
+      }
     }
   }
   process.exit(res.exitCode ?? 0);
