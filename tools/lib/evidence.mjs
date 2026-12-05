@@ -303,6 +303,8 @@ export function checkFreshness({
   headSha = null,
   verifierPath = null,
   verifierRevision = null,
+  owner = null,
+  ownerHistory = [],
 } = {}) {
   const mismatches = [];
 
@@ -349,11 +351,17 @@ export function checkFreshness({
     return { fresh: true, justified: false, mismatches: [], code: null };
   }
 
-  // Check explicit equivalence justification (must not be self-approved by contract owner or receipt actor,
+  // Check explicit equivalence justification (must not be self-approved by contract owner, task owner/history, or receipt actor,
   // and must NEVER bypass a contract_id mismatch)
   const hasContractIdMismatch = mismatches.some((m) => m.field === 'contract_id');
   const eq = receipt?.equivalence_justification;
-  const contractOwners = new Set(resolveContractOwners(contract));
+  const disallowedApprovers = new Set([
+    ...resolveContractOwners(contract),
+    ...(isNonEmptyString(owner) ? [owner.trim()] : []),
+    ...(Array.isArray(ownerHistory)
+      ? ownerHistory.map((o) => (isNonEmptyString(o) ? o.trim() : null)).filter(Boolean)
+      : []),
+  ]);
   const approvedBy = isNonEmptyString(eq?.approved_by) ? eq.approved_by.trim() : null;
   const actor = isNonEmptyString(receipt?.actor) ? receipt.actor.trim() : null;
   const hasJustification =
@@ -362,7 +370,7 @@ export function checkFreshness({
     typeof eq === 'object' &&
     isNonEmptyString(eq.reason) &&
     Boolean(approvedBy) &&
-    !contractOwners.has(approvedBy) &&
+    !disallowedApprovers.has(approvedBy) &&
     approvedBy !== actor;
 
   if (hasJustification) {
