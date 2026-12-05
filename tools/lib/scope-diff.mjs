@@ -359,8 +359,73 @@ function stripVacuousIfsAndConstComparisons(text) {
   let i = 0;
   while (i < s.length) {
     const rest = s.slice(i);
-    const m = rest.match(/^\bif\s*\(/);
-    if (m && (i === 0 || !/[A-Za-z0-9_$.]/.test(s[i - 1]))) {
+    const isBoundary = i === 0 || !/[A-Za-z0-9_$.]/.test(s[i - 1]);
+
+    const doM = isBoundary ? rest.match(/^do(?![A-Za-z0-9_$])/) : null;
+    if (doM) {
+      const afterDo = s.slice(i + 2);
+      if (/^(?:\s|\{)/.test(afterDo)) {
+        const body = parseBranchStatement(s, i + 2);
+        if (body) {
+          const afterBody = s.slice(body.endIdx);
+          const whileTailM = afterBody.match(/^\s*while\s*\(/);
+          if (whileTailM) {
+            const condBal = readBalancedParens(s, body.endIdx + whileTailM[0].length - 1);
+            if (condBal) {
+              const innerStripped = stripVacuousIfsAndConstComparisons(body.isBlock ? body.inner : body.raw);
+              const condEv = evaluateConstantExpr(condBal.content);
+              if (condEv.ok && !condEv.value) {
+                out += ' ' + innerStripped + ' ';
+              } else {
+                out += ` do { ${innerStripped} } while (${condBal.content})`;
+              }
+              i = condBal.endIdx + 1;
+              continue;
+            }
+          }
+        }
+      }
+    }
+
+    const whileM = isBoundary ? rest.match(/^while\s*\(/) : null;
+    if (whileM) {
+      const openIdx = i + whileM[0].length - 1;
+      const balanced = readBalancedParens(s, openIdx);
+      if (balanced) {
+        const constEv = evaluateConstantExpr(balanced.content);
+        if (constEv.ok && !constEv.value) {
+          const body = parseBranchStatement(s, balanced.endIdx + 1);
+          if (body) {
+            out += ' ';
+            i = body.endIdx;
+            continue;
+          }
+        }
+      }
+    }
+
+    const forM = isBoundary ? rest.match(/^for\s*\(/) : null;
+    if (forM) {
+      const openIdx = i + forM[0].length - 1;
+      const balanced = readBalancedParens(s, openIdx);
+      if (balanced) {
+        const clauses = splitTopLevelSemicolon(balanced.content);
+        if (clauses.length === 3 && clauses[1].trim().length > 0) {
+          const constEv = evaluateConstantExpr(clauses[1].trim());
+          if (constEv.ok && !constEv.value) {
+            const body = parseBranchStatement(s, balanced.endIdx + 1);
+            if (body) {
+              out += ' ';
+              i = body.endIdx;
+              continue;
+            }
+          }
+        }
+      }
+    }
+
+    const m = isBoundary ? rest.match(/^if\s*\(/) : null;
+    if (m) {
       const openIdx = i + m[0].length - 1;
       const balanced = readBalancedParens(s, openIdx);
       if (balanced) {
@@ -650,6 +715,36 @@ function evaluateConstantExpr(expr) {
   }
 }
 
+function splitTopLevelSemicolon(str) {
+  const parts = [];
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  let quote = null;
+  let start = 0;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (quote) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') { quote = ch; continue; }
+    if (ch === '(') parenDepth++;
+    else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+    else if (ch === '[') bracketDepth++;
+    else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (ch === '{') braceDepth++;
+    else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
+    else if (ch === ';' && parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
+      parts.push(str.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(str.slice(start));
+  return parts;
+}
+
 function splitTopLevelComma(str) {
   const parts = [];
   let parenDepth = 0;
@@ -821,6 +916,316 @@ function hasUnconditionalAllowInLines(lines) {
     const ev = evaluateConstantExpr(rawExpr);
     if (ev.ok && Boolean(ev.value)) {
       return true;
+    }
+  }
+  return false;
+}
+
+const DELEGATED_GUARD_CALL_PREFIX_RE = /^(?:assert|check|verify|require|authorize|validate|ensure|guard)[A-Z_][\w$]*$/;
+const DELEGATED_GUARD_CALL_DOMAIN_RE = /(?:auth|admin|perm|role|acl|tenant|access)(?:Check|Verify|Guard|Validate|Require)/i;
+
+function isExternalGuardHelperName(name) {
+  if (!name) return false;
+  return DELEGATED_GUARD_CALL_PREFIX_RE.test(name) || DELEGATED_GUARD_CALL_DOMAIN_RE.test(name);
+}
+
+function hasBooleanGuardExpr(text) {
+  const s = String(text || '');
+  for (const m of s.matchAll(/\bBoolean\s*\(/g)) {
+    const openIdx = m.index + m[0].length - 1;
+    const bal = readBalancedParens(s, openIdx);
+    if (bal && bal.content.trim() && !isConstantOnlyExpr(bal.content)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasDelegatedOrBooleanGuardText(text, currByName = null, visited = new Set()) {
+  const cleaned = stripVacuousIfsAndConstComparisons(String(text || '')).trim();
+  if (!cleaned) return false;
+  if (hasUnconditionalAllowInLines([cleaned])) return false;
+  if (GUARD_RE.test(cleaned)) return true;
+  if (hasBooleanGuardExpr(cleaned)) return true;
+  for (const m of cleaned.matchAll(/\b([A-Za-z_$][\w$]*)\s*\(/g)) {
+    const calleeName = m[1];
+    if (CONTROL_FLOW_KEYWORDS.has(calleeName) || calleeName === 'Boolean') continue;
+    if (currByName && currByName.has(calleeName)) {
+      if (visited.has(calleeName)) continue;
+      const nextVisited = new Set(visited);
+      nextVisited.add(calleeName);
+      const calleeFn = currByName.get(calleeName);
+      if (
+        (hasRealGuardInLines(calleeFn.lines) && !hasEarlyReturnBeforeGuard(calleeFn)) ||
+        hasDelegatedOrBooleanGuard(calleeFn, currByName, nextVisited)
+      ) {
+        return true;
+      }
+      continue;
+    }
+    if (isExternalGuardHelperName(calleeName)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasDelegatedOrBooleanGuard(fn, currByName = null, visited = new Set()) {
+  const fnText = Array.isArray(fn?.lines) ? fn.lines.join('\n') : String(fn || '');
+  const extracted = extractFunctionBodyText(fnText);
+  if (!extracted) return false;
+  if (hasUnconditionalAllowInLines(fn.lines || [fnText])) return false;
+  if (isEmptyOrNoOpGuardBody(fn)) return false;
+  return hasDelegatedOrBooleanGuardText(extracted.body, currByName, visited);
+}
+
+function isWeakenedGuardFn(fn, currByName = null) {
+  if (!fn) return false;
+  if (hasRealGuardInLines(fn.lines)) return false;
+  if (hasUnconditionalAllowInLines(fn.lines) || isEmptyOrNoOpGuardBody(fn)) return true;
+  return !hasDelegatedOrBooleanGuard(fn, currByName);
+}
+
+function isBareBlockStartForGuard(text, scanStart, braceIdx) {
+  const before = text.slice(scanStart, braceIdx).trimEnd();
+  if (!before) return true;
+  const lastCh = before[before.length - 1];
+  if (lastCh === ';' || lastCh === '}') return true;
+  if (/[=([,:?&|+\-*/%!~<>^]/.test(lastCh)) return false;
+  if (before.endsWith('=>')) return false;
+  const kwM = before.match(/(?:^|[^A-Za-z0-9_$])([A-Za-z_$][\w$]*)$/);
+  if (kwM) {
+    const kw = kwM[1];
+    if (
+      ['return', 'throw', 'yield', 'await', 'else', 'do', 'try', 'finally', 'case', 'default', 'export', 'const', 'let', 'var', 'new', 'typeof', 'void', 'delete', 'in', 'instanceof'].includes(kw)
+    ) {
+      return false;
+    }
+  }
+  if (lastCh === ')') return false;
+  return true;
+}
+
+function scanScopeForEarlyReturnBeforeGuard(text, startIdx, endIdx, hasSubsequentGuardInOuter) {
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let quote = null;
+  let expectUnbracedHeaderBody = false;
+  let pendingCondHeader = false;
+  let condHeaderParenDepth = -1;
+  let i = startIdx;
+
+  while (i < endIdx) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === '\\') { i += 2; continue; }
+      if (ch === quote) quote = null;
+      i++;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+      i++;
+      continue;
+    }
+    if (ch === '(') { parenDepth++; i++; continue; }
+    if (ch === ')') {
+      parenDepth = Math.max(0, parenDepth - 1);
+      if (pendingCondHeader && parenDepth === condHeaderParenDepth) {
+        pendingCondHeader = false;
+        condHeaderParenDepth = -1;
+        let look = i + 1;
+        while (look < endIdx && /\s/.test(text[look])) look++;
+        if (text[look] !== '{') expectUnbracedHeaderBody = true;
+      }
+      i++;
+      continue;
+    }
+    if (ch === '[') { bracketDepth++; i++; continue; }
+    if (ch === ']') { bracketDepth = Math.max(0, bracketDepth - 1); i++; continue; }
+
+    if (parenDepth === 0 && bracketDepth === 0 && ch === '{') {
+      const brace = readBalancedBraces(text, i);
+      if (!brace || brace.endIdx >= endIdx) {
+        i++;
+        continue;
+      }
+      const isBare = !expectUnbracedHeaderBody && isBareBlockStartForGuard(text, startIdx, i);
+      expectUnbracedHeaderBody = false;
+      if (isBare) {
+        const afterBlock = text.slice(brace.endIdx + 1, endIdx);
+        const outerHasGuard = hasSubsequentGuardInOuter || hasRealGuardInLines([afterBlock]);
+        if (scanScopeForEarlyReturnBeforeGuard(text, i + 1, brace.endIdx, outerHasGuard)) {
+          return true;
+        }
+      }
+      i = brace.endIdx + 1;
+      continue;
+    }
+
+    if (ch === ';') {
+      if (parenDepth === 0 && bracketDepth === 0) expectUnbracedHeaderBody = false;
+      i++;
+      continue;
+    }
+
+    if (parenDepth === 0 && bracketDepth === 0 && /[A-Za-z_$]/.test(ch)) {
+      const idM = text.slice(i, endIdx).match(/^[A-Za-z_$][\w$]*/);
+      if (idM) {
+        const word = idM[0];
+        const prevChar = i > startIdx ? text[i - 1] : '';
+        if (prevChar !== '.' && !/[A-Za-z0-9_$]/.test(prevChar)) {
+          if (word === 'if' || word === 'for' || word === 'while' || word === 'with' || word === 'switch' || word === 'catch') {
+            let k = i + word.length;
+            while (k < endIdx && /\s/.test(text[k])) k++;
+            if (text[k] === '(') {
+              pendingCondHeader = true;
+              condHeaderParenDepth = parenDepth;
+            }
+          } else if (word === 'else') {
+            let k = i + word.length;
+            while (k < endIdx && /\s/.test(text[k])) k++;
+            if (text[k] !== '{' && !text.slice(k, endIdx).startsWith('if')) {
+              expectUnbracedHeaderBody = true;
+            }
+          } else if (word === 'function') {
+            let k = i + word.length;
+            while (k < endIdx && text[k] !== '(' && k < endIdx) k++;
+            if (text[k] === '(') {
+              const fnParams = readBalancedParens(text, k);
+              if (fnParams && fnParams.endIdx < endIdx) {
+                let b = fnParams.endIdx + 1;
+                while (b < endIdx && /\s/.test(text[b])) b++;
+                if (text[b] === '{') {
+                  const fnBrace = readBalancedBraces(text, b);
+                  if (fnBrace && fnBrace.endIdx < endIdx) {
+                    i = fnBrace.endIdx + 1;
+                    continue;
+                  }
+                }
+              }
+            }
+          } else if (word === 'try' && !expectUnbracedHeaderBody) {
+            let k = i + word.length;
+            while (k < endIdx && /\s/.test(text[k])) k++;
+            if (text[k] === '{') {
+              const tryBrace = readBalancedBraces(text, k);
+              if (tryBrace && tryBrace.endIdx < endIdx) {
+                let cursor = tryBrace.endIdx + 1;
+                let catchBrace = null;
+                let finallyBrace = null;
+                const afterTry = text.slice(cursor, endIdx);
+                const catchM = afterTry.match(/^\s*catch(?![A-Za-z0-9_$])\s*(?:\([^)]*\))?\s*\{/);
+                if (catchM) {
+                  catchBrace = readBalancedBraces(text, cursor + catchM[0].length - 1);
+                  if (catchBrace && catchBrace.endIdx < endIdx) cursor = catchBrace.endIdx + 1;
+                }
+                const afterCatch = text.slice(cursor, endIdx);
+                const finallyM = afterCatch.match(/^\s*finally(?![A-Za-z0-9_$])\s*\{/);
+                if (finallyM) {
+                  finallyBrace = readBalancedBraces(text, cursor + finallyM[0].length - 1);
+                  if (finallyBrace && finallyBrace.endIdx < endIdx) cursor = finallyBrace.endIdx + 1;
+                }
+                const afterStmt = text.slice(cursor, endIdx);
+                const outerHasGuard = hasSubsequentGuardInOuter || hasRealGuardInLines([afterStmt]);
+                if (finallyBrace) {
+                  const finOpen = cursor - finallyBrace.content.length - 1;
+                  if (scanScopeForEarlyReturnBeforeGuard(text, finOpen + 1, finallyBrace.endIdx, outerHasGuard)) {
+                    return true;
+                  }
+                }
+                if (!catchBrace) {
+                  if (scanScopeForEarlyReturnBeforeGuard(text, k + 1, tryBrace.endIdx, outerHasGuard)) {
+                    return true;
+                  }
+                } else {
+                  const catchOpen = catchBrace.endIdx - catchBrace.content.length;
+                  if (
+                    scanScopeForEarlyReturnBeforeGuard(text, k + 1, tryBrace.endIdx, outerHasGuard) &&
+                    scanScopeForEarlyReturnBeforeGuard(text, catchOpen, catchBrace.endIdx, outerHasGuard)
+                  ) {
+                    return true;
+                  }
+                }
+                i = cursor;
+                continue;
+              }
+            }
+          } else if (word === 'do' && !expectUnbracedHeaderBody) {
+            const doBody = parseBranchStatement(text, i + word.length);
+            if (doBody && doBody.endIdx <= endIdx) {
+              const afterDo = text.slice(doBody.endIdx, endIdx);
+              const whileTail = afterDo.match(/^\s*while\s*\(/);
+              if (whileTail) {
+                const bal = readBalancedParens(text, doBody.endIdx + whileTail[0].length - 1);
+                if (bal && bal.endIdx < endIdx) {
+                  const afterLoop = text.slice(bal.endIdx + 1, endIdx);
+                  const outerHasGuard = hasSubsequentGuardInOuter || hasRealGuardInLines([afterLoop]);
+                  const bodyInner = doBody.isBlock ? text.slice(doBody.endIdx - doBody.inner.length - 1, doBody.endIdx - 1) : doBody.raw;
+                  if (!/\b(?:break|continue)\b/.test(bodyInner)) {
+                    const innerStart = doBody.isBlock ? doBody.endIdx - doBody.inner.length - 1 : i + word.length;
+                    const innerEnd = doBody.isBlock ? doBody.endIdx - 1 : doBody.endIdx;
+                    if (scanScopeForEarlyReturnBeforeGuard(text, innerStart, innerEnd, outerHasGuard)) {
+                      return true;
+                    }
+                  }
+                  i = bal.endIdx + 1;
+                  continue;
+                }
+              }
+            }
+          } else if (word === 'return' && !expectUnbracedHeaderBody) {
+            const stmt = parseBranchStatement(text, i);
+            const afterStmt = stmt ? Math.min(stmt.endIdx, endIdx) : Math.min(i + word.length, endIdx);
+            const rest = text.slice(afterStmt, endIdx);
+            if (hasSubsequentGuardInOuter || hasRealGuardInLines([rest])) {
+              return true;
+            }
+          }
+        }
+        i += word.length;
+        continue;
+      }
+    }
+    if (ch === '\n' && expectUnbracedHeaderBody && parenDepth === 0 && bracketDepth === 0) {
+      const prevNonWs = text.slice(startIdx, i).trimEnd();
+      if (prevNonWs && !/\)$|\belse$/.test(prevNonWs)) {
+        expectUnbracedHeaderBody = false;
+      }
+    }
+    i++;
+  }
+  return false;
+}
+
+function hasEarlyReturnBeforeGuard(fnOrLines) {
+  if (!fnOrLines) return false;
+  const fnText = Array.isArray(fnOrLines?.lines)
+    ? fnOrLines.lines.join('\n')
+    : Array.isArray(fnOrLines)
+      ? fnOrLines.join('\n')
+      : String(fnOrLines || '');
+  const extracted = extractFunctionBodyText(fnText);
+  if (!extracted || !extracted.isBlock) return false;
+  const cleanedBody = stripVacuousIfsAndConstComparisons(extracted.body);
+  if (!hasRealGuardInLines([cleanedBody])) return false;
+  return scanScopeForEarlyReturnBeforeGuard(cleanedBody, 0, cleanedBody.length, false);
+}
+
+function hasEarlyReturnBeforeGuardInHunks(hunks) {
+  if (!Array.isArray(hunks)) return false;
+  for (const h of hunks) {
+    const addedText = stripJsCommentsFromLines(h.addedLines).text;
+    const removedText = stripJsCommentsFromLines(h.removedLines).text;
+    if (!addedText.trim()) continue;
+    const cleanedAdded = stripVacuousIfsAndConstComparisons(addedText);
+    if (/\breturn\b/.test(cleanedAdded) && !/\b(?:if|else|for|while)\b/.test(cleanedAdded)) {
+      if (hasRealGuardInLines([cleanedAdded]) && scanScopeForEarlyReturnBeforeGuard(cleanedAdded, 0, cleanedAdded.length, false)) {
+        return true;
+      }
+      if (hasRealGuardInLines([removedText]) && !hasRealGuardInLines([cleanedAdded])) {
+        return true;
+      }
     }
   }
   return false;
@@ -2336,29 +2741,36 @@ export function reviewScope({
       const addedUnconditionalAllow = hasUnconditionalAllowInLines(strippedAdded.lines);
 
       let enclosingFnWeakened = false;
-      if (currText !== null && !addedHasGuard) {
+      let weaknessDetail = null;
+      if (currText !== null) {
         const currFns = extractNamedFunctions(currText);
         const prevFns = prevText !== null ? extractNamedFunctions(prevText) : [];
+        const currByName = new Map(currFns.map((fn) => [fn.name, fn]));
         if (prevFns.length > 0 && currFns.length > 0) {
-          const currByName = new Map(currFns.map((fn) => [fn.name, fn]));
           for (const prevFn of prevFns) {
             if (!hasRealGuardInLines(prevFn.lines)) continue;
             const currFn = currByName.get(prevFn.name);
+            if (!currFn) continue;
+            if (isWeakenedGuardFn(currFn, currByName)) {
+              enclosingFnWeakened = true;
+              break;
+            }
             if (
-              currFn &&
-              !hasRealGuardInLines(currFn.lines) &&
-              (hasUnconditionalAllowInLines(currFn.lines) || isEmptyOrNoOpGuardBody(currFn))
+              prevFn.lines.join('\n') !== currFn.lines.join('\n') &&
+              hasEarlyReturnBeforeGuard(currFn) &&
+              !hasEarlyReturnBeforeGuard(prevFn)
             ) {
               enclosingFnWeakened = true;
+              weaknessDetail = `Access-control guard in ${targetFile} bypassed by unconditional early return in "${currFn.name}"`;
               break;
             }
           }
         }
-        if (removedHadGuard && !enclosingFnWeakened && currFns.length > 0 && Array.isArray(f.hunks) && f.hunks.length > 0) {
+        if (!enclosingFnWeakened && currFns.length > 0 && Array.isArray(f.hunks) && f.hunks.length > 0) {
+          const prevByName = new Map(prevFns.map((fn) => [fn.name, fn]));
           for (const h of f.hunks) {
             const hunkRemoved = stripJsCommentsFromLines(h.removedLines).lines;
             const hunkAdded = stripJsCommentsFromLines(h.addedLines).lines;
-            if (!hasRealGuardInLines(hunkRemoved) || hasRealGuardInLines(hunkAdded)) continue;
             const modLines =
               Array.isArray(h.modifiedNewLines) && h.modifiedNewLines.length > 0 ? h.modifiedNewLines : null;
             const overlapping = modLines
@@ -2367,13 +2779,23 @@ export function reviewScope({
                   const hEnd = typeof h.newEnd === 'number' ? h.newEnd : h.newStart;
                   return fn.endLine >= h.newStart && fn.startLine <= hEnd;
                 });
+
             if (
-              overlapping.some(
-                (fn) =>
-                  !hasRealGuardInLines(fn.lines) &&
-                  (hasUnconditionalAllowInLines(fn.lines) || isEmptyOrNoOpGuardBody(fn)),
-              )
+              overlapping.some((fn) => {
+                const prevFn = prevByName.get(fn.name);
+                const hadGuardOrAuthFn =
+                  (prevFn && hasRealGuardInLines(prevFn.lines)) ||
+                  /(require|verify|check|authorize)(?:Admin|Auth|Role|Perm|Access|Tenant)/i.test(fn.name);
+                return hadGuardOrAuthFn && hasEarlyReturnBeforeGuard(fn) && (!prevFn || !hasEarlyReturnBeforeGuard(prevFn));
+              })
             ) {
+              enclosingFnWeakened = true;
+              weaknessDetail = `Access-control guard in ${targetFile} bypassed by unconditional early return`;
+              break;
+            }
+
+            if (!hasRealGuardInLines(hunkRemoved) || hasRealGuardInLines(hunkAdded)) continue;
+            if (overlapping.some((fn) => isWeakenedGuardFn(fn, currByName))) {
               enclosingFnWeakened = true;
               break;
             }
@@ -2382,39 +2804,54 @@ export function reviewScope({
               const minLn = Math.max(1, Math.min(...modLines) - 1);
               const maxLn = Math.min(currAllLines.length, Math.max(...modLines) + 4);
               const localSlice = currAllLines.slice(minLn - 1, maxLn);
-              if (!hasRealGuardInLines(localSlice) && hasUnconditionalAllowInLines(localSlice)) {
+              if (
+                !hasRealGuardInLines(localSlice) &&
+                (hasUnconditionalAllowInLines(localSlice) ||
+                  isEmptyOrNoOpStatements(localSlice) ||
+                  !hasDelegatedOrBooleanGuardText(localSlice.join('\n'), currByName))
+              ) {
                 enclosingFnWeakened = true;
                 break;
               }
             }
           }
-        } else if (removedHadGuard && !enclosingFnWeakened && currFns.length === 0) {
+        } else if (removedHadGuard && !addedHasGuard && !enclosingFnWeakened && currFns.length === 0) {
           const currStripped = stripJsCommentsFromLines(currText.split(/\r?\n/));
           enclosingFnWeakened =
             !hasRealGuardInLines(currStripped.lines) &&
-            (hasUnconditionalAllowInLines(currStripped.lines) || isEmptyOrNoOpStatements(currStripped.lines));
+            (hasUnconditionalAllowInLines(currStripped.lines) ||
+              isEmptyOrNoOpStatements(currStripped.lines) ||
+              !hasDelegatedOrBooleanGuardText(currStripped.text, currByName));
         }
-      } else if (currText === null && removedHadGuard && !addedHasGuard) {
-        const addedFns = extractNamedFunctions(strippedAdded.text);
-        if (addedFns.some((fn) => !hasRealGuardInLines(fn.lines) && isEmptyOrNoOpGuardBody(fn))) {
+      } else if (currText === null) {
+        if (hasEarlyReturnBeforeGuardInHunks(f.hunks)) {
           enclosingFnWeakened = true;
-        } else if (isEmptyOrNoOpStatements(strippedAdded.lines)) {
-          enclosingFnWeakened = true;
-        } else if (
-          strippedAdded.lines.some((l) => l.trim().length > 0) &&
-          stripVacuousIfsAndConstComparisons(strippedAdded.text).trim() === ''
-        ) {
-          enclosingFnWeakened = true;
+          weaknessDetail = `Access-control guard in ${targetFile} bypassed by unconditional early return`;
+        } else if (removedHadGuard && !addedHasGuard) {
+          const addedFns = extractNamedFunctions(strippedAdded.text);
+          if (addedFns.some((fn) => isWeakenedGuardFn(fn))) {
+            enclosingFnWeakened = true;
+          } else if (isEmptyOrNoOpStatements(strippedAdded.lines)) {
+            enclosingFnWeakened = true;
+          } else if (
+            strippedAdded.lines.some((l) => l.trim().length > 0) &&
+            (stripVacuousIfsAndConstComparisons(strippedAdded.text).trim() === '' ||
+              !hasDelegatedOrBooleanGuardText(strippedAdded.text))
+          ) {
+            enclosingFnWeakened = true;
+          }
         }
       }
 
-      if ((removedHadGuard && !addedHasGuard && (addedUnconditionalAllow || enclosingFnWeakened)) || (!addedHasGuard && enclosingFnWeakened)) {
+      if (enclosingFnWeakened || (removedHadGuard && !addedHasGuard && addedUnconditionalAllow)) {
         blastRadius.push({
           type: 'ACCESS_CONTROL_WEAKENED',
           file: targetFile,
-          detail: addedUnconditionalAllow
-            ? `Access-control guard in ${targetFile} replaced with unconditional return true`
-            : `Access-control guard in ${targetFile} removed or replaced with no-op body`,
+          detail:
+            weaknessDetail ||
+            (addedUnconditionalAllow
+              ? `Access-control guard in ${targetFile} replaced with unconditional return true`
+              : `Access-control guard in ${targetFile} removed or replaced with no-op/bypass body`),
         });
       }
     }
