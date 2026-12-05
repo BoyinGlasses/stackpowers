@@ -1907,10 +1907,30 @@ export function reviewScope({
     : [];
   const nonGoalTerms = extractNonGoalTerms(contract.non_goals);
 
+  const isMovedNonExemptToExempt = (f) => {
+    if (!isExemptStatePath(f.file, contract)) return false;
+    const oldPath = f.oldFile || f.renameFrom;
+    return Boolean(oldPath && oldPath !== f.file && !isExemptStatePath(oldPath, contract));
+  };
+
   for (const f of parsedFiles) {
     if (isExemptStatePath(f.file, contract)) {
       if (isDeferredWorkPath(f.file)) {
         deferredSuggestions.push(...extractDeferredItems(f, effectiveRepoRoot));
+      }
+      const oldPath = f.oldFile || f.renameFrom;
+      if (
+        allowedPaths.length > 0 &&
+        oldPath &&
+        oldPath !== f.file &&
+        !isExemptStatePath(oldPath, contract) &&
+        !pathMatchesAllowed(oldPath, allowedPaths)
+      ) {
+        extra.push({
+          type: 'OUT_OF_SCOPE_PATH',
+          file: oldPath,
+          detail: `Renamed source path "${oldPath}" is outside contract.scope.allowed_paths`,
+        });
       }
       continue;
     }
@@ -2036,16 +2056,19 @@ export function reviewScope({
 
   // 6. E20 Blast radius: broken exported consumer contracts & weakened access-control guards
   const prevRef = effectiveBase || (effectiveHead ? `${effectiveHead}~1` : 'HEAD');
-  for (const f of nonExemptFiles) {
-    if (/(test|spec|fixture)/i.test(f.file)) continue;
+  for (const f of parsedFiles) {
+    const movedIntoExempt = isMovedNonExemptToExempt(f);
+    if (isExemptStatePath(f.file, contract) && !movedIntoExempt) continue;
     const oldPath = f.oldFile || f.renameFrom || f.file;
+    const targetFile = movedIntoExempt ? oldPath : f.file;
+    if (/(test|spec|fixture)/i.test(targetFile)) continue;
     const prevText =
       gitRoot && typeof diffText !== 'string' && f.status !== 'added'
         ? readGitFileAtRef(effectiveRepoRoot, prevRef, oldPath)
         : null;
 
     let currText = null;
-    if (f.status !== 'deleted') {
+    if (f.status !== 'deleted' && !movedIntoExempt) {
       if (gitRoot && typeof diffText !== 'string' && effectiveHead) {
         currText = readGitFileAtRef(effectiveRepoRoot, effectiveHead, f.file);
       } else if (effectiveRepoRoot) {
@@ -2059,8 +2082,12 @@ export function reviewScope({
     const prevExports =
       prevText !== null ? extractExportsFromLines(prevText.split(/\r?\n/)) : extractExportsFromLines(f.removedLines);
     const currExports =
-      currText !== null ? extractExportsFromLines(currText.split(/\r?\n/)) : extractExportsFromLines(f.addedLines);
-    const addedDiffExports = extractExportsFromLines(f.addedLines);
+      movedIntoExempt
+        ? new Map()
+        : currText !== null
+          ? extractExportsFromLines(currText.split(/\r?\n/))
+          : extractExportsFromLines(f.addedLines);
+    const addedDiffExports = movedIntoExempt ? new Map() : extractExportsFromLines(f.addedLines);
 
     for (const [sym, prevInfo] of prevExports.entries()) {
       const currInfo = currExports.get(sym);
@@ -2074,8 +2101,8 @@ export function reviewScope({
         (addedInfo.requiredArity > prevInfo.requiredArity || addedInfo.maxArity < prevInfo.maxArity);
 
       if (!stillExported || signatureBroken) {
-        const consumerSet = new Set(findConsumersOfExport(effectiveRepoRoot, f.file, sym));
-        if (oldPath && oldPath !== f.file) {
+        const consumerSet = new Set(findConsumersOfExport(effectiveRepoRoot, targetFile, sym));
+        if (oldPath && oldPath !== targetFile) {
           for (const c of findConsumersOfExport(effectiveRepoRoot, oldPath, sym)) {
             consumerSet.add(c);
           }
@@ -2084,12 +2111,12 @@ export function reviewScope({
         if (consumers.length > 0) {
           blastRadius.push({
             type: 'BROKEN_CONSUMER_CONTRACT',
-            file: f.file,
+            file: targetFile,
             symbol: sym,
             consumers,
             detail: !stillExported
-              ? `Removed export "${sym}" in ${f.file} breaks consumer(s): ${consumers.join(', ')}`
-              : `Changed signature of "${sym}" in ${f.file} impacts consumer(s): ${consumers.join(', ')}`,
+              ? `Removed export "${sym}" in ${targetFile} breaks consumer(s): ${consumers.join(', ')}`
+              : `Changed signature of "${sym}" in ${targetFile} impacts consumer(s): ${consumers.join(', ')}`,
           });
         }
       }
@@ -2098,7 +2125,7 @@ export function reviewScope({
     const strippedRemoved = stripJsCommentsFromLines(f.removedLines);
     const strippedAdded = stripJsCommentsFromLines(f.addedLines);
     const isAuthFileOrFn =
-      /(auth|acl|perm|role|tenant|guard|admin)/i.test(f.file) ||
+      /(auth|acl|perm|role|tenant|guard|admin)/i.test(targetFile) ||
       /(require|verify|check|authorize)(?:Admin|Auth|Role|Perm|Access|Tenant)/i.test(
         `${strippedRemoved.text}\n${strippedAdded.text}`,
       );
@@ -2159,8 +2186,8 @@ export function reviewScope({
       if (removedHadGuard && !addedHasGuard && (addedUnconditionalAllow || enclosingFnWeakened)) {
         blastRadius.push({
           type: 'ACCESS_CONTROL_WEAKENED',
-          file: f.file,
-          detail: `Access-control guard in ${f.file} replaced with unconditional return true`,
+          file: targetFile,
+          detail: `Access-control guard in ${targetFile} replaced with unconditional return true`,
         });
       }
     }
