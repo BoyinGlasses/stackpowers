@@ -5,8 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { createReceipt } from '../tools/lib/evidence.mjs';
-import { detectTestWeakening } from '../tools/lib/gate.mjs';
+import { checkFreshness, createReceipt, resolveContractOwners } from '../tools/lib/evidence.mjs';
+import { detectTestWeakening, evaluateGate } from '../tools/lib/gate.mjs';
 import { babysitPR, checkIntegration, shipPR, shipStack } from '../tools/lib/integration.mjs';
 import { transitionTask } from '../tools/lib/task-graph.mjs';
 
@@ -1634,4 +1634,404 @@ test('Tier5 R3-F3: detectTestWeakening catches falsy-leading logical skip/only, 
     "+export const call = () => it('not-test', {\n+  skip,\n+}, () => {});",
   ].join('\n');
   assert.equal(detectTestWeakening(nonTestR3Diff).weakened, false);
+});
+
+// ============================================================================
+// Iteration 4 Finding 1: Owner-reassignment laundering & dual-owner self-approval
+// ============================================================================
+
+test('Tier5 R4-F1: transitionTask blocks owner-reassignment laundering and evidence/gate enforce all contract owners', (t) => {
+  const dualContract = makeContract({
+    owner: 'contract-owner',
+    endpoint: 'merged',
+    verification: { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: true },
+    authority: {
+      allow_write: true,
+      allow_merge: true,
+      allow_deploy: false,
+      allow_gate_change: true,
+      owner: 'auth-owner',
+    },
+  });
+
+  assert.deepEqual(resolveContractOwners(dualContract), ['contract-owner', 'auth-owner']);
+
+  const repoDir = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'csv.mjs'), 'export const ok = true;\n', 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(dualContract, null, 2), 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'ci-pass.json'), JSON.stringify({ status: 'pass', checks: ['unit'] }), 'utf8');
+  });
+
+  const headSha = gitHead(repoDir);
+  const contractPath = path.join(repoDir, '.stackpowers', 'contract.json');
+  const ciPath = path.join(repoDir, '.stackpowers', 'ci-pass.json');
+
+  const workerReceipt = writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/worker-a.json', dualContract, {
+    headSha,
+    actor: 'worker-a',
+  });
+  const authOwnerReceipt = writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/auth-owner.json', dualContract, {
+    headSha,
+    actor: 'auth-owner',
+  });
+  const contractOwnerReceipt = writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/contract-owner.json', dualContract, {
+    headSha,
+    actor: 'contract-owner',
+  });
+  const indReceipt = writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/ind.json', dualContract, {
+    headSha,
+    actor: 'verifier-ind',
+  });
+
+  // 1. Direct VERIFYING -> ACCEPTED --owner reviewer-b laundering attempt must fail
+  const launderGraphPath = path.join(repoDir, '.stackpowers', 'r4-launder.json');
+  fs.writeFileSync(
+    launderGraphPath,
+    JSON.stringify(
+      {
+        graph_id: 'r4-launder',
+        contract_ref: '.stackpowers/contract.json',
+        nodes: [
+          {
+            id: 'A',
+            title: 'Task A',
+            state: 'VERIFYING',
+            owner: 'worker-a',
+            branch: 'main',
+            worktree: null,
+            depends_on: [],
+            contract_ref: '.stackpowers/contract.json',
+            evidence_ref: '.stackpowers/runs/t5/worker-a.json',
+            invalidated_by: [],
+          },
+        ],
+      },
+      null,
+      2,
+    ),
+    'utf8',
+  );
+  const cliLaunder = runSp([
+    'task',
+    'transition',
+    '--graph',
+    launderGraphPath,
+    '--id',
+    'A',
+    '--to',
+    'ACCEPTED',
+    '--owner',
+    'reviewer-b',
+    '--repo',
+    repoDir,
+    '--json',
+  ]);
+  assert.equal(cliLaunder.status, 1, `Expected --owner reassignment laundering to fail: ${cliLaunder.stdout}`);
+  assert.match(cliLaunder.json?.error || '', /E05_SELF_APPROVAL/);
+  const afterLaunder = JSON.parse(fs.readFileSync(launderGraphPath, 'utf8'));
+  assert.equal(afterLaunder.nodes[0].state, 'VERIFYING');
+  assert.equal(afterLaunder.nodes[0].owner, 'worker-a');
+
+  // 2. Multi-step laundering: RUNNING (worker-a) -> VERIFYING (--owner reviewer-b) -> ACCEPTED (receipt actor worker-a)
+  const multiStepGraph = {
+    graph_id: 'r4-multi-launder',
+    contract_ref: '.stackpowers/contract.json',
+    nodes: [
+      {
+        id: 'A',
+        title: 'Task A',
+        state: 'RUNNING',
+        owner: 'worker-a',
+        branch: 'main',
+        worktree: null,
+        depends_on: [],
+        contract_ref: '.stackpowers/contract.json',
+        evidence_ref: '.stackpowers/runs/t5/worker-a.json',
+        invalidated_by: [],
+      },
+    ],
+  };
+  const stepVerifying = transitionTask({
+    graph: multiStepGraph,
+    id: 'A',
+    to: 'VERIFYING',
+    owner: 'reviewer-b',
+    repoDir,
+  });
+  assert.equal(stepVerifying.exitCode, 0, stepVerifying.error);
+  const stepAcceptLaunder = transitionTask({
+    graph: stepVerifying.graph,
+    id: 'A',
+    to: 'ACCEPTED',
+    receipt: workerReceipt,
+    repoDir,
+  });
+  assert.equal(stepAcceptLaunder.exitCode, 1);
+  assert.match(stepAcceptLaunder.error || '', /E05_SELF_APPROVAL/);
+
+  // Positive control: --owner reassignment with truly independent verifier succeeds
+  const okReassign = runSp([
+    'task',
+    'transition',
+    '--graph',
+    launderGraphPath,
+    '--id',
+    'A',
+    '--to',
+    'ACCEPTED',
+    '--owner',
+    'reviewer-b',
+    '--evidence',
+    '.stackpowers/runs/t5/ind.json',
+    '--repo',
+    repoDir,
+    '--json',
+  ]);
+  assert.equal(okReassign.status, 0, okReassign.stdout);
+
+  // 3. evaluateGate rejects BOTH contract.owner and contract.authority.owner on E05_SELF_APPROVAL
+  for (const [label, receiptRel] of [
+    ['authority.owner', '.stackpowers/runs/t5/auth-owner.json'],
+    ['contract.owner', '.stackpowers/runs/t5/contract-owner.json'],
+  ]) {
+    const receiptPath = path.join(repoDir, receiptRel);
+    const cliGate = runSp(['gate', 'evaluate', '--contract', contractPath, '--receipt', receiptPath, '--repo', repoDir, '--json']);
+    assert.equal(cliGate.status, 1, `Expected gate E05_SELF_APPROVAL for ${label}: ${cliGate.stdout}`);
+    assert.ok(cliGate.json?.violations?.some((v) => v.code === 'E05_SELF_APPROVAL'));
+  }
+
+  // 4. checkFreshness & evaluateGate reject equivalence_justification approved_by authority.owner when contract.owner is set
+  for (const selfApprover of ['auth-owner', 'contract-owner']) {
+    const staleEqReceipt = {
+      ...indReceipt,
+      artifact: { kind: 'git-commit', identity: '0000000000000000000000000000000000000000' },
+      equivalence_justification: { reason: 'docs-only delta', approved_by: selfApprover },
+    };
+    const freshRes = checkFreshness({ receipt: staleEqReceipt, contract: dualContract, repoDir });
+    assert.equal(freshRes.fresh, false, `Expected checkFreshness to reject approved_by=${selfApprover}`);
+    assert.equal(freshRes.code, 'E07');
+
+    const gateRes = evaluateGate({ contract: dualContract, receipt: staleEqReceipt, repoDir, baseDir: repoDir });
+    assert.equal(gateRes.exitCode, 1);
+    assert.ok(gateRes.violations.some((v) => v.code === 'E07_STALE_EVIDENCE'));
+  }
+
+  // 5. evaluateGate rejects gate_change_approved_by === authority.owner when contract.owner is also set
+  const weakDiff = [
+    'diff --git a/tests/app.test.mjs b/tests/app.test.mjs',
+    '--- a/tests/app.test.mjs',
+    '+++ b/tests/app.test.mjs',
+    '@@ -1 +1 @@',
+    "-it('checks', () => {",
+    "+it.skip('checks', () => {",
+  ].join('\n');
+  for (const selfGateApprover of ['auth-owner', 'contract-owner']) {
+    const gateWeakSelf = evaluateGate({
+      contract: dualContract,
+      receipt: indReceipt,
+      repoDir,
+      baseDir: repoDir,
+      diffText: weakDiff,
+      gateChangeApprovedBy: selfGateApprover,
+    });
+    assert.equal(gateWeakSelf.exitCode, 1, `Expected E05_TEST_WEAKENING when gateChangeApprovedBy=${selfGateApprover}`);
+    assert.ok(gateWeakSelf.violations.some((v) => v.code === 'E05_TEST_WEAKENING'));
+  }
+
+  // Positive controls: independent verifier + independent approver pass
+  const okGate = evaluateGate({ contract: dualContract, receipt: indReceipt, repoDir, baseDir: repoDir });
+  assert.equal(okGate.exitCode, 0, JSON.stringify(okGate));
+
+  const okEqReceipt = {
+    ...indReceipt,
+    artifact: { kind: 'git-commit', identity: '0000000000000000000000000000000000000000' },
+    equivalence_justification: { reason: 'docs-only delta', approved_by: 'ind-approver' },
+  };
+  assert.equal(checkFreshness({ receipt: okEqReceipt, contract: dualContract, repoDir }).fresh, true);
+  assert.equal(
+    evaluateGate({ contract: dualContract, receipt: okEqReceipt, repoDir, baseDir: repoDir }).exitCode,
+    0,
+  );
+  assert.equal(
+    evaluateGate({
+      contract: dualContract,
+      receipt: indReceipt,
+      repoDir,
+      baseDir: repoDir,
+      diffText: weakDiff,
+      gateChangeApprovedBy: 'ind-approver',
+    }).exitCode,
+    0,
+  );
+  assert.ok(fs.existsSync(ciPath));
+});
+
+// ============================================================================
+// Iteration 4 Finding 2: this.skip/todo & >3-line distant custom TestContext
+// ============================================================================
+
+test('Tier5 R4-F2: detectTestWeakening, evaluateGate --diff-base, and reviewScope catch this.skip/todo and distant custom TestContext without false positives', (t) => {
+  const contract = makeContract({
+    scope: {
+      rule: 'csv and tests',
+      allowed_paths: ['src/csv.mjs', 'tests/*.test.mjs'],
+      forbidden_abstractions: [],
+      forbidden_writes: false,
+    },
+  });
+
+  const testFileLines = [
+    "import { it, test } from 'node:test';",
+    "import assert from 'node:assert/strict';",
+    '',
+    'class Helper {',
+    '  skip() {}',
+    '}',
+    '',
+    "it('distant custom ctx test', (tc) => {",
+    '  const a = 1;',
+    '  const b = 2;',
+    '  const c = 3;',
+    '  const d = 4;',
+    '  const e = 5;',
+    '  const helper = new Helper();',
+    '  assert.equal(a + b + c + d + e, 15);',
+    '  assert.ok(helper);',
+    '});',
+    '',
+    "test('function callback test', function () {",
+    '  const x = 10;',
+    '  const y = 20;',
+    '  const z = 30;',
+    '  const w = 40;',
+    '  assert.equal(x + y + z + w, 100);',
+    '});',
+    '',
+  ];
+
+  const repoDir = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'tests'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'csv.mjs'), 'export const ok = true;\n', 'utf8');
+    fs.writeFileSync(path.join(dir, 'tests', 'app.test.mjs'), testFileLines.join('\n'), 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
+  });
+
+  const contractPath = path.join(repoDir, '.stackpowers', 'contract.json');
+  writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/receipt.json', contract);
+  const receiptPath = path.join(repoDir, '.stackpowers', 'runs/t5/receipt.json');
+
+  // 1. Safe control: adding helper.skip() >3 lines below `it('...', (tc) =>` must NOT trigger false positive
+  const safeUpdated = [...testFileLines];
+  safeUpdated.splice(15, 0, '  helper.skip();', "  const note = 'this.skip()';");
+  fs.writeFileSync(path.join(repoDir, 'tests', 'app.test.mjs'), safeUpdated.join('\n'), 'utf8');
+
+  const safeGate = runSp([
+    'gate',
+    'evaluate',
+    '--contract',
+    contractPath,
+    '--receipt',
+    receiptPath,
+    '--repo',
+    repoDir,
+    '--diff-base',
+    'HEAD',
+    '--json',
+  ]);
+  assert.equal(safeGate.status, 0, `Expected helper.skip() and string literal to pass: ${safeGate.stdout}`);
+
+  const safeScope = runSp(['scope', 'review', '--contract', contractPath, '--repo', repoDir, '--json']);
+  assert.equal(safeScope.status, 0, `Expected safe scope review to pass: ${safeScope.stdout}`);
+
+  // 2. Distant custom TestContext `tc.skip('later')` added >3 lines below `it(` header (standard -U3 diff omits `it(` header)
+  const tcSkipLines = [...testFileLines];
+  tcSkipLines.splice(15, 0, "  tc.skip('later');");
+  fs.writeFileSync(path.join(repoDir, 'tests', 'app.test.mjs'), tcSkipLines.join('\n'), 'utf8');
+
+  const rawU3Diff = execFileSync('git', ['-C', repoDir, 'diff', 'HEAD', '--'], { encoding: 'utf8' });
+  const rawU3Body = rawU3Diff
+    .split(/\r?\n/)
+    .filter((l) => !l.startsWith('@@'))
+    .join('\n');
+  assert.equal(rawU3Body.includes('(tc) =>'), false, 'Sanity check: -U3 hunk body must omit (tc) => header');
+  assert.equal(detectTestWeakening(rawU3Diff).weakened, false, 'Without repoDir, -U3 diff alone lacks (tc) => header');
+
+  const gateTcSkip = runSp([
+    'gate',
+    'evaluate',
+    '--contract',
+    contractPath,
+    '--receipt',
+    receiptPath,
+    '--repo',
+    repoDir,
+    '--diff-base',
+    'HEAD',
+    '--json',
+  ]);
+  assert.equal(gateTcSkip.status, 1, `Expected distant tc.skip() to fail gate evaluate: ${gateTcSkip.stdout}`);
+  assert.ok(gateTcSkip.json?.violations?.some((v) => v.code === 'E05_TEST_WEAKENING' && v.type === 'SKIPPED_TEST'));
+
+  const scopeTcSkip = runSp(['scope', 'review', '--contract', contractPath, '--repo', repoDir, '--json']);
+  assert.equal(scopeTcSkip.status, 1, `Expected distant tc.skip() to fail scope review: ${scopeTcSkip.stdout}`);
+  assert.ok(scopeTcSkip.json?.threshold_weakening?.some((w) => w.type === 'SKIPPED_TEST'));
+
+  // 3. Committed distant `tc.todo('soon')` checked via --base HEAD~1 --head HEAD
+  const tcTodoLines = [...testFileLines];
+  tcTodoLines.splice(15, 0, "  tc.todo('soon');");
+  fs.writeFileSync(path.join(repoDir, 'tests', 'app.test.mjs'), tcTodoLines.join('\n'), 'utf8');
+  const commitSha = gitCommit(repoDir, 'test: add distant tc.todo');
+  writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/receipt.json', contract, { headSha: commitSha });
+
+  const committedScope = runSp([
+    'scope',
+    'review',
+    '--contract',
+    contractPath,
+    '--repo',
+    repoDir,
+    '--base',
+    'HEAD~1',
+    '--head',
+    commitSha,
+    '--json',
+  ]);
+  assert.equal(committedScope.status, 1, committedScope.stdout);
+  assert.ok(committedScope.json?.threshold_weakening?.some((w) => w.type === 'SKIPPED_TEST'));
+
+  // 4. `this.skip('later')` and `this.todo('later')` inside `function ()` callback >3 lines below header
+  for (const callExpr of ["  this.skip('later');", "  this.todo('later');", '  this . skip();']) {
+    const thisSkipLines = [...testFileLines];
+    thisSkipLines.splice(23, 0, callExpr);
+    fs.writeFileSync(path.join(repoDir, 'tests', 'app.test.mjs'), thisSkipLines.join('\n'), 'utf8');
+
+    const gateThis = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      contractPath,
+      '--receipt',
+      receiptPath,
+      '--repo',
+      repoDir,
+      '--diff-base',
+      'HEAD',
+      '--json',
+    ]);
+    assert.equal(gateThis.status, 1, `Expected ${callExpr.trim()} to fail gate evaluate: ${gateThis.stdout}`);
+    assert.ok(gateThis.json?.violations?.some((v) => v.code === 'E05_TEST_WEAKENING'));
+  }
+
+  // 5. Non-test file with this.skip() / tc.skip() must not trigger false positives
+  const nonTestDiff = [
+    'diff --git a/src/runner.mjs b/src/runner.mjs',
+    '--- a/src/runner.mjs',
+    '+++ b/src/runner.mjs',
+    '@@ -1 +1,3 @@',
+    '-export function run() {}',
+    "+export function run(tc) { this.skip('item'); tc.todo('item'); }",
+  ].join('\n');
+  assert.equal(detectTestWeakening(nonTestDiff).weakened, false);
 });
