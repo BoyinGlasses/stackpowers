@@ -1,4 +1,4 @@
-import { checkFreshness, validateReceipt } from './evidence.mjs';
+import { checkFreshness, resolveContractOwners, validateReceipt } from './evidence.mjs';
 
 export const TELEMETRY_UNAVAILABLE = 'unavailable';
 
@@ -327,6 +327,8 @@ export function checkEvidenceReuseEligibility({
   headSha = null,
   verifierPath = null,
   verifierRevision = null,
+  owner = null,
+  ownerHistory = [],
   baseDir = process.cwd(),
 } = {}) {
   if (!isPlainObject(receipt)) {
@@ -349,14 +351,42 @@ export function checkEvidenceReuseEligibility({
     headSha,
     verifierPath,
     verifierRevision,
+    owner,
+    ownerHistory,
   });
 
-  const reusable = validation.valid && receipt.verdict === 'PASS' && freshness.fresh;
+  const independentRequired =
+    typeof contract?.verification === 'object' &&
+    contract?.verification?.independent_required === true;
+  let selfApprovalError = null;
+  if (independentRequired) {
+    const receiptActor = typeof receipt.actor === 'string' ? receipt.actor.trim() : '';
+    const owners = new Set(
+      [
+        ...resolveContractOwners(contract),
+        typeof owner === 'string' && owner.trim() ? owner.trim() : null,
+        ...(Array.isArray(ownerHistory)
+          ? ownerHistory.map((o) => (typeof o === 'string' && o.trim() ? o.trim() : null))
+          : []),
+      ].filter(Boolean),
+    );
+    if (receiptActor && owners.has(receiptActor)) {
+      selfApprovalError = {
+        code: 'E05_SELF_APPROVAL',
+        message: `Actor "${receiptActor}" cannot self-approve receipt when independent verification is required.`,
+      };
+    }
+  }
+
+  const errors = selfApprovalError ? [...validation.errors, selfApprovalError] : validation.errors;
+  const reusable = validation.valid && receipt.verdict === 'PASS' && freshness.fresh && !selfApprovalError;
   let reason = 'Receipt is valid, PASS, and fresh; reusable at T0 without re-running semantic steps.';
   if (!validation.valid) {
     reason = `Receipt failed validation: ${validation.errors.map((e) => e.message).join('; ')}`;
   } else if (receipt.verdict !== 'PASS') {
     reason = `Receipt verdict is ${receipt.verdict} (only PASS receipts are reusable).`;
+  } else if (selfApprovalError) {
+    reason = `Receipt rejected (E05_SELF_APPROVAL): ${selfApprovalError.message}`;
   } else if (!freshness.fresh) {
     reason = `Receipt is stale or mismatched (${freshness.code}): ${freshness.mismatches.map((m) => m.message).join('; ')}`;
   } else if (freshness.justified) {
@@ -368,7 +398,7 @@ export function checkEvidenceReuseEligibility({
     justified: freshness.justified,
     verdict: receipt.verdict ?? null,
     reason,
-    errors: validation.errors,
+    errors,
     mismatches: freshness.mismatches,
     required_tier: reusable ? 'T0' : 'T2',
   };
@@ -386,6 +416,8 @@ export function routeBudget({
   headSha = null,
   verifierPath = null,
   verifierRevision = null,
+  owner = null,
+  ownerHistory = [],
   baseDir = process.cwd(),
 } = {}) {
   const normalizedStepType = typeof stepType === 'string' ? stepType.trim().toLowerCase() : '';
@@ -490,6 +522,8 @@ export function routeBudget({
         headSha,
         verifierPath,
         verifierRevision,
+        owner,
+        ownerHistory,
         baseDir,
       })
     : null;
