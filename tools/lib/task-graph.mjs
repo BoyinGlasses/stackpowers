@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { checkFreshness, validateReceipt } from './evidence.mjs';
+import { checkFreshness, resolveContractOwner, validateReceipt } from './evidence.mjs';
 import { checkIntegration, endpointRank, evaluateCiStatus, resolveAuthority } from './integration.mjs';
 
 export const TASK_STATES = [
@@ -950,6 +950,33 @@ export function transitionTask({
       const code = resolvedReceipt.verdict === 'FAIL' ? 1 : 2;
       return reject(code, `Cannot accept "${id}": evidence receipt verdict is ${resolvedReceipt.verdict}`);
     }
+    const independentRequired =
+      typeof resolvedContract?.verification === 'object' &&
+      resolvedContract?.verification?.independent_required === true;
+    if (independentRequired) {
+      const receiptActor = isNonEmptyString(resolvedReceipt.actor) ? resolvedReceipt.actor.trim() : '';
+      const owners = new Set(
+        [
+          resolveContractOwner(resolvedContract),
+          isNonEmptyString(resolvedContract?.authority?.owner) ? resolvedContract.authority.owner.trim() : null,
+          isNonEmptyString(nextOwner) ? nextOwner.trim() : null,
+        ].filter(Boolean),
+      );
+      if (receiptActor && owners.has(receiptActor)) {
+        return reject(
+          1,
+          `Cannot accept "${id}" (E05_SELF_APPROVAL): actor "${receiptActor}" cannot self-approve when independent verification is required.`,
+          {
+            violations: [
+              {
+                code: 'E05_SELF_APPROVAL',
+                message: `Actor "${receiptActor}" cannot self-approve task "${id}" requiring independent verification`,
+              },
+            ],
+          },
+        );
+      }
+    }
     if (resolvedContract || effectiveRepoDir) {
       const fresh = checkFreshness({
         receipt: resolvedReceipt,
@@ -978,6 +1005,7 @@ export function transitionTask({
       contract: resolvedContract,
       receipt: resolvedReceipt,
       baseDir: effectiveRepoDir || effectiveBase,
+      owner: nextOwner,
     });
     if (intRes.exitCode !== 0) {
       return reject(
