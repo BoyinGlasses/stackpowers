@@ -558,7 +558,14 @@ export function detectTestWeakening(diffText = '') {
       } else if (isPlusTest && /\b(assert(?:\.\w+)?|expect\s*\(|\.toThrow|\.rejects|strictEqual|deepStrictEqual)\b/.test(content)) {
         addedAssertions++;
       }
-      if (/\b(?:it|test|describe)\.(?:skip|only)\b|\b(?:xit|xtest|xdescribe)\s*\(|skip\s*:\s*true/.test(content)) {
+      const hasSkippedMethod =
+        /\b(?:it|test|describe)\.(?:skip|only)\b|\b(?:xit|xtest|xdescribe)\s*\(/.test(content) ||
+        (isPlusTest && /\b(?:it|test|describe)\.todo\b/.test(content));
+      const hasSkippedOption =
+        isPlusTest &&
+        (/\bskip\s*:\s*(?!(?:false|null|undefined|0+(?:\.0+)?)\b(?![.xXbBoO\da-fA-F_])|''|""|``)(?:true\b|['"`]|\S)/.test(content) ||
+          /\bonly\s*:\s*true\b/.test(content));
+      if (hasSkippedMethod || hasSkippedOption) {
         findings.push({
           type: 'SKIPPED_TEST',
           file: plusFile,
