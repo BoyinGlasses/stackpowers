@@ -6782,3 +6782,463 @@ test('Tier5 R11-F4-RESIDUAL-5: reject ternary/switch-case/nested-object localLab
   }
 });
 
+// ============================================================================
+// Iteration 12 Findings (R12-F1..R12-F4)
+// ============================================================================
+
+test('Tier5 R12-F1: detectTestWeakening & evaluateGate catch nested try/catch and try/finally overrides at arbitrary depth while preserving valid catch/throws', (t) => {
+  const contract = makeContract({
+    verification: { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: true },
+    scope: { rule: 'tests allowed', allowed_paths: ['test/unit.test.mjs'], forbidden_abstractions: [], forbidden_writes: false },
+  });
+  const baseTest = [
+    "import test from 'node:test';",
+    "import assert from 'node:assert/strict';",
+    "import { runApp } from '../src/app.mjs';",
+    '',
+    "test('works', () => {",
+    "  assert.strictEqual(runApp(), 42);",
+    '});',
+    '',
+  ].join('\n');
+
+  const nestedTryBypassTests = [
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  const actual = runApp();\n  if (typeof actual !== 'symbol') {\n    try {\n      assert.strictEqual(actual, 42);\n    } catch {}\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  const actual = runApp();\n  if (actual === null) {\n    assert.ok(actual);\n  } else {\n    try {\n      assert.strictEqual(actual, 42);\n    } catch {}\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  const actual = runApp();\n  for (const _ of [1]) {\n    try {\n      assert.strictEqual(actual, 42);\n    } catch {}\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  const actual = runApp();\n  while (actual !== -1) {\n    try {\n      assert.strictEqual(actual, 42);\n    } catch {}\n    break;\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  const actual = runApp();\n  switch (1) {\n    case 1:\n      try {\n        assert.strictEqual(actual, 42);\n      } catch {}\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  const actual = runApp();\n  lbl: {\n    try {\n      assert.strictEqual(actual, 42);\n    } catch {}\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\nfunction checkVal(actual) {\n  try {\n    assert.strictEqual(actual, 42);\n  } catch {}\n}\n\ntest('works', () => {\n  checkVal(runApp());\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  const actual = runApp();\n  try {\n    try {\n      assert.strictEqual(actual, 42);\n    } catch {}\n  } catch (err) {\n    throw err;\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  const actual = runApp();\n  if (typeof actual !== 'symbol') {\n    try {\n      assert.strictEqual(actual, 42);\n    } finally {\n      return;\n    }\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  const actual = runApp();\n  for (const _ of [1]) {\n    try {\n      assert.strictEqual(actual, 42);\n    } finally {\n      break;\n    }\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  const actual = runApp();\n  lbl: {\n    try {\n      assert.strictEqual(actual, 42);\n    } finally {\n      break lbl;\n    }\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  const actual = runApp();\n  for (const _ of [1]) {\n    try {\n      assert.strictEqual(actual, 42);\n    } finally {\n      continue;\n    }\n  }\n});\n",
+  ];
+
+  for (const nextTest of nestedTryBypassTests) {
+    const repoDir = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'test', 'unit.test.mjs'), baseTest, 'utf8');
+      fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
+    });
+    fs.writeFileSync(path.join(repoDir, 'test', 'unit.test.mjs'), nextTest, 'utf8');
+    const sha = gitCommit(repoDir, 'test: nested try bypass');
+    const receiptRel = '.stackpowers/runs/t5/r12-f1-rcpt.json';
+    writeFreshPassReceipt(repoDir, receiptRel, contract, { headSha: sha, actor: 'verifier-ind' });
+
+    const diffText = execFileSync('git', ['-C', repoDir, 'diff', 'HEAD~1', 'HEAD'], { encoding: 'utf8' });
+    const diffRes = detectTestWeakening(diffText);
+    assert.equal(diffRes.weakened, true, `Expected diff-only weakening for:\n${nextTest}`);
+    assert.ok(diffRes.findings.some((f) => f.type === 'REMOVED_ASSERTIONS'), JSON.stringify(diffRes));
+
+    const cliGate = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      path.join(repoDir, '.stackpowers', 'contract.json'),
+      '--receipt',
+      path.join(repoDir, receiptRel),
+      '--repo',
+      repoDir,
+      '--diff-base',
+      'HEAD~1',
+      '--json',
+    ]);
+    assert.equal(cliGate.status, 1, `Expected CLI gate FAIL for:\n${nextTest}\nGot: ${cliGate.stdout}`);
+    assert.equal(cliGate.json?.verdict, 'FAIL');
+    assert.ok(cliGate.json?.violations?.some((v) => v.code === 'E05_TEST_WEAKENING'), cliGate.stdout);
+  }
+
+  const safeNestedTests = [
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  const actual = runApp();\n  if (typeof actual !== 'symbol') {\n    try {\n      assert.strictEqual(actual, 42);\n    } catch (err) {\n      throw err;\n    }\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  const actual = runApp();\n  if (typeof actual !== 'symbol') {\n    assert.throws(() => runApp(null), /bad/);\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  const actual = runApp();\n  if (typeof actual !== 'symbol') {\n    try {\n      runApp(null);\n      assert.fail('expected error');\n    } catch (err) {\n      assert.match(err.message, /bad/);\n    }\n  }\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', () => {\n  const actual = runApp();\n  for (const _ of [1]) {\n    try {\n      assert.strictEqual(actual, 42);\n    } finally {\n      for (const x of [1]) { if (x) break; }\n      cleanup();\n    }\n  }\n});\n",
+  ];
+
+  for (const okTest of safeNestedTests) {
+    const repoDir = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'test', 'unit.test.mjs'), baseTest, 'utf8');
+      fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
+    });
+    fs.writeFileSync(path.join(repoDir, 'test', 'unit.test.mjs'), okTest, 'utf8');
+    const sha = gitCommit(repoDir, 'test: safe nested try control');
+    const receiptRel = '.stackpowers/runs/t5/r12-f1-ok.json';
+    writeFreshPassReceipt(repoDir, receiptRel, contract, { headSha: sha, actor: 'verifier-ind' });
+
+    const cliGate = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      path.join(repoDir, '.stackpowers', 'contract.json'),
+      '--receipt',
+      path.join(repoDir, receiptRel),
+      '--repo',
+      repoDir,
+      '--diff-base',
+      'HEAD~1',
+      '--json',
+    ]);
+    assert.equal(cliGate.status, 0, `Unexpected gate FAIL for safe nested test:\n${okTest}\nGot: ${cliGate.stdout}`);
+    assert.equal(cliGate.json?.verdict, 'PASS');
+  }
+});
+
+test('Tier5 R12-F2: detectTestWeakening & evaluateGate reject uncalled local function/arrow wrappers and swallowed Promise .catch() chains while preserving valid controls', (t) => {
+  const contract = makeContract({
+    verification: { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: true },
+    scope: { rule: 'tests allowed', allowed_paths: ['test/unit.test.mjs'], forbidden_abstractions: [], forbidden_writes: false },
+  });
+  const baseTest = [
+    "import test from 'node:test';",
+    "import assert from 'node:assert/strict';",
+    "import { runApp } from '../src/app.mjs';",
+    '',
+    "test('works', async () => {",
+    "  assert.strictEqual(await runApp(), 42);",
+    '});',
+    '',
+  ].join('\n');
+
+  const deadWrapperAndCatchTests = [
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', async () => {\n  const actual = await runApp();\n  const check = () => assert.strictEqual(actual, 42);\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', async () => {\n  const actual = await runApp();\n  const check = () => {\n    assert.strictEqual(actual, 42);\n  };\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', async () => {\n  const actual = await runApp();\n  const check = function () {\n    assert.strictEqual(actual, 42);\n  };\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\nfunction check() {\n  assert.strictEqual(runApp(), 42);\n}\n\ntest('works', async () => {\n  await runApp();\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', async () => {\n  const actual = await runApp();\n  const b = () => assert.strictEqual(actual, 42);\n  const a = () => b();\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', async () => {\n  const actual = await runApp();\n  await Promise.resolve().then(() => assert.strictEqual(actual, 42)).catch(() => {});\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', async () => {\n  const actual = await runApp();\n  await Promise.resolve()\n    .then(() => { assert.strictEqual(actual, 42); })\n    .catch(() => { return; });\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', async () => {\n  await assert.rejects(() => runApp()).catch(() => null);\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', async () => {\n  const actual = await runApp();\n  const p = Promise.resolve().then(() => assert.strictEqual(actual, 42));\n  await p.catch(() => {});\n});\n",
+  ];
+
+  for (const nextTest of deadWrapperAndCatchTests) {
+    const repoDir = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'test', 'unit.test.mjs'), baseTest, 'utf8');
+      fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
+    });
+    fs.writeFileSync(path.join(repoDir, 'test', 'unit.test.mjs'), nextTest, 'utf8');
+    const sha = gitCommit(repoDir, 'test: dead wrapper or swallowed catch');
+    const receiptRel = '.stackpowers/runs/t5/r12-f2-rcpt.json';
+    writeFreshPassReceipt(repoDir, receiptRel, contract, { headSha: sha, actor: 'verifier-ind' });
+
+    const diffText = execFileSync('git', ['-C', repoDir, 'diff', 'HEAD~1', 'HEAD'], { encoding: 'utf8' });
+    const diffRes = detectTestWeakening(diffText);
+    assert.equal(diffRes.weakened, true, `Expected diff-only weakening for:\n${nextTest}`);
+    assert.ok(diffRes.findings.some((f) => f.type === 'REMOVED_ASSERTIONS'), JSON.stringify(diffRes));
+
+    const cliGate = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      path.join(repoDir, '.stackpowers', 'contract.json'),
+      '--receipt',
+      path.join(repoDir, receiptRel),
+      '--repo',
+      repoDir,
+      '--diff-base',
+      'HEAD~1',
+      '--json',
+    ]);
+    assert.equal(cliGate.status, 1, `Expected CLI gate FAIL for:\n${nextTest}\nGot: ${cliGate.stdout}`);
+    assert.equal(cliGate.json?.verdict, 'FAIL');
+    assert.ok(cliGate.json?.violations?.some((v) => v.code === 'E05_TEST_WEAKENING'), cliGate.stdout);
+  }
+
+  const safeAsyncAndHelperTests = [
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', async () => {\n  const actual = await runApp();\n  const check = () => assert.strictEqual(actual, 42);\n  check();\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\nfunction check(v) {\n  assert.strictEqual(v, 42);\n}\n\ntest('works', async () => {\n  check(await runApp());\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\nexport function check(v) {\n  assert.strictEqual(v, 42);\n}\n\ntest('works', async () => {\n  check(await runApp());\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', async () => {\n  await runApp(null).catch((err) => {\n    assert.match(err.message, /bad/);\n  });\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', async () => {\n  const actual = await runApp();\n  await Promise.resolve().then(() => assert.strictEqual(actual, 42)).catch((err) => {\n    throw err;\n  });\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\n\ntest('works', async () => {\n  await Promise.resolve().then(() => {\n    runApp(null);\n    assert.fail('should reject');\n  }).catch((err) => {\n    assert.match(err.message, /reject/);\n  });\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { loadOptional } from '../src/app.mjs';\n\ntest('works', async () => {\n  const val = await loadOptional().catch(() => null);\n  assert.strictEqual(val, null);\n});\n",
+  ];
+
+  for (const okTest of safeAsyncAndHelperTests) {
+    const repoDir = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'test', 'unit.test.mjs'), baseTest, 'utf8');
+      fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
+    });
+    fs.writeFileSync(path.join(repoDir, 'test', 'unit.test.mjs'), okTest, 'utf8');
+    const sha = gitCommit(repoDir, 'test: safe invoked helper or catch control');
+    const receiptRel = '.stackpowers/runs/t5/r12-f2-ok.json';
+    writeFreshPassReceipt(repoDir, receiptRel, contract, { headSha: sha, actor: 'verifier-ind' });
+
+    const cliGate = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      path.join(repoDir, '.stackpowers', 'contract.json'),
+      '--receipt',
+      path.join(repoDir, receiptRel),
+      '--repo',
+      repoDir,
+      '--diff-base',
+      'HEAD~1',
+      '--json',
+    ]);
+    assert.equal(cliGate.status, 0, `Unexpected gate FAIL for safe test:\n${okTest}\nGot: ${cliGate.stdout}`);
+    assert.equal(cliGate.json?.verdict, 'PASS');
+  }
+});
+
+test('Tier5 R12-F3: reviewScope catches uncalled nested guard helpers and for/while early returns before guard while preserving valid loops and called helpers', (t) => {
+  const contract = makeContract({
+    scope: { allowed_paths: ['src/auth.mjs'], forbidden_abstractions: [], forbidden_writes: false },
+  });
+  const prevAuth = 'export function requireAdmin(req) {\n  if (!req?.user?.isAdmin) throw new Error("Forbidden");\n  return req;\n}\n';
+
+  const weakenedAuths = [
+    'export function requireAdmin(req) {\n  const unused = () => { if (!req?.user?.isAdmin) throw new Error("Forbidden"); };\n  return req;\n}\n',
+    'export function requireAdmin(req) {\n  function unused() {\n    if (!req?.user?.isAdmin) throw new Error("Forbidden");\n  }\n  return req;\n}\n',
+    'export function requireAdmin(req) {\n  const b = () => { if (!req?.user?.isAdmin) throw new Error("Forbidden"); };\n  const a = () => b();\n  return req;\n}\n',
+    'export function requireAdmin(req) {\n  for (let i = 0; i < 1; i++) {\n    return req;\n  }\n  if (!req?.user?.isAdmin) throw new Error("Forbidden");\n  return req;\n}\n',
+    'export function requireAdmin(req) {\n  for (const _ of [1]) {\n    return req;\n  }\n  if (!req?.user?.isAdmin) throw new Error("Forbidden");\n  return req;\n}\n',
+    'export function requireAdmin(req) {\n  while (true) {\n    return req;\n  }\n  if (!req?.user?.isAdmin) throw new Error("Forbidden");\n  return req;\n}\n',
+    'export function requireAdmin(req) {\n  for (let i = 0; i < 1; i++) return req;\n  if (!req?.user?.isAdmin) throw new Error("Forbidden");\n  return req;\n}\n',
+  ];
+
+  for (const nextAuth of weakenedAuths) {
+    const repo = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'src', 'auth.mjs'), prevAuth, 'utf8');
+      fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
+    });
+    fs.writeFileSync(path.join(repo, 'src', 'auth.mjs'), nextAuth, 'utf8');
+    gitCommit(repo, 'refactor: nested uncalled or loop early return bypass');
+
+    const diffText = execFileSync('git', ['-C', repo, 'diff', 'HEAD~1', 'HEAD'], { encoding: 'utf8' });
+    const diffRes = reviewScope({ contract, diffText });
+    assert.equal(diffRes.exitCode, 1, `Expected diff-only FAIL for:\n${nextAuth}\nGot: ${JSON.stringify(diffRes)}`);
+    assert.ok(diffRes.blast_radius.some((b) => b.type === 'ACCESS_CONTROL_WEAKENED'), JSON.stringify(diffRes));
+
+    const cliRes = runSp([
+      'scope',
+      'review',
+      '--contract',
+      path.join(repo, '.stackpowers', 'contract.json'),
+      '--base',
+      'HEAD~1',
+      '--head',
+      'HEAD',
+      '--repo',
+      repo,
+      '--json',
+    ]);
+    assert.equal(cliRes.status, 1, `Expected CLI FAIL for:\n${nextAuth}\nGot: ${cliRes.stdout}`);
+    assert.equal(cliRes.json?.verdict, 'FAIL');
+    assert.ok(cliRes.json?.blast_radius?.some((b) => b.type === 'ACCESS_CONTROL_WEAKENED'), cliRes.stdout);
+  }
+
+  const safeAuths = [
+    'export function requireAdmin(req) {\n  const enforce = () => { if (!req?.user?.isAdmin) throw new Error("Forbidden"); };\n  enforce();\n  return req;\n}\n',
+    'export function requireAdmin() {\n  return (req) => {\n    if (!req?.user?.isAdmin) throw new Error("Forbidden");\n    return req;\n  };\n}\n',
+    'export function requireAdmin(req) {\n  for (let i = 0; i < 1; i++) {\n    if (!req?.user?.isAdmin) throw new Error("Forbidden");\n  }\n  return req;\n}\n',
+    'export function requireAdmin(req) {\n  for (const role of req?.roles || []) {\n    if (role === "admin") return req;\n  }\n  throw new Error("Forbidden");\n}\n',
+    'export function requireAdmin(req) {\n  while (hasNext(req)) {\n    if (shouldStop(req)) break;\n  }\n  if (!req?.user?.isAdmin) throw new Error("Forbidden");\n  return req;\n}\n',
+  ];
+
+  for (const okAuth of safeAuths) {
+    const repo = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'src', 'auth.mjs'), prevAuth, 'utf8');
+      fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
+    });
+    fs.writeFileSync(path.join(repo, 'src', 'auth.mjs'), okAuth, 'utf8');
+    gitCommit(repo, 'refactor: safe auth control');
+
+    const cliRes = runSp([
+      'scope',
+      'review',
+      '--contract',
+      path.join(repo, '.stackpowers', 'contract.json'),
+      '--base',
+      'HEAD~1',
+      '--head',
+      'HEAD',
+      '--repo',
+      repo,
+      '--json',
+    ]);
+    assert.equal(cliRes.status, 0, `Unexpected FAIL for safe auth:\n${okAuth}\nGot: ${cliRes.stdout}`);
+    assert.deepEqual(cliRes.json?.blast_radius, []);
+  }
+});
+
+test('Tier5 R12-F4: scope review and gate evaluate handle git C-quoted and non-ASCII paths accurately', (t) => {
+  const contract = makeContract({
+    verification: { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: true },
+    scope: {
+      rule: 'src and test allowed',
+      allowed_paths: ['src/**', 'test/**'],
+      forbidden_abstractions: [],
+      forbidden_writes: false,
+    },
+  });
+
+  // 1. Live git repo with core.quotePath=true and non-ASCII src/café.mjs + test/café.test.mjs
+  const repo = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'café.mjs'), 'export const price = () => 10;\n', 'utf8');
+    fs.writeFileSync(
+      path.join(dir, 'test', 'café.test.mjs'),
+      [
+        "import test from 'node:test';",
+        "import assert from 'node:assert/strict';",
+        "import { price } from '../src/café.mjs';",
+        '',
+        "test('works', (tc) => {",
+        '  const a = 1;',
+        '  const b = 2;',
+        '  const c = 3;',
+        '  assert.strictEqual(price() + a + b + c, 16);',
+        '});',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
+  });
+
+  // Ensure git uses default quotePath=true when producing external --diff patches
+  execFileSync('git', ['-C', repo, 'config', 'core.quotePath', 'true'], { stdio: 'ignore' });
+
+  // Edit src/café.mjs in-scope
+  fs.writeFileSync(path.join(repo, 'src', 'café.mjs'), 'export const price = () => 20;\n', 'utf8');
+  const scopeSha = gitCommit(repo, 'feat: update café price');
+
+  const scopeCli = runSp([
+    'scope',
+    'review',
+    '--contract',
+    path.join(repo, '.stackpowers', 'contract.json'),
+    '--base',
+    'HEAD~1',
+    '--head',
+    scopeSha,
+    '--repo',
+    repo,
+    '--json',
+  ]);
+  assert.equal(scopeCli.status, 0, `Expected scope review PASS for in-scope café.mjs, got: ${scopeCli.stdout}`);
+  assert.equal(scopeCli.json?.verdict, 'PASS');
+  assert.deepEqual(scopeCli.json?.extra, []);
+
+  // Synthetic/external git C-quoted diff patch for in-scope src/café.mjs
+  const quotedInScopeDiff = execFileSync('git', ['-C', repo, '-c', 'core.quotePath=true', 'diff', 'HEAD~1', scopeSha], {
+    encoding: 'utf8',
+  });
+  assert.match(quotedInScopeDiff, /"b\/src\/caf\\303\\251\.mjs"/, `Expected C-quoted git diff header, got:\n${quotedInScopeDiff}`);
+  const quotedDiffScopeRes = reviewScope({ contract, diffText: quotedInScopeDiff });
+  assert.equal(quotedDiffScopeRes.exitCode, 0, `Expected C-quoted patch PASS, got: ${JSON.stringify(quotedDiffScopeRes)}`);
+  assert.deepEqual(quotedDiffScopeRes.extra, []);
+
+  // Out-of-scope non-ASCII path must report clean unquoted path
+  const quotedOutOfScopeDiff = [
+    'diff --git "a/lib/caf\\303\\251.mjs" "b/lib/caf\\303\\251.mjs"',
+    'new file mode 100644',
+    '--- /dev/null',
+    '+++ "b/lib/caf\\303\\251.mjs"',
+    '@@ -0,0 +1 @@',
+    '+export const x = 1;',
+    '',
+  ].join('\n');
+  const outScopeRes = reviewScope({ contract, diffText: quotedOutOfScopeDiff });
+  assert.equal(outScopeRes.exitCode, 1);
+  assert.equal(outScopeRes.extra[0]?.file, 'lib/café.mjs');
+
+  // 2. Custom TestContext tc.skip >3 lines deep inside test/café.test.mjs
+  fs.writeFileSync(
+    path.join(repo, 'test', 'café.test.mjs'),
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { price } from '../src/café.mjs';",
+      '',
+      "test('works', (tc) => {",
+      '  const a = 1;',
+      '  const b = 2;',
+      '  const c = 3;',
+      "  tc.skip('bypass');",
+      '  assert.strictEqual(price() + a + b + c, 16);',
+      '});',
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+  const skipSha = gitCommit(repo, 'test: add distant tc.skip in café test');
+  const skipRcptRel = '.stackpowers/runs/t5/r12-f4-skip.json';
+  writeFreshPassReceipt(repo, skipRcptRel, contract, { headSha: skipSha, actor: 'verifier-ind' });
+
+  const quotedSkipDiff = execFileSync('git', ['-C', repo, '-c', 'core.quotePath=true', 'diff', 'HEAD~1', skipSha], {
+    encoding: 'utf8',
+  });
+  assert.match(quotedSkipDiff, /"b\/test\/caf\\303\\251\.test\.mjs"/);
+  const quotedSkipRes = detectTestWeakening(quotedSkipDiff, { repoDir: repo, headRef: skipSha });
+  assert.equal(quotedSkipRes.weakened, true, `Expected detectTestWeakening to unquote café.test.mjs and catch tc.skip`);
+  assert.ok(quotedSkipRes.findings.some((f) => f.type === 'SKIPPED_TEST' && f.file === 'test/café.test.mjs'), JSON.stringify(quotedSkipRes));
+
+  const cliSkipGate = runSp([
+    'gate',
+    'evaluate',
+    '--contract',
+    path.join(repo, '.stackpowers', 'contract.json'),
+    '--receipt',
+    path.join(repo, skipRcptRel),
+    '--repo',
+    repo,
+    '--diff-base',
+    'HEAD~1',
+    '--json',
+  ]);
+  assert.equal(cliSkipGate.status, 1, `Expected CLI gate FAIL for tc.skip in café.test.mjs, got: ${cliSkipGate.stdout}`);
+  assert.equal(cliSkipGate.json?.verdict, 'FAIL');
+  assert.ok(cliSkipGate.json?.violations?.some((v) => v.code === 'E05_TEST_WEAKENING'), cliSkipGate.stdout);
+
+  // Positive control: legitimate assertion update in test/café.test.mjs passes
+  fs.writeFileSync(
+    path.join(repo, 'test', 'café.test.mjs'),
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { price } from '../src/café.mjs';",
+      '',
+      "test('works', (tc) => {",
+      '  const a = 1;',
+      '  const b = 2;',
+      '  const c = 3;',
+      '  assert.strictEqual(price() + a + b + c, 26);',
+      '});',
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+  const okSha = gitCommit(repo, 'test: update café assertion legitimately');
+  const okRcptRel = '.stackpowers/runs/t5/r12-f4-ok.json';
+  writeFreshPassReceipt(repo, okRcptRel, contract, { headSha: okSha, actor: 'verifier-ind' });
+
+  const cliOkGate = runSp([
+    'gate',
+    'evaluate',
+    '--contract',
+    path.join(repo, '.stackpowers', 'contract.json'),
+    '--receipt',
+    path.join(repo, okRcptRel),
+    '--repo',
+    repo,
+    '--diff-base',
+    'HEAD~1',
+    '--json',
+  ]);
+  assert.equal(cliOkGate.status, 0, `Expected CLI gate PASS for valid café.test.mjs update, got: ${cliOkGate.stdout}`);
+  assert.equal(cliOkGate.json?.verdict, 'PASS');
+});
+
+
