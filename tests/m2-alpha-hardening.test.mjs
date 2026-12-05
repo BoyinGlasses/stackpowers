@@ -41,6 +41,7 @@ function copyFullBundle(t) {
     'LICENSE',
     'UPSTREAM.md',
     'README.md',
+    'CHANGELOG.md',
     'package.json',
     'plugin.json',
     'hooks.json',
@@ -58,6 +59,9 @@ function copyFullBundle(t) {
     'lenses',
     'roles',
     'adapters',
+    'integrations',
+    'docs',
+    'evals',
     'registry',
     'schemas',
     'templates',
@@ -67,7 +71,10 @@ function copyFullBundle(t) {
   for (const item of items) {
     const src = path.join(REPO_ROOT, item);
     if (fs.existsSync(src)) {
-      fs.cpSync(src, path.join(tmp, item), { recursive: true });
+      fs.cpSync(src, path.join(tmp, item), {
+        recursive: true,
+        filter: (p) => !p.includes(`${path.sep}.agents${path.sep}teamwork`),
+      });
     }
   }
   return tmp;
