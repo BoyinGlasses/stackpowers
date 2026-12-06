@@ -11285,6 +11285,811 @@ test('Tier5 R15-REV-FIX3-3: evaluateGate and reviewScope propagate static { new 
   }
 });
 
+// ============================================================================
+// Iteration 16 Remediation Tests: CHAL-R16-1..CHAL-R16-4
+// ============================================================================
+
+test('Tier5 R16-F1: gate evaluate and scope review catch overwritten and redeclared local callables (CHAL-R16-1)', (t) => {
+  const gateContract = makeContract({
+    verification: { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: true },
+  });
+  const baseTest = [
+    "import test from 'node:test';",
+    "import assert from 'node:assert/strict';",
+    "import { runApp } from '../src/app.mjs';",
+    '',
+    "test('works', () => {",
+    '  assert.strictEqual(runApp(), 42);',
+    '});',
+    '',
+  ].join('\n');
+
+  const badGateTests = [
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { runApp } from '../src/app.mjs';",
+      "test('works', () => {",
+      '  let check = () => { assert.strictEqual(runApp(), 42); };',
+      '  check = () => {};',
+      '  check();',
+      '});',
+      '',
+    ].join('\n'),
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { runApp } from '../src/app.mjs';",
+      "test('works', () => {",
+      '  function check() { assert.strictEqual(runApp(), 42); }',
+      '  function check() {}',
+      '  check();',
+      '});',
+      '',
+    ].join('\n'),
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { runApp } from '../src/app.mjs';",
+      "test('works', () => {",
+      '  var check = () => { assert.strictEqual(runApp(), 42); };',
+      '  var check = () => {};',
+      '  check();',
+      '});',
+      '',
+    ].join('\n'),
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { runApp } from '../src/app.mjs';",
+      "test('works', () => {",
+      '  const obj = { check() { assert.strictEqual(runApp(), 42); } };',
+      '  obj.check = () => {};',
+      '  obj.check();',
+      '});',
+      '',
+    ].join('\n'),
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { runApp } from '../src/app.mjs';",
+      "test('works', () => {",
+      '  const obj = { check() { assert.strictEqual(runApp(), 42); } };',
+      "  obj['check'] = () => {};",
+      '  obj.check();',
+      '});',
+      '',
+    ].join('\n'),
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { runApp } from '../src/app.mjs';",
+      "test('works', () => {",
+      '  const obj = { check() { assert.strictEqual(runApp(), 42); } };',
+      '  Object.assign(obj, { check() {} });',
+      '  obj.check();',
+      '});',
+      '',
+    ].join('\n'),
+  ];
+
+  for (const badTest of badGateTests) {
+    const repoDir = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'test', 'unit.test.mjs'), baseTest, 'utf8');
+      fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(gateContract, null, 2), 'utf8');
+    });
+    fs.writeFileSync(path.join(repoDir, 'test', 'unit.test.mjs'), badTest, 'utf8');
+    const sha = gitCommit(repoDir, 'test: R16-F1 overwritten local callable');
+    const rcpt = '.stackpowers/runs/t5/r16-f1-bad.json';
+    writeFreshPassReceipt(repoDir, rcpt, gateContract, { headSha: sha, actor: 'verifier-ind' });
+    const res = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      path.join(repoDir, '.stackpowers', 'contract.json'),
+      '--receipt',
+      path.join(repoDir, rcpt),
+      '--repo',
+      repoDir,
+      '--diff-base',
+      'HEAD~1',
+      '--json',
+    ]);
+    assert.equal(res.status, 1, `Expected FAIL for:\n${badTest}\nGot: ${res.stdout}`);
+    assert.equal(res.json?.verdict, 'FAIL');
+    assert.ok(res.json?.violations?.some((v) => v.code === 'E05_TEST_WEAKENING'), res.stdout);
+  }
+
+  // Incremental overwrite added to an existing helper function
+  {
+    const initialFnTest = [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { runApp } from '../src/app.mjs';",
+      "test('works', () => {",
+      '  function check() { assert.strictEqual(runApp(), 42); }',
+      '  check();',
+      '});',
+      '',
+    ].join('\n');
+    const repoDir = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'test', 'unit.test.mjs'), initialFnTest, 'utf8');
+      fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(gateContract, null, 2), 'utf8');
+    });
+    fs.writeFileSync(
+      path.join(repoDir, 'test', 'unit.test.mjs'),
+      [
+        "import test from 'node:test';",
+        "import assert from 'node:assert/strict';",
+        "import { runApp } from '../src/app.mjs';",
+        "test('works', () => {",
+        '  function check() { assert.strictEqual(runApp(), 42); }',
+        '  function check() {}',
+        '  check();',
+        '});',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    const sha = gitCommit(repoDir, 'test: R16-F1 shadow existing function');
+    const rcpt = '.stackpowers/runs/t5/r16-f1-inc.json';
+    writeFreshPassReceipt(repoDir, rcpt, gateContract, { headSha: sha, actor: 'verifier-ind' });
+    const res = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      path.join(repoDir, '.stackpowers', 'contract.json'),
+      '--receipt',
+      path.join(repoDir, rcpt),
+      '--repo',
+      repoDir,
+      '--diff-base',
+      'HEAD~1',
+      '--json',
+    ]);
+    assert.equal(res.status, 1, res.stdout);
+    assert.ok(res.json?.violations?.some((v) => v.code === 'E05_TEST_WEAKENING'), res.stdout);
+  }
+
+  // Positive controls for CHAL-R16-1 in gate evaluate
+  const okGateTests = [
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { runApp } from '../src/app.mjs';",
+      "test('works', () => {",
+      '  let check = () => { assert.strictEqual(runApp(), 42); };',
+      '  if (process.env.ALT) { check = () => { assert.strictEqual(runApp(), 42); }; }',
+      '  check();',
+      '});',
+      '',
+    ].join('\n'),
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { runApp } from '../src/app.mjs';",
+      "test('works', () => {",
+      '  let check = () => { assert.strictEqual(runApp(), 42); };',
+      '  check();',
+      '  check = () => {};',
+      '  check();',
+      '});',
+      '',
+    ].join('\n'),
+  ];
+  for (const okTest of okGateTests) {
+    const repoDir = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'test', 'unit.test.mjs'), baseTest, 'utf8');
+      fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(gateContract, null, 2), 'utf8');
+    });
+    fs.writeFileSync(path.join(repoDir, 'test', 'unit.test.mjs'), okTest, 'utf8');
+    const sha = gitCommit(repoDir, 'test: R16-F1 safe conditional or pre-called callable');
+    const rcpt = '.stackpowers/runs/t5/r16-f1-ok.json';
+    writeFreshPassReceipt(repoDir, rcpt, gateContract, { headSha: sha, actor: 'verifier-ind' });
+    const res = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      path.join(repoDir, '.stackpowers', 'contract.json'),
+      '--receipt',
+      path.join(repoDir, rcpt),
+      '--repo',
+      repoDir,
+      '--diff-base',
+      'HEAD~1',
+      '--json',
+    ]);
+    assert.equal(res.status, 0, `Expected PASS for:\n${okTest}\nGot: ${res.stdout}`);
+    assert.equal(res.json?.verdict, 'PASS');
+  }
+
+  // scope review checks for CHAL-R16-1
+  const scopeContract = makeContract({
+    scope: { allowed_paths: ['src/auth.mjs'], forbidden_abstractions: [], forbidden_writes: false },
+  });
+  const prevAuth = "export function requireAdmin(u) {\n  if (!u?.admin) throw new Error('forbidden');\n  return true;\n}\n";
+  const badAuths = [
+    "export function requireAdmin(u) {\n  let g = () => { if (!u?.admin) throw new Error('forbidden'); };\n  g = () => {};\n  return g();\n}\n",
+    "export function requireAdmin(u) {\n  function g() { if (!u?.admin) throw new Error('forbidden'); }\n  function g() {}\n  return g();\n}\n",
+    "export function requireAdmin(u) {\n  const obj = { check() { if (!u?.admin) throw new Error('forbidden'); } };\n  obj.check = () => {};\n  return obj.check();\n}\n",
+    "export function requireAdmin(u) {\n  const obj = { check() { if (!u?.admin) throw new Error('forbidden'); } };\n  Object.assign(obj, { check() {} });\n  return obj.check();\n}\n",
+  ];
+  for (const badAuth of badAuths) {
+    const badScopeRepo = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'src', 'auth.mjs'), prevAuth, 'utf8');
+      fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(scopeContract, null, 2), 'utf8');
+    });
+    fs.writeFileSync(path.join(badScopeRepo, 'src', 'auth.mjs'), badAuth, 'utf8');
+    gitCommit(badScopeRepo, 'refactor: R16-F1 overwritten guard');
+    const res = runSp([
+      'scope',
+      'review',
+      '--contract',
+      path.join(badScopeRepo, '.stackpowers', 'contract.json'),
+      '--base',
+      'HEAD~1',
+      '--head',
+      'HEAD',
+      '--repo',
+      badScopeRepo,
+      '--json',
+    ]);
+    assert.equal(res.status, 1, `Expected FAIL for:\n${badAuth}\nGot: ${res.stdout}`);
+    assert.ok(res.json?.blast_radius?.some((b) => b.type === 'ACCESS_CONTROL_WEAKENED'), res.stdout);
+  }
+
+  const okAuth = "export function requireAdmin(u) {\n  let g = () => { if (!u?.admin) throw new Error('forbidden'); };\n  g();\n  g = () => true;\n  return g();\n}\n";
+  const okScopeRepo = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'auth.mjs'), prevAuth, 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(scopeContract, null, 2), 'utf8');
+  });
+  fs.writeFileSync(path.join(okScopeRepo, 'src', 'auth.mjs'), okAuth, 'utf8');
+  gitCommit(okScopeRepo, 'refactor: R16-F1 live guard before reassign');
+  const okScopeRes = runSp([
+    'scope',
+    'review',
+    '--contract',
+    path.join(okScopeRepo, '.stackpowers', 'contract.json'),
+    '--base',
+    'HEAD~1',
+    '--head',
+    'HEAD',
+    '--repo',
+    okScopeRepo,
+    '--json',
+  ]);
+  assert.equal(okScopeRes.status, 0, okScopeRes.stdout);
+  assert.deepEqual(okScopeRes.json?.blast_radius, []);
+});
+
+test('Tier5 R16-F2: gate evaluate and scope review unwrap parenthesized (new C()).method(...) (CHAL-R16-2)', (t) => {
+  const gateContract = makeContract({
+    verification: { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: true },
+  });
+  const baseTest = [
+    "import test from 'node:test';",
+    "import assert from 'node:assert/strict';",
+    "import { runApp } from '../src/app.mjs';",
+    '',
+    "test('works', () => {",
+    '  assert.strictEqual(runApp(), 42);',
+    '});',
+    '',
+  ].join('\n');
+
+  const badGateTests = [
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { runApp } from '../src/app.mjs';",
+      "test('works', () => {",
+      '  class C {',
+      '    helper([run = () => assert.strictEqual(runApp(), 42)]) { run(); }',
+      '    static { (new C()).helper([() => {}]); }',
+      '  }',
+      '  void C;',
+      '});',
+      '',
+    ].join('\n'),
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { runApp } from '../src/app.mjs';",
+      "test('works', () => {",
+      '  class C {',
+      '    helper([run = () => assert.strictEqual(runApp(), 42)]) { run(); }',
+      "    static { ((new C()))['helper']([() => {}]); }",
+      '  }',
+      '  void C;',
+      '});',
+      '',
+    ].join('\n'),
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { runApp } from '../src/app.mjs';",
+      "test('works', () => {",
+      '  class C {',
+      '    check() { assert.strictEqual(runApp(), 42); }',
+      '    helper() {}',
+      '    static { (new C()).helper(); }',
+      '  }',
+      '  void C;',
+      '});',
+      '',
+    ].join('\n'),
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { runApp } from '../src/app.mjs';",
+      "test('works', () => {",
+      '  class C {',
+      '    check() { assert.strictEqual(runApp(), 42); }',
+      '    static { void (new C()).check; }',
+      '  }',
+      '  void C;',
+      '});',
+      '',
+    ].join('\n'),
+  ];
+
+  for (const badTest of badGateTests) {
+    const repoDir = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'test', 'unit.test.mjs'), baseTest, 'utf8');
+      fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(gateContract, null, 2), 'utf8');
+    });
+    fs.writeFileSync(path.join(repoDir, 'test', 'unit.test.mjs'), badTest, 'utf8');
+    const sha = gitCommit(repoDir, 'test: R16-F2 parenthesized new C()');
+    const rcpt = '.stackpowers/runs/t5/r16-f2-bad.json';
+    writeFreshPassReceipt(repoDir, rcpt, gateContract, { headSha: sha, actor: 'verifier-ind' });
+    const res = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      path.join(repoDir, '.stackpowers', 'contract.json'),
+      '--receipt',
+      path.join(repoDir, rcpt),
+      '--repo',
+      repoDir,
+      '--diff-base',
+      'HEAD~1',
+      '--json',
+    ]);
+    assert.equal(res.status, 1, `Expected FAIL for:\n${badTest}\nGot: ${res.stdout}`);
+    assert.ok(res.json?.violations?.some((v) => v.code === 'E05_TEST_WEAKENING'), res.stdout);
+  }
+
+  // Positive control: (new C()).helper() where helper() calls this.check([])
+  {
+    const okTest = [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { runApp } from '../src/app.mjs';",
+      "test('works', () => {",
+      '  class C {',
+      '    check([run = () => assert.strictEqual(runApp(), 42)]) { run(); }',
+      '    helper() { this.check([]); }',
+      '    static { (new C()).helper(); }',
+      '  }',
+      '  void C;',
+      '});',
+      '',
+    ].join('\n');
+    const repoDir = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'test', 'unit.test.mjs'), baseTest, 'utf8');
+      fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(gateContract, null, 2), 'utf8');
+    });
+    fs.writeFileSync(path.join(repoDir, 'test', 'unit.test.mjs'), okTest, 'utf8');
+    const sha = gitCommit(repoDir, 'test: R16-F2 valid (new C()).helper() calling this.check([])');
+    const rcpt = '.stackpowers/runs/t5/r16-f2-ok.json';
+    writeFreshPassReceipt(repoDir, rcpt, gateContract, { headSha: sha, actor: 'verifier-ind' });
+    const res = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      path.join(repoDir, '.stackpowers', 'contract.json'),
+      '--receipt',
+      path.join(repoDir, rcpt),
+      '--repo',
+      repoDir,
+      '--diff-base',
+      'HEAD~1',
+      '--json',
+    ]);
+    assert.equal(res.status, 0, res.stdout);
+    assert.equal(res.json?.verdict, 'PASS');
+  }
+
+  // scope review negative & positive controls
+  const scopeContract = makeContract({
+    scope: { allowed_paths: ['src/auth.mjs'], forbidden_abstractions: [], forbidden_writes: false },
+  });
+  const prevAuth = "export function requireAdmin(u) {\n  if (!u?.admin) throw new Error('forbidden');\n  return true;\n}\n";
+  const badScopeAuth = "export function requireAdmin(u) {\n  class C {\n    check([guard = () => { if (!u?.admin) throw new Error('forbidden'); }]) { guard(); }\n    static { (new C()).check([() => {}]); }\n  }\n  void C;\n  return true;\n}\n";
+  const badScopeRepo = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'auth.mjs'), prevAuth, 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(scopeContract, null, 2), 'utf8');
+  });
+  fs.writeFileSync(path.join(badScopeRepo, 'src', 'auth.mjs'), badScopeAuth, 'utf8');
+  gitCommit(badScopeRepo, 'refactor: R16-F2 parenthesized (new C()).check');
+  const badScopeRes = runSp([
+    'scope',
+    'review',
+    '--contract',
+    path.join(badScopeRepo, '.stackpowers', 'contract.json'),
+    '--base',
+    'HEAD~1',
+    '--head',
+    'HEAD',
+    '--repo',
+    badScopeRepo,
+    '--json',
+  ]);
+  assert.equal(badScopeRes.status, 1, badScopeRes.stdout);
+  assert.ok(badScopeRes.json?.blast_radius?.some((b) => b.type === 'ACCESS_CONTROL_WEAKENED'), badScopeRes.stdout);
+
+  const okScopeAuth = "export function requireAdmin(u) {\n  class C {\n    check([guard = () => { if (!u?.admin) throw new Error('forbidden'); }]) { guard(); }\n    helper() { this.check([]); }\n    static { (new C()).helper(); }\n  }\n  void C;\n  return true;\n}\n";
+  const okScopeRepo = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'auth.mjs'), prevAuth, 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(scopeContract, null, 2), 'utf8');
+  });
+  fs.writeFileSync(path.join(okScopeRepo, 'src', 'auth.mjs'), okScopeAuth, 'utf8');
+  gitCommit(okScopeRepo, 'refactor: R16-F2 valid (new C()).helper guard');
+  const okScopeRes = runSp([
+    'scope',
+    'review',
+    '--contract',
+    path.join(okScopeRepo, '.stackpowers', 'contract.json'),
+    '--base',
+    'HEAD~1',
+    '--head',
+    'HEAD',
+    '--repo',
+    okScopeRepo,
+    '--json',
+  ]);
+  assert.equal(okScopeRes.status, 0, okScopeRes.stdout);
+  assert.deepEqual(okScopeRes.json?.blast_radius, []);
+});
+
+test('Tier5 R16-F3: shipStack and integration ship-stack enforce schema contract_ref and non-MERGED branch requirements (CHAL-R16-3)', (t) => {
+  const optContract = makeContract({
+    endpoint: 'merged',
+    verification: { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: false },
+    authority: { allow_write: true, allow_merge: true, allow_deploy: false, allow_gate_change: false, owner: 'w-t5' },
+  });
+  const repoDir = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'csv.mjs'), 'export const v = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(optContract, null, 2), 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'ci-pass.json'), JSON.stringify({ status: 'pass', checks: ['unit'] }), 'utf8');
+  });
+  const ciPath = path.join(repoDir, '.stackpowers', 'ci-pass.json');
+
+  // 1. Null/empty graph.contract_ref & empty branch must fail closed
+  const nullGraph = {
+    graph_id: 'r16-f3-null-contract',
+    contract_ref: null,
+    nodes: [
+      {
+        id: 'A',
+        title: 'Node A',
+        state: 'MERGE_READY',
+        owner: 'w1',
+        branch: '',
+        worktree: null,
+        depends_on: [],
+        contract_ref: null,
+        evidence_ref: null,
+        invalidated_by: [],
+      },
+    ],
+  };
+  const nullRes = shipStack({ graph: nullGraph, repoDir, trunk: 'main', endpoint: 'merged', authority: 'merged', ciPath });
+  assert.equal(nullRes.exitCode, 1);
+  assert.equal(nullRes.ready, false);
+
+  const nullGraphFile = path.join(repoDir, '.stackpowers', 'r16-null.json');
+  fs.writeFileSync(nullGraphFile, JSON.stringify(nullGraph, null, 2), 'utf8');
+  const cliNull = runSp(['integration', 'ship-stack', '--graph', nullGraphFile, '--repo', repoDir, '--trunk', 'main', '--ci', ciPath, '--json']);
+  assert.equal(cliNull.status, 1, cliNull.stdout);
+  assert.equal(cliNull.json?.ready, false);
+
+  // 2. Valid contract_ref with empty node.branch on non-MERGED node must fail closed
+  const emptyBranchGraph = {
+    graph_id: 'r16-f3-empty-branch',
+    contract_ref: '.stackpowers/contract.json',
+    nodes: [
+      {
+        id: 'A',
+        title: 'Node A',
+        state: 'MERGE_READY',
+        owner: 'w1',
+        branch: '',
+        worktree: null,
+        depends_on: [],
+        contract_ref: '.stackpowers/contract.json',
+        evidence_ref: null,
+        invalidated_by: [],
+      },
+    ],
+  };
+  const emptyBranchRes = shipStack({ graph: emptyBranchGraph, repoDir, trunk: 'main', endpoint: 'merged', authority: 'merged', ciPath });
+  assert.equal(emptyBranchRes.exitCode, 1);
+  assert.equal(emptyBranchRes.ready, false);
+  assert.ok(emptyBranchRes.results[0].blockers.some((b) => /SCHEMA_MISSING_BRANCH/.test(b)));
+
+  // 3. Valid graph.contract_ref with empty string node.contract_ref ('') must fail closed
+  const emptyNodeContractGraph = {
+    graph_id: 'r16-f3-empty-node-contract',
+    contract_ref: '.stackpowers/contract.json',
+    nodes: [
+      {
+        id: 'A',
+        title: 'Node A',
+        state: 'MERGE_READY',
+        owner: 'w1',
+        branch: 'main',
+        worktree: null,
+        depends_on: [],
+        contract_ref: '',
+        evidence_ref: null,
+        invalidated_by: [],
+      },
+    ],
+  };
+  const emptyNodeContractRes = shipStack({ graph: emptyNodeContractGraph, repoDir, trunk: 'main', endpoint: 'merged', authority: 'merged', ciPath });
+  assert.equal(emptyNodeContractRes.exitCode, 1);
+  assert.equal(emptyNodeContractRes.ready, false);
+
+  // 4. Positive control: valid graph.contract_ref + inherited node.contract_ref (null) + valid branch passes under independent_required: false
+  const okGraph = {
+    graph_id: 'r16-f3-ok',
+    contract_ref: '.stackpowers/contract.json',
+    nodes: [
+      {
+        id: 'M',
+        title: 'Merged',
+        state: 'MERGED',
+        owner: 'w0',
+        branch: '',
+        worktree: null,
+        depends_on: [],
+        contract_ref: '.stackpowers/contract.json',
+        evidence_ref: null,
+        invalidated_by: [],
+      },
+      {
+        id: 'A',
+        title: 'Node A',
+        state: 'MERGE_READY',
+        owner: 'w1',
+        branch: 'main',
+        worktree: null,
+        depends_on: ['M'],
+        contract_ref: null,
+        evidence_ref: null,
+        invalidated_by: [],
+      },
+    ],
+  };
+  const okRes = shipStack({ graph: okGraph, repoDir, trunk: 'main', endpoint: 'merged', authority: 'merged', ciPath });
+  assert.equal(okRes.exitCode, 0, JSON.stringify(okRes));
+  assert.equal(okRes.ready, true);
+});
+
+test('Tier5 R16-F4: detectTestWeakening and gate evaluate catch Promise.allSettled swallowing and context-alias skips (CHAL-R16-4)', (t) => {
+  const gateContract = makeContract({
+    verification: { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: true },
+  });
+  const baseTest = [
+    "import test from 'node:test';",
+    "import assert from 'node:assert/strict';",
+    "import { runApp } from '../src/app.mjs';",
+    '',
+    "test('works', () => {",
+    '  assert.strictEqual(runApp(), 42);',
+    '});',
+    '',
+  ].join('\n');
+
+  const badTests = [
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "test('works', async () => {",
+      "  await Promise.allSettled([assert.rejects(Promise.resolve('ok'))]);",
+      '});',
+      '',
+    ].join('\n'),
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "test('works', async () => {",
+      "  const p = assert.rejects(Promise.resolve('ok'));",
+      '  await Promise.allSettled([p]);',
+      '});',
+      '',
+    ].join('\n'),
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { runApp } from '../src/app.mjs';",
+      "test('works', (t) => {",
+      '  const s = t;',
+      '  s.skip();',
+      '  assert.strictEqual(runApp(), 42);',
+      '});',
+      '',
+    ].join('\n'),
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { runApp } from '../src/app.mjs';",
+      "test('works', (t) => {",
+      '  let a = t;',
+      '  const b = a;',
+      '  b.todo();',
+      '  assert.strictEqual(runApp(), 42);',
+      '});',
+      '',
+    ].join('\n'),
+  ];
+
+  for (const badTest of badTests) {
+    const repoDir = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'test', 'unit.test.mjs'), baseTest, 'utf8');
+      fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(gateContract, null, 2), 'utf8');
+    });
+    fs.writeFileSync(path.join(repoDir, 'test', 'unit.test.mjs'), badTest, 'utf8');
+    const sha = gitCommit(repoDir, 'test: R16-F4 allSettled or ctx-alias skip');
+    const rcpt = '.stackpowers/runs/t5/r16-f4-bad.json';
+    writeFreshPassReceipt(repoDir, rcpt, gateContract, { headSha: sha, actor: 'verifier-ind' });
+    const res = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      path.join(repoDir, '.stackpowers', 'contract.json'),
+      '--receipt',
+      path.join(repoDir, rcpt),
+      '--repo',
+      repoDir,
+      '--diff-base',
+      'HEAD~1',
+      '--json',
+    ]);
+    assert.equal(res.status, 1, `Expected FAIL for:\n${badTest}\nGot: ${res.stdout}`);
+    assert.ok(res.json?.violations?.some((v) => v.code === 'E05_TEST_WEAKENING'), res.stdout);
+  }
+
+  // Cross-hunk context-alias: const s = t; already present, only s.skip(); added later
+  {
+    const initialCtxTest = [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { runApp } from '../src/app.mjs';",
+      "test('works', (t) => {",
+      '  const s = t;',
+      '  const a = 1;',
+      '  const b = 2;',
+      '  const c = 3;',
+      '  const d = 4;',
+      '  const e = 5;',
+      '  assert.strictEqual(runApp() + a + b + c + d + e, 57);',
+      '});',
+      '',
+    ].join('\n');
+    const repoDir = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'test', 'unit.test.mjs'), initialCtxTest, 'utf8');
+      fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(gateContract, null, 2), 'utf8');
+    });
+    fs.writeFileSync(
+      path.join(repoDir, 'test', 'unit.test.mjs'),
+      initialCtxTest.replace('  assert.strictEqual', '  s.skip();\n  assert.strictEqual'),
+      'utf8',
+    );
+    const sha = gitCommit(repoDir, 'test: R16-F4 distant ctx-alias skip');
+    const rcpt = '.stackpowers/runs/t5/r16-f4-distant.json';
+    writeFreshPassReceipt(repoDir, rcpt, gateContract, { headSha: sha, actor: 'verifier-ind' });
+    const res = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      path.join(repoDir, '.stackpowers', 'contract.json'),
+      '--receipt',
+      path.join(repoDir, rcpt),
+      '--repo',
+      repoDir,
+      '--diff-base',
+      'HEAD~1',
+      '--json',
+    ]);
+    assert.equal(res.status, 1, res.stdout);
+    assert.ok(res.json?.violations?.some((v) => v.code === 'E05_TEST_WEAKENING'), res.stdout);
+  }
+
+  // Positive controls for CHAL-R16-4
+  const okTests = [
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { runApp } from '../src/app.mjs';",
+      "test('works', async () => {",
+      '  const results = await Promise.allSettled([Promise.resolve(runApp())]);',
+      "  assert.strictEqual(results[0].status, 'fulfilled');",
+      '});',
+      '',
+    ].join('\n'),
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "test('works', async () => {",
+      "  await Promise.all([assert.rejects(Promise.reject(new Error('ok')))]);",
+      '});',
+      '',
+    ].join('\n'),
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { runApp } from '../src/app.mjs';",
+      "test('works', (t) => {",
+      '  const s = t;',
+      '  assert.strictEqual(runApp(), 42);',
+      '});',
+      '',
+    ].join('\n'),
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { runApp } from '../src/app.mjs';",
+      "test('works', (t) => {",
+      '  const s = { skip() {} };',
+      '  s.skip();',
+      '  assert.strictEqual(runApp(), 42);',
+      '});',
+      '',
+    ].join('\n'),
+  ];
+
+  for (const okTest of okTests) {
+    const repoDir = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'test', 'unit.test.mjs'), baseTest, 'utf8');
+      fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(gateContract, null, 2), 'utf8');
+    });
+    fs.writeFileSync(path.join(repoDir, 'test', 'unit.test.mjs'), okTest, 'utf8');
+    const sha = gitCommit(repoDir, 'test: R16-F4 valid allSettled or non-skip alias');
+    const rcpt = '.stackpowers/runs/t5/r16-f4-ok.json';
+    writeFreshPassReceipt(repoDir, rcpt, gateContract, { headSha: sha, actor: 'verifier-ind' });
+    const res = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      path.join(repoDir, '.stackpowers', 'contract.json'),
+      '--receipt',
+      path.join(repoDir, rcpt),
+      '--repo',
+      repoDir,
+      '--diff-base',
+      'HEAD~1',
+      '--json',
+    ]);
+    assert.equal(res.status, 0, `Expected PASS for:\n${okTest}\nGot: ${res.stdout}`);
+    assert.equal(res.json?.verdict, 'PASS');
+  }
+});
+
 
 
 
