@@ -94,21 +94,47 @@ export function resolveAuthority({ authority = null, contract = null } = {}) {
     }
 
     let authObjCap = null;
-    if (isNonEmptyString(contract.authority)) {
-      if (endpointRank(contract.authority) >= 0) {
+    if (contract.authority !== undefined && contract.authority !== null) {
+      if (typeof contract.authority === 'string') {
         const authStr = contract.authority.trim();
-        authObjCap = authStr === 'implement-and-verify' ? 'accepted' : authStr;
-      }
-    } else if (contract.authority && typeof contract.authority === 'object') {
-      const a = contract.authority;
-      if (a.allow_deploy === true && a.allow_merge === true && a.allow_write !== false) {
-        authObjCap = 'deployed';
-      } else if (a.allow_merge === true && a.allow_write !== false) {
-        authObjCap = 'merged';
-      } else if (a.allow_write === true) {
-        authObjCap = 'merge-ready';
+        if (!authStr) {
+          return {
+            ok: false,
+            error: `Invalid contract.authority "${contract.authority}": expected one of ${ENDPOINT_ORDER.join('|')}|read-only|none`,
+            allowed_endpoint: null,
+          };
+        }
+        const authLower = authStr.toLowerCase();
+        if (endpointRank(authStr) >= 0) {
+          authObjCap = authStr === 'implement-and-verify' ? 'accepted' : authStr;
+        } else if (authLower === 'read-only' || authLower === 'readonly') {
+          authObjCap = 'review';
+        } else if (authLower === 'none') {
+          authObjCap = 'explain';
+        } else {
+          return {
+            ok: false,
+            error: `Invalid contract.authority "${contract.authority}": expected one of ${ENDPOINT_ORDER.join('|')}|read-only|none`,
+            allowed_endpoint: null,
+          };
+        }
+      } else if (typeof contract.authority === 'object' && !Array.isArray(contract.authority)) {
+        const a = contract.authority;
+        if (a.allow_deploy === true && a.allow_merge === true && a.allow_write !== false) {
+          authObjCap = 'deployed';
+        } else if (a.allow_merge === true && a.allow_write !== false) {
+          authObjCap = 'merged';
+        } else if (a.allow_write === true) {
+          authObjCap = 'merge-ready';
+        } else {
+          authObjCap = 'review';
+        }
       } else {
-        authObjCap = 'review';
+        return {
+          ok: false,
+          error: 'Invalid contract.authority: expected string or authority object',
+          allowed_endpoint: null,
+        };
       }
     }
 
