@@ -4421,8 +4421,8 @@ function stripUncalledLocalFunctionsForGuard(text) {
     return liveStr[parenCheck] === '(' || liveStr.slice(parenCheck).startsWith('?.(') || s[parenCheck] === '`';
   };
 
-  const isInvocationOrLiveAliasBefore = (refAbsOffset, scopeStart, scopeEnd, ovStart, liveMasked, depth, allowMemberChain = false) => {
-    if (depth > 4) return true;
+  const isInvocationOrLiveAliasBefore = (refAbsOffset, scopeStart, scopeEnd, ovStart, liveMasked, depth, allowMemberChain = false, visited = new Map()) => {
+    if (depth > 32) return false;
     const idM = liveMasked.slice(refAbsOffset).match(/^[A-Za-z_$][\w$]*/);
     if (!idM) return false;
     const idLen = idM[0].length;
@@ -4506,13 +4506,17 @@ function stripUncalledLocalFunctionsForGuard(text) {
     for (const am of aliasSlice.matchAll(aliasRe)) {
       const absAlias = rhsEnd + am.index;
       if (isIgnoredRef(aliasSlice, am.index, aliasName.length, absAlias)) continue;
-      if (isLiveBeforeOverwrite(absAlias, scopeStart, scopeEnd, ovStart, liveMasked, depth + 1, false)) return true;
+      if (isLiveBeforeOverwrite(absAlias, scopeStart, scopeEnd, ovStart, liveMasked, depth + 1, false, visited)) return true;
     }
     return false;
   };
 
-  const isLiveBeforeOverwrite = (refAbsOffset, scopeStart, scopeEnd, ovStart, liveMasked, depth = 0, allowMemberChain = false) => {
-    if (depth > 4) return true;
+  const isLiveBeforeOverwrite = (refAbsOffset, scopeStart, scopeEnd, ovStart, liveMasked, depth = 0, allowMemberChain = false, visited = new Map()) => {
+    if (depth > 32) return false;
+    const visitKey = `${refAbsOffset}:${allowMemberChain ? 1 : 0}`;
+    const prevDepth = visited.get(visitKey);
+    if (prevDepth !== undefined && prevDepth <= depth) return false;
+    visited.set(visitKey, depth);
     let outerCallable = null;
     let outerCallableRange = null;
     for (const sc of scopes) {
@@ -4571,12 +4575,12 @@ function stripUncalledLocalFunctionsForGuard(text) {
       for (const cm of preSlice.matchAll(callerRe)) {
         const absCall = scopeStart + cm.index;
         if (isIgnoredRef(preSlice, cm.index, cName.length, absCall)) continue;
-        if (isLiveBeforeOverwrite(absCall, scopeStart, scopeEnd, ovStart, liveMasked, depth + 1, nextAllowMember)) return true;
+        if (isLiveBeforeOverwrite(absCall, scopeStart, scopeEnd, ovStart, liveMasked, depth + 1, nextAllowMember, visited)) return true;
       }
       return false;
     }
     if (!outerCallable) {
-      return isInvocationOrLiveAliasBefore(refAbsOffset, scopeStart, scopeEnd, ovStart, liveMasked, depth, allowMemberChain);
+      return isInvocationOrLiveAliasBefore(refAbsOffset, scopeStart, scopeEnd, ovStart, liveMasked, depth, allowMemberChain, visited);
     }
     const afterEnd = skipWsAndCommentsForGuard(s, outerCallable.end, scopeEnd);
     if (s[afterEnd] === '(') return true;
@@ -4640,7 +4644,7 @@ function stripUncalledLocalFunctionsForGuard(text) {
     for (const cm of preSlice.matchAll(callerRe)) {
       const absCall = scopeStart + cm.index;
       if (isIgnoredRef(preSlice, cm.index, callerName.length, absCall)) continue;
-      if (isLiveBeforeOverwrite(absCall, scopeStart, scopeEnd, ovStart, liveMasked, depth + 1, false)) return true;
+      if (isLiveBeforeOverwrite(absCall, scopeStart, scopeEnd, ovStart, liveMasked, depth + 1, false, visited)) return true;
     }
     return false;
   };
