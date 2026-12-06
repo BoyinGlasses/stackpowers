@@ -872,7 +872,10 @@ export function transitionTask({
   if (resolvedContract && ['ACCEPTED', 'MERGE_READY', 'MERGED'].includes(to)) {
     const targetEndpoint = to === 'MERGED' ? 'merged' : to === 'MERGE_READY' ? 'merge-ready' : 'accepted';
     const authRes = resolveAuthority({ contract: resolvedContract });
-    if (authRes.ok && endpointRank(targetEndpoint) > endpointRank(authRes.allowed_endpoint)) {
+    if (!authRes.ok) {
+      return reject(1, authRes.error || `Invalid contract authority for "${id}".`);
+    }
+    if (endpointRank(targetEndpoint) > endpointRank(authRes.allowed_endpoint)) {
       return reject(
         1,
         `Authority boundary violation (E13): contract endpoint/authority "${authRes.allowed_endpoint}" blocks transition of "${id}" to ${to}.`,
@@ -1191,7 +1194,12 @@ export function reconcileGraph(graph, { repoDir = null, baseDir = null } = {}) {
       if (resolvedContract) {
         const targetEndpoint = node.state === 'MERGED' ? 'merged' : node.state === 'MERGE_READY' ? 'merge-ready' : 'accepted';
         const authRes = resolveAuthority({ contract: resolvedContract });
-        if (authRes.ok && endpointRank(targetEndpoint) > endpointRank(authRes.allowed_endpoint)) {
+        if (!authRes.ok) {
+          nodeIssues.push({
+            code: 'E13_AUTHORITY_EXCEEDED',
+            message: authRes.error || `Invalid contract authority for task "${node.id}"`,
+          });
+        } else if (endpointRank(targetEndpoint) > endpointRank(authRes.allowed_endpoint)) {
           nodeIssues.push({
             code: 'E13_AUTHORITY_EXCEEDED',
             message: `Authority boundary violation (E13): contract endpoint/authority "${authRes.allowed_endpoint}" blocks state "${node.state}" for task "${node.id}"`,
@@ -1243,11 +1251,29 @@ export function reconcileGraph(graph, { repoDir = null, baseDir = null } = {}) {
             }
 
             if (absRepo && nodeRepoDir && !(isNonEmptyString(node.branch) && !branchSha && node.state !== 'MERGED')) {
+              let effectiveHeadSha = branchSha;
+              if (node.state === 'MERGED' && !branchSha) {
+                const receiptIdentity = isNonEmptyString(rLoaded.data?.artifact?.identity)
+                  ? rLoaded.data.artifact.identity.trim()
+                  : '';
+                if (/^[0-9a-f]{7,64}$/i.test(receiptIdentity)) {
+                  try {
+                    execFileSync(
+                      'git',
+                      ['-C', nodeRepoDir, 'merge-base', '--is-ancestor', `${receiptIdentity}^{commit}`, 'HEAD'],
+                      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 3000, shell: false },
+                    );
+                    effectiveHeadSha = receiptIdentity;
+                  } catch {
+                    effectiveHeadSha = null;
+                  }
+                }
+              }
               const fresh = checkFreshness({
                 receipt: rLoaded.data,
                 contract: resolvedContract,
                 repoDir: nodeRepoDir,
-                headSha: branchSha,
+                headSha: effectiveHeadSha,
                 owner: node.owner ?? null,
                 ownerHistory: Array.isArray(node.owner_history) ? node.owner_history : [],
               });
