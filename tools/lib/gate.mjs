@@ -605,7 +605,7 @@ function isSkippedRunnerCallPrefix(callMatchStr) {
 
 const PRESERVED_BRACKET_KEYS = new Set(['skip', 'only', 'todo']);
 const PRESERVED_PROP_KEYS = new Set(['skip', 'only', 'todo']);
-const PROMISE_BRACKET_KEYS = new Set(['catch', 'then', 'finally']);
+const PROMISE_BRACKET_KEYS = new Set(['catch', 'then', 'finally', 'allSettled']);
 
 function scanStringLiteralEnd(text, openQuoteIdx) {
   const quote = text[openQuoteIdx];
@@ -989,6 +989,47 @@ function extractCallbackParamFromArg(argSlice) {
   return null;
 }
 
+function collectCtxParamAliases(bodyMasked, initialParam) {
+  const aliases = new Set();
+  const directSkipFns = new Set();
+  if (!initialParam) return { aliases, directSkipFns };
+  aliases.add(initialParam);
+  if (!bodyMasked) return { aliases, directSkipFns };
+
+  let changed = true;
+  for (let pass = 0; pass < 6 && changed; pass++) {
+    changed = false;
+    for (const alias of [...aliases]) {
+      const escapedAlias = escapeRegExp(alias);
+      const aliasRe = new RegExp(
+        String.raw`(?:^|[;{},(\n])\s*(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=\s*(?:\(\s*)*${escapedAlias}(?:\s*\))*(?=\s*(?:[;,\n\r})]|\s*$))`,
+        'g',
+      );
+      for (const m of bodyMasked.matchAll(aliasRe)) {
+        const nextAlias = m[1];
+        if (
+          nextAlias &&
+          !/^(?:return|throw|case|yield|await|else|typeof|void|delete|new|export|import|const|let|var|function|class)$/.test(nextAlias) &&
+          !aliases.has(nextAlias)
+        ) {
+          aliases.add(nextAlias);
+          changed = true;
+        }
+      }
+      const bindRe = new RegExp(
+        String.raw`(?:^|[;{},(\n])\s*(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=\s*${escapedAlias}\s*(?:\?\s*\.\s*|\.\s*)(?:skip|todo)\s*\.\s*bind\s*\(\s*${escapedAlias}\s*\)`,
+        'g',
+      );
+      for (const bm of bodyMasked.matchAll(bindRe)) {
+        if (bm[1] && !directSkipFns.has(bm[1])) {
+          directSkipFns.add(bm[1]);
+        }
+      }
+    }
+  }
+  return { aliases, directSkipFns };
+}
+
 function extractTestCallbackRanges(fileText) {
   if (!fileText || typeof fileText !== 'string') return [];
   const stripped = stripJsCommentsPreserveLines(fileText);
@@ -1016,8 +1057,12 @@ function extractTestCallbackRanges(fileText) {
       const argSlice = stripped.slice(arg.start, arg.end);
       const param = extractCallbackParamFromArg(argSlice);
       if (param) {
+        const bodyMaskedForArg = masked.slice(arg.start, arg.end);
+        const { aliases, directSkipFns } = collectCtxParamAliases(bodyMaskedForArg, param);
         ranges.push({
           param,
+          aliases: [...aliases],
+          directSkipFns: [...directSkipFns],
           startLine: lineAt(arg.start),
           endLine: lineAt(arg.end),
         });
@@ -4895,9 +4940,11 @@ function scanControlFlowWeakeningInText(text, isLineIdxAdded, file, findings, se
         type: 'REMOVED_ASSERTIONS',
         file,
         detail:
-          catchSpan.method === 'then'
-            ? 'Promise .then(..., onRejected) handler swallows assertion rejection without rethrowing or failing'
-            : 'Promise .catch(...) handler swallows assertion rejection without rethrowing or failing',
+          catchSpan.method === 'allSettled'
+            ? 'Promise.allSettled(...) swallows assertion rejection without failing'
+            : catchSpan.method === 'then'
+              ? 'Promise .then(..., onRejected) handler swallows assertion rejection without rethrowing or failing'
+              : 'Promise .catch(...) handler swallows assertion rejection without rethrowing or failing',
       });
     }
   }
@@ -8962,6 +9009,80 @@ function findSwallowedPromiseCatchSpans(text) {
     }
   }
 
+  const allSettledRe = new RegExp(
+    String.raw`\bPromise\s*(?:(?:\?\s*\.\s*|\.\s*)allSettled|(?:\?\s*\.\s*)?\[\s*(?:'allSettled'|"allSettled"|` +
+      '`allSettled`' +
+      String.raw`)\s*\])\s*(?:\?\s*\.\s*)?\(`,
+    'g',
+  );
+
+  for (const asM of masked.matchAll(allSettledRe)) {
+    let prevChIdx = asM.index - 1;
+    while (prevChIdx >= 0 && /\s/.test(masked[prevChIdx])) prevChIdx--;
+    if (prevChIdx >= 0 && masked[prevChIdx] === '.') continue;
+    const openParenIdx = asM.index + asM[0].length - 1;
+    const parenBal = readBalancedParens(text, openParenIdx);
+    if (!parenBal) continue;
+    const args = extractCallArgSpans(text, openParenIdx);
+    if (args.length < 1) continue;
+
+    const arg0 = args[0];
+    let settledMasked = masked.slice(arg0.start, arg0.end);
+    const deadSpans = [{ startOffset: arg0.start, endOffset: arg0.end }];
+    let scanStart = asM.index;
+    const visitedVars = new Set();
+
+    const resolveSettledExpr = (exprText, limitOffset, depth = 0) => {
+      if (depth > 10) return;
+      const unwrapped = unwrapTrailingPromiseChain(exprText);
+      const combArgs = unwrapPromiseCombinatorArgs(unwrapped);
+      if (combArgs) {
+        for (const elExpr of combArgs) {
+          resolveSettledExpr(elExpr, limitOffset, depth + 1);
+        }
+        return;
+      }
+      const trimmedArr = unwrapOuterParensExpr(exprText);
+      if (trimmedArr.startsWith('[')) {
+        const br = readBalancedBracketsForGate(trimmedArr, 0);
+        if (br && br.endIdx === trimmedArr.length - 1) {
+          for (const el of extractArrayElementSpans(trimmedArr, 0, br.endIdx + 1)) {
+            const elExpr = trimmedArr.slice(el.start, el.end).trim();
+            if (elExpr) resolveSettledExpr(elExpr, limitOffset, depth + 1);
+          }
+          return;
+        }
+      }
+      const simpleVarM = unwrapped.match(/^([A-Za-z_$][\w$]*)(?:\s*\(\s*\))?$/);
+      if (simpleVarM) {
+        const varName = simpleVarM[1];
+        const found = findLastVarAssignment(varName, limitOffset);
+        if (found) {
+          const visitKey = `${varName}@${found.assignIdx}`;
+          if (visitedVars.has(visitKey)) return;
+          visitedVars.add(visitKey);
+          const initSlice = text.slice(found.initStart, found.initEnd);
+          settledMasked = `${settledMasked}\n${maskJsStringsWithSpaces(initSlice)}`;
+          deadSpans.push({ startOffset: found.initStart, endOffset: found.initEnd });
+          scanStart = Math.min(scanStart, found.initStart);
+          resolveSettledExpr(initSlice, found.assignIdx, depth + 1);
+        }
+      }
+    };
+
+    resolveSettledExpr(text.slice(arg0.start, arg0.end), asM.index, 0);
+    if (!ASSERTION_EXPR_RE.test(settledMasked) && !TEST_BLOCK_CALL_RE.test(settledMasked)) {
+      continue;
+    }
+    results.push({
+      method: 'allSettled',
+      scanStart,
+      catchStart: asM.index,
+      catchEnd: parenBal.endIdx + 1,
+      deadSpans,
+    });
+  }
+
   return results;
 }
 
@@ -9458,13 +9579,22 @@ function scanTestHunkForSkipAndCtx(hunkLines, file, flaggedLineIndices, findings
 
       const ctxParam = extractCallbackParamFromArg(argSlice);
       if (ctxParam) {
-        const ctxRe = new RegExp(
-          String.raw`\b${escapeRegExp(ctxParam)}${CTX_SKIP_TODO_ACCESS_SRC}\s*(?:\?\s*\.\s*)?\(`,
-          'g',
-        );
         const bodyMasked = masked.slice(arg.start, arg.end);
-        for (const ctxCall of bodyMasked.matchAll(ctxRe)) {
-          flagAt(arg.start + ctxCall.index);
+        const { aliases, directSkipFns } = collectCtxParamAliases(bodyMasked, ctxParam);
+        for (const alias of aliases) {
+          const ctxRe = new RegExp(
+            String.raw`\b${escapeRegExp(alias)}${CTX_SKIP_TODO_ACCESS_SRC}\s*(?:\?\s*\.\s*)?\(`,
+            'g',
+          );
+          for (const ctxCall of bodyMasked.matchAll(ctxRe)) {
+            flagAt(arg.start + ctxCall.index);
+          }
+        }
+        for (const fnAlias of directSkipFns) {
+          const fnRe = new RegExp(String.raw`\b${escapeRegExp(fnAlias)}\s*(?:\?\s*\.\s*)?\(`, 'g');
+          for (const fnCall of bodyMasked.matchAll(fnRe)) {
+            flagAt(arg.start + fnCall.index);
+          }
         }
       }
     }
@@ -9553,13 +9683,22 @@ export function detectTestWeakening(diffText = '', { repoDir = null, headRef = n
               continue;
             }
             const activeParams = new Set();
+            const activeDirectSkipFns = new Set();
             for (const cb of cbRanges) {
               if (hl.newLine >= cb.startLine && hl.newLine <= cb.endLine) {
-                activeParams.add(cb.param);
+                if (Array.isArray(cb.aliases)) {
+                  for (const al of cb.aliases) activeParams.add(al);
+                } else {
+                  activeParams.add(cb.param);
+                }
+                if (Array.isArray(cb.directSkipFns)) {
+                  for (const fn of cb.directSkipFns) activeDirectSkipFns.add(fn);
+                }
               }
             }
-            if (activeParams.size === 0) continue;
+            if (activeParams.size === 0 && activeDirectSkipFns.size === 0) continue;
             const maskedLine = maskJsStringsWithSpaces(hl.text);
+            let flaggedAlias = false;
             for (const param of activeParams) {
               const ctxRe = new RegExp(
                 String.raw`\b${escapeRegExp(param)}${CTX_SKIP_TODO_ACCESS_SRC}\s*(?:\?\s*\.\s*)?\(`,
@@ -9571,7 +9710,22 @@ export function detectTestWeakening(diffText = '', { repoDir = null, headRef = n
                   file: plusFile,
                   detail: `Test skipping/filtering introduced: ${hl.raw.trim()}`,
                 });
+                flaggedAlias = true;
                 break;
+              }
+            }
+            if (!flaggedAlias) {
+              for (const fnAlias of activeDirectSkipFns) {
+                const fnRe = new RegExp(String.raw`\b${escapeRegExp(fnAlias)}\s*(?:\?\s*\.\s*)?\(`);
+                if (fnRe.test(maskedLine)) {
+                  flaggedHunkLineIndices.add(idx);
+                  findings.push({
+                    type: 'SKIPPED_TEST',
+                    file: plusFile,
+                    detail: `Test skipping/filtering introduced: ${hl.raw.trim()}`,
+                  });
+                  break;
+                }
               }
             }
           }
