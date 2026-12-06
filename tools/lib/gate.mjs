@@ -5284,6 +5284,7 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
   const shellMasked = maskJsStringsWithSpaces(text, { preserveEmptyAndQuoteShell: true });
   const scopes = findBlockScopeRangesForGate(text);
   const candidates = [];
+  const overwrites = [];
   const exportedNames = new Set();
   const ignoredIdOffsets = new Set();
   const varDeclScopes = [];
@@ -5331,6 +5332,46 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
       }
     }
     return false;
+  };
+
+  const isUnconditionalInScope = (stmtStart, scope) => {
+    const stmtScope = enclosingScopeForOffset(scopes, stmtStart);
+    if (stmtScope.start !== scope.start || stmtScope.end !== scope.end) return false;
+    const before = baseMasked.slice(scope.start, stmtStart).trimEnd();
+    if (!before) return true;
+    const lastCh = before[before.length - 1];
+    if (lastCh === ':') {
+      const tailLine = before.slice(Math.max(0, before.lastIndexOf('\n') + 1)).trim();
+      if (/^(?:case\b|default\s*:)/.test(tailLine)) return false;
+    }
+    if (/[A-Za-z0-9_$]/.test(lastCh)) {
+      let wStart = before.length - 1;
+      while (wStart > 0 && /[A-Za-z0-9_$]/.test(before[wStart - 1])) wStart--;
+      const word = before.slice(wStart);
+      const beforeW = wStart > 0 ? before[wStart - 1] : '';
+      if (beforeW !== '.' && (word === 'else' || word === 'do')) return false;
+    }
+    if (lastCh === ')') {
+      let d = 1;
+      let k = before.length - 2;
+      while (k >= 0 && d > 0) {
+        if (before[k] === ')') d++;
+        else if (before[k] === '(') d--;
+        k--;
+      }
+      if (d === 0) {
+        let kwEnd = k;
+        while (kwEnd >= 0 && /\s/.test(before[kwEnd])) kwEnd--;
+        if (kwEnd >= 0 && /[A-Za-z0-9_$]/.test(before[kwEnd])) {
+          let kwStart = kwEnd;
+          while (kwStart > 0 && /[A-Za-z0-9_$]/.test(before[kwStart - 1])) kwStart--;
+          const kw = before.slice(kwStart, kwEnd + 1);
+          const beforeKw = kwStart > 0 ? before[kwStart - 1] : '';
+          if (beforeKw !== '.' && (kw === 'if' || kw === 'for' || kw === 'while' || kw === 'with')) return false;
+        }
+      }
+    }
+    return true;
   };
 
   const resolveVarScope = (name, offset) => {
@@ -5634,8 +5675,20 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
       if (!keyTok) continue;
       const afterKey = skipWsAndCommentsForward(text, keyTok.endIdx, prop.end);
       const nextPrefix = [...propPrefix, keyTok.propName];
+      const ovUncond = isUnconditionalInScope(declStart, scope);
       if (text[afterKey] === ':' && !isAsync && !isAccessor) {
         const parsedRhs = parseCallableRhs(afterKey + 1, prop.end);
+        overwrites.push({
+          kind: 'propAssign',
+          containerName,
+          propPath: nextPrefix,
+          scope,
+          start: pStart,
+          rhsStart: afterKey + 1,
+          end: parsedRhs ? parsedRhs.exprEnd : prop.end,
+          isCallable: Boolean(parsedRhs),
+          isUnconditional: ovUncond,
+        });
         if (parsedRhs) {
           candidates.push({
             kind: 'method',
@@ -5674,6 +5727,17 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
           if (text[bPos] === '{') {
             const brace = readBalancedBracesForGate(text, bPos);
             if (brace && brace.endIdx < prop.end) {
+              overwrites.push({
+                kind: 'propAssign',
+                containerName,
+                propPath: nextPrefix,
+                scope,
+                start: pStart,
+                rhsStart: pStart,
+                end: brace.endIdx + 1,
+                isCallable: true,
+                isUnconditional: ovUncond,
+              });
               candidates.push({
                 kind: 'method',
                 containerKind: 'object',
@@ -5696,6 +5760,18 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
             }
           }
         }
+      } else {
+        overwrites.push({
+          kind: 'propAssign',
+          containerName,
+          propPath: nextPrefix,
+          scope,
+          start: pStart,
+          rhsStart: pStart,
+          end: prop.end,
+          isCallable: false,
+          isUnconditional: ovUncond,
+        });
       }
     }
   };
@@ -7811,6 +7887,7 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
               if (!isExportedBefore(i)) {
                 candidates.push({
                   kind: 'fn',
+                  isFnDecl: true,
                   name: fnDeclM[1],
                   declStart: i,
                   declEnd: brace.endIdx + 1,
@@ -7818,6 +7895,16 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
                   bodyEnd: brace.endIdx,
                   scopeStart: scope.start,
                   scopeEnd: scope.end,
+                });
+                overwrites.push({
+                  kind: 'fnDecl',
+                  name: fnDeclM[1],
+                  scope,
+                  start: i,
+                  rhsStart: i,
+                  end: brace.endIdx + 1,
+                  isCallable: true,
+                  isUnconditional: isUnconditionalInScope(i, scope),
                 });
               }
               queueParamDestructuringDefaults(openParenIdx, bal, brace.endIdx + 1, fnDeclM[1], scope, i, brace.endIdx + 1);
@@ -7883,6 +7970,18 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
             const declNodeStart = cur === firstDeclCur ? i : cur;
             const nextPos = handleAssignedRhs(varName, declNodeStart, rhsStart, scope, -1);
             const exprEnd = nextPos >= 0 ? nextPos : scanConciseExprEndForGate(text, rhsStart, text.length);
+            const afterExprSemi = skipWsAndCommentsForward(text, exprEnd, text.length);
+            const ovEnd = text[afterExprSemi] === ';' ? afterExprSemi + 1 : exprEnd;
+            overwrites.push({
+              kind: 'varAssign',
+              name: varName,
+              scope,
+              start: declNodeStart,
+              rhsStart,
+              end: ovEnd,
+              isCallable: Boolean(parseCallableRhs(rhsStart, text.length)),
+              isUnconditional: isUnconditionalInScope(declNodeStart, scope),
+            });
             cur = skipWsAndCommentsForward(text, exprEnd, text.length);
           } else {
             cur = afterName;
@@ -7911,7 +8010,20 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
         ignoredIdOffsets.add(i);
         const scope = resolveVarScope(varName, i);
         const rhsStart = i + assignM[0].length;
-        handleAssignedRhs(varName, i, rhsStart, scope, -1);
+        const nextPos = handleAssignedRhs(varName, i, rhsStart, scope, -1);
+        const exprEnd = nextPos >= 0 ? nextPos : scanConciseExprEndForGate(text, rhsStart, text.length);
+        const afterExprSemi = skipWsAndCommentsForward(text, exprEnd, text.length);
+        const ovEnd = text[afterExprSemi] === ';' ? afterExprSemi + 1 : exprEnd;
+        overwrites.push({
+          kind: 'varAssign',
+          name: varName,
+          scope,
+          start: i,
+          rhsStart,
+          end: ovEnd,
+          isCallable: Boolean(parseCallableRhs(rhsStart, text.length)),
+          isUnconditional: isUnconditionalInScope(i, scope),
+        });
         i += assignM[0].length - 1;
         continue;
       }
@@ -8097,6 +8209,17 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
                 scopeStart: scope.start,
                 scopeEnd: scope.end,
               });
+              overwrites.push({
+                kind: 'propAssign',
+                containerName,
+                propPath,
+                scope,
+                start: i,
+                rhsStart: eqPos + 1,
+                end: declEnd,
+                isCallable: true,
+                isUnconditional: isUnconditionalInScope(i, scope),
+              });
               i = eqPos;
               continue;
             }
@@ -8109,6 +8232,17 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
                 ignoredIdOffsets.add(i);
                 const scope = resolveVarScope(containerName, i);
                 collectObjectCallableMembers(containerName, i, declEnd, subObj.openBraceIdx, subObj.closeBraceIdx, scope, propPath);
+                overwrites.push({
+                  kind: 'propAssign',
+                  containerName,
+                  propPath,
+                  scope,
+                  start: i,
+                  rhsStart: eqPos + 1,
+                  end: declEnd,
+                  isCallable: false,
+                  isUnconditional: isUnconditionalInScope(i, scope),
+                });
                 i = eqPos;
                 continue;
               }
@@ -8120,10 +8254,37 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
                 ignoredIdOffsets.add(i);
                 const scope = resolveVarScope(containerName, i);
                 collectArrayCallableElements(containerName, i, declEnd, subArr.openBracketIdx, subArr.closeBracketIdx, scope, propPath);
+                overwrites.push({
+                  kind: 'propAssign',
+                  containerName,
+                  propPath,
+                  scope,
+                  start: i,
+                  rhsStart: eqPos + 1,
+                  end: declEnd,
+                  isCallable: false,
+                  isUnconditional: isUnconditionalInScope(i, scope),
+                });
                 i = eqPos;
                 continue;
               }
             }
+            const rawEnd = scanConciseExprEndForGate(text, eqPos + 1, text.length);
+            const afterRawSemi = skipWsAndCommentsForward(text, rawEnd, text.length);
+            const ovEnd = text[afterRawSemi] === ';' ? afterRawSemi + 1 : rawEnd;
+            ignoredIdOffsets.add(i);
+            const scope = resolveVarScope(containerName, i);
+            overwrites.push({
+              kind: 'propAssign',
+              containerName,
+              propPath,
+              scope,
+              start: i,
+              rhsStart: eqPos + 1,
+              end: ovEnd,
+              isCallable: false,
+              isUnconditional: isUnconditionalInScope(i, scope),
+            });
           }
         }
       }
@@ -8177,7 +8338,7 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
     return false;
   };
 
-  const inspectMemberOrEscapeUse = (liveSlice, sliceBaseOffset, varName, propPathOrName, containerKind = 'object') => {
+  const inspectMemberOrEscapeUse = (liveSlice, sliceBaseOffset, varName, propPathOrName, containerKind = 'object', refFilter = null) => {
     const propPath = Array.isArray(propPathOrName) ? propPathOrName : propPathOrName === null ? null : [propPathOrName];
     const idRe = new RegExp(String.raw`\b${escapeRegExp(varName)}\b`, 'g');
     let anyExternalRef = false;
@@ -8187,6 +8348,7 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
       const pos = m.index;
       const absPos = sliceBaseOffset + pos;
       if (isIgnoredRef(liveSlice, pos, varName.length, absPos)) continue;
+      if (refFilter && !refFilter(absPos)) continue;
       const accessed = [];
       let dynamicBracket = false;
       let cur = pos + varName.length;
@@ -8278,7 +8440,206 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
     return { anyExternalRef, propUsed, escaped };
   };
 
+  const isCallableBraceScope = (openBraceIdx) => {
+    let k = openBraceIdx - 1;
+    while (k >= 0 && /\s/.test(baseMasked[k])) k--;
+    if (k < 0) return false;
+    if (baseMasked[k] === '>' && k > 0 && baseMasked[k - 1] === '=') return true;
+    if (baseMasked[k] === ')') {
+      let d = 1;
+      let p = k - 1;
+      while (p >= 0 && d > 0) {
+        if (baseMasked[p] === ')') d++;
+        else if (baseMasked[p] === '(') d--;
+        p--;
+      }
+      if (d !== 0) return false;
+      let wEnd = p;
+      while (wEnd >= 0 && /\s/.test(baseMasked[wEnd])) wEnd--;
+      if (wEnd >= 0 && /[A-Za-z0-9_$]/.test(baseMasked[wEnd])) {
+        let wStart = wEnd;
+        while (wStart > 0 && /[A-Za-z0-9_$]/.test(baseMasked[wStart - 1])) wStart--;
+        const word = baseMasked.slice(wStart, wEnd + 1);
+        const beforeW = wStart > 0 ? baseMasked[wStart - 1] : '';
+        if (beforeW !== '.' && /^(?:if|for|while|switch|with|catch)$/.test(word)) return false;
+      }
+      return true;
+    }
+    return false;
+  };
+
+  const isLiveBeforeOverwrite = (refAbsOffset, scopeStart, scopeEnd, ovStart, liveMasked, depth = 0) => {
+    if (depth > 4) return true;
+    let outerCallable = null;
+    for (const sc of scopes) {
+      if (sc.start >= scopeStart && sc.end <= scopeEnd && (sc.start > scopeStart || sc.end < scopeEnd)) {
+        if (refAbsOffset > sc.start && refAbsOffset < sc.end && isCallableBraceScope(sc.start)) {
+          if (!outerCallable || sc.end - sc.start > outerCallable.end - outerCallable.start) {
+            outerCallable = sc;
+          }
+        }
+      }
+    }
+    if (!outerCallable) return true;
+    const afterEnd = skipWsAndCommentsForward(text, outerCallable.end, scopeEnd);
+    if (text[afterEnd] === '(') return true;
+    if (text[afterEnd] === ')') {
+      const afterClose = skipWsAndCommentsForward(text, afterEnd + 1, scopeEnd);
+      if (text[afterClose] === '(') return true;
+    }
+    const prefix = baseMasked.slice(Math.max(scopeStart, outerCallable.start - 160), outerCallable.start).trimEnd();
+    let callerName = null;
+    let callerDeclStart = outerCallable.start;
+    const fnHeadM = prefix.match(/\bfunction(?:\s*\*)?\s+([A-Za-z_$][\w$]*)\s*\([^()]*\)$/);
+    if (fnHeadM) {
+      callerName = fnHeadM[1];
+      callerDeclStart = Math.max(scopeStart, outerCallable.start - 160) + (fnHeadM.index ?? 0);
+    } else {
+      const beforeParenIdx = prefix.endsWith(')') ? (() => {
+        let d = 1;
+        let p = prefix.length - 2;
+        while (p >= 0 && d > 0) {
+          if (prefix[p] === ')') d++;
+          else if (prefix[p] === '(') d--;
+          p--;
+        }
+        return d === 0 ? p + 1 : -1;
+      })() : prefix.endsWith('=>') ? (() => {
+        const arrowBefore = prefix.slice(0, -2).trimEnd();
+        if (arrowBefore.endsWith(')')) {
+          let d = 1;
+          let p = arrowBefore.length - 2;
+          while (p >= 0 && d > 0) {
+            if (arrowBefore[p] === ')') d++;
+            else if (arrowBefore[p] === '(') d--;
+            p--;
+          }
+          return d === 0 ? p + 1 : -1;
+        }
+        const idM = arrowBefore.match(/[A-Za-z_$][\w$]*$/);
+        return idM ? idM.index : -1;
+      })() : -1;
+      if (beforeParenIdx >= 0) {
+        const beforeArgs = prefix.slice(0, beforeParenIdx).trimEnd();
+        const assignM2 = beforeArgs.match(/(?:^|[;{}\n])\s*(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=\s*(?:(?:async\s+)?function(?:\s*\*)?|async)?$/);
+        if (assignM2) {
+          callerName = assignM2[1];
+          callerDeclStart = Math.max(scopeStart, outerCallable.start - 160) + (assignM2.index ?? 0);
+        } else {
+          const fnArgsM = beforeArgs.match(/(?:^|[^A-Za-z0-9_$.])(?:async\s+)?function(?:\s*\*)?\s+([A-Za-z_$][\w$]*)$/);
+          if (fnArgsM) {
+            callerName = fnArgsM[1];
+            callerDeclStart = Math.max(scopeStart, outerCallable.start - 160) + (fnArgsM.index ?? 0);
+          }
+        }
+      }
+    }
+    if (!callerName || exportedNames.has(callerName)) return false;
+    const preSlice =
+      liveMasked.slice(scopeStart, callerDeclStart) +
+      liveMasked.slice(callerDeclStart, outerCallable.end).replace(/[^\r\n]/g, ' ') +
+      liveMasked.slice(outerCallable.end, ovStart);
+    const callerRe = new RegExp(String.raw`\b${escapeRegExp(callerName)}\b`, 'g');
+    for (const cm of preSlice.matchAll(callerRe)) {
+      const absCall = scopeStart + cm.index;
+      if (isIgnoredRef(preSlice, cm.index, callerName.length, absCall)) continue;
+      if (isLiveBeforeOverwrite(absCall, scopeStart, scopeEnd, ovStart, liveMasked, depth + 1)) return true;
+    }
+    return false;
+  };
+
+  const findOverwriteForCandidate = (c) => {
+    if (c.kind !== 'method') {
+      if (c.isFnDecl) {
+        for (const ov of overwrites) {
+          if (
+            ov.isUnconditional &&
+            ov.kind === 'fnDecl' &&
+            ov.name === c.name &&
+            ov.scope.start === c.scopeStart &&
+            ov.scope.end === c.scopeEnd &&
+            ov.start > c.declStart
+          ) {
+            return { shadowedAtHoist: true, ov };
+          }
+        }
+        let earliest = null;
+        for (const ov of overwrites) {
+          if (
+            ov.isUnconditional &&
+            ov.kind === 'varAssign' &&
+            ov.name === c.name &&
+            ov.scope.start === c.scopeStart &&
+            ov.scope.end === c.scopeEnd &&
+            ov.start !== c.declStart
+          ) {
+            if (!earliest || ov.start < earliest.start) earliest = ov;
+          }
+        }
+        if (earliest) {
+          return {
+            shadowedAtHoist: false,
+            ov: earliest,
+            liveStart: c.scopeStart,
+            liveEnd: Math.max(c.scopeStart, earliest.isCallable ? earliest.start : earliest.end),
+          };
+        }
+        return null;
+      }
+      let earliest = null;
+      for (const ov of overwrites) {
+        if (
+          ov.isUnconditional &&
+          ov.kind === 'varAssign' &&
+          ov.name === c.name &&
+          ov.scope.start === c.scopeStart &&
+          ov.scope.end === c.scopeEnd &&
+          ov.start > c.declStart
+        ) {
+          if (!earliest || ov.start < earliest.start) earliest = ov;
+        }
+      }
+      if (earliest) {
+        return {
+          shadowedAtHoist: false,
+          ov: earliest,
+          liveStart: c.declEnd,
+          liveEnd: Math.max(c.declEnd, earliest.isCallable ? earliest.start : earliest.end),
+        };
+      }
+      return null;
+    }
+    if (c.containerKind === 'object' || c.containerKind === 'array') {
+      const cPath = Array.isArray(c.propPath) ? c.propPath : c.propPath === null ? null : [c.propName];
+      let earliest = null;
+      for (const ov of overwrites) {
+        if (!ov.isUnconditional || ov.scope.start !== c.scopeStart || ov.scope.end !== c.scopeEnd) continue;
+        const isContainerReassign = ov.kind === 'varAssign' && ov.name === c.containerName && ov.start > c.containerStart;
+        const isPropOverwrite =
+          ov.kind === 'propAssign' &&
+          ov.containerName === c.containerName &&
+          ov.start > c.declStart &&
+          cPath !== null &&
+          ov.propPath.length <= cPath.length &&
+          ov.propPath.every((seg, segIdx) => seg === cPath[segIdx]);
+        if (isContainerReassign || isPropOverwrite) {
+          if (!earliest || ov.start < earliest.start) earliest = ov;
+        }
+      }
+      if (earliest) {
+        return {
+          shadowedAtHoist: false,
+          ov: earliest,
+          liveStart: c.containerEnd,
+          liveEnd: Math.max(c.containerEnd, earliest.isCallable ? earliest.start : earliest.end),
+        };
+      }
+    }
+    return null;
+  };
+
   const deadIndices = new Set();
+  const deadReasonOverwrite = new Map();
   let changed = true;
   while (changed) {
     changed = false;
@@ -8309,20 +8670,35 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
 
       if (c.kind !== 'method') {
         if (exportedNames.has(c.name)) continue;
+        const ovInfo = findOverwriteForCandidate(c);
+        if (ovInfo && ovInfo.shadowedAtHoist) {
+          deadIndices.add(idx);
+          deadReasonOverwrite.set(idx, ovInfo.ov);
+          changed = true;
+          continue;
+        }
+        const winStart = ovInfo ? ovInfo.liveStart : c.scopeStart;
+        const winEnd = ovInfo ? ovInfo.liveEnd : c.scopeEnd;
+        const rawSlice = liveMasked.slice(winStart, winEnd);
+        const maskLo = Math.max(0, c.declStart - winStart);
+        const maskHi = Math.min(rawSlice.length, Math.max(maskLo, c.declEnd - winStart));
         const scopeSlice =
-          liveMasked.slice(c.scopeStart, c.declStart) +
-          liveMasked.slice(c.declStart, c.declEnd).replace(/[^\r\n]/g, ' ') +
-          liveMasked.slice(c.declEnd, c.scopeEnd);
+          rawSlice.slice(0, maskLo) +
+          rawSlice.slice(maskLo, maskHi).replace(/[^\r\n]/g, ' ') +
+          rawSlice.slice(maskHi);
         const idRe = new RegExp(String.raw`\b${escapeRegExp(c.name)}\b`, 'g');
         let referenced = false;
         for (const m of scopeSlice.matchAll(idRe)) {
           const pos = m.index;
-          if (isIgnoredRef(scopeSlice, pos, c.name.length, c.scopeStart + pos)) continue;
+          const absRef = winStart + pos;
+          if (isIgnoredRef(scopeSlice, pos, c.name.length, absRef)) continue;
+          if (ovInfo && !isLiveBeforeOverwrite(absRef, c.scopeStart, c.scopeEnd, ovInfo.ov.start, liveMasked)) continue;
           referenced = true;
           break;
         }
         if (!referenced) {
           deadIndices.add(idx);
+          if (ovInfo) deadReasonOverwrite.set(idx, ovInfo.ov);
           changed = true;
         }
         continue;
@@ -8330,10 +8706,16 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
 
       // Object-literal or class method
       if (exportedNames.has(c.containerName)) continue;
+      const ovInfo = findOverwriteForCandidate(c);
+      const winStart = ovInfo ? ovInfo.liveStart : c.scopeStart;
+      const winEnd = ovInfo ? ovInfo.liveEnd : c.scopeEnd;
+      const rawContainerSlice = liveMasked.slice(winStart, winEnd);
+      const cMaskLo = Math.max(0, c.containerStart - winStart);
+      const cMaskHi = Math.min(rawContainerSlice.length, Math.max(cMaskLo, c.containerEnd - winStart));
       const outsideContainer =
-        liveMasked.slice(c.scopeStart, c.containerStart) +
-        liveMasked.slice(c.containerStart, c.containerEnd).replace(/[^\r\n]/g, ' ') +
-        liveMasked.slice(c.containerEnd, c.scopeEnd);
+        rawContainerSlice.slice(0, cMaskLo) +
+        rawContainerSlice.slice(cMaskLo, cMaskHi).replace(/[^\r\n]/g, ' ') +
+        rawContainerSlice.slice(cMaskHi);
 
       let referenced = false;
       let containerHasLiveExternalRef = false;
@@ -8341,10 +8723,11 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
       if (c.containerKind === 'object' || c.containerKind === 'array') {
         const use = inspectMemberOrEscapeUse(
           outsideContainer,
-          c.scopeStart,
+          winStart,
           c.containerName,
           c.propPath !== undefined ? c.propPath : c.propName,
           c.containerKind,
+          ovInfo ? (absPos) => isLiveBeforeOverwrite(absPos, c.scopeStart, c.scopeEnd, ovInfo.ov.start, liveMasked) : null,
         );
         containerHasLiveExternalRef = use.anyExternalRef;
         if (use.propUsed || use.escaped) referenced = true;
@@ -8704,6 +9087,7 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
 
       if (!referenced) {
         deadIndices.add(idx);
+        if (typeof ovInfo !== 'undefined' && ovInfo) deadReasonOverwrite.set(idx, ovInfo.ov);
         changed = true;
       }
     }
@@ -8714,11 +9098,13 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
     const c = candidates[idx];
     const bodyMasked = maskJsStringsWithSpaces(text.slice(c.bodyStart, c.bodyEnd));
     if (ASSERTION_EXPR_RE.test(bodyMasked) || TEST_BLOCK_CALL_RE.test(bodyMasked)) {
+      const ov = deadReasonOverwrite.get(idx) || null;
       results.push({
         name: c.name,
         propName: c.propName || c.name,
         startOffset: c.declStart,
         endOffset: c.declEnd,
+        ...(ov ? { overwriteStartOffset: ov.start, overwriteEndOffset: ov.end } : {}),
       });
     }
   }
@@ -9876,6 +10262,16 @@ export function detectTestWeakening(diffText = '', { repoDir = null, headRef = n
                 if (addedAssertionNewLines.has(ln)) deadAddedAssertionNewLines.add(ln);
               }
             }
+            if (!anyAdded && typeof sp.overwriteStartOffset === 'number') {
+              const ovSLn = fullLineAt(sp.overwriteStartOffset) + 1;
+              const ovELn = fullLineAt(Math.max(sp.overwriteStartOffset, sp.overwriteEndOffset - 1)) + 1;
+              for (let ln = ovSLn; ln <= ovELn; ln++) {
+                if (addedNewLineSet.has(ln)) {
+                  anyAdded = true;
+                  break;
+                }
+              }
+            }
             if (!anyAdded && deadOrUnreachLines.size > 0) {
               const refRe = new RegExp(String.raw`\b${escapeRegExp(sp.propName || sp.name)}\b`);
               for (const ln of deadOrUnreachLines) {
@@ -9923,6 +10319,16 @@ export function detectTestWeakening(diffText = '', { repoDir = null, headRef = n
             if (hl?.isAdded) {
               anyAdded = true;
               if (hl.newLine) deadAddedAssertionNewLines.add(hl.newLine);
+            }
+          }
+          if (!anyAdded && typeof sp.overwriteStartOffset === 'number') {
+            const ovSIdx = diffLineAt(sp.overwriteStartOffset);
+            const ovEIdx = diffLineAt(Math.max(sp.overwriteStartOffset, sp.overwriteEndOffset - 1));
+            for (let idx = ovSIdx; idx <= ovEIdx; idx++) {
+              if (fileHunkLines[idx]?.isAdded) {
+                anyAdded = true;
+                break;
+              }
             }
           }
           if (anyAdded) {
