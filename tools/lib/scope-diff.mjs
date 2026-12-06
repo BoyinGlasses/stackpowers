@@ -1056,6 +1056,7 @@ function stripUncalledLocalFunctionsForGuard(text) {
   const varDeclScopes = [];
   const instanceBindings = [];
   const classStaticBlocks = [];
+  const classBodyRanges = [];
 
   for (const exM of masked.matchAll(/\bexport\s+default\s+([A-Za-z_$][\w$]*)\b/g)) {
     exportedNames.add(exM[1]);
@@ -1147,11 +1148,11 @@ function stripUncalledLocalFunctionsForGuard(text) {
         if (s.slice(aPos, aPos + 2) === '=>') {
           paramOpenIdx = cPos;
           const bPos = skipWsAndCommentsForGuard(s, aPos + 2, rhsLimit);
-          exprEnd = readArrowArrowBodyEnd(s.slice(0, rhsLimit), bPos) ?? -1;
-          if (exprEnd >= 0) {
-            if (s[bPos] === '{') exprEnd += 1;
-            else if (s[exprEnd] === ';') exprEnd += 1;
-            else if (s[exprEnd] !== '\n' && s[exprEnd] !== '\r') exprEnd += 1;
+          if (s[bPos] === '{') {
+            const brace = readBalancedBraces(s, bPos);
+            if (brace && brace.endIdx < rhsLimit) exprEnd = brace.endIdx + 1;
+          } else {
+            exprEnd = scanConciseExprEndForGuard(s, bPos, rhsLimit);
           }
         }
       }
@@ -1159,11 +1160,11 @@ function stripUncalledLocalFunctionsForGuard(text) {
       const singleM = s.slice(cPos, rhsLimit).match(/^[A-Za-z_$][\w$]*\s*=>/);
       if (singleM) {
         const bPos = skipWsAndCommentsForGuard(s, cPos + singleM[0].length, rhsLimit);
-        exprEnd = readArrowArrowBodyEnd(s.slice(0, rhsLimit), bPos) ?? -1;
-        if (exprEnd >= 0) {
-          if (s[bPos] === '{') exprEnd += 1;
-          else if (s[exprEnd] === ';') exprEnd += 1;
-          else if (s[exprEnd] !== '\n' && s[exprEnd] !== '\r') exprEnd += 1;
+        if (s[bPos] === '{') {
+          const brace = readBalancedBraces(s, bPos);
+          if (brace && brace.endIdx < rhsLimit) exprEnd = brace.endIdx + 1;
+        } else {
+          exprEnd = scanConciseExprEndForGuard(s, bPos, rhsLimit);
         }
       }
     }
@@ -1455,6 +1456,7 @@ function stripUncalledLocalFunctionsForGuard(text) {
   };
 
   const collectClassCallableMembers = (containerName, declStart, declEnd, openBraceIdx, closeBraceIdx, scope) => {
+    classBodyRanges.push({ declStart, openBraceIdx, closeBraceIdx });
     let pos = openBraceIdx + 1;
     while (pos < closeBraceIdx) {
       pos = skipWsAndCommentsForGuard(s, pos, closeBraceIdx);
@@ -1470,7 +1472,7 @@ function stripUncalledLocalFunctionsForGuard(text) {
         if (s[afterStatic] === '{') {
           const br = readBalancedBraces(s, afterStatic);
           if (br && br.endIdx < closeBraceIdx) {
-            classStaticBlocks.push({ containerStart: declStart, start: memberStart, end: br.endIdx + 1 });
+            classStaticBlocks.push({ containerStart: declStart, start: memberStart, bodyStart: afterStatic + 1, end: br.endIdx + 1 });
             pos = br.endIdx + 1;
             continue;
           }
@@ -1521,6 +1523,7 @@ function stripUncalledLocalFunctionsForGuard(text) {
                 containerEnd: declEnd,
                 declStart: memberStart,
                 declEnd: brace.endIdx + 1,
+                bodyStart: bPos + 1,
                 paramOpenIdx: afterKey,
                 scopeStart: scope.start,
                 scopeEnd: scope.end,
@@ -1548,6 +1551,7 @@ function stripUncalledLocalFunctionsForGuard(text) {
             containerEnd: declEnd,
             declStart: memberStart,
             declEnd: mEnd,
+            bodyStart: afterKey + 1,
             paramOpenIdx: parsedRhs.paramOpenIdx,
             scopeStart: scope.start,
             scopeEnd: scope.end,
@@ -1560,8 +1564,8 @@ function stripUncalledLocalFunctionsForGuard(text) {
         const br = readBalancedBraces(s, pos);
         if (br && br.endIdx < closeBraceIdx) { pos = br.endIdx + 1; continue; }
       }
-      const nextEnd = readArrowArrowBodyEnd(s.slice(0, closeBraceIdx), afterKey);
-      pos = nextEnd !== null && nextEnd > memberStart ? nextEnd + 1 : memberStart + 1;
+      const nextEnd = scanConciseExprEndForGuard(s, afterKey, closeBraceIdx);
+      pos = nextEnd > memberStart ? nextEnd : memberStart + 1;
     }
   };
 
@@ -1654,6 +1658,31 @@ function stripUncalledLocalFunctionsForGuard(text) {
     return -1;
   };
 
+  const isRegexStartAtForGuard = (textStr, slashIdx) => {
+    let i = slashIdx - 1;
+    while (i >= 0) {
+      if (/\s/.test(textStr[i])) { i--; continue; }
+      if (i >= 1 && textStr[i] === '/' && textStr[i - 1] === '*') {
+        const openIdx = textStr.lastIndexOf('/*', i - 2);
+        if (openIdx >= 0) { i = openIdx - 1; continue; }
+      }
+      break;
+    }
+    if (i < 0) return true;
+    const prev = textStr[i];
+    if (prev === '+' && i > 0 && textStr[i - 1] === '+') return false;
+    if (prev === '-' && i > 0 && textStr[i - 1] === '-') return false;
+    if ('=([,{:;!?&|~^+-*/%<>}'.includes(prev)) return true;
+    if (/[A-Za-z0-9_$]/.test(prev)) {
+      let start = i;
+      while (start > 0 && /[A-Za-z0-9_$]/.test(textStr[start - 1])) start--;
+      if (start > 0 && textStr[start - 1] === '.') return false;
+      const word = textStr.slice(start, i + 1);
+      return /^(?:return|throw|case|yield|await|typeof|void|delete|in|instanceof|of|else|do|new|export|default)$/.test(word);
+    }
+    return false;
+  };
+
   const scanConciseExprEndForGuard = (textStr, startIdx, endLimit) => {
     let p = 0;
     let b = 0;
@@ -1674,6 +1703,10 @@ function stripUncalledLocalFunctionsForGuard(text) {
         const cl = textStr.indexOf('*/', k + 2);
         k = cl >= 0 && cl + 2 <= endLimit ? cl + 1 : endLimit;
         continue;
+      }
+      if (ch === '/' && isRegexStartAtForGuard(textStr, k)) {
+        const reEnd = scanRegexTokenEnd(textStr, k);
+        if (reEnd >= 0 && reEnd < endLimit) { k = reEnd; continue; }
       }
       if (ch === "'" || ch === '"' || ch === '`') { q = ch; continue; }
       if (ch === '(') p++;
@@ -2709,18 +2742,76 @@ function stripUncalledLocalFunctionsForGuard(text) {
     pendingParamDefaults.push({ openParenIdx, bal, fnEnd, fnName, fnContainerScope, fnDeclStart, fnDeclEnd, paramScope, parsedParams });
   };
 
+  const isRebindingBraceScopeForGuard = (openBraceIdx) => {
+    let k = openBraceIdx - 1;
+    while (k >= 0) {
+      if (/\s/.test(masked[k])) { k--; continue; }
+      if (k >= 1 && masked[k] === '/' && masked[k - 1] === '*') {
+        const openC = masked.lastIndexOf('/*', k - 2);
+        if (openC >= 0) { k = openC - 1; continue; }
+      }
+      break;
+    }
+    if (k < 0) return false;
+    if (masked[k] === '>' && k > 0 && masked[k - 1] === '=') return false;
+    if (masked[k] !== ')') return false;
+    let d = 1;
+    let p = k - 1;
+    while (p >= 0 && d > 0) {
+      if (masked[p] === ')') d++;
+      else if (masked[p] === '(') d--;
+      p--;
+    }
+    if (d !== 0) return false;
+    let wEnd = p;
+    while (wEnd >= 0 && /\s/.test(masked[wEnd])) wEnd--;
+    if (wEnd >= 0 && /[A-Za-z0-9_$]/.test(masked[wEnd])) {
+      let wStart = wEnd;
+      while (wStart > 0 && /[A-Za-z0-9_$]/.test(masked[wStart - 1])) wStart--;
+      const word = masked.slice(wStart, wEnd + 1);
+      const beforeW = wStart > 0 ? masked[wStart - 1] : '';
+      if (beforeW !== '.' && /^(?:if|for|while|switch|with|catch)$/.test(word)) return false;
+    }
+    return true;
+  };
+
   const isThisInStaticClassContext = (containerStart, absOffset) => {
+    let innerCls = null;
+    for (const cr of classBodyRanges) {
+      if (absOffset >= cr.openBraceIdx && absOffset <= cr.closeBraceIdx) {
+        if (!innerCls || cr.openBraceIdx > innerCls.openBraceIdx) innerCls = cr;
+      }
+    }
+    if (!innerCls || innerCls.declStart !== containerStart) return null;
+
+    let foundStatic = null;
+    let spanStart = -1;
+    let spanEnd = -1;
     for (const sb of classStaticBlocks) {
       if (sb.containerStart === containerStart && absOffset >= sb.start && absOffset < sb.end) {
-        return true;
+        foundStatic = true;
+        spanStart = sb.bodyStart;
+        spanEnd = sb.end;
+        break;
       }
     }
-    for (const m of candidates) {
-      if (m.containerKind === 'class' && m.containerStart === containerStart && absOffset >= m.declStart && absOffset < m.declEnd) {
-        return Boolean(m.isStatic);
+    if (foundStatic === null) {
+      for (const m of candidates) {
+        if (m.containerKind === 'class' && m.containerStart === containerStart && absOffset >= m.declStart && absOffset < m.declEnd) {
+          foundStatic = Boolean(m.isStatic);
+          spanStart = m.bodyStart ?? m.declStart;
+          spanEnd = m.declEnd;
+          break;
+        }
       }
     }
-    return false;
+    if (foundStatic === null) return null;
+    for (const sc of scopes) {
+      if (sc.start >= spanStart && sc.end <= spanEnd && absOffset > sc.start && absOffset < sc.end) {
+        if (isRebindingBraceScopeForGuard(sc.start)) return null;
+      }
+    }
+    return foundStatic;
   };
 
   const readClassMemberAccessProp = (sliceStr, baseOffset, startWsIdx, maxLimit) => {
@@ -3021,6 +3112,9 @@ function stripUncalledLocalFunctionsForGuard(text) {
           while (prevIdx >= 0 && /\s/.test(scopeSlice[prevIdx])) prevIdx--;
           const prevCh = prevIdx >= 0 ? scopeSlice[prevIdx] : '';
           if (prevCh === '.') continue;
+          let propKeyNextIdx = pos + mc.containerName.length;
+          while (propKeyNextIdx < scopeSlice.length && /\s/.test(scopeSlice[propKeyNextIdx])) propKeyNextIdx++;
+          if (scopeSlice[propKeyNextIdx] === ':' && (prevCh === '{' || prevCh === ',')) continue;
           const beforeStr = scopeSlice.slice(Math.max(0, pos - 32), pos).trimEnd();
           if (/\bnew$/.test(beforeStr) && (beforeStr.length === 3 || !/[A-Za-z0-9_$.]/.test(beforeStr[beforeStr.length - 4]))) {
             let afterName = pos + mc.containerName.length;
@@ -3053,6 +3147,7 @@ function stripUncalledLocalFunctionsForGuard(text) {
                 }
                 continue;
               }
+              if (isDiscardedNonEscapingRef(scopeSlice, pos, instAcc.endIdx)) continue;
               if (instAcc.propName === mc.propName && !mc.isStatic) {
                 let callIdx = instAcc.endIdx;
                 while (callIdx < scopeSlice.length && /\s/.test(scopeSlice[callIdx])) callIdx++;
@@ -3108,6 +3203,7 @@ function stripUncalledLocalFunctionsForGuard(text) {
               callSitesUnknown = true;
               break;
             }
+            if (isDiscardedNonEscapingRef(scopeSlice, pos, clsAcc.endIdx)) continue;
             if (mc.isStatic && clsAcc.propName === mc.propName) {
               let callIdx = clsAcc.endIdx;
               while (callIdx < scopeSlice.length && /\s/.test(scopeSlice[callIdx])) callIdx++;
@@ -3133,6 +3229,7 @@ function stripUncalledLocalFunctionsForGuard(text) {
             }
             continue;
           }
+          if (isDiscardedNonEscapingRef(scopeSlice, pos, pos + mc.containerName.length)) continue;
           callSitesUnknown = true;
           break;
         }
@@ -3166,6 +3263,7 @@ function stripUncalledLocalFunctionsForGuard(text) {
           }
           callSiteArgLists.push(args);
         } else {
+          if (isDiscardedNonEscapingRef(scopeSlice, pos, pos + mc.containerName.length)) continue;
           callSitesUnknown = true;
           break;
         }
@@ -3423,12 +3521,8 @@ function stripUncalledLocalFunctionsForGuard(text) {
           const rhsStart = afterName + 1;
           const declNodeStart = cur === firstDeclCur ? i : cur;
           const nextPos = handleAssignedRhs(varName, declNodeStart, rhsStart, scope);
-          if (nextPos >= 0) {
-            cur = skipWsAndCommentsForGuard(s, nextPos, s.length);
-          } else {
-            const arrowEnd = readArrowArrowBodyEnd(s, skipWsAndCommentsForGuard(s, rhsStart, s.length));
-            cur = skipWsAndCommentsForGuard(s, arrowEnd !== null ? arrowEnd + 1 : afterName + 1, s.length);
-          }
+          const exprEnd = nextPos >= 0 ? nextPos : scanConciseExprEndForGuard(s, rhsStart, s.length);
+          cur = skipWsAndCommentsForGuard(s, exprEnd, s.length);
         } else {
           cur = afterName;
         }
@@ -3934,16 +4028,18 @@ function stripUncalledLocalFunctionsForGuard(text) {
               if (!isDiscardedStmt && !c.isStatic) { referenced = true; break; }
               continue;
             }
-            containerHasLiveExternalRef = true;
             let nextIdx = pos + c.containerName.length;
             while (nextIdx < sliceStr.length && /\s/.test(sliceStr[nextIdx])) nextIdx++;
             const clsAcc = readClassMemberAccessProp(sliceStr, sliceBaseOffset, nextIdx, sliceMaxLimit);
             if (clsAcc) {
+              if (clsAcc.known && isDiscardedNonEscapingRef(sliceStr, pos, clsAcc.endIdx)) continue;
+              containerHasLiveExternalRef = true;
               if (!clsAcc.known) { referenced = true; break; }
               if (clsAcc.propName === c.propName && c.isStatic) { referenced = true; break; }
               if (!c.isStatic && clsAcc.propName === 'prototype') { referenced = true; break; }
               continue;
             }
+            containerHasLiveExternalRef = true;
             referenced = true;
             break;
           }
@@ -4010,6 +4106,7 @@ function stripUncalledLocalFunctionsForGuard(text) {
             while (nextIdx < containerSelfSlice.length && /\s/.test(containerSelfSlice[nextIdx])) nextIdx++;
             const clsAcc = readClassMemberAccessProp(containerSelfSlice, c.containerStart, nextIdx, c.containerEnd);
             if (clsAcc) {
+              if (clsAcc.known && isDiscardedNonEscapingRef(containerSelfSlice, pos, clsAcc.endIdx)) continue;
               if (!clsAcc.known) { referenced = true; break; }
               if (clsAcc.propName === c.propName && c.isStatic) { referenced = true; break; }
               if (!c.isStatic && clsAcc.propName === 'prototype') { referenced = true; break; }
@@ -4025,9 +4122,12 @@ function stripUncalledLocalFunctionsForGuard(text) {
               let afterThis = tm.index + 4;
               while (afterThis < containerSelfSlice.length && /\s/.test(containerSelfSlice[afterThis])) afterThis++;
               const thisAcc = readClassMemberAccessProp(containerSelfSlice, c.containerStart, afterThis, c.containerEnd);
-              if (thisAcc && (!thisAcc.known || thisAcc.propName === c.propName)) {
-                referenced = true;
-                break;
+              if (thisAcc) {
+                if (thisAcc.known && isDiscardedNonEscapingRef(containerSelfSlice, tm.index, thisAcc.endIdx)) continue;
+                if (!thisAcc.known || thisAcc.propName === c.propName) {
+                  referenced = true;
+                  break;
+                }
               }
             }
           }
@@ -4036,9 +4136,125 @@ function stripUncalledLocalFunctionsForGuard(text) {
             let afterThis = tm.index + 4;
             while (afterThis < containerSelfSlice.length && /\s/.test(containerSelfSlice[afterThis])) afterThis++;
             const thisAcc = readClassMemberAccessProp(containerSelfSlice, c.containerStart, afterThis, c.containerEnd);
-            if (thisAcc && (!thisAcc.known || thisAcc.propName === c.propName)) {
+            if (thisAcc) {
+              if (thisAcc.known && isDiscardedNonEscapingRef(containerSelfSlice, tm.index, thisAcc.endIdx)) continue;
+              if (!thisAcc.known || thisAcc.propName === c.propName) {
+                referenced = true;
+                break;
+              }
+            }
+          }
+        }
+      } else if (!referenced && c.containerKind === 'class') {
+        const staticBlocks = classStaticBlocks.filter((sb) => sb.containerStart === c.containerStart);
+        if (staticBlocks.length > 0) {
+          const visitedStaticDecls = new Set();
+          const spanQueue = staticBlocks.map((sb) => ({ start: sb.start, end: sb.end }));
+          const staticMembersByProp = new Map();
+          for (let mIdx = 0; mIdx < candidates.length; mIdx++) {
+            if (deadIndices.has(mIdx)) continue;
+            const mc = candidates[mIdx];
+            if (mc.containerKind === 'class' && mc.containerStart === c.containerStart && mc.isStatic) {
+              if (!staticMembersByProp.has(mc.propName)) staticMembersByProp.set(mc.propName, []);
+              staticMembersByProp.get(mc.propName).push(mc);
+            }
+          }
+          const enqueueStaticProp = (propName) => {
+            const list = staticMembersByProp.get(propName);
+            if (!list) return;
+            for (const mc of list) {
+              if (mc.declStart === c.declStart || visitedStaticDecls.has(mc.declStart)) continue;
+              visitedStaticDecls.add(mc.declStart);
+              spanQueue.push({ start: mc.declStart, end: mc.declEnd });
+            }
+          };
+
+          const idRe = new RegExp(String.raw`\b${escapeRegex(c.containerName)}\b`, 'g');
+          while (spanQueue.length > 0 && !referenced) {
+            const sp = spanQueue.shift();
+            const spanStr = liveMasked.slice(sp.start, sp.end);
+            for (const m of spanStr.matchAll(idRe)) {
+              const pos = m.index;
+              const absPos = sp.start + pos;
+              if (isIgnoredRef(spanStr, pos, c.containerName.length, absPos)) continue;
+              const beforeStr = spanStr.slice(Math.max(0, pos - 32), pos).trimEnd();
+              if (/\bnew$/.test(beforeStr) && (beforeStr.length === 3 || !/[A-Za-z0-9_$.]/.test(beforeStr[beforeStr.length - 4]))) {
+                if (c.isConstructor) { referenced = true; break; }
+                let afterName = pos + c.containerName.length;
+                while (afterName < spanStr.length && /\s/.test(spanStr[afterName])) afterName++;
+                let afterInst = afterName;
+                if (spanStr[afterName] === '(') {
+                  const bal = readBalancedParens(s, sp.start + afterName);
+                  if (bal) afterInst = bal.endIdx + 1 - sp.start;
+                }
+                let afterInstWs = afterInst;
+                while (afterInstWs < spanStr.length && /\s/.test(spanStr[afterInstWs])) afterInstWs++;
+                const nextCh = spanStr[afterInstWs] || '';
+                const instAcc = readClassMemberAccessProp(spanStr, sp.start, afterInstWs, sp.end);
+                if (instAcc) {
+                  if (instAcc.known && isDiscardedNonEscapingRef(spanStr, pos, instAcc.endIdx)) continue;
+                  if (!instAcc.known) {
+                    if (!c.isStatic) { referenced = true; break; }
+                    continue;
+                  }
+                  if (instAcc.propName === c.propName && !c.isStatic) { referenced = true; break; }
+                  continue;
+                }
+                const matchingInst = instanceBindings.find(
+                  (ib) => ib.className === c.containerName && absPos >= ib.declStart && absPos <= ib.declEnd,
+                );
+                if (matchingInst) {
+                  if (!c.isStatic) {
+                    const instOutside =
+                      liveMasked.slice(matchingInst.scope.start, matchingInst.declStart) +
+                      liveMasked.slice(matchingInst.declStart, matchingInst.declEnd).replace(/[^\r\n]/g, ' ') +
+                      liveMasked.slice(matchingInst.declEnd, matchingInst.scope.end);
+                    const instUse = inspectMemberOrEscapeUse(instOutside, matchingInst.scope.start, matchingInst.varName, c.propName);
+                    if (instUse.propUsed || instUse.escaped) { referenced = true; break; }
+                  }
+                  continue;
+                }
+                const beforeNewSlice = spanStr.slice(0, pos).replace(/\bnew\s*$/, '').trimEnd();
+                const prevNewCh = beforeNewSlice ? beforeNewSlice[beforeNewSlice.length - 1] : '';
+                const isDiscardedStmt =
+                  (!beforeNewSlice || prevNewCh === ';' || prevNewCh === '{' || prevNewCh === '}') &&
+                  (nextCh === '' || nextCh === ';' || nextCh === '}');
+                if (!isDiscardedStmt && !c.isStatic) { referenced = true; break; }
+                continue;
+              }
+              let nextIdx = pos + c.containerName.length;
+              while (nextIdx < spanStr.length && /\s/.test(spanStr[nextIdx])) nextIdx++;
+              const clsAcc = readClassMemberAccessProp(spanStr, sp.start, nextIdx, sp.end);
+              if (clsAcc) {
+                if (clsAcc.known && isDiscardedNonEscapingRef(spanStr, pos, clsAcc.endIdx)) continue;
+                if (!clsAcc.known) { referenced = true; break; }
+                if (clsAcc.propName === c.propName && c.isStatic) { referenced = true; break; }
+                if (!c.isStatic && clsAcc.propName === 'prototype') { referenced = true; break; }
+                enqueueStaticProp(clsAcc.propName);
+                continue;
+              }
               referenced = true;
               break;
+            }
+            if (referenced) break;
+            for (const tm of spanStr.matchAll(/\bthis\b/g)) {
+              const absThis = sp.start + tm.index;
+              if (isThisInStaticClassContext(c.containerStart, absThis) !== true) continue;
+              let afterThis = tm.index + 4;
+              while (afterThis < spanStr.length && /\s/.test(spanStr[afterThis])) afterThis++;
+              const thisAcc = readClassMemberAccessProp(spanStr, sp.start, afterThis, sp.end);
+              if (thisAcc) {
+                if (thisAcc.known && isDiscardedNonEscapingRef(spanStr, tm.index, thisAcc.endIdx)) continue;
+                if (!thisAcc.known) {
+                  if (c.isStatic) { referenced = true; break; }
+                  continue;
+                }
+                if (c.isStatic && thisAcc.propName === c.propName) { referenced = true; break; }
+                enqueueStaticProp(thisAcc.propName);
+              } else if (c.isStatic && !isDiscardedNonEscapingRef(spanStr, tm.index, tm.index + 4)) {
+                referenced = true;
+                break;
+              }
             }
           }
         }
