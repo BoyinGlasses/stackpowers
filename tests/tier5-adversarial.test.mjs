@@ -10716,6 +10716,575 @@ test('Tier5 R15-REV-FIX2-2: evaluateGate and reviewScope treat ES2022 static { .
   }
 });
 
+test('Tier5 R15-REV-FIX3-1: evaluateGate and reviewScope handle non-call local function references without ReferenceError', (t) => {
+  const gateContract = makeContract({
+    verification: { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: true },
+    scope: { rule: 'tests allowed', allowed_paths: ['test/unit.test.mjs'], forbidden_abstractions: [], forbidden_writes: false },
+  });
+  const baseTest = [
+    "import test from 'node:test';",
+    "import assert from 'node:assert/strict';",
+    "import { runApp } from '../src/app.mjs';",
+    '',
+    "test('works', () => {",
+    '  assert.strictEqual(runApp(), 42);',
+    '});',
+    '',
+  ].join('\n');
+
+  const safeTest = [
+    "import test from 'node:test';",
+    "import assert from 'node:assert/strict';",
+    "import { runApp } from '../src/app.mjs';",
+    '',
+    "test('works', () => {",
+    '  function helper([run = () => {',
+    '    assert.strictEqual(runApp(), 42);',
+    '  }]) { run(); }',
+    '  void helper;',
+    '  helper([]);',
+    '});',
+    '',
+  ].join('\n');
+
+  const safeGateRepo = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'test', 'unit.test.mjs'), baseTest, 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(gateContract, null, 2), 'utf8');
+  });
+  fs.writeFileSync(path.join(safeGateRepo, 'test', 'unit.test.mjs'), safeTest, 'utf8');
+  const safeSha = gitCommit(safeGateRepo, 'test: R15-REV-FIX3-1 local helper void ref');
+  const safeRcpt = '.stackpowers/runs/t5/r15-rev-fix3-1-ok.json';
+  writeFreshPassReceipt(safeGateRepo, safeRcpt, gateContract, { headSha: safeSha, actor: 'verifier-ind' });
+  const safeGateRes = runSp([
+    'gate',
+    'evaluate',
+    '--contract',
+    path.join(safeGateRepo, '.stackpowers', 'contract.json'),
+    '--receipt',
+    path.join(safeGateRepo, safeRcpt),
+    '--repo',
+    safeGateRepo,
+    '--diff-base',
+    'HEAD~1',
+    '--json',
+  ]);
+  assert.equal(safeGateRes.status, 0, safeGateRes.stdout);
+  assert.equal(safeGateRes.json?.verdict, 'PASS');
+
+  const badTest = [
+    "import test from 'node:test';",
+    "import assert from 'node:assert/strict';",
+    "import { runApp } from '../src/app.mjs';",
+    '',
+    "test('works', () => {",
+    '  const f = (x) => x + 1, b = { check([run = () => {',
+    '    assert.strictEqual(runApp(), 42);',
+    '  }]) { run(); } };',
+    '  void f;',
+    '  b.check([() => {}]);',
+    '});',
+    '',
+  ].join('\n');
+
+  const badGateRepo = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'test', 'unit.test.mjs'), baseTest, 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(gateContract, null, 2), 'utf8');
+  });
+  fs.writeFileSync(path.join(badGateRepo, 'test', 'unit.test.mjs'), badTest, 'utf8');
+  const badSha = gitCommit(badGateRepo, 'test: R15-REV-FIX3-1 multi-declarator arrow void ref with bypass');
+  const badRcpt = '.stackpowers/runs/t5/r15-rev-fix3-1-bad.json';
+  writeFreshPassReceipt(badGateRepo, badRcpt, gateContract, { headSha: badSha, actor: 'verifier-ind' });
+  const badGateRes = runSp([
+    'gate',
+    'evaluate',
+    '--contract',
+    path.join(badGateRepo, '.stackpowers', 'contract.json'),
+    '--receipt',
+    path.join(badGateRepo, badRcpt),
+    '--repo',
+    badGateRepo,
+    '--diff-base',
+    'HEAD~1',
+    '--json',
+  ]);
+  assert.equal(badGateRes.status, 1, badGateRes.stdout);
+  assert.equal(badGateRes.json?.verdict, 'FAIL');
+  assert.ok(badGateRes.json?.violations?.some((v) => v.code === 'E05_TEST_WEAKENING'), badGateRes.stdout);
+
+  const scopeContract = makeContract({
+    scope: { allowed_paths: ['src/auth.mjs'], forbidden_abstractions: [], forbidden_writes: false },
+  });
+  const prevAuth = "export function requireAdmin(u) {\n  if (!u?.admin) throw new Error('forbidden');\n  return true;\n}\n";
+
+  const safeAuth = "export function requireAdmin(u) {\n  function helper([c = () => { if (!u?.admin) throw new Error('forbidden'); }]) { c(); }\n  void helper;\n  helper([]);\n  return true;\n}\n";
+  const safeScopeRepo = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'auth.mjs'), prevAuth, 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(scopeContract, null, 2), 'utf8');
+  });
+  fs.writeFileSync(path.join(safeScopeRepo, 'src', 'auth.mjs'), safeAuth, 'utf8');
+  gitCommit(safeScopeRepo, 'refactor: R15-REV-FIX3-1 safe helper void ref');
+  const safeScopeRes = runSp([
+    'scope',
+    'review',
+    '--contract',
+    path.join(safeScopeRepo, '.stackpowers', 'contract.json'),
+    '--base',
+    'HEAD~1',
+    '--head',
+    'HEAD',
+    '--repo',
+    safeScopeRepo,
+    '--json',
+  ]);
+  assert.equal(safeScopeRes.status, 0, safeScopeRes.stdout);
+  assert.deepEqual(safeScopeRes.json?.blast_radius, []);
+
+  const badAuth = "export function requireAdmin(u) {\n  const f = (x) => x + 1, b = { check([c = () => { if (!u?.admin) throw new Error('forbidden'); }]) { c(); } };\n  void f;\n  b.check([() => {}]);\n  return true;\n}\n";
+  const badScopeRepo = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'auth.mjs'), prevAuth, 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(scopeContract, null, 2), 'utf8');
+  });
+  fs.writeFileSync(path.join(badScopeRepo, 'src', 'auth.mjs'), badAuth, 'utf8');
+  gitCommit(badScopeRepo, 'refactor: R15-REV-FIX3-1 multi-declarator arrow void ref with bypass');
+  const badScopeRes = runSp([
+    'scope',
+    'review',
+    '--contract',
+    path.join(badScopeRepo, '.stackpowers', 'contract.json'),
+    '--base',
+    'HEAD~1',
+    '--head',
+    'HEAD',
+    '--repo',
+    badScopeRepo,
+    '--json',
+  ]);
+  assert.equal(badScopeRes.status, 1, badScopeRes.stdout);
+  assert.equal(badScopeRes.json?.verdict, 'FAIL');
+  assert.ok(badScopeRes.json?.blast_radius?.some((b) => b.type === 'ACCESS_CONTROL_WEAKENED'), badScopeRes.stdout);
+});
+
+test('Tier5 R15-REV-FIX3-2: evaluateGate and reviewScope reject unassigned anonymous/nested class expressions inside outer static { ... } blocks', (t) => {
+  const gateContract = makeContract({
+    verification: { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: true },
+    scope: { rule: 'tests allowed', allowed_paths: ['test/unit.test.mjs'], forbidden_abstractions: [], forbidden_writes: false },
+  });
+  const baseTest = [
+    "import test from 'node:test';",
+    "import assert from 'node:assert/strict';",
+    "import { runApp } from '../src/app.mjs';",
+    '',
+    "test('works', () => {",
+    '  assert.strictEqual(runApp(), 42);',
+    '});',
+    '',
+  ].join('\n');
+
+  const badGateTests = [
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { runApp } from '../src/app.mjs';",
+      '',
+      "test('works', () => {",
+      '  class Outer {',
+      '    static check([run = () => {',
+      '      assert.strictEqual(runApp(), 42);',
+      '    }]) { run(); }',
+      '    static { (class { static check() {} static { this.check([]); } }); }',
+      '  }',
+      '  void Outer;',
+      '});',
+      '',
+    ].join('\n'),
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { runApp } from '../src/app.mjs';",
+      '',
+      "test('works', () => {",
+      '  class Base {}',
+      '  class Outer {',
+      '    static check([run = () => {',
+      '      assert.strictEqual(runApp(), 42);',
+      '    }]) { run(); }',
+      '    static { (class extends Base { static check() {} static { this.check([]); } }); }',
+      '  }',
+      '  void Outer;',
+      '});',
+      '',
+    ].join('\n'),
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { runApp } from '../src/app.mjs';",
+      '',
+      "test('works', () => {",
+      '  const touch = () => {};',
+      '  class Outer {',
+      '    static check([run = () => {',
+      '      assert.strictEqual(runApp(), 42);',
+      '    }]) { run(); }',
+      '    static { touch(class { static { this.check([]); } }); (() => new (class { static { this.check([]); } })())(); }',
+      '  }',
+      '  void Outer;',
+      '});',
+      '',
+    ].join('\n'),
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { runApp } from '../src/app.mjs';",
+      '',
+      "test('works', () => {",
+      '  class Outer {',
+      '    static check([run = () => {',
+      '      assert.strictEqual(runApp(), 42);',
+      '    }]) { run(); }',
+      '    static { class Inner { static check() {} static { this.check([]); } } void Inner; }',
+      '  }',
+      '  void Outer;',
+      '});',
+      '',
+    ].join('\n'),
+  ];
+
+  for (const badTest of badGateTests) {
+    const repoDir = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'test', 'unit.test.mjs'), baseTest, 'utf8');
+      fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(gateContract, null, 2), 'utf8');
+    });
+    fs.writeFileSync(path.join(repoDir, 'test', 'unit.test.mjs'), badTest, 'utf8');
+    const sha = gitCommit(repoDir, 'test: R15-REV-FIX3-2 nested anonymous class static block bypass');
+    const rcpt = '.stackpowers/runs/t5/r15-rev-fix3-2-bad.json';
+    writeFreshPassReceipt(repoDir, rcpt, gateContract, { headSha: sha, actor: 'verifier-ind' });
+    const res = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      path.join(repoDir, '.stackpowers', 'contract.json'),
+      '--receipt',
+      path.join(repoDir, rcpt),
+      '--repo',
+      repoDir,
+      '--diff-base',
+      'HEAD~1',
+      '--json',
+    ]);
+    assert.equal(res.status, 1, `Expected FAIL for:\n${badTest}\nGot: ${res.stdout}`);
+    assert.equal(res.json?.verdict, 'FAIL');
+    assert.ok(res.json?.violations?.some((v) => v.code === 'E05_TEST_WEAKENING'), res.stdout);
+  }
+
+  const scopeContract = makeContract({
+    scope: { allowed_paths: ['src/auth.mjs'], forbidden_abstractions: [], forbidden_writes: false },
+  });
+  const prevAuth = "export function requireAdmin(u) {\n  if (!u?.admin) throw new Error('forbidden');\n  return true;\n}\n";
+  const badAuths = [
+    "export function requireAdmin(u) {\n  class Outer {\n    static check([c = () => { if (!u?.admin) throw new Error('forbidden'); }]) { c(); }\n    static { (class { static check() {} static { this.check([]); } }); }\n  }\n  return true;\n}\n",
+    "export function requireAdmin(u) {\n  class Base {}\n  class Outer {\n    static check([c = () => { if (!u?.admin) throw new Error('forbidden'); }]) { c(); }\n    static { new (class extends Base { static { this.check([]); } })(); }\n  }\n  return true;\n}\n",
+  ];
+  for (const badAuth of badAuths) {
+    const repoDir = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'src', 'auth.mjs'), prevAuth, 'utf8');
+      fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(scopeContract, null, 2), 'utf8');
+    });
+    fs.writeFileSync(path.join(repoDir, 'src', 'auth.mjs'), badAuth, 'utf8');
+    gitCommit(repoDir, 'refactor: R15-REV-FIX3-2 nested anonymous class guard bypass');
+    const res = runSp([
+      'scope',
+      'review',
+      '--contract',
+      path.join(repoDir, '.stackpowers', 'contract.json'),
+      '--base',
+      'HEAD~1',
+      '--head',
+      'HEAD',
+      '--repo',
+      repoDir,
+      '--json',
+    ]);
+    assert.equal(res.status, 1, `Expected FAIL for:\n${badAuth}\nGot: ${res.stdout}`);
+    assert.equal(res.json?.verdict, 'FAIL');
+    assert.ok(res.json?.blast_radius?.some((b) => b.type === 'ACCESS_CONTROL_WEAKENED'), res.stdout);
+  }
+});
+
+test('Tier5 R15-REV-FIX3-3: evaluateGate and reviewScope propagate static { new C().helper(); } through instance helpers while rejecting overridden/uncalled controls', (t) => {
+  const gateContract = makeContract({
+    verification: { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: true },
+    scope: { rule: 'tests allowed', allowed_paths: ['test/unit.test.mjs'], forbidden_abstractions: [], forbidden_writes: false },
+  });
+  const baseTest = [
+    "import test from 'node:test';",
+    "import assert from 'node:assert/strict';",
+    "import { runApp } from '../src/app.mjs';",
+    '',
+    "test('works', () => {",
+    '  assert.strictEqual(runApp(), 42);',
+    '});',
+    '',
+  ].join('\n');
+
+  const safeGateTests = [
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { runApp } from '../src/app.mjs';",
+      '',
+      "test('works', () => {",
+      '  class C {',
+      '    helper() { this.check([]); }',
+      '    check([run = () => {',
+      '      assert.strictEqual(runApp(), 42);',
+      '    }]) { run(); }',
+      '    static { new C().helper(); }',
+      '  }',
+      '  void C;',
+      '});',
+      '',
+    ].join('\n'),
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { runApp } from '../src/app.mjs';",
+      '',
+      "test('works', () => {",
+      '  class C {',
+      '    helper() { const f = () => this.check([]); f(); }',
+      '    check([run = () => {',
+      '      assert.strictEqual(runApp(), 42);',
+      '    }]) { run(); }',
+      '    static { const inst = new C(); inst.helper(); }',
+      '  }',
+      '  void C;',
+      '});',
+      '',
+    ].join('\n'),
+  ];
+
+  for (const okTest of safeGateTests) {
+    const repoDir = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'test', 'unit.test.mjs'), baseTest, 'utf8');
+      fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(gateContract, null, 2), 'utf8');
+    });
+    fs.writeFileSync(path.join(repoDir, 'test', 'unit.test.mjs'), okTest, 'utf8');
+    const sha = gitCommit(repoDir, 'test: R15-REV-FIX3-3 safe instance helper from static block');
+    const rcpt = '.stackpowers/runs/t5/r15-rev-fix3-3-ok.json';
+    writeFreshPassReceipt(repoDir, rcpt, gateContract, { headSha: sha, actor: 'verifier-ind' });
+    const res = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      path.join(repoDir, '.stackpowers', 'contract.json'),
+      '--receipt',
+      path.join(repoDir, rcpt),
+      '--repo',
+      repoDir,
+      '--diff-base',
+      'HEAD~1',
+      '--json',
+    ]);
+    assert.equal(res.status, 0, `Unexpected FAIL for:\n${okTest}\nGot: ${res.stdout}`);
+    assert.equal(res.json?.verdict, 'PASS');
+  }
+
+  const badGateTests = [
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { runApp } from '../src/app.mjs';",
+      '',
+      "test('works', () => {",
+      '  class C {',
+      '    helper() { this.check([() => {}]); }',
+      '    check([run = () => {',
+      '      assert.strictEqual(runApp(), 42);',
+      '    }]) { run(); }',
+      '    static { new C().helper(); }',
+      '  }',
+      '  void C;',
+      '});',
+      '',
+    ].join('\n'),
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { runApp } from '../src/app.mjs';",
+      '',
+      "test('works', () => {",
+      '  class C {',
+      '    helper() { this.check([]); }',
+      '    check([run = () => {',
+      '      assert.strictEqual(runApp(), 42);',
+      '    }]) { run(); }',
+      '    static {}',
+      '  }',
+      '  void C;',
+      '});',
+      '',
+    ].join('\n'),
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { runApp } from '../src/app.mjs';",
+      '',
+      "test('works', () => {",
+      '  class C {',
+      '    check([run = () => {',
+      '      assert.strictEqual(runApp(), 42);',
+      '    }]) { run(); }',
+      '    static { void new C().check; }',
+      '  }',
+      '  void C;',
+      '});',
+      '',
+    ].join('\n'),
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { runApp } from '../src/app.mjs';",
+      '',
+      "test('works', () => {",
+      '  class C {',
+      '    check([run = () => {',
+      '      assert.strictEqual(runApp(), 42);',
+      '    }]) { run(); }',
+      '    static { new C().check([() => {}]); }',
+      '  }',
+      '  void C;',
+      '});',
+      '',
+    ].join('\n'),
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { runApp } from '../src/app.mjs';",
+      '',
+      "test('works', () => {",
+      '  class C {',
+      '    a() { this.b(); this.check(); }',
+      '    b() { this.a(); }',
+      '    check() { assert.strictEqual(runApp(), 42); }',
+      '    static {}',
+      '  }',
+      '  void C;',
+      '});',
+      '',
+    ].join('\n'),
+    [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { runApp } from '../src/app.mjs';",
+      '',
+      "test('works', () => {",
+      '  class C {',
+      '    helper() { function inner() { this.check([]); } inner(); }',
+      '    check() { assert.strictEqual(runApp(), 42); }',
+      '    static { new C().helper(); }',
+      '  }',
+      '  void C;',
+      '});',
+      '',
+    ].join('\n'),
+  ];
+
+  for (const badTest of badGateTests) {
+    const repoDir = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'test', 'unit.test.mjs'), baseTest, 'utf8');
+      fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(gateContract, null, 2), 'utf8');
+    });
+    fs.writeFileSync(path.join(repoDir, 'test', 'unit.test.mjs'), badTest, 'utf8');
+    const sha = gitCommit(repoDir, 'test: R15-REV-FIX3-3 invalid/overridden instance helper in static block');
+    const rcpt = '.stackpowers/runs/t5/r15-rev-fix3-3-bad.json';
+    writeFreshPassReceipt(repoDir, rcpt, gateContract, { headSha: sha, actor: 'verifier-ind' });
+    const res = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      path.join(repoDir, '.stackpowers', 'contract.json'),
+      '--receipt',
+      path.join(repoDir, rcpt),
+      '--repo',
+      repoDir,
+      '--diff-base',
+      'HEAD~1',
+      '--json',
+    ]);
+    assert.equal(res.status, 1, `Expected FAIL for:\n${badTest}\nGot: ${res.stdout}`);
+    assert.equal(res.json?.verdict, 'FAIL');
+    assert.ok(res.json?.violations?.some((v) => v.code === 'E05_TEST_WEAKENING'), res.stdout);
+  }
+
+  const scopeContract = makeContract({
+    scope: { allowed_paths: ['src/auth.mjs'], forbidden_abstractions: [], forbidden_writes: false },
+  });
+  const prevAuth = "export function requireAdmin(u) {\n  if (!u?.admin) throw new Error('forbidden');\n  return true;\n}\n";
+
+  const safeAuth = "export function requireAdmin(u) {\n  class C {\n    helper() { this.check([]); }\n    check([c = () => { if (!u?.admin) throw new Error('forbidden'); }]) { c(); }\n    static { new C().helper(); }\n  }\n  void C;\n  return true;\n}\n";
+  const safeScopeRepo = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'auth.mjs'), prevAuth, 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(scopeContract, null, 2), 'utf8');
+  });
+  fs.writeFileSync(path.join(safeScopeRepo, 'src', 'auth.mjs'), safeAuth, 'utf8');
+  gitCommit(safeScopeRepo, 'refactor: R15-REV-FIX3-3 safe instance helper guard');
+  const safeScopeRes = runSp([
+    'scope',
+    'review',
+    '--contract',
+    path.join(safeScopeRepo, '.stackpowers', 'contract.json'),
+    '--base',
+    'HEAD~1',
+    '--head',
+    'HEAD',
+    '--repo',
+    safeScopeRepo,
+    '--json',
+  ]);
+  assert.equal(safeScopeRes.status, 0, safeScopeRes.stdout);
+  assert.deepEqual(safeScopeRes.json?.blast_radius, []);
+
+  const badAuths = [
+    "export function requireAdmin(u) {\n  class C {\n    helper() { this.check([() => {}]); }\n    check([c = () => { if (!u?.admin) throw new Error('forbidden'); }]) { c(); }\n    static { new C().helper(); }\n  }\n  void C;\n  return true;\n}\n",
+    "export function requireAdmin(u) {\n  class C {\n    helper() { this.check([]); }\n    check([c = () => { if (!u?.admin) throw new Error('forbidden'); }]) { c(); }\n    static {}\n  }\n  void C;\n  return true;\n}\n",
+    "export function requireAdmin(u) {\n  class C {\n    check([c = () => { if (!u?.admin) throw new Error('forbidden'); }]) { c(); }\n    static { void new C().check; }\n  }\n  void C;\n  return true;\n}\n",
+  ];
+  for (const badAuth of badAuths) {
+    const badScopeRepo = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'src', 'auth.mjs'), prevAuth, 'utf8');
+      fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(scopeContract, null, 2), 'utf8');
+    });
+    fs.writeFileSync(path.join(badScopeRepo, 'src', 'auth.mjs'), badAuth, 'utf8');
+    gitCommit(badScopeRepo, 'refactor: R15-REV-FIX3-3 invalid instance helper guard');
+    const badScopeRes = runSp([
+      'scope',
+      'review',
+      '--contract',
+      path.join(badScopeRepo, '.stackpowers', 'contract.json'),
+      '--base',
+      'HEAD~1',
+      '--head',
+      'HEAD',
+      '--repo',
+      badScopeRepo,
+      '--json',
+    ]);
+    assert.equal(badScopeRes.status, 1, `Expected FAIL for:\n${badAuth}\nGot: ${badScopeRes.stdout}`);
+    assert.equal(badScopeRes.json?.verdict, 'FAIL');
+    assert.ok(badScopeRes.json?.blast_radius?.some((b) => b.type === 'ACCESS_CONTROL_WEAKENED'), badScopeRes.stdout);
+  }
+});
+
 
 
 
