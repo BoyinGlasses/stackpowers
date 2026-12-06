@@ -1056,6 +1056,7 @@ function stripUncalledLocalFunctionsForGuard(text) {
   const ignoredIdOffsets = new Set();
   const varDeclScopes = [];
   const instanceBindings = [];
+  const extraConciseCallables = [];
   const classStaticBlocks = [];
   const classBodyRanges = [];
 
@@ -1158,7 +1159,16 @@ function stripUncalledLocalFunctionsForGuard(text) {
       if (!wBal || wBal.endIdx >= rhsLimit) break;
       const afterW = skipWsAndCommentsForGuard(s, wBal.endIdx + 1, rhsLimit);
       const afterCh = s[afterW] || '';
-      if (afterCh === '' || afterCh === ';' || afterCh === ',' || afterCh === '\n' || afterCh === '}') {
+      const hasNewlineBetween = s.slice(wBal.endIdx + 1, afterW).includes('\n');
+      if (
+        afterW >= rhsLimit ||
+        afterCh === '' ||
+        afterCh === ';' ||
+        afterCh === ',' ||
+        afterCh === '\n' ||
+        afterCh === '}' ||
+        (hasNewlineBetween && !/^[.(?\[+\-*/%&|^!<>=]/.test(afterCh))
+      ) {
         const innerStart = skipWsAndCommentsForGuard(s, rhsPos + 1, wBal.endIdx);
         if (/^(?:async\s+)?(?:function(?:\s*\*)?|\(|[A-Za-z_$][\w$]*\s*=>)/.test(s.slice(innerStart, wBal.endIdx))) {
           if (wrappedClose < 0) wrappedClose = wBal.endIdx;
@@ -1172,8 +1182,11 @@ function stripUncalledLocalFunctionsForGuard(text) {
     let cPos = rhsPos;
     const asyncM = s.slice(cPos, rhsLimit).match(/^async(?![A-Za-z0-9_$])\s*/);
     if (asyncM) cPos = skipWsAndCommentsForGuard(s, cPos + asyncM[0].length, rhsLimit);
+    let bodyStart = -1;
+    let bodyEnd = -1;
     let exprEnd = -1;
     let paramOpenIdx = -1;
+    let isConcise = false;
     const fnExprM = s.slice(cPos, rhsLimit).match(/^function(?:\s*\*)?(?:\s+[A-Za-z_$][\w$]*)?\s*\(/);
     if (fnExprM) {
       paramOpenIdx = cPos + fnExprM[0].length - 1;
@@ -1182,7 +1195,11 @@ function stripUncalledLocalFunctionsForGuard(text) {
         const bPos = skipWsAndCommentsForGuard(s, bal.endIdx + 1, rhsLimit);
         if (s[bPos] === '{') {
           const brace = readBalancedBraces(s, bPos);
-          if (brace && brace.endIdx < rhsLimit) exprEnd = brace.endIdx + 1;
+          if (brace && brace.endIdx < rhsLimit) {
+            bodyStart = bPos + 1;
+            bodyEnd = brace.endIdx;
+            exprEnd = brace.endIdx + 1;
+          }
         }
       }
     } else if (s[cPos] === '(') {
@@ -1194,9 +1211,16 @@ function stripUncalledLocalFunctionsForGuard(text) {
           const bPos = skipWsAndCommentsForGuard(s, aPos + 2, rhsLimit);
           if (s[bPos] === '{') {
             const brace = readBalancedBraces(s, bPos);
-            if (brace && brace.endIdx < rhsLimit) exprEnd = brace.endIdx + 1;
+            if (brace && brace.endIdx < rhsLimit) {
+              bodyStart = bPos + 1;
+              bodyEnd = brace.endIdx;
+              exprEnd = brace.endIdx + 1;
+            }
           } else {
-            exprEnd = scanConciseExprEndForGuard(s, bPos, rhsLimit);
+            bodyStart = bPos;
+            bodyEnd = scanConciseExprEndForGuard(s, bPos, rhsLimit);
+            exprEnd = bodyEnd;
+            isConcise = true;
           }
         }
       }
@@ -1206,17 +1230,24 @@ function stripUncalledLocalFunctionsForGuard(text) {
         const bPos = skipWsAndCommentsForGuard(s, cPos + singleM[0].length, rhsLimit);
         if (s[bPos] === '{') {
           const brace = readBalancedBraces(s, bPos);
-          if (brace && brace.endIdx < rhsLimit) exprEnd = brace.endIdx + 1;
+          if (brace && brace.endIdx < rhsLimit) {
+            bodyStart = bPos + 1;
+            bodyEnd = brace.endIdx;
+            exprEnd = brace.endIdx + 1;
+          }
         } else {
-          exprEnd = scanConciseExprEndForGuard(s, bPos, rhsLimit);
+          bodyStart = bPos;
+          bodyEnd = scanConciseExprEndForGuard(s, bPos, rhsLimit);
+          exprEnd = bodyEnd;
+          isConcise = true;
         }
       }
     }
-    if (exprEnd < 0) return null;
+    if (bodyStart < 0 || bodyEnd < bodyStart || exprEnd < 0) return null;
     if (wrappedClose >= 0) exprEnd = wrappedClose + 1;
     const afterExpr = skipWsAndCommentsForGuard(s, exprEnd, s.length);
     if (s[afterExpr] === '(' || s[afterExpr] === '.' || s[afterExpr] === '?') return null;
-    return { exprEnd, paramOpenIdx };
+    return { bodyStart, bodyEnd, exprEnd, paramOpenIdx, isConcise };
   };
 
   const parseObjectLiteralRhs = (rhsStart, rhsLimit) => {
@@ -1368,6 +1399,9 @@ function stripUncalledLocalFunctionsForGuard(text) {
           containerEnd: declEnd,
           declStart: eStart,
           declEnd: parsedRhs.exprEnd,
+          bodyStart: parsedRhs.bodyStart,
+          bodyEnd: parsedRhs.bodyEnd,
+          isConcise: parsedRhs.isConcise,
           paramOpenIdx: parsedRhs.paramOpenIdx,
           scopeStart: scope.start,
           scopeEnd: scope.end,
@@ -1428,6 +1462,9 @@ function stripUncalledLocalFunctionsForGuard(text) {
             containerEnd: declEnd,
             declStart: pStart,
             declEnd: parsedRhs.exprEnd,
+            bodyStart: parsedRhs.bodyStart,
+            bodyEnd: parsedRhs.bodyEnd,
+            isConcise: parsedRhs.isConcise,
             paramOpenIdx: parsedRhs.paramOpenIdx,
             scopeStart: scope.start,
             scopeEnd: scope.end,
@@ -1630,7 +1667,9 @@ function stripUncalledLocalFunctionsForGuard(text) {
             containerEnd: declEnd,
             declStart: memberStart,
             declEnd: mEnd,
-            bodyStart: afterKey + 1,
+            bodyStart: parsedRhs.bodyStart,
+            bodyEnd: parsedRhs.bodyEnd,
+            isConcise: parsedRhs.isConcise,
             paramOpenIdx: parsedRhs.paramOpenIdx,
             scopeStart: scope.start,
             scopeEnd: scope.end,
@@ -1659,6 +1698,9 @@ function stripUncalledLocalFunctionsForGuard(text) {
         name: varName,
         declStart,
         declEnd,
+        bodyStart: parsedRhs.bodyStart,
+        bodyEnd: parsedRhs.bodyEnd,
+        isConcise: parsedRhs.isConcise,
         scopeStart: scope.start,
         scopeEnd: scope.end,
       });
@@ -1717,21 +1759,64 @@ function stripUncalledLocalFunctionsForGuard(text) {
         }
       }
     }
-    const newM = s.slice(rhsFirst).match(/^new\s+([A-Za-z_$][\w$]*)\s*(?:\(|;|,|\n|$)/);
-    if (newM) {
-      const className = newM[1];
-      let endOff = rhsFirst + 3;
-      const afterNew = skipWsAndCommentsForGuard(s, rhsFirst + 3 + newM[0].slice(3).indexOf(className) + className.length, s.length);
-      if (s[afterNew] === '(') {
-        const bal = readBalancedParens(s, afterNew);
-        if (bal) endOff = bal.endIdx + 1;
-      } else {
-        endOff = afterNew;
+    let newPos = rhsFirst;
+    let newLimit = s.length;
+    let wrappedClose = -1;
+    while (newPos < newLimit && s[newPos] === '(') {
+      const bal = readBalancedParens(s, newPos);
+      if (!bal || bal.endIdx >= newLimit) break;
+      const afterBal = skipWsAndCommentsForGuard(s, bal.endIdx + 1, newLimit);
+      const afterCh = s[afterBal] || '';
+      const hasNewlineBetween = s.slice(bal.endIdx + 1, afterBal).includes('\n');
+      if (
+        afterBal >= newLimit ||
+        afterCh === '' ||
+        afterCh === ';' ||
+        afterCh === ',' ||
+        afterCh === '}' ||
+        (hasNewlineBetween && !/^[.(?\[+\-*/%&|^!<>=]/.test(afterCh))
+      ) {
+        const innerFirst = skipWsAndCommentsForGuard(s, newPos + 1, bal.endIdx);
+        if (/^new(?![A-Za-z0-9_$])/.test(s.slice(innerFirst, bal.endIdx)) || s[innerFirst] === '(') {
+          if (wrappedClose < 0) wrappedClose = bal.endIdx;
+          newPos = innerFirst;
+          newLimit = bal.endIdx;
+          continue;
+        }
       }
-      const afterInst = skipWsAndCommentsForGuard(s, endOff, s.length);
-      if (s[afterInst] === ';' || s[afterInst] === ',' || s[afterInst] === '\n' || s[afterInst] === '}' || afterInst >= s.length) {
-        const declEnd = s[afterInst] === ';' ? afterInst + 1 : endOff;
-        instanceBindings.push({ varName, className, declStart, declEnd, scope });
+      break;
+    }
+    const newKwM = s.slice(newPos, newLimit).match(/^new(?![A-Za-z0-9_$])/);
+    if (newKwM) {
+      const clsStart = skipWsAndCommentsForGuard(s, newPos + 3, newLimit);
+      const clsM = s.slice(clsStart, newLimit).match(/^([A-Za-z_$][\w$]*)/);
+      if (clsM) {
+        const className = clsM[1];
+        const afterNew = skipWsAndCommentsForGuard(s, clsStart + className.length, newLimit);
+        let endOff = afterNew;
+        if (afterNew < newLimit && s[afterNew] === '(') {
+          const bal = readBalancedParens(s, afterNew);
+          if (bal && bal.endIdx < newLimit) endOff = bal.endIdx + 1;
+        }
+        const insideTail = skipWsAndCommentsForGuard(s, endOff, newLimit);
+        const validWrapped = wrappedClose < 0 || insideTail >= newLimit;
+        if (validWrapped) {
+          const outerEnd = wrappedClose >= 0 ? wrappedClose + 1 : endOff;
+          const afterInst = skipWsAndCommentsForGuard(s, outerEnd, s.length);
+          const afterCh = s[afterInst] || '';
+          const hasNewlineBetween = s.slice(outerEnd, afterInst).includes('\n');
+          if (
+            afterInst >= s.length ||
+            afterCh === ';' ||
+            afterCh === ',' ||
+            afterCh === '}' ||
+            (hasNewlineBetween && !/^[.(?\[+\-*/%&|^!<>=]/.test(afterCh))
+          ) {
+            const declEnd = afterCh === ';' ? afterInst + 1 : outerEnd;
+            instanceBindings.push({ varName, className, declStart, declEnd, scope });
+            return declEnd;
+          }
+        }
       }
     }
     return -1;
@@ -3613,6 +3698,50 @@ function stripUncalledLocalFunctionsForGuard(text) {
     }
 
     const varDeclM = slice.match(/^(?:const|let|var)(?![A-Za-z0-9_$])\s+/);
+    if (varDeclM && topDepth.paren === 0 && topDepth.bracket === 0 && isExportedBefore(i)) {
+      const scope = enclosingScopeForOffsetForGuard(scopes, i);
+      let cur = skipWsAndCommentsForGuard(s, i + varDeclM[0].length, s.length);
+      const firstDeclCur = cur;
+      while (cur < s.length) {
+        if (s[cur] === '{' || s[cur] === '[') break;
+        const nameM = s.slice(cur).match(/^([A-Za-z_$][\w$]*)/);
+        if (!nameM) break;
+        const varName = nameM[1];
+        const afterName = skipWsAndCommentsForGuard(s, cur + varName.length, s.length);
+        if (s[afterName] === '=' && s[afterName + 1] !== '=' && s[afterName + 1] !== '>') {
+          const rhsStart = afterName + 1;
+          const declNodeStart = cur === firstDeclCur ? i : cur;
+          const parsedRhs = parseCallableRhs(rhsStart, s.length);
+          let exprEnd = parsedRhs ? parsedRhs.exprEnd : scanConciseExprEndForGuard(s, rhsStart, s.length);
+          if (parsedRhs && parsedRhs.isConcise) {
+            const afterSemi = skipWsAndCommentsForGuard(s, exprEnd, s.length);
+            const declEnd = s[afterSemi] === ';' ? afterSemi + 1 : exprEnd;
+            extraConciseCallables.push({
+              kind: 'fn',
+              name: varName,
+              declStart: declNodeStart,
+              declEnd,
+              bodyStart: parsedRhs.bodyStart,
+              bodyEnd: parsedRhs.bodyEnd,
+              isConcise: true,
+              scopeStart: scope.start,
+              scopeEnd: scope.end,
+            });
+            exprEnd = declEnd;
+          }
+          cur = skipWsAndCommentsForGuard(s, exprEnd, s.length);
+        } else {
+          cur = afterName;
+        }
+        if (s[cur] === ',') {
+          cur = skipWsAndCommentsForGuard(s, cur + 1, s.length);
+          continue;
+        }
+        break;
+      }
+      i += varDeclM[0].length - 1;
+      continue;
+    }
     if (varDeclM && topDepth.paren === 0 && topDepth.bracket === 0 && isStmtBoundary(i) && !isExportedBefore(i)) {
       const scope = enclosingScopeForOffsetForGuard(scopes, i);
       let cur = skipWsAndCommentsForGuard(s, i + varDeclM[0].length, s.length);
@@ -3876,6 +4005,9 @@ function stripUncalledLocalFunctionsForGuard(text) {
               containerEnd: declEnd,
               declStart: i,
               declEnd,
+              bodyStart: parsedRhs.bodyStart,
+              bodyEnd: parsedRhs.bodyEnd,
+              isConcise: parsedRhs.isConcise,
               paramOpenIdx: parsedRhs.paramOpenIdx,
               scopeStart: scope.start,
               scopeEnd: scope.end,
@@ -4149,7 +4281,41 @@ function stripUncalledLocalFunctionsForGuard(text) {
         }
       }
     }
-    if (!outerCallable) return true;
+    if (!outerCallable) {
+      let outerConcise = null;
+      const considerConcise = (cand) => {
+        if (!cand.isConcise) return;
+        if (cand.declStart < scopeStart || cand.declEnd > scopeEnd) return;
+        if (refAbsOffset < cand.bodyStart || refAbsOffset >= cand.bodyEnd) return;
+        const cStart = cand.containerStart ?? cand.declStart;
+        const cEnd = cand.containerEnd ?? cand.declEnd;
+        const bestStart = outerConcise ? (outerConcise.containerStart ?? outerConcise.declStart) : 0;
+        const bestEnd = outerConcise ? (outerConcise.containerEnd ?? outerConcise.declEnd) : 0;
+        if (!outerConcise || cEnd - cStart > bestEnd - bestStart) {
+          outerConcise = cand;
+        }
+      };
+      for (const cand of candidates) considerConcise(cand);
+      for (const cand of extraConciseCallables) considerConcise(cand);
+      if (!outerConcise) return true;
+      const cName = outerConcise.kind === 'method' ? outerConcise.containerName : outerConcise.name;
+      const cDeclStart = outerConcise.containerStart ?? outerConcise.declStart;
+      const cDeclEnd = outerConcise.containerEnd ?? outerConcise.declEnd;
+      if (!cName || exportedNames.has(cName)) return false;
+      const maskStart = Math.max(scopeStart, Math.min(cDeclStart, ovStart));
+      const maskEnd = Math.max(maskStart, Math.min(cDeclEnd, ovStart));
+      const preSlice =
+        liveMasked.slice(scopeStart, maskStart) +
+        liveMasked.slice(maskStart, maskEnd).replace(/[^\r\n]/g, ' ') +
+        liveMasked.slice(maskEnd, ovStart);
+      const callerRe = new RegExp(String.raw`\b${escapeRegex(cName)}\b`, 'g');
+      for (const cm of preSlice.matchAll(callerRe)) {
+        const absCall = scopeStart + cm.index;
+        if (isIgnoredRef(preSlice, cm.index, cName.length, absCall)) continue;
+        if (isLiveBeforeOverwrite(absCall, scopeStart, scopeEnd, ovStart, liveMasked, depth + 1)) return true;
+      }
+      return false;
+    }
     const afterEnd = skipWsAndCommentsForGuard(s, outerCallable.end, scopeEnd);
     if (s[afterEnd] === '(') return true;
     if (s[afterEnd] === ')') {
