@@ -3147,7 +3147,9 @@ function stripUncalledLocalFunctionsForGuard(text) {
                 }
                 continue;
               }
-              if (isDiscardedNonEscapingRef(scopeSlice, pos, instAcc.endIdx)) continue;
+              const newMatch = scopeSlice.slice(0, pos).match(/\bnew\s*$/);
+              const newStartPos = newMatch ? newMatch.index : pos;
+              if (isDiscardedNonEscapingRef(scopeSlice, newStartPos, instAcc.endIdx)) continue;
               if (instAcc.propName === mc.propName && !mc.isStatic) {
                 let callIdx = instAcc.endIdx;
                 while (callIdx < scopeSlice.length && /\s/.test(scopeSlice[callIdx])) callIdx++;
@@ -3263,7 +3265,7 @@ function stripUncalledLocalFunctionsForGuard(text) {
           }
           callSiteArgLists.push(args);
         } else {
-          if (isDiscardedNonEscapingRef(scopeSlice, pos, pos + mc.containerName.length)) continue;
+          if (isDiscardedNonEscapingRef(scopeSlice, m.index, m.index + fnName.length)) continue;
           callSitesUnknown = true;
           break;
         }
@@ -3487,6 +3489,16 @@ function stripUncalledLocalFunctionsForGuard(text) {
         collectClassCallableMembers(classDeclM[1], i, cls.endIdx, cls.openBraceIdx, cls.closeBraceIdx, scope);
         i += classDeclM[0].length - 1;
         continue;
+      }
+    }
+    if (/^class(?![A-Za-z0-9_$])/.test(slice)) {
+      let prevNonWs = i - 1;
+      while (prevNonWs >= 0 && /\s/.test(masked[prevNonWs])) prevNonWs--;
+      if (prevNonWs < 0 || masked[prevNonWs] !== '.') {
+        const cls = parseClassAfterKeyword(i);
+        if (cls && !classBodyRanges.some((cr) => cr.openBraceIdx === cls.openBraceIdx)) {
+          classBodyRanges.push({ declStart: -1, openBraceIdx: cls.openBraceIdx, closeBraceIdx: cls.closeBraceIdx });
+        }
       }
     }
 
@@ -4148,24 +4160,35 @@ function stripUncalledLocalFunctionsForGuard(text) {
       } else if (!referenced && c.containerKind === 'class') {
         const staticBlocks = classStaticBlocks.filter((sb) => sb.containerStart === c.containerStart);
         if (staticBlocks.length > 0) {
-          const visitedStaticDecls = new Set();
-          const spanQueue = staticBlocks.map((sb) => ({ start: sb.start, end: sb.end }));
+          const visitedDecls = new Set();
+          const spanQueue = staticBlocks.map((sb) => ({ start: sb.start, end: sb.end, isStaticSpan: true }));
           const staticMembersByProp = new Map();
+          const instanceMembersByProp = new Map();
           for (let mIdx = 0; mIdx < candidates.length; mIdx++) {
             if (deadIndices.has(mIdx)) continue;
             const mc = candidates[mIdx];
-            if (mc.containerKind === 'class' && mc.containerStart === c.containerStart && mc.isStatic) {
-              if (!staticMembersByProp.has(mc.propName)) staticMembersByProp.set(mc.propName, []);
-              staticMembersByProp.get(mc.propName).push(mc);
+            if (mc.containerKind === 'class' && mc.containerStart === c.containerStart) {
+              const targetMap = mc.isStatic ? staticMembersByProp : instanceMembersByProp;
+              if (!targetMap.has(mc.propName)) targetMap.set(mc.propName, []);
+              targetMap.get(mc.propName).push(mc);
             }
           }
           const enqueueStaticProp = (propName) => {
             const list = staticMembersByProp.get(propName);
             if (!list) return;
             for (const mc of list) {
-              if (mc.declStart === c.declStart || visitedStaticDecls.has(mc.declStart)) continue;
-              visitedStaticDecls.add(mc.declStart);
-              spanQueue.push({ start: mc.declStart, end: mc.declEnd });
+              if (mc.declStart === c.declStart || visitedDecls.has(mc.declStart)) continue;
+              visitedDecls.add(mc.declStart);
+              spanQueue.push({ start: mc.declStart, end: mc.declEnd, isStaticSpan: true });
+            }
+          };
+          const enqueueInstanceProp = (propName) => {
+            const list = instanceMembersByProp.get(propName);
+            if (!list) return;
+            for (const mc of list) {
+              if (mc.declStart === c.declStart || visitedDecls.has(mc.declStart)) continue;
+              visitedDecls.add(mc.declStart);
+              spanQueue.push({ start: mc.declStart, end: mc.declEnd, isStaticSpan: false });
             }
           };
 
@@ -4180,6 +4203,7 @@ function stripUncalledLocalFunctionsForGuard(text) {
               const beforeStr = spanStr.slice(Math.max(0, pos - 32), pos).trimEnd();
               if (/\bnew$/.test(beforeStr) && (beforeStr.length === 3 || !/[A-Za-z0-9_$.]/.test(beforeStr[beforeStr.length - 4]))) {
                 if (c.isConstructor) { referenced = true; break; }
+                enqueueInstanceProp('constructor');
                 let afterName = pos + c.containerName.length;
                 while (afterName < spanStr.length && /\s/.test(spanStr[afterName])) afterName++;
                 let afterInst = afterName;
@@ -4192,25 +4216,32 @@ function stripUncalledLocalFunctionsForGuard(text) {
                 const nextCh = spanStr[afterInstWs] || '';
                 const instAcc = readClassMemberAccessProp(spanStr, sp.start, afterInstWs, sp.end);
                 if (instAcc) {
-                  if (instAcc.known && isDiscardedNonEscapingRef(spanStr, pos, instAcc.endIdx)) continue;
+                  const newMatch = spanStr.slice(0, pos).match(/\bnew\s*$/);
+                  const newStartPos = newMatch ? newMatch.index : pos;
+                  if (instAcc.known && isDiscardedNonEscapingRef(spanStr, newStartPos, instAcc.endIdx)) continue;
                   if (!instAcc.known) {
                     if (!c.isStatic) { referenced = true; break; }
                     continue;
                   }
                   if (instAcc.propName === c.propName && !c.isStatic) { referenced = true; break; }
+                  enqueueInstanceProp(instAcc.propName);
                   continue;
                 }
                 const matchingInst = instanceBindings.find(
                   (ib) => ib.className === c.containerName && absPos >= ib.declStart && absPos <= ib.declEnd,
                 );
                 if (matchingInst) {
+                  const instOutside =
+                    liveMasked.slice(matchingInst.scope.start, matchingInst.declStart) +
+                    liveMasked.slice(matchingInst.declStart, matchingInst.declEnd).replace(/[^\r\n]/g, ' ') +
+                    liveMasked.slice(matchingInst.declEnd, matchingInst.scope.end);
                   if (!c.isStatic) {
-                    const instOutside =
-                      liveMasked.slice(matchingInst.scope.start, matchingInst.declStart) +
-                      liveMasked.slice(matchingInst.declStart, matchingInst.declEnd).replace(/[^\r\n]/g, ' ') +
-                      liveMasked.slice(matchingInst.declEnd, matchingInst.scope.end);
                     const instUse = inspectMemberOrEscapeUse(instOutside, matchingInst.scope.start, matchingInst.varName, c.propName);
                     if (instUse.propUsed || instUse.escaped) { referenced = true; break; }
+                  }
+                  for (const instProp of instanceMembersByProp.keys()) {
+                    const pUse = inspectMemberOrEscapeUse(instOutside, matchingInst.scope.start, matchingInst.varName, instProp);
+                    if (pUse.propUsed || pUse.escaped) enqueueInstanceProp(instProp);
                   }
                   continue;
                 }
@@ -4239,19 +4270,20 @@ function stripUncalledLocalFunctionsForGuard(text) {
             if (referenced) break;
             for (const tm of spanStr.matchAll(/\bthis\b/g)) {
               const absThis = sp.start + tm.index;
-              if (isThisInStaticClassContext(c.containerStart, absThis) !== true) continue;
+              if (isThisInStaticClassContext(c.containerStart, absThis) !== sp.isStaticSpan) continue;
               let afterThis = tm.index + 4;
               while (afterThis < spanStr.length && /\s/.test(spanStr[afterThis])) afterThis++;
               const thisAcc = readClassMemberAccessProp(spanStr, sp.start, afterThis, sp.end);
               if (thisAcc) {
                 if (thisAcc.known && isDiscardedNonEscapingRef(spanStr, tm.index, thisAcc.endIdx)) continue;
                 if (!thisAcc.known) {
-                  if (c.isStatic) { referenced = true; break; }
+                  if (c.isStatic === sp.isStaticSpan) { referenced = true; break; }
                   continue;
                 }
-                if (c.isStatic && thisAcc.propName === c.propName) { referenced = true; break; }
-                enqueueStaticProp(thisAcc.propName);
-              } else if (c.isStatic && !isDiscardedNonEscapingRef(spanStr, tm.index, tm.index + 4)) {
+                if (c.isStatic === sp.isStaticSpan && thisAcc.propName === c.propName) { referenced = true; break; }
+                if (sp.isStaticSpan) enqueueStaticProp(thisAcc.propName);
+                else enqueueInstanceProp(thisAcc.propName);
+              } else if (c.isStatic === sp.isStaticSpan && !isDiscardedNonEscapingRef(spanStr, tm.index, tm.index + 4)) {
                 referenced = true;
                 break;
               }
