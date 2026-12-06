@@ -4281,23 +4281,25 @@ function stripUncalledLocalFunctionsForGuard(text) {
         }
       }
     }
-    if (!outerCallable) {
-      let outerConcise = null;
-      const considerConcise = (cand) => {
-        if (!cand.isConcise) return;
-        if (cand.declStart < scopeStart || cand.declEnd > scopeEnd) return;
-        if (refAbsOffset < cand.bodyStart || refAbsOffset >= cand.bodyEnd) return;
-        const cStart = cand.containerStart ?? cand.declStart;
-        const cEnd = cand.containerEnd ?? cand.declEnd;
-        const bestStart = outerConcise ? (outerConcise.containerStart ?? outerConcise.declStart) : 0;
-        const bestEnd = outerConcise ? (outerConcise.containerEnd ?? outerConcise.declEnd) : 0;
-        if (!outerConcise || cEnd - cStart > bestEnd - bestStart) {
-          outerConcise = cand;
-        }
-      };
-      for (const cand of candidates) considerConcise(cand);
-      for (const cand of extraConciseCallables) considerConcise(cand);
-      if (!outerConcise) return true;
+    let outerConcise = null;
+    const considerConcise = (cand) => {
+      if (!cand.isConcise) return;
+      if (cand.declStart < scopeStart || cand.declEnd > scopeEnd) return;
+      if (refAbsOffset < cand.bodyStart || refAbsOffset >= cand.bodyEnd) return;
+      const cStart = cand.containerStart ?? cand.declStart;
+      const cEnd = cand.containerEnd ?? cand.declEnd;
+      const bestStart = outerConcise ? (outerConcise.containerStart ?? outerConcise.declStart) : 0;
+      const bestEnd = outerConcise ? (outerConcise.containerEnd ?? outerConcise.declEnd) : 0;
+      if (!outerConcise || cEnd - cStart > bestEnd - bestStart) {
+        outerConcise = cand;
+      }
+    };
+    for (const cand of candidates) considerConcise(cand);
+    for (const cand of extraConciseCallables) considerConcise(cand);
+    const conciseEnclosesBrace =
+      outerConcise &&
+      (!outerCallable || (outerConcise.bodyStart <= outerCallable.start && outerCallable.end <= outerConcise.bodyEnd));
+    if (conciseEnclosesBrace) {
       const cName = outerConcise.kind === 'method' ? outerConcise.containerName : outerConcise.name;
       const cDeclStart = outerConcise.containerStart ?? outerConcise.declStart;
       const cDeclEnd = outerConcise.containerEnd ?? outerConcise.declEnd;
@@ -4316,6 +4318,7 @@ function stripUncalledLocalFunctionsForGuard(text) {
       }
       return false;
     }
+    if (!outerCallable) return true;
     const afterEnd = skipWsAndCommentsForGuard(s, outerCallable.end, scopeEnd);
     if (s[afterEnd] === '(') return true;
     if (s[afterEnd] === ')') {
