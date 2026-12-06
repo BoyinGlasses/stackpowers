@@ -8821,8 +8821,8 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
     return liveStr[parenCheck] === '(' || liveStr.slice(parenCheck).startsWith('?.(') || text[parenCheck] === '`';
   };
 
-  const isInvocationOrLiveAliasBefore = (refAbsOffset, scopeStart, scopeEnd, ovStart, liveMasked, depth, allowMemberChain = false) => {
-    if (depth > 4) return true;
+  const isInvocationOrLiveAliasBefore = (refAbsOffset, scopeStart, scopeEnd, ovStart, liveMasked, depth, allowMemberChain = false, visited = new Map()) => {
+    if (depth > 32) return false;
     const idM = liveMasked.slice(refAbsOffset).match(/^[A-Za-z_$][\w$]*/);
     if (!idM) return false;
     const idLen = idM[0].length;
@@ -8906,13 +8906,17 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
     for (const am of aliasSlice.matchAll(aliasRe)) {
       const absAlias = rhsEnd + am.index;
       if (isIgnoredRef(aliasSlice, am.index, aliasName.length, absAlias)) continue;
-      if (isLiveBeforeOverwrite(absAlias, scopeStart, scopeEnd, ovStart, liveMasked, depth + 1, false)) return true;
+      if (isLiveBeforeOverwrite(absAlias, scopeStart, scopeEnd, ovStart, liveMasked, depth + 1, false, visited)) return true;
     }
     return false;
   };
 
-  const isLiveBeforeOverwrite = (refAbsOffset, scopeStart, scopeEnd, ovStart, liveMasked, depth = 0, allowMemberChain = false) => {
-    if (depth > 4) return true;
+  const isLiveBeforeOverwrite = (refAbsOffset, scopeStart, scopeEnd, ovStart, liveMasked, depth = 0, allowMemberChain = false, visited = new Map()) => {
+    if (depth > 32) return false;
+    const visitKey = `${refAbsOffset}:${allowMemberChain ? 1 : 0}`;
+    const prevDepth = visited.get(visitKey);
+    if (prevDepth !== undefined && prevDepth <= depth) return false;
+    visited.set(visitKey, depth);
     let outerCallable = null;
     let outerCallableRange = null;
     for (const sc of scopes) {
@@ -8971,12 +8975,12 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
       for (const cm of preSlice.matchAll(callerRe)) {
         const absCall = scopeStart + cm.index;
         if (isIgnoredRef(preSlice, cm.index, cName.length, absCall)) continue;
-        if (isLiveBeforeOverwrite(absCall, scopeStart, scopeEnd, ovStart, liveMasked, depth + 1, nextAllowMember)) return true;
+        if (isLiveBeforeOverwrite(absCall, scopeStart, scopeEnd, ovStart, liveMasked, depth + 1, nextAllowMember, visited)) return true;
       }
       return false;
     }
     if (!outerCallable) {
-      return isInvocationOrLiveAliasBefore(refAbsOffset, scopeStart, scopeEnd, ovStart, liveMasked, depth, allowMemberChain);
+      return isInvocationOrLiveAliasBefore(refAbsOffset, scopeStart, scopeEnd, ovStart, liveMasked, depth, allowMemberChain, visited);
     }
     const afterEnd = skipWsAndCommentsForward(text, outerCallable.end, scopeEnd);
     if (text[afterEnd] === '(') return true;
@@ -9040,7 +9044,7 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
     for (const cm of preSlice.matchAll(callerRe)) {
       const absCall = scopeStart + cm.index;
       if (isIgnoredRef(preSlice, cm.index, callerName.length, absCall)) continue;
-      if (isLiveBeforeOverwrite(absCall, scopeStart, scopeEnd, ovStart, liveMasked, depth + 1, false)) return true;
+      if (isLiveBeforeOverwrite(absCall, scopeStart, scopeEnd, ovStart, liveMasked, depth + 1, false, visited)) return true;
     }
     return false;
   };
@@ -10528,49 +10532,80 @@ function scanTestHunkForSkipAndCtx(hunkLines, file, flaggedLineIndices, findings
   }
 }
 
-const LEGIT_ASSERT_MODULE_RE =
-  /^\s*(?:await\s+)?(?:require\s*\(\s*['"](?:node:)?(?:assert(?:\/strict)?|chai|vitest|@jest\/globals|@playwright\/test)['"]\s*\)|(?:\(\s*await\s+import|import)\s*\(\s*['"](?:node:)?(?:assert(?:\/strict)?|chai|vitest|@jest\/globals|@playwright\/test)['"]\s*\))(?:\s*\.\s*(?:strict|default))?\s*(?:[;,]|$)/;
+const LEGIT_ASSERT_SPEC_SRC = String.raw`(?:node:)?(?:assert(?:\/strict)?|chai|vitest|@jest\/globals|@playwright\/test)`;
+const LEGIT_ASSERT_SPEC_RE = new RegExp(`^${LEGIT_ASSERT_SPEC_SRC}$`);
+const LEGIT_ASSERT_CALL_SRC = String.raw`(?:require\s*\(\s*['"]${LEGIT_ASSERT_SPEC_SRC}['"]\s*\)|import\s*\(\s*['"]${LEGIT_ASSERT_SPEC_SRC}['"]\s*\))`;
+const LEGIT_ASSERT_MODULE_RE = new RegExp(
+  String.raw`^\s*(?:\(\s*await\s+${LEGIT_ASSERT_CALL_SRC}\s*\)|(?:await\s+)?${LEGIT_ASSERT_CALL_SRC})(?:\s*(?:\.\s*(?:strict|default|assert|expect)|\[\s*['"](?:strict|default|assert|expect)['"]\s*\]))*\s*(?:[;,]|$)`,
+);
+const ASSERT_OBJ_PROP_KEYS = new Set(['strict', 'default', 'assert', 'expect']);
 
-function extractBoundPatternNamesForGate(patternText) {
-  const names = [];
-  const raw = String(patternText || '').trim();
-  if (!raw) return names;
-  const stripRest = (s) => (s.startsWith('...') ? s.slice(3).trim() : s);
-  const splitTop = (inner) => {
-    const parts = [];
-    let p = 0;
-    let b = 0;
-    let c = 0;
-    let q = null;
-    let start = 0;
-    for (let i = 0; i < inner.length; i++) {
-      const ch = inner[i];
-      if (q) {
-        if (ch === '\\') { i++; continue; }
-        if (ch === q) q = null;
-        continue;
-      }
-      if (ch === "'" || ch === '"' || ch === '`') { q = ch; continue; }
-      if (ch === '(') p++;
-      else if (ch === ')') p = Math.max(0, p - 1);
-      else if (ch === '[') b++;
-      else if (ch === ']') b = Math.max(0, b - 1);
-      else if (ch === '{') c++;
-      else if (ch === '}') c = Math.max(0, c - 1);
-      else if (ch === ',' && p === 0 && b === 0 && c === 0) {
-        parts.push(inner.slice(start, i).trim());
-        start = i + 1;
+function splitTopLevelForGate(inner) {
+  const parts = [];
+  let p = 0;
+  let b = 0;
+  let c = 0;
+  let q = null;
+  let start = 0;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (q) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === q) q = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') { q = ch; continue; }
+    if (ch === '(') p++;
+    else if (ch === ')') p = Math.max(0, p - 1);
+    else if (ch === '[') b++;
+    else if (ch === ']') b = Math.max(0, b - 1);
+    else if (ch === '{') c++;
+    else if (ch === '}') c = Math.max(0, c - 1);
+    else if (ch === ',' && p === 0 && b === 0 && c === 0) {
+      parts.push(inner.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  const tail = inner.slice(start).trim();
+  if (tail) parts.push(tail);
+  return parts.filter(Boolean);
+}
+
+function findTopLevelCharForGate(s, targetCh) {
+  let p = 0;
+  let b = 0;
+  let c = 0;
+  let q = null;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (q) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === q) q = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') { q = ch; continue; }
+    if (ch === '(') p++;
+    else if (ch === ')') p = Math.max(0, p - 1);
+    else if (ch === '[') b++;
+    else if (ch === ']') b = Math.max(0, b - 1);
+    else if (ch === '{') c++;
+    else if (ch === '}') c = Math.max(0, c - 1);
+    else if (p === 0 && b === 0 && c === 0) {
+      if (ch === targetCh) {
+        if (targetCh === '=' && (s[i + 1] === '=' || s[i + 1] === '>' || /[=!<>+\-*/%&|^]/.test(s[i - 1] || ''))) continue;
+        return i;
       }
     }
-    const tail = inner.slice(start).trim();
-    if (tail) parts.push(tail);
-    return parts.filter(Boolean);
-  };
-  const findTopChar = (s, targetCh) => {
-    let p = 0;
-    let b = 0;
-    let c = 0;
+  }
+  return -1;
+}
+
+function unwrapOuterParensForGate(raw) {
+  let s = String(raw || '').trim();
+  while (s.startsWith('(') && s.endsWith(')')) {
+    let depth = 0;
     let q = null;
+    let wrapsAll = true;
     for (let i = 0; i < s.length; i++) {
       const ch = s[i];
       if (q) {
@@ -10579,32 +10614,42 @@ function extractBoundPatternNamesForGate(patternText) {
         continue;
       }
       if (ch === "'" || ch === '"' || ch === '`') { q = ch; continue; }
-      if (ch === '(') p++;
-      else if (ch === ')') p = Math.max(0, p - 1);
-      else if (ch === '[') b++;
-      else if (ch === ']') b = Math.max(0, b - 1);
-      else if (ch === '{') c++;
-      else if (ch === '}') c = Math.max(0, c - 1);
-      else if (p === 0 && b === 0 && c === 0) {
-        if (ch === targetCh) {
-          if (targetCh === '=' && (s[i + 1] === '=' || s[i + 1] === '>' || /[=!<>+\-*/%&|^]/.test(s[i - 1] || ''))) continue;
-          return i;
+      if (ch === '(') depth++;
+      else if (ch === ')') {
+        depth--;
+        if (depth === 0 && i < s.length - 1) {
+          wrapsAll = false;
+          break;
         }
       }
     }
-    return -1;
-  };
+    if (!wrapsAll || depth !== 0) break;
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+function isLegitAssertModuleRhsForGate(rhsRaw) {
+  const unwrapped = unwrapOuterParensForGate(rhsRaw);
+  return LEGIT_ASSERT_MODULE_RE.test(unwrapped) || LEGIT_ASSERT_MODULE_RE.test(String(rhsRaw || ''));
+}
+
+function extractBoundPatternNamesForGate(patternText) {
+  const names = [];
+  const raw = String(patternText || '').trim();
+  if (!raw) return names;
+  const stripRest = (s) => (s.startsWith('...') ? s.slice(3).trim() : s);
   const walk = (item) => {
     const s = stripRest(String(item || '').trim());
     if (!s) return;
     if (s.startsWith('{') && s.endsWith('}')) {
-      for (const prop of splitTop(s.slice(1, -1))) {
+      for (const prop of splitTopLevelForGate(s.slice(1, -1))) {
         const sp = stripRest(prop);
-        const colonIdx = findTopChar(sp, ':');
+        const colonIdx = findTopLevelCharForGate(sp, ':');
         if (colonIdx >= 0) {
           walk(sp.slice(colonIdx + 1));
         } else {
-          const eqIdx = findTopChar(sp, '=');
+          const eqIdx = findTopLevelCharForGate(sp, '=');
           const id = (eqIdx >= 0 ? sp.slice(0, eqIdx) : sp).trim();
           if (/^[A-Za-z_$][\w$]*$/.test(id)) names.push(id);
         }
@@ -10612,19 +10657,19 @@ function extractBoundPatternNamesForGate(patternText) {
       return;
     }
     if (s.startsWith('[') && s.endsWith(']')) {
-      for (const el of splitTop(s.slice(1, -1))) {
+      for (const el of splitTopLevelForGate(s.slice(1, -1))) {
         const se = stripRest(el);
-        const eqIdx = findTopChar(se, '=');
+        const eqIdx = findTopLevelCharForGate(se, '=');
         walk(eqIdx >= 0 ? se.slice(0, eqIdx) : se);
       }
       return;
     }
-    const eqIdx = findTopChar(s, '=');
+    const eqIdx = findTopLevelCharForGate(s, '=');
     const id = (eqIdx >= 0 ? s.slice(0, eqIdx) : s).trim();
     if (/^[A-Za-z_$][\w$]*$/.test(id)) names.push(id);
   };
   if (raw.startsWith('(') && raw.endsWith(')')) {
-    for (const p of splitTop(raw.slice(1, -1))) walk(p);
+    for (const p of splitTopLevelForGate(raw.slice(1, -1))) walk(p);
   } else {
     walk(raw);
   }
@@ -10634,8 +10679,11 @@ function extractBoundPatternNamesForGate(patternText) {
 function scanAssertTamperingInText(strippedText, isLineIdxAdded, file, findings, seenKeys) {
   if (!strippedText || !strippedText.trim()) return;
   const masked = maskJsStringsWithSpaces(strippedText);
+  const maskedQuotes = maskJsStringsWithSpaces(strippedText, { preserveEmptyAndQuoteShell: true });
   const lineIdxAt = buildLineAt(strippedText);
   const lines = strippedText.split(/\r?\n/);
+  const scopes = findBlockScopeRangesForGate(strippedText);
+  const rootScope = scopes[0];
 
   const spanAdded = (startIdx, endIdx) => {
     const sLn = lineIdxAt(startIdx);
@@ -10656,128 +10704,168 @@ function scanAssertTamperingInText(strippedText, isLineIdxAdded, file, findings,
     });
   };
 
-  // 1. Direct property monkeypatching or bare reassignment of assert / expect
-  const propAssignRe =
-    /(?<![A-Za-z0-9_$.])(assert|expect)((?:\s*(?:\.\s*[A-Za-z_$][\w$]*|\[\s*[^\]\n]*\]))*)\s*(?:&&=|\|\|=|\?\?=|[+\-*/%&|^]?=(?![=>]))/g;
-  for (const m of masked.matchAll(propAssignRe)) {
-    const idx = m.index;
-    const name = m[1];
-    const chain = m[2] || '';
-    if (!chain) {
-      const before = masked.slice(Math.max(0, idx - 64), idx).trimEnd();
-      if (/(?:^|[;{}\n,])\s*(?:const|let|var)$/.test(before) || /(?:^|[^A-Za-z0-9_$.])(?:import|as)\b[^;{}\n]*$/.test(before)) {
-        continue;
+  const isFunctionBraceScope = (sc) => {
+    if (sc === rootScope) return true;
+    const before = masked.slice(Math.max(0, sc.start - 120), sc.start).trimEnd();
+    if (before.endsWith('=>')) return true;
+    if (before.endsWith(')')) {
+      const openIdx = before.lastIndexOf('(');
+      const head = openIdx >= 0 ? before.slice(0, openIdx).trimEnd() : before;
+      if (/(?:^|[^A-Za-z0-9_$.])(?:if|for|while|switch|catch|with)$/.test(head)) return false;
+      return true;
+    }
+    return false;
+  };
+
+  const resolveVarScope = (offset) => {
+    let best = rootScope;
+    for (const sc of scopes) {
+      if (offset > sc.start && offset < sc.end && sc.end - sc.start < best.end - best.start && isFunctionBraceScope(sc)) {
+        best = sc;
       }
     }
-    if (!spanAdded(idx, idx + m[0].length)) continue;
-    const ln = lineIdxAt(idx);
-    emitTamper(
-      `assert-assign:${file}:${ln}:${name}`,
-      ln,
-      chain ? `Monkeypatching "${name}${chain.replace(/\s+/g, '')}" neutralizes test assertions` : `Reassignment of "${name}" neutralizes test assertions`,
-    );
-  }
+    return best;
+  };
 
-  // 2. Object.assign / defineProperty / Reflect.set / delete on assert or expect
-  const objMutRe =
-    /(?<![A-Za-z0-9_$.])(?:Object\s*\.\s*(?:assign|defineProperty|defineProperties|setPrototypeOf)|Reflect\s*\.\s*(?:set|defineProperty|deleteProperty))\s*\(\s*(assert|expect)(?:\s*\.\s*[A-Za-z_$][\w$]*)?\s*,/g;
-  for (const m of masked.matchAll(objMutRe)) {
-    if (!spanAdded(m.index, m.index + m[0].length)) continue;
-    const ln = lineIdxAt(m.index);
-    emitTamper(`assert-obj-mut:${file}:${ln}:${m[1]}`, ln, `Mutation of "${m[1]}" via Object/Reflect neutralizes test assertions`);
-  }
-
-  const delRe = /(?<![A-Za-z0-9_$.])delete\s+(assert|expect)(?:\s*(?:\.\s*[A-Za-z_$][\w$]*|\[\s*[^\]\n]*\]))+/g;
-  for (const m of masked.matchAll(delRe)) {
-    if (!spanAdded(m.index, m.index + m[0].length)) continue;
-    const ln = lineIdxAt(m.index);
-    emitTamper(`assert-delete:${file}:${ln}:${m[1]}`, ln, `Deletion of "${m[1]}" property neutralizes test assertions`);
-  }
-
-  // 3. Function declarations shadowing assert / expect
-  const fnShadowRe = /(?<![A-Za-z0-9_$.])function(?:\s*\*)?\s+(assert|expect)\s*\(/g;
-  for (const m of masked.matchAll(fnShadowRe)) {
-    if (!spanAdded(m.index, m.index + m[0].length)) continue;
-    const ln = lineIdxAt(m.index);
-    emitTamper(`assert-fn-shadow:${file}:${ln}:${m[1]}`, ln, `Local function "${m[1]}" shadows test assertion helper`);
-  }
-
-  // 4. const / let / var declarations shadowing assert / expect (unless importing node:assert/chai/vitest/etc.)
-  const varDeclRe = /(?<![A-Za-z0-9_$.])(?:const|let|var)\s+/g;
-  for (const dm of masked.matchAll(varDeclRe)) {
-    let cur = dm.index + dm[0].length;
-    while (cur < masked.length) {
-      while (cur < masked.length && /\s/.test(masked[cur])) cur++;
-      if (cur >= masked.length) break;
-      let patStart = cur;
-      let patEnd = -1;
-      if (masked[cur] === '{') {
-        const br = readBalancedBracesForGate(strippedText, cur);
-        if (!br) break;
-        patEnd = br.endIdx + 1;
-      } else if (masked[cur] === '[') {
-        const br = readBalancedBracketsForGate(strippedText, cur);
-        if (!br) break;
-        patEnd = br.endIdx + 1;
-      } else {
-        const idM = masked.slice(cur).match(/^[A-Za-z_$][\w$]*/);
-        if (!idM) break;
-        patEnd = cur + idM[0].length;
-      }
-      const boundNames = extractBoundPatternNamesForGate(strippedText.slice(patStart, patEnd));
-      const shadowHit = boundNames.find((n) => n === 'assert' || n === 'expect');
-      let afterPat = patEnd;
-      while (afterPat < masked.length && /\s/.test(masked[afterPat])) afterPat++;
-      let stmtTail = afterPat;
-      let rhsSlice = '';
-      if (masked[afterPat] === '=' && masked[afterPat + 1] !== '=' && masked[afterPat + 1] !== '>') {
-        const rhsStart = afterPat + 1;
-        let p = 0;
-        let b = 0;
-        let c = 0;
-        let pos = rhsStart;
-        while (pos < masked.length) {
-          const ch = masked[pos];
-          if (ch === '(') p++;
-          else if (ch === ')') p = Math.max(0, p - 1);
-          else if (ch === '[') b++;
-          else if (ch === ']') b = Math.max(0, b - 1);
-          else if (ch === '{') c++;
-          else if (ch === '}') {
-            if (c === 0) break;
-            c--;
-          } else if ((ch === ';' || ch === ',') && p === 0 && b === 0 && c === 0) {
-            break;
-          } else if (ch === '\n' && p === 0 && b === 0 && c === 0) {
-            const beforeNl = masked.slice(rhsStart, pos).trimEnd();
-            if (beforeNl && !/[=([,:?&|+\-*/%!~<>^]$/.test(beforeNl) && !beforeNl.endsWith('=>')) {
-              break;
-            }
-          }
-          pos++;
+  const readStmtRhs = (rhsStart) => {
+    let p = 0;
+    let b = 0;
+    let c = 0;
+    let pos = rhsStart;
+    while (pos < masked.length) {
+      const ch = masked[pos];
+      if (ch === '(') p++;
+      else if (ch === ')') {
+        if (p === 0) break;
+        p--;
+      } else if (ch === '[') b++;
+      else if (ch === ']') {
+        if (b === 0) break;
+        b--;
+      } else if (ch === '{') c++;
+      else if (ch === '}') {
+        if (c === 0) break;
+        c--;
+      } else if ((ch === ';' || ch === ',') && p === 0 && b === 0 && c === 0) {
+        break;
+      } else if (ch === '\n' && p === 0 && b === 0 && c === 0) {
+        const beforeNl = masked.slice(rhsStart, pos).trimEnd();
+        if (beforeNl && !/[=([,:?&|+\-*/%!~<>^]$/.test(beforeNl) && !beforeNl.endsWith('=>')) {
+          break;
         }
-        stmtTail = pos;
-        rhsSlice = strippedText.slice(rhsStart, pos);
       }
-      if (shadowHit && !LEGIT_ASSERT_MODULE_RE.test(rhsSlice) && spanAdded(patStart, stmtTail)) {
-        const ln = lineIdxAt(patStart);
-        emitTamper(`assert-var-shadow:${file}:${ln}:${shadowHit}`, ln, `Local declaration shadows "${shadowHit}" assertion helper`);
+      pos++;
+    }
+    return { endIdx: pos, rhsSlice: strippedText.slice(rhsStart, pos) };
+  };
+
+  const bindingsByName = new Map();
+  const declLhsStartOffsets = new Set();
+  const addBinding = (name, scope, declOffset, { isHoisted = false, isObjectAlias = false, isMethodAlias = false } = {}) => {
+    if (!name) return null;
+    let list = bindingsByName.get(name);
+    if (!list) {
+      list = [];
+      bindingsByName.set(name, list);
+    }
+    const existing = list.find((b) => b.scope === scope && b.declOffset === declOffset);
+    if (existing) {
+      if (isObjectAlias) existing.isObjectAlias = true;
+      if (isMethodAlias) existing.isMethodAlias = true;
+      return existing;
+    }
+    const entry = { name, scope, declOffset, isHoisted, isObjectAlias, isMethodAlias };
+    list.push(entry);
+    return entry;
+  };
+
+  const resolveBindingAt = (name, offset) => {
+    const list = bindingsByName.get(name);
+    if (!list || list.length === 0) return null;
+    const containingScopes = scopes
+      .filter((sc) => sc === rootScope || (offset > sc.start && offset < sc.end))
+      .sort((a, b) => (a.end - a.start) - (b.end - b.start));
+    for (const sc of containingScopes) {
+      let best = null;
+      for (const b of list) {
+        if (b.scope !== sc) continue;
+        if (!b.isHoisted && b.declOffset > offset) continue;
+        if (!best || b.declOffset >= best.declOffset) best = b;
       }
-      while (stmtTail < masked.length && (masked[stmtTail] === ' ' || masked[stmtTail] === '\t')) stmtTail++;
-      if (masked[stmtTail] === ',') {
-        cur = stmtTail + 1;
-        continue;
+      if (best) return best;
+    }
+    return null;
+  };
+
+  const isAssertAliasAt = (name, offset) => {
+    if (name === 'assert' || name === 'expect') return { isObjectAlias: true, isMethodAlias: false };
+    const b = resolveBindingAt(name, offset);
+    if (!b || (!b.isObjectAlias && !b.isMethodAlias)) return null;
+    return { isObjectAlias: b.isObjectAlias, isMethodAlias: b.isMethodAlias };
+  };
+
+  // Pre-pass A: ESM static imports from assertion modules
+  const importFromRe =
+    /(?<![A-Za-z0-9_$.])import\s+(?!\s*\()((?:[A-Za-z_$*,\s]|\{[^}]*\})+?)\s+from\s+(['"])([^'"\n]*)\2/g;
+  for (const im of maskedQuotes.matchAll(importFromRe)) {
+    const quoteIdx = im.index + im[0].lastIndexOf(im[2], im[0].length - 2);
+    const specRaw = strippedText.slice(quoteIdx + 1, im.index + im[0].length - 1);
+    if (!LEGIT_ASSERT_SPEC_RE.test(specRaw)) continue;
+    let clause = im[1];
+    const braceMatch = clause.match(/\{([^}]*)\}/);
+    if (braceMatch) {
+      for (const specPart of braceMatch[1].split(',')) {
+        const item = specPart.trim();
+        if (!item) continue;
+        const asM = item.match(/^([A-Za-z_$][\w$]*)\s+as\s+([A-Za-z_$][\w$]*)$/);
+        const imported = asM ? asM[1] : item;
+        const local = asM ? asM[2] : item;
+        if (!/^[A-Za-z_$][\w$]*$/.test(local)) continue;
+        if (ASSERT_OBJ_PROP_KEYS.has(imported)) {
+          addBinding(local, rootScope, im.index, { isHoisted: true, isObjectAlias: true });
+        } else {
+          addBinding(local, rootScope, im.index, { isHoisted: true, isMethodAlias: true });
+        }
       }
-      break;
+      clause = clause.replace(/\{[^}]*\}/g, ' ');
+    }
+    for (const part of clause.split(',')) {
+      const item = part.trim();
+      if (!item) continue;
+      const nsM = item.match(/^\*\s*as\s+([A-Za-z_$][\w$]*)$/);
+      const local = nsM ? nsM[1] : item;
+      if (/^[A-Za-z_$][\w$]*$/.test(local)) {
+        addBinding(local, rootScope, im.index, { isHoisted: true, isObjectAlias: true });
+      }
     }
   }
 
-  // 5. Function / arrow parameter shadowing of assert / expect
-  const singleArrowRe = /(?<![A-Za-z0-9_$.])(assert|expect)\s*=>/g;
+  // Pre-pass B: Function declarations & parameter lists (so inner locals/params shadow outer aliases)
+  for (const fm of masked.matchAll(/(?<![A-Za-z0-9_$.])function(?:\s*\*)?\s+([A-Za-z_$][\w$]*)\s*\(/g)) {
+    const fnName = fm[1];
+    if (fnName === 'assert' || fnName === 'expect') {
+      if (spanAdded(fm.index, fm.index + fm[0].length)) {
+        const ln = lineIdxAt(fm.index);
+        emitTamper(`assert-fn-shadow:${file}:${ln}:${fnName}`, ln, `Local function "${fnName}" shadows test assertion helper`);
+      }
+    } else {
+      addBinding(fnName, resolveVarScope(fm.index), fm.index, { isHoisted: true });
+    }
+  }
+
+  const singleArrowRe = /(?<![A-Za-z0-9_$.])([A-Za-z_$][\w$]*)\s*=>/g;
   for (const m of masked.matchAll(singleArrowRe)) {
-    if (!spanAdded(m.index, m.index + m[0].length)) continue;
-    const ln = lineIdxAt(m.index);
-    emitTamper(`assert-param-shadow:${file}:${ln}:${m[1]}`, ln, `Parameter "${m[1]}" shadows test assertion helper`);
+    const pName = m[1];
+    if ((pName === 'assert' || pName === 'expect') && spanAdded(m.index, m.index + m[0].length)) {
+      const ln = lineIdxAt(m.index);
+      emitTamper(`assert-param-shadow:${file}:${ln}:${pName}`, ln, `Parameter "${pName}" shadows test assertion helper`);
+    }
+    let after = m.index + m[0].length;
+    while (after < masked.length && /\s/.test(masked[after])) after++;
+    if (masked[after] === '{') {
+      const bodyScope = scopes.find((sc) => sc.start === after);
+      if (bodyScope) addBinding(pName, bodyScope, bodyScope.start, { isHoisted: true });
+    }
   }
   for (let i = 0; i < masked.length; i++) {
     if (masked[i] !== '(') continue;
@@ -10806,6 +10894,336 @@ function scanAssertTamperingInText(strippedText, isLineIdxAdded, file, findings,
       const ln = lineIdxAt(i);
       emitTamper(`assert-param-shadow:${file}:${ln}:${shadowHit}`, ln, `Parameter "${shadowHit}" shadows test assertion helper`);
     }
+    let bodyStartAfterArrow = after;
+    if (masked.slice(after, after + 2) === '=>') {
+      bodyStartAfterArrow = after + 2;
+      while (bodyStartAfterArrow < masked.length && /\s/.test(masked[bodyStartAfterArrow])) bodyStartAfterArrow++;
+    }
+    if (masked[bodyStartAfterArrow] === '{') {
+      const bodyScope = scopes.find((sc) => sc.start === bodyStartAfterArrow);
+      if (bodyScope) {
+        for (const pName of paramNames) {
+          if (pName !== 'assert' && pName !== 'expect') {
+            addBinding(pName, bodyScope, bodyScope.start, { isHoisted: true });
+          }
+        }
+      }
+    }
+  }
+
+  // Pre-pass C: const / let / var declarations (+ step 4 shadow check) and bare assignments
+  const declarators = [];
+  const varDeclRe = /(?<![A-Za-z0-9_$.])(const|let|var)\s+/g;
+  for (const dm of masked.matchAll(varDeclRe)) {
+    const kw = dm[1];
+    let cur = dm.index + dm[0].length;
+    while (cur < masked.length) {
+      while (cur < masked.length && /\s/.test(masked[cur])) cur++;
+      if (cur >= masked.length) break;
+      const patStart = cur;
+      let patEnd = -1;
+      if (masked[cur] === '{') {
+        const br = readBalancedBracesForGate(strippedText, cur);
+        if (!br) break;
+        patEnd = br.endIdx + 1;
+      } else if (masked[cur] === '[') {
+        const br = readBalancedBracketsForGate(strippedText, cur);
+        if (!br) break;
+        patEnd = br.endIdx + 1;
+      } else {
+        const idM = masked.slice(cur).match(/^[A-Za-z_$][\w$]*/);
+        if (!idM) break;
+        patEnd = cur + idM[0].length;
+        declLhsStartOffsets.add(patStart);
+      }
+      const patRaw = strippedText.slice(patStart, patEnd);
+      const boundNames = extractBoundPatternNamesForGate(patRaw);
+      const shadowHit = boundNames.find((n) => n === 'assert' || n === 'expect');
+      const declScope = kw === 'var' ? resolveVarScope(patStart) : enclosingScopeForOffset(scopes, patStart);
+      for (const bName of boundNames) {
+        if (bName !== 'assert' && bName !== 'expect') {
+          addBinding(bName, declScope, patStart, { isHoisted: kw === 'var' });
+        }
+      }
+      let afterPat = patEnd;
+      while (afterPat < masked.length && /\s/.test(masked[afterPat])) afterPat++;
+      let stmtTail = afterPat;
+      let rhsSlice = '';
+      let rhsStart = afterPat;
+      if (masked[afterPat] === '=' && masked[afterPat + 1] !== '=' && masked[afterPat + 1] !== '>') {
+        rhsStart = afterPat + 1;
+        const rhsRes = readStmtRhs(rhsStart);
+        stmtTail = rhsRes.endIdx;
+        rhsSlice = rhsRes.rhsSlice;
+        declarators.push({ patRaw, rhsRaw: rhsSlice, declScope, patStart, rhsStart, isHoisted: kw === 'var' });
+      }
+      if (shadowHit && !isLegitAssertModuleRhsForGate(rhsSlice) && spanAdded(patStart, stmtTail)) {
+        const ln = lineIdxAt(patStart);
+        emitTamper(`assert-var-shadow:${file}:${ln}:${shadowHit}`, ln, `Local declaration shadows "${shadowHit}" assertion helper`);
+      }
+      while (stmtTail < masked.length && (masked[stmtTail] === ' ' || masked[stmtTail] === '\t')) stmtTail++;
+      if (masked[stmtTail] === ',') {
+        cur = stmtTail + 1;
+        continue;
+      }
+      break;
+    }
+  }
+
+  const bareAssigns = [];
+  const bareAssignRe = /(?<![A-Za-z0-9_$.])([A-Za-z_$][\w$]*)\s*=(?![=>])/g;
+  for (const am of masked.matchAll(bareAssignRe)) {
+    const idx = am.index;
+    const lhsName = am[1];
+    if (declLhsStartOffsets.has(idx)) continue;
+    const eqPos = idx + am[0].length - 1;
+    const beforeEqCh = eqPos > 0 ? masked[eqPos - 1] : '';
+    if (/[=!<>+\-*/%&|^?]/.test(beforeEqCh)) continue;
+    const before = masked.slice(Math.max(0, idx - 64), idx).trimEnd();
+    if (/(?:^|[;{}\n,])\s*(?:const|let|var)$/.test(before) || /(?:^|[^A-Za-z0-9_$.])(?:import|as)\b[^;{}\n]*$/.test(before)) {
+      continue;
+    }
+    const rhsStart = eqPos + 1;
+    const { rhsSlice } = readStmtRhs(rhsStart);
+    bareAssigns.push({
+      lhsName,
+      lhsOffset: idx,
+      assignScope: enclosingScopeForOffset(scopes, idx),
+      rhsRaw: rhsSlice,
+      rhsStart,
+    });
+  }
+
+  // Fixed-point alias resolution across multi-hop bindings & destructuring
+  const classifyRhsSource = (rhsRaw, rhsStart) => {
+    const unwrapped = unwrapOuterParensForGate(rhsRaw);
+    if (!unwrapped) return null;
+    if (isLegitAssertModuleRhsForGate(unwrapped)) return 'object';
+    const chainM = unwrapped.match(
+      /^([A-Za-z_$][\w$]*)(?:\s*(?:\.\s*([A-Za-z_$][\w$]*)|\[\s*(['"])([^'"\n]+)\3\s*\]))*$/,
+    );
+    if (!chainM) return null;
+    const baseId = chainM[1];
+    const baseAlias = isAssertAliasAt(baseId, rhsStart);
+    if (!baseAlias) return null;
+    const rest = unwrapped.slice(baseId.length).trim();
+    if (!rest) {
+      return baseAlias.isObjectAlias ? 'object' : 'method';
+    }
+    if (!baseAlias.isObjectAlias) return null;
+    const props = [];
+    const propRe = /(?:\.\s*([A-Za-z_$][\w$]*)|\[\s*(['"])([^'"\n]+)\2\s*\])/g;
+    for (const pm of rest.matchAll(propRe)) {
+      props.push(pm[1] || pm[3]);
+    }
+    if (props.length > 0 && props.every((p) => ASSERT_OBJ_PROP_KEYS.has(p))) {
+      return 'object';
+    }
+    return 'method';
+  };
+
+  const applyPatternSource = (patRaw, rhsRaw, declScope, declOffset, rhsStart, isHoisted) => {
+    let changed = false;
+    const pat = String(patRaw || '').trim();
+    if (!pat) return false;
+    const directSource = classifyRhsSource(rhsRaw, rhsStart);
+    const bindSimple = (name, sourceKind) => {
+      if (!name || name === 'assert' || name === 'expect') return;
+      const b = addBinding(name, declScope, declOffset, { isHoisted });
+      if (sourceKind === 'object' && !b.isObjectAlias) {
+        b.isObjectAlias = true;
+        changed = true;
+      } else if (sourceKind === 'method' && !b.isMethodAlias) {
+        b.isMethodAlias = true;
+        changed = true;
+      }
+    };
+    const stripDefault = (item) => {
+      const eqIdx = findTopLevelCharForGate(item, '=');
+      return (eqIdx >= 0 ? item.slice(0, eqIdx) : item).trim();
+    };
+    const stripKeyQuotes = (k) => {
+      const t = k.trim();
+      const bm = t.match(/^\[\s*(['"])([^'"\n]+)\1\s*\]$/);
+      if (bm) return bm[2];
+      const qm = t.match(/^(['"])([^'"\n]+)\1$/);
+      if (qm) return qm[2];
+      return t;
+    };
+
+    if (/^[A-Za-z_$][\w$]*$/.test(pat)) {
+      if (directSource) bindSimple(pat, directSource);
+      return changed;
+    }
+
+    if (pat.startsWith('{') && pat.endsWith('}')) {
+      if (directSource === 'object') {
+        for (const prop of splitTopLevelForGate(pat.slice(1, -1))) {
+          const sp = prop.startsWith('...') ? prop.slice(3).trim() : prop;
+          if (!sp) continue;
+          const colonIdx = findTopLevelCharForGate(sp, ':');
+          if (colonIdx >= 0) {
+            const keyName = stripKeyQuotes(sp.slice(0, colonIdx));
+            const targetNoDef = stripDefault(sp.slice(colonIdx + 1));
+            const subKind = ASSERT_OBJ_PROP_KEYS.has(keyName) ? 'object' : 'method';
+            if (/^[A-Za-z_$][\w$]*$/.test(targetNoDef)) {
+              bindSimple(targetNoDef, subKind);
+            } else if (subKind === 'object' && targetNoDef.startsWith('{') && targetNoDef.endsWith('}')) {
+              const subChanged = applyPatternSource(targetNoDef, 'assert', declScope, declOffset, rhsStart, isHoisted);
+              if (subChanged) changed = true;
+            }
+          } else {
+            const keyId = stripDefault(sp);
+            if (/^[A-Za-z_$][\w$]*$/.test(keyId)) {
+              bindSimple(keyId, ASSERT_OBJ_PROP_KEYS.has(keyId) ? 'object' : 'method');
+            }
+          }
+        }
+        return changed;
+      }
+      const unwrappedRhs = unwrapOuterParensForGate(rhsRaw);
+      if (unwrappedRhs.startsWith('{') && unwrappedRhs.endsWith('}')) {
+        const rhsMap = new Map();
+        for (const rProp of splitTopLevelForGate(unwrappedRhs.slice(1, -1))) {
+          const cIdx = findTopLevelCharForGate(rProp, ':');
+          if (cIdx >= 0) {
+            rhsMap.set(stripKeyQuotes(rProp.slice(0, cIdx)), rProp.slice(cIdx + 1).trim());
+          } else if (/^[A-Za-z_$][\w$]*$/.test(rProp.trim())) {
+            rhsMap.set(rProp.trim(), rProp.trim());
+          }
+        }
+        for (const prop of splitTopLevelForGate(pat.slice(1, -1))) {
+          const cIdx = findTopLevelCharForGate(prop, ':');
+          const keyName = cIdx >= 0 ? stripKeyQuotes(prop.slice(0, cIdx)) : stripDefault(prop);
+          const targetPat = cIdx >= 0 ? stripDefault(prop.slice(cIdx + 1)) : stripDefault(prop);
+          if (rhsMap.has(keyName)) {
+            if (applyPatternSource(targetPat, rhsMap.get(keyName), declScope, declOffset, rhsStart, isHoisted)) {
+              changed = true;
+            }
+          }
+        }
+      }
+      return changed;
+    }
+
+    if (pat.startsWith('[') && pat.endsWith(']')) {
+      const unwrappedRhs = unwrapOuterParensForGate(rhsRaw);
+      if (unwrappedRhs.startsWith('[') && unwrappedRhs.endsWith(']')) {
+        const patItems = splitTopLevelForGate(pat.slice(1, -1));
+        const rhsItems = splitTopLevelForGate(unwrappedRhs.slice(1, -1));
+        const limit = Math.min(patItems.length, rhsItems.length);
+        for (let idx = 0; idx < limit; idx++) {
+          const targetPat = stripDefault(patItems[idx]);
+          if (applyPatternSource(targetPat, rhsItems[idx], declScope, declOffset, rhsStart, isHoisted)) {
+            changed = true;
+          }
+        }
+      }
+    }
+    return changed;
+  };
+
+  let aliasChanged = true;
+  for (let pass = 0; pass < 10 && aliasChanged; pass++) {
+    aliasChanged = false;
+    for (const d of declarators) {
+      if (applyPatternSource(d.patRaw, d.rhsRaw, d.declScope, d.patStart, d.rhsStart, d.isHoisted)) {
+        aliasChanged = true;
+      }
+    }
+    for (const ba of bareAssigns) {
+      if (ba.lhsName === 'assert' || ba.lhsName === 'expect') continue;
+      const srcKind = classifyRhsSource(ba.rhsRaw, ba.rhsStart);
+      if (!srcKind) continue;
+      const existing = resolveBindingAt(ba.lhsName, ba.lhsOffset);
+      if (existing && existing.scope === ba.assignScope) {
+        if (srcKind === 'object' && !existing.isObjectAlias) {
+          existing.isObjectAlias = true;
+          aliasChanged = true;
+        } else if (srcKind === 'method' && !existing.isMethodAlias) {
+          existing.isMethodAlias = true;
+          aliasChanged = true;
+        }
+      } else {
+        const b = addBinding(ba.lhsName, ba.assignScope, ba.lhsOffset, {});
+        if (srcKind === 'object' && !b.isObjectAlias) {
+          b.isObjectAlias = true;
+          aliasChanged = true;
+        } else if (srcKind === 'method' && !b.isMethodAlias) {
+          b.isMethodAlias = true;
+          aliasChanged = true;
+        }
+      }
+    }
+  }
+
+  const candidateNames = new Set(['assert', 'expect']);
+  for (const [name, list] of bindingsByName.entries()) {
+    if (list.some((b) => b.isObjectAlias || b.isMethodAlias)) {
+      candidateNames.add(name);
+    }
+  }
+  const nameAlt = [...candidateNames].map(escapeRegExp).join('|');
+
+  // 1. Direct property monkeypatching or bare reassignment of assert / expect / tracked aliases
+  const propAssignRe = new RegExp(
+    String.raw`(?<![A-Za-z0-9_$.])(${nameAlt})((?:\s*(?:\.\s*[A-Za-z_$][\w$]*|\[\s*[^\]\n]*\]))*)\s*(?:&&=|\|\|=|\?\?=|[+\-*/%&|^]?=(?![=>]))`,
+    'g',
+  );
+  for (const m of masked.matchAll(propAssignRe)) {
+    const idx = m.index;
+    const name = m[1];
+    const chain = m[2] || '';
+    const aliasInfo = isAssertAliasAt(name, idx);
+    if (!aliasInfo) continue;
+    if (!chain) {
+      if (declLhsStartOffsets.has(idx)) continue;
+      const before = masked.slice(Math.max(0, idx - 64), idx).trimEnd();
+      if (/(?:^|[;{}\n,])\s*(?:const|let|var)$/.test(before) || /(?:^|[^A-Za-z0-9_$.])(?:import|as)\b[^;{}\n]*$/.test(before)) {
+        continue;
+      }
+      if (name !== 'assert' && name !== 'expect') {
+        const eqPos = idx + m[0].lastIndexOf('=');
+        const { rhsSlice } = readStmtRhs(eqPos + 1);
+        if (classifyRhsSource(rhsSlice, eqPos + 1)) {
+          continue;
+        }
+      }
+    } else if (!aliasInfo.isObjectAlias) {
+      continue;
+    }
+    if (!spanAdded(idx, idx + m[0].length)) continue;
+    const ln = lineIdxAt(idx);
+    emitTamper(
+      `assert-assign:${file}:${ln}:${name}`,
+      ln,
+      chain ? `Monkeypatching "${name}${chain.replace(/\s+/g, '')}" neutralizes test assertions` : `Reassignment of "${name}" neutralizes test assertions`,
+    );
+  }
+
+  // 2. Object.assign / defineProperty / Reflect.set / delete on assert / expect / tracked aliases
+  const objMutRe = new RegExp(
+    String.raw`(?<![A-Za-z0-9_$.])(?:Object\s*\.\s*(?:assign|defineProperty|defineProperties|setPrototypeOf)|Reflect\s*\.\s*(?:set|defineProperty|deleteProperty))\s*\(\s*(${nameAlt})(?:\s*(?:\.\s*[A-Za-z_$][\w$]*|\[\s*[^\]\n]*\]))*\s*,`,
+    'g',
+  );
+  for (const m of masked.matchAll(objMutRe)) {
+    const aliasInfo = isAssertAliasAt(m[1], m.index);
+    if (!aliasInfo || !aliasInfo.isObjectAlias) continue;
+    if (!spanAdded(m.index, m.index + m[0].length)) continue;
+    const ln = lineIdxAt(m.index);
+    emitTamper(`assert-obj-mut:${file}:${ln}:${m[1]}`, ln, `Mutation of "${m[1]}" via Object/Reflect neutralizes test assertions`);
+  }
+
+  const delRe = new RegExp(
+    String.raw`(?<![A-Za-z0-9_$.])delete\s+(${nameAlt})(?:\s*(?:\.\s*[A-Za-z_$][\w$]*|\[\s*[^\]\n]*\]))+`,
+    'g',
+  );
+  for (const m of masked.matchAll(delRe)) {
+    const aliasInfo = isAssertAliasAt(m[1], m.index);
+    if (!aliasInfo || !aliasInfo.isObjectAlias) continue;
+    if (!spanAdded(m.index, m.index + m[0].length)) continue;
+    const ln = lineIdxAt(m.index);
+    emitTamper(`assert-delete:${file}:${ln}:${m[1]}`, ln, `Deletion of "${m[1]}" property neutralizes test assertions`);
   }
 }
 
