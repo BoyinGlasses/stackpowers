@@ -860,6 +860,16 @@ export function shipStack({
     seenNodeIds.add(trimmedId);
   }
 
+  if (!isNonEmptyString(graph.contract_ref)) {
+    return {
+      ok: false,
+      exitCode: 1,
+      ready: false,
+      error: 'SCHEMA_MISSING_FIELD: Task graph contract_ref must be a non-empty string',
+      results: [],
+    };
+  }
+
   const { hasCycle, order } = topoSortNodes(graph.nodes);
   if (hasCycle) {
     return {
@@ -903,6 +913,11 @@ export function shipStack({
     }
 
     const ownershipBlockers = [];
+    if (!isNonEmptyString(node.branch)) {
+      ownershipBlockers.push(
+        `SCHEMA_MISSING_BRANCH: Task "${node.id}" in state ${node.state} requires a non-empty branch.`,
+      );
+    }
     if (OWNER_REQUIRED_SHIP_STATES.has(node.state) && !isNonEmptyString(node.owner)) {
       ownershipBlockers.push(`OWNER_REQUIRED: Task "${node.id}" in state ${node.state} requires a non-empty owner.`);
     }
@@ -997,7 +1012,9 @@ export function shipStack({
     const effectiveContractRef = node.contract_ref ?? graph.contract_ref ?? null;
     const contractRefRes = worktreeMissing
       ? { ok: true, path: null }
-      : resolveShipNodeRef(effectiveContractRef, refBases, node.id, 'contract_ref');
+      : !isNonEmptyString(effectiveContractRef)
+        ? { ok: false, path: null, error: `Missing or empty contract_ref for "${node.id}"` }
+        : resolveShipNodeRef(effectiveContractRef, refBases, node.id, 'contract_ref');
     const receiptRefRes = worktreeMissing
       ? { ok: true, path: null }
       : resolveShipNodeRef(node.evidence_ref, refBases, node.id, 'evidence_ref');
