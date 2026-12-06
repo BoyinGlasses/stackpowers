@@ -10539,6 +10539,263 @@ const LEGIT_ASSERT_MODULE_RE = new RegExp(
   String.raw`^\s*(?:\(\s*await\s+${LEGIT_ASSERT_CALL_SRC}\s*\)|(?:await\s+)?${LEGIT_ASSERT_CALL_SRC})(?:\s*(?:\.\s*(?:strict|default|assert|expect)|\[\s*['"](?:strict|default|assert|expect)['"]\s*\]))*\s*(?:[;,]|$)`,
 );
 const ASSERT_OBJ_PROP_KEYS = new Set(['strict', 'default', 'assert', 'expect']);
+const OBJECT_MUT_METHODS = new Set(['assign', 'defineProperty', 'defineProperties', 'setPrototypeOf']);
+const REFLECT_MUT_METHODS = new Set(['set', 'defineProperty', 'deleteProperty']);
+const KEYWORD_CALL_PREFIXES = new Set([
+  'return',
+  'throw',
+  'delete',
+  'typeof',
+  'void',
+  'await',
+  'yield',
+  'else',
+  'in',
+  'of',
+  'new',
+  'case',
+  'do',
+]);
+
+function parseTargetChainForGate(raw, { allowOptional = false } = {}) {
+  const s = unwrapOuterParensForGate(raw);
+  if (!s) return null;
+  let baseId = '';
+  let props = [];
+  let hasChain = false;
+  let pos = 0;
+
+  if (s[0] === '(') {
+    const bal = readBalancedParens(s, 0);
+    if (!bal) return null;
+    const inner = parseTargetChainForGate(bal.content, { allowOptional });
+    if (!inner) return null;
+    baseId = inner.baseId;
+    props = [...inner.props];
+    hasChain = inner.hasChain;
+    pos = bal.endIdx + 1;
+  } else {
+    const idM = s.match(/^[A-Za-z_$][\w$]*/);
+    if (!idM) return null;
+    baseId = idM[0];
+    pos = baseId.length;
+  }
+
+  while (pos < s.length) {
+    while (pos < s.length && /\s/.test(s[pos])) pos++;
+    if (pos >= s.length) break;
+    if (s[pos] === '.') {
+      pos++;
+      while (pos < s.length && /\s/.test(s[pos])) pos++;
+      const pm = s.slice(pos).match(/^[A-Za-z_$][\w$]*/);
+      if (!pm) return null;
+      props.push(pm[0]);
+      hasChain = true;
+      pos += pm[0].length;
+    } else if (allowOptional && s[pos] === '?' && s[pos + 1] === '.') {
+      pos += 2;
+      while (pos < s.length && /\s/.test(s[pos])) pos++;
+      if (s[pos] === '[') {
+        const br = readBalancedBracketsForGate(s, pos);
+        if (!br) return null;
+        const inner = br.content.trim();
+        const qm = inner.match(/^(['"])([^'"\n]+)\1$/);
+        props.push(qm ? qm[2] : null);
+        hasChain = true;
+        pos = br.endIdx + 1;
+      } else {
+        const pm = s.slice(pos).match(/^[A-Za-z_$][\w$]*/);
+        if (!pm) return null;
+        props.push(pm[0]);
+        hasChain = true;
+        pos += pm[0].length;
+      }
+    } else if (s[pos] === '[') {
+      const br = readBalancedBracketsForGate(s, pos);
+      if (!br) return null;
+      const inner = br.content.trim();
+      const qm = inner.match(/^(['"])([^'"\n]+)\1$/);
+      props.push(qm ? qm[2] : null);
+      hasChain = true;
+      pos = br.endIdx + 1;
+    } else {
+      return null;
+    }
+  }
+
+  return { baseId, props, hasChain };
+}
+
+function extractLhsBeforePosForGate(masked, strippedText, endLimitIdx, { allowOptional = false } = {}) {
+  let endPos = endLimitIdx - 1;
+  while (endPos >= 0 && /\s/.test(masked[endPos])) endPos--;
+  if (allowOptional && endPos >= 1 && masked[endPos] === '.' && masked[endPos - 1] === '?') {
+    endPos -= 2;
+    while (endPos >= 0 && /\s/.test(masked[endPos])) endPos--;
+  }
+  if (endPos < 0) return null;
+  const lhsEnd = endPos + 1;
+
+  let pos = endPos;
+  let lhsStart = -1;
+  while (pos >= 0) {
+    const ch = masked[pos];
+    if (ch === ')') {
+      let depth = 1;
+      let k = pos - 1;
+      while (k >= 0 && depth > 0) {
+        if (masked[k] === ')') depth++;
+        else if (masked[k] === '(') depth--;
+        k--;
+      }
+      if (depth !== 0) return null;
+      const openParen = k + 1;
+      let beforeP = openParen - 1;
+      while (beforeP >= 0 && /\s/.test(masked[beforeP])) beforeP--;
+      if (beforeP >= 0 && /[A-Za-z0-9_$)\]]/.test(masked[beforeP])) {
+        if (masked[beforeP] === ')') {
+          let pd = 1;
+          let pk = beforeP - 1;
+          while (pk >= 0 && pd > 0) {
+            if (masked[pk] === ')') pd++;
+            else if (masked[pk] === '(') pd--;
+            pk--;
+          }
+          let prevBeforeCtrl = pd === 0 ? pk : -1;
+          while (prevBeforeCtrl >= 0 && /\s/.test(masked[prevBeforeCtrl])) prevBeforeCtrl--;
+          const ctrlM =
+            prevBeforeCtrl >= 0
+              ? masked.slice(Math.max(0, prevBeforeCtrl - 16), prevBeforeCtrl + 1).match(/(?:^|[^A-Za-z0-9_$.])(if|while|for|with)$/)
+              : null;
+          if (!ctrlM) return null;
+        } else if (masked[beforeP] === ']') {
+          return null;
+        } else {
+          const prevWordM = masked.slice(Math.max(0, beforeP - 20), beforeP + 1).match(/(?:^|[^A-Za-z0-9_$.])([A-Za-z_$][\w$]*)$/);
+          if (!prevWordM || !KEYWORD_CALL_PREFIXES.has(prevWordM[1])) {
+            return null;
+          }
+        }
+      }
+      lhsStart = openParen;
+      break;
+    }
+    if (ch === ']') {
+      let depth = 1;
+      let k = pos - 1;
+      while (k >= 0 && depth > 0) {
+        if (masked[k] === ']') depth++;
+        else if (masked[k] === '[') depth--;
+        k--;
+      }
+      if (depth !== 0) return null;
+      const openBracket = k + 1;
+      let beforeB = openBracket - 1;
+      while (beforeB >= 0 && /\s/.test(masked[beforeB])) beforeB--;
+      if (allowOptional && beforeB >= 1 && masked[beforeB] === '.' && masked[beforeB - 1] === '?') {
+        beforeB -= 2;
+        while (beforeB >= 0 && /\s/.test(masked[beforeB])) beforeB--;
+      }
+      if (beforeB < 0 || !/[A-Za-z0-9_$)\]]/.test(masked[beforeB])) {
+        return null;
+      }
+      pos = beforeB;
+      continue;
+    }
+    if (/[A-Za-z0-9_$]/.test(ch)) {
+      let k = pos;
+      while (k >= 0 && /[A-Za-z0-9_$]/.test(masked[k])) k--;
+      const idStart = k + 1;
+      if (!/^[A-Za-z_$]/.test(strippedText.slice(idStart, pos + 1))) return null;
+      let beforeId = idStart - 1;
+      while (beforeId >= 0 && /\s/.test(masked[beforeId])) beforeId--;
+      if (beforeId >= 0 && masked[beforeId] === '.') {
+        if (beforeId >= 1 && masked[beforeId - 1] === '?') {
+          if (!allowOptional) return null;
+          beforeId -= 2;
+        } else {
+          beforeId -= 1;
+        }
+        while (beforeId >= 0 && /\s/.test(masked[beforeId])) beforeId--;
+        if (beforeId < 0) return null;
+        pos = beforeId;
+        continue;
+      }
+      lhsStart = idStart;
+      break;
+    }
+    return null;
+  }
+
+  if (lhsStart < 0 || lhsStart >= lhsEnd) return null;
+  return { start: lhsStart, end: lhsEnd, raw: strippedText.slice(lhsStart, lhsEnd) };
+}
+
+function extractTargetForwardForGate(masked, strippedText, startPos, { allowOptional = true } = {}) {
+  let pos = startPos;
+  while (pos < masked.length && /\s/.test(masked[pos])) pos++;
+  if (pos >= masked.length) return null;
+  const targetStart = pos;
+
+  if (masked[pos] === '(') {
+    const bal = readBalancedParens(strippedText, pos);
+    if (!bal) return null;
+    pos = bal.endIdx + 1;
+  } else {
+    const idM = masked.slice(pos).match(/^[A-Za-z_$][\w$]*/);
+    if (!idM) return null;
+    pos += idM[0].length;
+  }
+
+  while (pos < masked.length) {
+    const beforeStep = pos;
+    while (pos < masked.length && /\s/.test(masked[pos])) pos++;
+    if (masked[pos] === '.') {
+      pos++;
+      while (pos < masked.length && /\s/.test(masked[pos])) pos++;
+      const pm = masked.slice(pos).match(/^[A-Za-z_$][\w$]*/);
+      if (!pm) {
+        pos = beforeStep;
+        break;
+      }
+      pos += pm[0].length;
+    } else if (allowOptional && masked[pos] === '?' && masked[pos + 1] === '.') {
+      pos += 2;
+      while (pos < masked.length && /\s/.test(masked[pos])) pos++;
+      if (masked[pos] === '[') {
+        const br = readBalancedBracketsForGate(strippedText, pos);
+        if (!br) {
+          pos = beforeStep;
+          break;
+        }
+        pos = br.endIdx + 1;
+      } else {
+        const pm = masked.slice(pos).match(/^[A-Za-z_$][\w$]*/);
+        if (!pm) {
+          pos = beforeStep;
+          break;
+        }
+        pos += pm[0].length;
+      }
+    } else if (masked[pos] === '[') {
+      const br = readBalancedBracketsForGate(strippedText, pos);
+      if (!br) {
+        pos = beforeStep;
+        break;
+      }
+      pos = br.endIdx + 1;
+    } else {
+      pos = beforeStep;
+      break;
+    }
+  }
+
+  let after = pos;
+  while (after < masked.length && /\s/.test(masked[after])) after++;
+  if (masked[after] === '(') return null;
+
+  return { start: targetStart, end: pos, raw: strippedText.slice(targetStart, pos) };
+}
 
 function splitTopLevelForGate(inner) {
   const parts = [];
@@ -10761,7 +11018,22 @@ function scanAssertTamperingInText(strippedText, isLineIdxAdded, file, findings,
 
   const bindingsByName = new Map();
   const declLhsStartOffsets = new Set();
-  const addBinding = (name, scope, declOffset, { isHoisted = false, isObjectAlias = false, isMethodAlias = false } = {}) => {
+  const declPatternSpans = [];
+  const fnParamSpans = [];
+  const isOffsetInSpans = (offset, spanList) => spanList.some((sp) => offset >= sp.start && offset < sp.end);
+  const addBinding = (
+    name,
+    scope,
+    declOffset,
+    {
+      isHoisted = false,
+      isObjectAlias = false,
+      isMethodAlias = false,
+      isObjectBuiltinAlias = false,
+      isReflectBuiltinAlias = false,
+      isMutMethodAlias = false,
+    } = {},
+  ) => {
     if (!name) return null;
     let list = bindingsByName.get(name);
     if (!list) {
@@ -10772,9 +11044,22 @@ function scanAssertTamperingInText(strippedText, isLineIdxAdded, file, findings,
     if (existing) {
       if (isObjectAlias) existing.isObjectAlias = true;
       if (isMethodAlias) existing.isMethodAlias = true;
+      if (isObjectBuiltinAlias) existing.isObjectBuiltinAlias = true;
+      if (isReflectBuiltinAlias) existing.isReflectBuiltinAlias = true;
+      if (isMutMethodAlias) existing.isMutMethodAlias = true;
       return existing;
     }
-    const entry = { name, scope, declOffset, isHoisted, isObjectAlias, isMethodAlias };
+    const entry = {
+      name,
+      scope,
+      declOffset,
+      isHoisted,
+      isObjectAlias,
+      isMethodAlias,
+      isObjectBuiltinAlias,
+      isReflectBuiltinAlias,
+      isMutMethodAlias,
+    };
     list.push(entry);
     return entry;
   };
@@ -10888,6 +11173,7 @@ function scanAssertTamperingInText(strippedText, isLineIdxAdded, file, findings,
       }
     }
     if (!isFnParamList) continue;
+    fnParamSpans.push({ start: i, end: bal.endIdx + 1 });
     const paramNames = extractBoundPatternNamesForGate(`(${bal.content})`);
     const shadowHit = paramNames.find((n) => n === 'assert' || n === 'expect');
     if (shadowHit && spanAdded(i, bal.endIdx + 1)) {
@@ -10937,6 +11223,7 @@ function scanAssertTamperingInText(strippedText, isLineIdxAdded, file, findings,
         declLhsStartOffsets.add(patStart);
       }
       const patRaw = strippedText.slice(patStart, patEnd);
+      declPatternSpans.push({ start: patStart, end: patEnd });
       const boundNames = extractBoundPatternNamesForGate(patRaw);
       const shadowHit = boundNames.find((n) => n === 'assert' || n === 'expect');
       const declScope = kw === 'var' ? resolveVarScope(patStart) : enclosingScopeForOffset(scopes, patStart);
@@ -10971,52 +11258,83 @@ function scanAssertTamperingInText(strippedText, isLineIdxAdded, file, findings,
   }
 
   const bareAssigns = [];
-  const bareAssignRe = /(?<![A-Za-z0-9_$.])([A-Za-z_$][\w$]*)\s*=(?![=>])/g;
-  for (const am of masked.matchAll(bareAssignRe)) {
-    const idx = am.index;
-    const lhsName = am[1];
-    if (declLhsStartOffsets.has(idx)) continue;
-    const eqPos = idx + am[0].length - 1;
-    const beforeEqCh = eqPos > 0 ? masked[eqPos - 1] : '';
-    if (/[=!<>+\-*/%&|^?]/.test(beforeEqCh)) continue;
-    const before = masked.slice(Math.max(0, idx - 64), idx).trimEnd();
+  const assignOpRe = /(?<![=!<>+\-*/%&|^?])(?:&&=|\|\|=|\?\?=|\*\*=|[+\-*/%&|^]?=)(?![=>])/g;
+  for (const am of masked.matchAll(assignOpRe)) {
+    if (am[0] !== '=') continue;
+    const opIdx = am.index;
+    if (isOffsetInSpans(opIdx, declPatternSpans) || isOffsetInSpans(opIdx, fnParamSpans)) continue;
+    const lhs = extractLhsBeforePosForGate(masked, strippedText, opIdx, { allowOptional: false });
+    if (!lhs) continue;
+    const parsed = parseTargetChainForGate(lhs.raw);
+    if (!parsed || parsed.hasChain) continue;
+    const lhsName = parsed.baseId;
+    if (declLhsStartOffsets.has(lhs.start)) continue;
+    const before = masked.slice(Math.max(0, lhs.start - 64), lhs.start).trimEnd();
     if (/(?:^|[;{}\n,])\s*(?:const|let|var)$/.test(before) || /(?:^|[^A-Za-z0-9_$.])(?:import|as)\b[^;{}\n]*$/.test(before)) {
       continue;
     }
-    const rhsStart = eqPos + 1;
+    const rhsStart = opIdx + am[0].length;
     const { rhsSlice } = readStmtRhs(rhsStart);
     bareAssigns.push({
       lhsName,
-      lhsOffset: idx,
-      assignScope: enclosingScopeForOffset(scopes, idx),
+      lhsOffset: lhs.start,
+      assignScope: enclosingScopeForOffset(scopes, lhs.start),
       rhsRaw: rhsSlice,
       rhsStart,
     });
   }
+
+  const isGlobalObjectAt = (offset) => {
+    const b = resolveBindingAt('Object', offset);
+    return !b || Boolean(b.isObjectBuiltinAlias);
+  };
+  const isGlobalReflectAt = (offset) => {
+    const b = resolveBindingAt('Reflect', offset);
+    return !b || Boolean(b.isReflectBuiltinAlias);
+  };
+  const isGlobalThisAt = (offset) => !resolveBindingAt('globalThis', offset);
 
   // Fixed-point alias resolution across multi-hop bindings & destructuring
   const classifyRhsSource = (rhsRaw, rhsStart) => {
     const unwrapped = unwrapOuterParensForGate(rhsRaw);
     if (!unwrapped) return null;
     if (isLegitAssertModuleRhsForGate(unwrapped)) return 'object';
-    const chainM = unwrapped.match(
-      /^([A-Za-z_$][\w$]*)(?:\s*(?:\.\s*([A-Za-z_$][\w$]*)|\[\s*(['"])([^'"\n]+)\3\s*\]))*$/,
-    );
-    if (!chainM) return null;
-    const baseId = chainM[1];
+    const parsed = parseTargetChainForGate(unwrapped, { allowOptional: true });
+    if (!parsed) return null;
+    let { baseId, props } = parsed;
+    if (baseId === 'globalThis' && props.length >= 1 && isGlobalThisAt(rhsStart)) {
+      if (props[0] === 'Object' || props[0] === 'Reflect') {
+        baseId = props[0];
+        props = props.slice(1);
+      }
+    }
+    if (
+      (baseId === 'Object' && isGlobalObjectAt(rhsStart)) ||
+      (baseId !== 'Object' && resolveBindingAt(baseId, rhsStart)?.isObjectBuiltinAlias)
+    ) {
+      if (props.length === 0) return 'object-builtin';
+      if (props.length === 1 && props[0] && OBJECT_MUT_METHODS.has(props[0])) return 'mut-method';
+      return null;
+    }
+    if (
+      (baseId === 'Reflect' && isGlobalReflectAt(rhsStart)) ||
+      (baseId !== 'Reflect' && resolveBindingAt(baseId, rhsStart)?.isReflectBuiltinAlias)
+    ) {
+      if (props.length === 0) return 'reflect-builtin';
+      if (props.length === 1 && props[0] && REFLECT_MUT_METHODS.has(props[0])) return 'mut-method';
+      return null;
+    }
+    const mutBinding = resolveBindingAt(baseId, rhsStart);
+    if (mutBinding?.isMutMethodAlias && props.length === 0) {
+      return 'mut-method';
+    }
     const baseAlias = isAssertAliasAt(baseId, rhsStart);
     if (!baseAlias) return null;
-    const rest = unwrapped.slice(baseId.length).trim();
-    if (!rest) {
+    if (props.length === 0) {
       return baseAlias.isObjectAlias ? 'object' : 'method';
     }
     if (!baseAlias.isObjectAlias) return null;
-    const props = [];
-    const propRe = /(?:\.\s*([A-Za-z_$][\w$]*)|\[\s*(['"])([^'"\n]+)\2\s*\])/g;
-    for (const pm of rest.matchAll(propRe)) {
-      props.push(pm[1] || pm[3]);
-    }
-    if (props.length > 0 && props.every((p) => ASSERT_OBJ_PROP_KEYS.has(p))) {
+    if (props.every((p) => p && ASSERT_OBJ_PROP_KEYS.has(p))) {
       return 'object';
     }
     return 'method';
@@ -11035,6 +11353,15 @@ function scanAssertTamperingInText(strippedText, isLineIdxAdded, file, findings,
         changed = true;
       } else if (sourceKind === 'method' && !b.isMethodAlias) {
         b.isMethodAlias = true;
+        changed = true;
+      } else if (sourceKind === 'object-builtin' && !b.isObjectBuiltinAlias) {
+        b.isObjectBuiltinAlias = true;
+        changed = true;
+      } else if (sourceKind === 'reflect-builtin' && !b.isReflectBuiltinAlias) {
+        b.isReflectBuiltinAlias = true;
+        changed = true;
+      } else if (sourceKind === 'mut-method' && !b.isMutMethodAlias) {
+        b.isMutMethodAlias = true;
         changed = true;
       }
     };
@@ -11081,6 +11408,27 @@ function scanAssertTamperingInText(strippedText, isLineIdxAdded, file, findings,
         }
         return changed;
       }
+      if (directSource === 'object-builtin' || directSource === 'reflect-builtin') {
+        const mutSet = directSource === 'object-builtin' ? OBJECT_MUT_METHODS : REFLECT_MUT_METHODS;
+        for (const prop of splitTopLevelForGate(pat.slice(1, -1))) {
+          const sp = prop.startsWith('...') ? prop.slice(3).trim() : prop;
+          if (!sp) continue;
+          const colonIdx = findTopLevelCharForGate(sp, ':');
+          if (colonIdx >= 0) {
+            const keyName = stripKeyQuotes(sp.slice(0, colonIdx));
+            const targetNoDef = stripDefault(sp.slice(colonIdx + 1));
+            if (mutSet.has(keyName) && /^[A-Za-z_$][\w$]*$/.test(targetNoDef)) {
+              bindSimple(targetNoDef, 'mut-method');
+            }
+          } else {
+            const keyId = stripDefault(sp);
+            if (mutSet.has(keyId) && /^[A-Za-z_$][\w$]*$/.test(keyId)) {
+              bindSimple(keyId, 'mut-method');
+            }
+          }
+        }
+        return changed;
+      }
       const unwrappedRhs = unwrapOuterParensForGate(rhsRaw);
       if (unwrappedRhs.startsWith('{') && unwrappedRhs.endsWith('}')) {
         const rhsMap = new Map();
@@ -11100,6 +11448,20 @@ function scanAssertTamperingInText(strippedText, isLineIdxAdded, file, findings,
             if (applyPatternSource(targetPat, rhsMap.get(keyName), declScope, declOffset, rhsStart, isHoisted)) {
               changed = true;
             }
+          }
+        }
+      }
+      for (const prop of splitTopLevelForGate(pat.slice(1, -1))) {
+        const sp = prop.startsWith('...') ? prop.slice(3).trim() : prop;
+        if (!sp) continue;
+        const cIdx = findTopLevelCharForGate(sp, ':');
+        const targetExpr = (cIdx >= 0 ? sp.slice(cIdx + 1) : sp).trim();
+        const eqIdx = findTopLevelCharForGate(targetExpr, '=');
+        if (eqIdx >= 0) {
+          const targetPat = targetExpr.slice(0, eqIdx).trim();
+          const defRhs = targetExpr.slice(eqIdx + 1).trim();
+          if (applyPatternSource(targetPat, defRhs, declScope, declOffset, rhsStart, isHoisted)) {
+            changed = true;
           }
         }
       }
@@ -11136,94 +11498,128 @@ function scanAssertTamperingInText(strippedText, isLineIdxAdded, file, findings,
       const srcKind = classifyRhsSource(ba.rhsRaw, ba.rhsStart);
       if (!srcKind) continue;
       const existing = resolveBindingAt(ba.lhsName, ba.lhsOffset);
-      if (existing && existing.scope === ba.assignScope) {
-        if (srcKind === 'object' && !existing.isObjectAlias) {
-          existing.isObjectAlias = true;
-          aliasChanged = true;
-        } else if (srcKind === 'method' && !existing.isMethodAlias) {
-          existing.isMethodAlias = true;
-          aliasChanged = true;
-        }
-      } else {
-        const b = addBinding(ba.lhsName, ba.assignScope, ba.lhsOffset, {});
-        if (srcKind === 'object' && !b.isObjectAlias) {
-          b.isObjectAlias = true;
-          aliasChanged = true;
-        } else if (srcKind === 'method' && !b.isMethodAlias) {
-          b.isMethodAlias = true;
-          aliasChanged = true;
-        }
+      const targetBinding =
+        existing && existing.scope === ba.assignScope ? existing : addBinding(ba.lhsName, ba.assignScope, ba.lhsOffset, {});
+      if (srcKind === 'object' && !targetBinding.isObjectAlias) {
+        targetBinding.isObjectAlias = true;
+        aliasChanged = true;
+      } else if (srcKind === 'method' && !targetBinding.isMethodAlias) {
+        targetBinding.isMethodAlias = true;
+        aliasChanged = true;
+      } else if (srcKind === 'object-builtin' && !targetBinding.isObjectBuiltinAlias) {
+        targetBinding.isObjectBuiltinAlias = true;
+        aliasChanged = true;
+      } else if (srcKind === 'reflect-builtin' && !targetBinding.isReflectBuiltinAlias) {
+        targetBinding.isReflectBuiltinAlias = true;
+        aliasChanged = true;
+      } else if (srcKind === 'mut-method' && !targetBinding.isMutMethodAlias) {
+        targetBinding.isMutMethodAlias = true;
+        aliasChanged = true;
       }
     }
   }
 
-  const candidateNames = new Set(['assert', 'expect']);
-  for (const [name, list] of bindingsByName.entries()) {
-    if (list.some((b) => b.isObjectAlias || b.isMethodAlias)) {
-      candidateNames.add(name);
-    }
-  }
-  const nameAlt = [...candidateNames].map(escapeRegExp).join('|');
-
-  // 1. Direct property monkeypatching or bare reassignment of assert / expect / tracked aliases
-  const propAssignRe = new RegExp(
-    String.raw`(?<![A-Za-z0-9_$.])(${nameAlt})((?:\s*(?:\.\s*[A-Za-z_$][\w$]*|\[\s*[^\]\n]*\]))*)\s*(?:&&=|\|\|=|\?\?=|[+\-*/%&|^]?=(?![=>]))`,
-    'g',
-  );
-  for (const m of masked.matchAll(propAssignRe)) {
-    const idx = m.index;
-    const name = m[1];
-    const chain = m[2] || '';
-    const aliasInfo = isAssertAliasAt(name, idx);
+  // 1. Direct property monkeypatching or bare reassignment of assert / expect / tracked aliases (including grouping parens)
+  for (const am of masked.matchAll(assignOpRe)) {
+    const opIdx = am.index;
+    const opEnd = opIdx + am[0].length;
+    if (isOffsetInSpans(opIdx, declPatternSpans) || isOffsetInSpans(opIdx, fnParamSpans)) continue;
+    const lhs = extractLhsBeforePosForGate(masked, strippedText, opIdx, { allowOptional: false });
+    if (!lhs) continue;
+    const parsed = parseTargetChainForGate(lhs.raw);
+    if (!parsed) continue;
+    const name = parsed.baseId;
+    const aliasInfo = isAssertAliasAt(name, lhs.start);
     if (!aliasInfo) continue;
-    if (!chain) {
-      if (declLhsStartOffsets.has(idx)) continue;
-      const before = masked.slice(Math.max(0, idx - 64), idx).trimEnd();
+    if (!parsed.hasChain) {
+      if (declLhsStartOffsets.has(lhs.start)) continue;
+      const before = masked.slice(Math.max(0, lhs.start - 64), lhs.start).trimEnd();
       if (/(?:^|[;{}\n,])\s*(?:const|let|var)$/.test(before) || /(?:^|[^A-Za-z0-9_$.])(?:import|as)\b[^;{}\n]*$/.test(before)) {
         continue;
       }
       if (name !== 'assert' && name !== 'expect') {
-        const eqPos = idx + m[0].lastIndexOf('=');
-        const { rhsSlice } = readStmtRhs(eqPos + 1);
-        if (classifyRhsSource(rhsSlice, eqPos + 1)) {
+        const { rhsSlice } = readStmtRhs(opEnd);
+        if (classifyRhsSource(rhsSlice, opEnd)) {
           continue;
         }
       }
     } else if (!aliasInfo.isObjectAlias) {
       continue;
     }
-    if (!spanAdded(idx, idx + m[0].length)) continue;
-    const ln = lineIdxAt(idx);
+    if (!spanAdded(lhs.start, opEnd)) continue;
+    const ln = lineIdxAt(lhs.start);
+    const compactTarget = lhs.raw.replace(/\s+/g, '');
     emitTamper(
       `assert-assign:${file}:${ln}:${name}`,
       ln,
-      chain ? `Monkeypatching "${name}${chain.replace(/\s+/g, '')}" neutralizes test assertions` : `Reassignment of "${name}" neutralizes test assertions`,
+      parsed.hasChain
+        ? `Monkeypatching "${compactTarget}" neutralizes test assertions`
+        : `Reassignment of "${name}" neutralizes test assertions`,
     );
   }
 
-  // 2. Object.assign / defineProperty / Reflect.set / delete on assert / expect / tracked aliases
-  const objMutRe = new RegExp(
-    String.raw`(?<![A-Za-z0-9_$.])(?:Object\s*\.\s*(?:assign|defineProperty|defineProperties|setPrototypeOf)|Reflect\s*\.\s*(?:set|defineProperty|deleteProperty))\s*\(\s*(${nameAlt})(?:\s*(?:\.\s*[A-Za-z_$][\w$]*|\[\s*[^\]\n]*\]))*\s*,`,
-    'g',
-  );
-  for (const m of masked.matchAll(objMutRe)) {
-    const aliasInfo = isAssertAliasAt(m[1], m.index);
+  // 2. Object.* / Reflect.* (and tracked aliases) mutation calls and `delete` on assert / expect / tracked aliases
+  const isMutatingCalleeAt = (calleeParsed, offset) => {
+    if (!calleeParsed) return false;
+    let { baseId, props } = calleeParsed;
+    if (baseId === 'globalThis' && props.length >= 1 && isGlobalThisAt(offset)) {
+      if (props[0] === 'Object' || props[0] === 'Reflect') {
+        baseId = props[0];
+        props = props.slice(1);
+      }
+    }
+    if (
+      (baseId === 'Object' && isGlobalObjectAt(offset)) ||
+      (baseId !== 'Object' && resolveBindingAt(baseId, offset)?.isObjectBuiltinAlias)
+    ) {
+      return props.length === 1 && Boolean(props[0]) && OBJECT_MUT_METHODS.has(props[0]);
+    }
+    if (
+      (baseId === 'Reflect' && isGlobalReflectAt(offset)) ||
+      (baseId !== 'Reflect' && resolveBindingAt(baseId, offset)?.isReflectBuiltinAlias)
+    ) {
+      return props.length === 1 && Boolean(props[0]) && REFLECT_MUT_METHODS.has(props[0]);
+    }
+    const b = resolveBindingAt(baseId, offset);
+    return Boolean(b?.isMutMethodAlias && props.length === 0);
+  };
+
+  for (let i = 0; i < masked.length; i++) {
+    if (masked[i] !== '(') continue;
+    const lhs = extractLhsBeforePosForGate(masked, strippedText, i, { allowOptional: true });
+    if (!lhs) continue;
+    const calleeParsed = parseTargetChainForGate(lhs.raw, { allowOptional: true });
+    if (!isMutatingCalleeAt(calleeParsed, lhs.start)) continue;
+    const argsParsed = extractBalancedArgs(strippedText, i);
+    if (!argsParsed || argsParsed.args.length < 1 || !argsParsed.args[0]) continue;
+    const arg0Parsed = parseTargetChainForGate(argsParsed.args[0], { allowOptional: true });
+    if (!arg0Parsed) continue;
+    const aliasInfo = isAssertAliasAt(arg0Parsed.baseId, lhs.start);
     if (!aliasInfo || !aliasInfo.isObjectAlias) continue;
-    if (!spanAdded(m.index, m.index + m[0].length)) continue;
-    const ln = lineIdxAt(m.index);
-    emitTamper(`assert-obj-mut:${file}:${ln}:${m[1]}`, ln, `Mutation of "${m[1]}" via Object/Reflect neutralizes test assertions`);
+    if (!spanAdded(lhs.start, argsParsed.endIdx + 1)) continue;
+    const ln = lineIdxAt(lhs.start);
+    emitTamper(
+      `assert-obj-mut:${file}:${ln}:${arg0Parsed.baseId}`,
+      ln,
+      `Mutation of "${arg0Parsed.baseId}" via Object/Reflect neutralizes test assertions`,
+    );
   }
 
-  const delRe = new RegExp(
-    String.raw`(?<![A-Za-z0-9_$.])delete\s+(${nameAlt})(?:\s*(?:\.\s*[A-Za-z_$][\w$]*|\[\s*[^\]\n]*\]))+`,
-    'g',
-  );
-  for (const m of masked.matchAll(delRe)) {
-    const aliasInfo = isAssertAliasAt(m[1], m.index);
+  const delKeywordRe = /(?<![A-Za-z0-9_$.])delete(?:\s+|\s*(?=\())/g;
+  for (const dm of masked.matchAll(delKeywordRe)) {
+    const fwd = extractTargetForwardForGate(masked, strippedText, dm.index + dm[0].length, { allowOptional: true });
+    if (!fwd) continue;
+    const parsed = parseTargetChainForGate(fwd.raw, { allowOptional: true });
+    if (!parsed || !parsed.hasChain) continue;
+    const aliasInfo = isAssertAliasAt(parsed.baseId, dm.index);
     if (!aliasInfo || !aliasInfo.isObjectAlias) continue;
-    if (!spanAdded(m.index, m.index + m[0].length)) continue;
-    const ln = lineIdxAt(m.index);
-    emitTamper(`assert-delete:${file}:${ln}:${m[1]}`, ln, `Deletion of "${m[1]}" property neutralizes test assertions`);
+    if (!spanAdded(dm.index, fwd.end)) continue;
+    const ln = lineIdxAt(dm.index);
+    emitTamper(
+      `assert-delete:${file}:${ln}:${parsed.baseId}`,
+      ln,
+      `Deletion of "${parsed.baseId}" property neutralizes test assertions`,
+    );
   }
 }
 
