@@ -6834,6 +6834,20 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
     return false;
   };
 
+  const unwrapNewExprGroupingParens = (sliceStr, rawNewStart, rawAfterInstWs) => {
+    let outerStart = rawNewStart;
+    let outerEnd = rawAfterInstWs;
+    while (outerEnd < sliceStr.length && sliceStr[outerEnd] === ')') {
+      let pIdx = outerStart - 1;
+      while (pIdx >= 0 && /\s/.test(sliceStr[pIdx])) pIdx--;
+      if (pIdx < 0 || sliceStr[pIdx] !== '(' || !isGroupingOpenParen(sliceStr, pIdx)) break;
+      outerStart = pIdx;
+      outerEnd++;
+      while (outerEnd < sliceStr.length && /\s/.test(sliceStr[outerEnd])) outerEnd++;
+    }
+    return { outerStart, outerEnd };
+  };
+
   const isBlockOpenBrace = (sliceStr, openBraceIdx) => {
     let bIdx = openBraceIdx - 1;
     while (bIdx >= 0 && /\s/.test(sliceStr[bIdx])) bIdx--;
@@ -7456,6 +7470,14 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
             }
             let afterInstWs = afterInst;
             while (afterInstWs < scopeSlice.length && /\s/.test(scopeSlice[afterInstWs])) afterInstWs++;
+            const rawNewMatch = scopeSlice.slice(0, pos).match(/\bnew\s*$/);
+            const rawNewStart = rawNewMatch ? rawNewMatch.index : pos;
+            const { outerStart: newStartPos, outerEnd: unwrappedAfterInstWs } = unwrapNewExprGroupingParens(
+              scopeSlice,
+              rawNewStart,
+              afterInstWs,
+            );
+            afterInstWs = unwrappedAfterInstWs;
             const nextCh = scopeSlice[afterInstWs] || '';
             const instAcc = readClassMemberAccessProp(scopeSlice, mcScope.start, afterInstWs, mcScope.end);
             if (instAcc) {
@@ -7466,8 +7488,6 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
                 }
                 continue;
               }
-              const newMatch = scopeSlice.slice(0, pos).match(/\bnew\s*$/);
-              const newStartPos = newMatch ? newMatch.index : pos;
               if (isDiscardedNonEscapingRef(scopeSlice, newStartPos, instAcc.endIdx)) continue;
               if (instAcc.propName === mc.propName && !mc.isStatic) {
                 let callIdx = instAcc.endIdx;
@@ -7502,7 +7522,7 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
               }
               continue;
             }
-            const beforeNewSlice = scopeSlice.slice(0, pos).replace(/\bnew\s*$/, '').trimEnd();
+            const beforeNewSlice = scopeSlice.slice(0, newStartPos).trimEnd();
             const prevNewCh = beforeNewSlice ? beforeNewSlice[beforeNewSlice.length - 1] : '';
             const isDiscardedStmt =
               (!beforeNewSlice || prevNewCh === ';' || prevNewCh === '{' || prevNewCh === '}') &&
@@ -8352,9 +8372,18 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
               }
               let afterInstWs = afterInst;
               while (afterInstWs < sliceStr.length && /\s/.test(sliceStr[afterInstWs])) afterInstWs++;
+              const rawNewMatch = sliceStr.slice(0, pos).match(/\bnew\s*$/);
+              const rawNewStart = rawNewMatch ? rawNewMatch.index : pos;
+              const { outerStart: newStartPos, outerEnd: unwrappedAfterInstWs } = unwrapNewExprGroupingParens(
+                sliceStr,
+                rawNewStart,
+                afterInstWs,
+              );
+              afterInstWs = unwrappedAfterInstWs;
               const nextCh = sliceStr[afterInstWs] || '';
               const instAcc = readClassMemberAccessProp(sliceStr, sliceBaseOffset, afterInstWs, sliceMaxLimit);
               if (instAcc) {
+                if (instAcc.known && isDiscardedNonEscapingRef(sliceStr, newStartPos, instAcc.endIdx)) continue;
                 if (!instAcc.known) {
                   if (!c.isStatic) {
                     referenced = true;
@@ -8385,7 +8414,7 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
                 }
                 continue;
               }
-              const beforeNewSlice = sliceStr.slice(0, pos).replace(/\bnew\s*$/, '').trimEnd();
+              const beforeNewSlice = sliceStr.slice(0, newStartPos).trimEnd();
               const prevNewCh = beforeNewSlice ? beforeNewSlice[beforeNewSlice.length - 1] : '';
               const isDiscardedStmt =
                 (!beforeNewSlice || prevNewCh === ';' || prevNewCh === '{' || prevNewCh === '}') &&
@@ -8448,9 +8477,18 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
               }
               let afterInstWs = afterInst;
               while (afterInstWs < containerSelfSlice.length && /\s/.test(containerSelfSlice[afterInstWs])) afterInstWs++;
+              const rawNewMatch = containerSelfSlice.slice(0, pos).match(/\bnew\s*$/);
+              const rawNewStart = rawNewMatch ? rawNewMatch.index : pos;
+              const { outerStart: newStartPos, outerEnd: unwrappedAfterInstWs } = unwrapNewExprGroupingParens(
+                containerSelfSlice,
+                rawNewStart,
+                afterInstWs,
+              );
+              afterInstWs = unwrappedAfterInstWs;
               const nextCh = containerSelfSlice[afterInstWs] || '';
               const instAcc = readClassMemberAccessProp(containerSelfSlice, c.containerStart, afterInstWs, c.containerEnd);
               if (instAcc) {
+                if (instAcc.known && isDiscardedNonEscapingRef(containerSelfSlice, newStartPos, instAcc.endIdx)) continue;
                 if (!instAcc.known) {
                   if (!c.isStatic) { referenced = true; break; }
                   continue;
@@ -8472,7 +8510,7 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
                 }
                 continue;
               }
-              const beforeNewSlice = containerSelfSlice.slice(0, pos).replace(/\bnew\s*$/, '').trimEnd();
+              const beforeNewSlice = containerSelfSlice.slice(0, newStartPos).trimEnd();
               const prevNewCh = beforeNewSlice ? beforeNewSlice[beforeNewSlice.length - 1] : '';
               const isDiscardedStmt =
                 (!beforeNewSlice || prevNewCh === ';' || prevNewCh === '{' || prevNewCh === '}') &&
@@ -8579,11 +8617,17 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
                 }
                 let afterInstWs = afterInst;
                 while (afterInstWs < spanStr.length && /\s/.test(spanStr[afterInstWs])) afterInstWs++;
+                const rawNewMatch = spanStr.slice(0, pos).match(/\bnew\s*$/);
+                const rawNewStart = rawNewMatch ? rawNewMatch.index : pos;
+                const { outerStart: newStartPos, outerEnd: unwrappedAfterInstWs } = unwrapNewExprGroupingParens(
+                  spanStr,
+                  rawNewStart,
+                  afterInstWs,
+                );
+                afterInstWs = unwrappedAfterInstWs;
                 const nextCh = spanStr[afterInstWs] || '';
                 const instAcc = readClassMemberAccessProp(spanStr, sp.start, afterInstWs, sp.end);
                 if (instAcc) {
-                  const newMatch = spanStr.slice(0, pos).match(/\bnew\s*$/);
-                  const newStartPos = newMatch ? newMatch.index : pos;
                   if (instAcc.known && isDiscardedNonEscapingRef(spanStr, newStartPos, instAcc.endIdx)) continue;
                   if (!instAcc.known) {
                     if (!c.isStatic) { referenced = true; break; }
@@ -8611,7 +8655,7 @@ function findUncalledLocalFunctionSpans(text, extraDeadSpans = []) {
                   }
                   continue;
                 }
-                const beforeNewSlice = spanStr.slice(0, pos).replace(/\bnew\s*$/, '').trimEnd();
+                const beforeNewSlice = spanStr.slice(0, newStartPos).trimEnd();
                 const prevNewCh = beforeNewSlice ? beforeNewSlice[beforeNewSlice.length - 1] : '';
                 const isDiscardedStmt =
                   (!beforeNewSlice || prevNewCh === ';' || prevNewCh === '{' || prevNewCh === '}') &&
