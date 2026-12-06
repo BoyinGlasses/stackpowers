@@ -13612,3 +13612,186 @@ test('Tier5 R17-REV-2: 5+ hop post-overwrite alias chains fail closed in gate an
   assert.equal(okScopeRes.status, 0, okScopeRes.stdout);
 });
 
+test('Tier5 R17-REV2-1: parenthesized assert/expect/alias targets in assignments, Object/Reflect calls, and delete fail gate while parenthesized calls pass', (t) => {
+  const gateContract = makeContract({
+    verification: { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: true },
+  });
+  const baseTest = [
+    "import test from 'node:test';",
+    "import assert from 'node:assert/strict';",
+    "import { runApp } from '../src/app.mjs';",
+    "test('works', () => {",
+    '  assert.strictEqual(runApp(), 42);',
+    '});',
+    '',
+  ].join('\n');
+
+  const badTests = [
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('works', () => {\n  (assert).strictEqual = () => {};\n  assert.strictEqual(1, 2);\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('works', () => {\n  const a = assert;\n  ((a)).strictEqual = () => {};\n  a.strictEqual(1, 2);\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('works', () => {\n  const a = assert;\n  (a.strictEqual) = () => {};\n  a.strictEqual(1, 2);\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('works', () => {\n  const a = assert;\n  (a['ok']) = () => {};\n  a.ok(false);\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('works', () => {\n  const a = assert;\n  ((a)['ok']) = () => {};\n  a.ok(false);\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('works', () => {\n  const a = assert;\n  (((a).strict).strictEqual) = () => {};\n  a.strictEqual(1, 2);\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('works', () => {\n  let a = assert;\n  ((a)) = { strictEqual: () => {} };\n  a.strictEqual(1, 2);\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('works', () => {\n  const a = assert;\n  Object.assign((a), { strictEqual: () => {} });\n  a.strictEqual(1, 2);\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('works', () => {\n  Object.assign(((assert)), { strictEqual: () => {} });\n  assert.strictEqual(1, 2);\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('works', () => {\n  const a = assert;\n  Reflect.set((a), 'strictEqual', () => {});\n  a.strictEqual(1, 2);\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('works', () => {\n  const a = assert;\n  delete (a).strictEqual;\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('works', () => {\n  const a = assert;\n  delete (a.strictEqual);\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('works', () => {\n  const a = assert;\n  delete(a.strictEqual);\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('works', () => {\n  const a = assert;\n  delete ((a)['ok']);\n});\n",
+  ];
+
+  for (const nextTest of badTests) {
+    const repoDir = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'test', 'unit.test.mjs'), baseTest, 'utf8');
+      fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(gateContract, null, 2), 'utf8');
+    });
+    fs.writeFileSync(path.join(repoDir, 'test', 'unit.test.mjs'), nextTest, 'utf8');
+    const sha = gitCommit(repoDir, 'test: R17-REV2-1 paren assert tampering');
+    const rcpt = '.stackpowers/runs/t5/r17-rev2-1-bad.json';
+    writeFreshPassReceipt(repoDir, rcpt, gateContract, { headSha: sha, actor: 'verifier-ind' });
+    const res = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      path.join(repoDir, '.stackpowers', 'contract.json'),
+      '--receipt',
+      path.join(repoDir, rcpt),
+      '--repo',
+      repoDir,
+      '--diff-base',
+      'HEAD~1',
+      '--json',
+    ]);
+    assert.equal(res.status, 1, `Expected gate FAIL for:\n${nextTest}\nGot: ${res.stdout}`);
+    assert.ok(res.json?.violations?.some((v) => v.code === 'E05_TEST_WEAKENING'), res.stdout);
+  }
+
+  const okTests = [
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\ntest('works', () => {\n  (assert.strictEqual)(runApp(), 42);\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\ntest('works', () => {\n  const a = assert;\n  (a.strictEqual)(runApp(), 42);\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\ntest('works', () => {\n  const { strictEqual } = assert;\n  (strictEqual)(runApp(), 42);\n  const eq = (assert.strictEqual);\n  eq(runApp(), 42);\n});\n",
+  ];
+
+  for (const nextTest of okTests) {
+    const repoDir = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'test', 'unit.test.mjs'), baseTest, 'utf8');
+      fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(gateContract, null, 2), 'utf8');
+    });
+    fs.writeFileSync(path.join(repoDir, 'test', 'unit.test.mjs'), nextTest, 'utf8');
+    const sha = gitCommit(repoDir, 'test: R17-REV2-1 valid paren call');
+    const rcpt = '.stackpowers/runs/t5/r17-rev2-1-ok.json';
+    writeFreshPassReceipt(repoDir, rcpt, gateContract, { headSha: sha, actor: 'verifier-ind' });
+    const res = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      path.join(repoDir, '.stackpowers', 'contract.json'),
+      '--receipt',
+      path.join(repoDir, rcpt),
+      '--repo',
+      repoDir,
+      '--diff-base',
+      'HEAD~1',
+      '--json',
+    ]);
+    assert.equal(res.status, 0, `Expected gate PASS for:\n${nextTest}\nGot: ${res.stdout}`);
+  }
+});
+
+test('Tier5 R17-REV2-2: aliased/destructured Object and Reflect mutation helpers catch tampering while unrelated helpers pass', (t) => {
+  const gateContract = makeContract({
+    verification: { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: true },
+  });
+  const baseTest = [
+    "import test from 'node:test';",
+    "import assert from 'node:assert/strict';",
+    "import { runApp } from '../src/app.mjs';",
+    "test('works', () => {",
+    '  assert.strictEqual(runApp(), 42);',
+    '});',
+    '',
+  ].join('\n');
+
+  const badTests = [
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('works', () => {\n  const a = assert;\n  const { assign } = Object;\n  assign(a, { strictEqual: () => {} });\n  a.strictEqual(1, 2);\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('works', () => {\n  const a = assert;\n  const { assign: fn } = Object;\n  fn((a), { strictEqual: () => {} });\n  a.strictEqual(1, 2);\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('works', () => {\n  const a = assert;\n  const fn = Object.assign;\n  fn(a, { strictEqual: () => {} });\n  a.strictEqual(1, 2);\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('works', () => {\n  const a = assert;\n  const obj = Object;\n  obj.assign(a, { strictEqual: () => {} });\n  a.strictEqual(1, 2);\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('works', () => {\n  const a = assert;\n  const obj = Object;\n  const { defineProperty } = obj;\n  defineProperty((a), 'strictEqual', { value: () => {} });\n  a.strictEqual(1, 2);\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('works', () => {\n  const a = assert;\n  const { defineProperties } = Object;\n  defineProperties(a, { strictEqual: { value: () => {} } });\n  a.strictEqual(1, 2);\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('works', () => {\n  const a = assert;\n  const { setPrototypeOf } = Object;\n  setPrototypeOf(a, { strictEqual: () => {} });\n  a.strictEqual(1, 2);\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('works', () => {\n  const a = assert;\n  const { set: rSet } = Reflect;\n  rSet(a, 'strictEqual', () => {});\n  a.strictEqual(1, 2);\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('works', () => {\n  const a = assert;\n  const r = Reflect;\n  r.set(a, 'strictEqual', () => {});\n  a.strictEqual(1, 2);\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('works', () => {\n  const a = assert;\n  const { defineProperty: rDef } = Reflect;\n  rDef((a), 'strictEqual', { value: () => {} });\n  a.strictEqual(1, 2);\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('works', () => {\n  const a = assert;\n  const { deleteProperty: rDel } = Reflect;\n  rDel((a), 'strictEqual');\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('works', () => {\n  const a = assert;\n  (Object.assign)((a), { strictEqual: () => {} });\n  a.strictEqual(1, 2);\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('works', () => {\n  const a = assert;\n  const { ['assign']: fn } = Object;\n  (fn)((a), { strictEqual: () => {} });\n  a.strictEqual(1, 2);\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('works', () => {\n  const a = assert;\n  const fn = globalThis.Object.assign;\n  fn(a, { strictEqual: () => {} });\n  a.strictEqual(1, 2);\n});\n",
+  ];
+
+  for (const nextTest of badTests) {
+    const repoDir = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'test', 'unit.test.mjs'), baseTest, 'utf8');
+      fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(gateContract, null, 2), 'utf8');
+    });
+    fs.writeFileSync(path.join(repoDir, 'test', 'unit.test.mjs'), nextTest, 'utf8');
+    const sha = gitCommit(repoDir, 'test: R17-REV2-2 aliased Object/Reflect tampering');
+    const rcpt = '.stackpowers/runs/t5/r17-rev2-2-bad.json';
+    writeFreshPassReceipt(repoDir, rcpt, gateContract, { headSha: sha, actor: 'verifier-ind' });
+    const res = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      path.join(repoDir, '.stackpowers', 'contract.json'),
+      '--receipt',
+      path.join(repoDir, rcpt),
+      '--repo',
+      repoDir,
+      '--diff-base',
+      'HEAD~1',
+      '--json',
+    ]);
+    assert.equal(res.status, 1, `Expected gate FAIL for:\n${nextTest}\nGot: ${res.stdout}`);
+    assert.ok(res.json?.violations?.some((v) => v.code === 'E05_TEST_WEAKENING'), res.stdout);
+  }
+
+  const okTests = [
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\ntest('works', () => {\n  const { keys } = Object;\n  const frozen = Object.freeze({ x: 1 });\n  assert.deepStrictEqual(keys(frozen), ['x']);\n  assert.strictEqual(Reflect.get(frozen, 'x'), 1);\n  assert.strictEqual(runApp(), 42);\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\ntest('works', () => {\n  const { assign } = Object;\n  const target = { a: 1 };\n  assign(target, { b: 2 });\n  assert.strictEqual(target.b, 2);\n  assert.strictEqual(runApp(), 42);\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\ntest('works', () => {\n  const a = assert;\n  const { assign } = Object;\n  const inner = () => {\n    const assign = (x, y) => ({ ...x, ...y });\n    return assign(a, { extra: 1 });\n  };\n  a.strictEqual(runApp(), 42);\n  a.ok(inner().extra === 1);\n});\n",
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { runApp } from '../src/app.mjs';\ntest('works', () => {\n  const safeShadow = () => {\n    const Object = { assign: (x, y) => ({ ...x, ...y }) };\n    const { assign } = Object;\n    return assign(assert, { extra: 1 });\n  };\n  assert.strictEqual(runApp(), 42);\n  assert.ok(safeShadow().extra === 1);\n});\n",
+  ];
+
+  for (const nextTest of okTests) {
+    const repoDir = makeTempGitRepo(t, (dir) => {
+      fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'test', 'unit.test.mjs'), baseTest, 'utf8');
+      fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(gateContract, null, 2), 'utf8');
+    });
+    fs.writeFileSync(path.join(repoDir, 'test', 'unit.test.mjs'), nextTest, 'utf8');
+    const sha = gitCommit(repoDir, 'test: R17-REV2-2 valid Object/Reflect usage');
+    const rcpt = '.stackpowers/runs/t5/r17-rev2-2-ok.json';
+    writeFreshPassReceipt(repoDir, rcpt, gateContract, { headSha: sha, actor: 'verifier-ind' });
+    const res = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      path.join(repoDir, '.stackpowers', 'contract.json'),
+      '--receipt',
+      path.join(repoDir, rcpt),
+      '--repo',
+      repoDir,
+      '--diff-base',
+      'HEAD~1',
+      '--json',
+    ]);
+    assert.equal(res.status, 0, `Expected gate PASS for:\n${nextTest}\nGot: ${res.stdout}`);
+  }
+});
+
