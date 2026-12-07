@@ -8915,6 +8915,26 @@ export function reviewScope({
         ? `${resolvedDiff.endsWith('\n') ? resolvedDiff : `${resolvedDiff}\n`}${untrackedDiff}`
         : untrackedDiff;
     }
+    const wtParsed = parseUnifiedDiff(resolvedDiff);
+    const hasNonExemptWtChanges = wtParsed.some((f) => !isExemptStatePath(f.file, contract));
+    if ((!resolvedDiff.trim() || !hasNonExemptWtChanges) && verifyGitRef(effectiveRepoRoot, 'HEAD~1').ok) {
+      const commitDiff = execFileSync(
+        'git',
+        ['-C', effectiveRepoRoot, '-c', 'core.quotePath=false', 'diff', '--find-renames', 'HEAD~1..HEAD'],
+        {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+          timeout: 10000,
+        },
+      );
+      if (commitDiff.trim()) {
+        resolvedDiff = resolvedDiff.trim()
+          ? `${commitDiff.endsWith('\n') ? commitDiff : `${commitDiff}\n`}${resolvedDiff}`
+          : commitDiff;
+        effectiveBase = 'HEAD~1';
+        effectiveHead = 'HEAD';
+      }
+    }
   }
 
   const parsedFiles = parseUnifiedDiff(resolvedDiff);
