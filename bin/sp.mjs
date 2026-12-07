@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { validateBundle } from '../tools/lib/manifest-validator.mjs';
 import { routePreflight } from '../tools/lib/trigger-lint.mjs';
 import { checkFreshness, createReceipt, validateReceipt } from '../tools/lib/evidence.mjs';
@@ -1160,6 +1160,19 @@ async function main() {
       const tier = flags.tier !== undefined ? requireNonEmptyFlag(flags, 'tier', jsonMode, `eval ${sub}`) : 'all';
       const filter = flags.filter !== undefined ? requireNonEmptyFlag(flags, 'filter', jsonMode, `eval ${sub}`) : null;
 
+      if (sub === 'list' || sub === 'run') {
+        const scenariosPath = path.join(rootDir, 'evals', 'scenarios.json');
+        if (fs.existsSync(rootDir) && fs.statSync(rootDir).isDirectory() && !fs.existsSync(scenariosPath)) {
+          const msg = `Eval scenarios unavailable in "${rootDir}": missing evals/scenarios.json (lean single-host bundle excludes evals/).`;
+          emit(
+            { ok: false, verdict: 'BLOCKED', status: 'BLOCKED', command: 'eval', subcommand: sub, root: rootDir, error: msg },
+            jsonMode,
+            [`Error [BLOCKED]: ${msg}`],
+          );
+          process.exit(2);
+        }
+      }
+
       if (sub === 'list') {
         const res = listEvals({ rootDir, tier, filter });
         if (!res.ok) {
@@ -1193,7 +1206,30 @@ async function main() {
       if (sub === 'baseline') {
         const inPath = flags.in !== undefined ? requireNonEmptyFlag(flags, 'in', jsonMode, 'eval baseline') : null;
         const outPath = flags.out !== undefined ? requireNonEmptyFlag(flags, 'out', jsonMode, 'eval baseline') : null;
-        const { runBaselineComparison } = await import('../evals/baseline-comparison.mjs');
+        const targetBaselinePath = path.join(rootDir, 'evals', 'baseline-comparison.mjs');
+        const defaultBaselinePath = path.join(DEFAULT_ROOT, 'evals', 'baseline-comparison.mjs');
+        const modulePath = fs.existsSync(targetBaselinePath)
+          ? targetBaselinePath
+          : rootArg
+            ? null
+            : fs.existsSync(defaultBaselinePath)
+              ? defaultBaselinePath
+              : null;
+        if (!fs.existsSync(rootDir) || !fs.statSync(rootDir).isDirectory()) {
+          const msg = `Root directory does not exist: ${rootArg || rootDir}`;
+          emit({ ok: false, verdict: 'BLOCKED', status: 'BLOCKED', command: 'eval', subcommand: 'baseline', root: rootDir, error: msg }, jsonMode, [`Error: ${msg}`]);
+          process.exit(2);
+        }
+        if (!modulePath) {
+          const msg = `Eval baseline unavailable in "${rootDir}": missing evals/baseline-comparison.mjs (lean single-host bundle excludes evals/).`;
+          emit(
+            { ok: false, verdict: 'BLOCKED', status: 'BLOCKED', command: 'eval', subcommand: 'baseline', root: rootDir, error: msg },
+            jsonMode,
+            [`Error [BLOCKED]: ${msg}`],
+          );
+          process.exit(2);
+        }
+        const { runBaselineComparison } = await import(pathToFileURL(modulePath).href);
         const res = runBaselineComparison({ rootDir, inPath, outPath });
         if (!res.ok && res.exitCode === 2) {
           emit(res, jsonMode, [`Error: ${res.error}`]);
