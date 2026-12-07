@@ -102,6 +102,23 @@ test('P0-2a/b: dirty tree stamps working-tree receipt, fails git-commit freshnes
   assert.equal(dirtyWtFresh.fresh, false);
   assert.equal(dirtyWtFresh.code, 'E07');
 
+  // Reverting the dirty fix back to buggy HEAD must STILL reject working-tree@<HEAD> (even with equivalence_justification)
+  execFileSync('git', ['-C', repo, 'checkout', '--', 'src/csv.mjs'], { stdio: 'ignore' });
+  const revertedWtFresh = checkFreshness({ receipt: dirtyVerify.receipt, contract, repoDir: repo });
+  assert.equal(revertedWtFresh.fresh, false);
+  assert.equal(revertedWtFresh.code, 'E07');
+  assert.ok(revertedWtFresh.mismatches.some((m) => m.field === 'artifact.kind'));
+  const revertedWtEq = checkFreshness({
+    receipt: { ...dirtyVerify.receipt, equivalence_justification: { reason: 'Attempt bypass', approved_by: 'independent-reviewer' } },
+    contract,
+    repoDir: repo,
+  });
+  assert.equal(revertedWtEq.fresh, false);
+  assert.equal(revertedWtEq.code, 'E07');
+
+  // Re-apply dirty edit for git-commit dirty-tree check
+  fs.writeFileSync(path.join(repo, 'src', 'csv.mjs'), 'export const fmt = (v) => String(v).trim();\n');
+
   // git-commit receipt bound to head1 is rejected while repo has uncommitted edits
   const commitReceipt = createReceipt({
     contractId: contract.id,
@@ -216,18 +233,20 @@ test('P0-2c/d: post-commit scope review and gate evaluate auto-diff HEAD~1..HEAD
   assert.equal(gateOk.status, 0, gateOk.stdout);
   fs.rmSync(cleanReceiptPath, { force: true });
 
-  // 2. Committed out-of-scope file + weakened test -> caught WITHOUT --base/--head or --diff/--diff-base
+  // 2. Committed out-of-scope file + weakened test -> caught WITHOUT --base/--head or --diff/--diff-base,
+  //    even when exempt .stackpowers/runs/* and .stackpowers/deferred-work.md artifacts exist on disk
   fs.writeFileSync(path.join(repo, 'src', 'unauthorized.mjs'), 'export const leak = 1;\n');
   fs.writeFileSync(
     path.join(repo, 'test', 'csv.test.mjs'),
     "import assert from 'node:assert/strict';\nimport { fmt } from '../src/csv.mjs';\nif (process.env.__NEVER_SET__) assert.equal(fmt('a'), 'a');\n",
   );
   const badHead = gitCommit(repo, 'feat: committed violation and env-guarded assertion');
-  const scopeBad = runSp(['scope', 'review', '--contract', contractPath, '--repo', repo, '--json']);
-  assert.equal(scopeBad.status, 1, scopeBad.stdout);
-  assert.ok(scopeBad.json.extra.some((e) => e.type === 'OUT_OF_SCOPE_PATH' && e.file === 'src/unauthorized.mjs'));
-
   const badReceiptPath = path.join(repo, '.stackpowers', 'runs', 'bad-receipt.json');
+  fs.writeFileSync(path.join(repo, '.stackpowers', 'runs', 'v.log'), 'PASS\n');
+  fs.writeFileSync(
+    path.join(repo, '.stackpowers', 'deferred-work.md'),
+    '| DW-99 | audit-regression | Follow-up cleanup | Out of scope | low | Next PR |\n',
+  );
   fs.writeFileSync(
     badReceiptPath,
     JSON.stringify(
@@ -251,6 +270,11 @@ test('P0-2c/d: post-commit scope review and gate evaluate auto-diff HEAD~1..HEAD
       2,
     ),
   );
+  const scopeBad = runSp(['scope', 'review', '--contract', contractPath, '--repo', repo, '--json']);
+  assert.equal(scopeBad.status, 1, scopeBad.stdout);
+  assert.ok(scopeBad.json.extra.some((e) => e.type === 'OUT_OF_SCOPE_PATH' && e.file === 'src/unauthorized.mjs'));
+  assert.ok(scopeBad.json.threshold_weakening.some((w) => w.type === 'CONDITIONAL_ASSERTION_GUARD'));
+  assert.ok(scopeBad.json.deferred_suggestions.some((d) => d.id === 'DW-99'));
   const gateBad = runSp(['gate', 'evaluate', '--contract', contractPath, '--receipt', badReceiptPath, '--repo', repo, '--base-dir', repo, '--json']);
   assert.equal(gateBad.status, 1, gateBad.stdout);
   assert.ok(gateBad.json.violations.some((v) => v.code === 'E05_TEST_WEAKENING'));
