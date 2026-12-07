@@ -410,7 +410,13 @@ export function detectHostCapabilities() {
     agy: probeBinary('agy', opts),
     codex: probeBinary('codex', opts),
     gh: probeBinary('gh', opts),
-    opencode: { ...opencodeProbe, status: opencodeProbe.available ? 'live' : 'unverified-live' },
+    opencode: {
+      ...opencodeProbe,
+      available: false,
+      binary_available: opencodeProbe.available,
+      adapter_verified: false,
+      status: 'unverified-live',
+    },
     cursor: {
       ...cursorProbe,
       available: false,
@@ -498,8 +504,19 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
   const targetHost = typeof host === 'string' && host.trim() ? host.trim().toLowerCase() : null;
   if (targetHost) {
     if (targetHost === 'opencode') {
-      hostCaps.opencode = { ...hostCaps.opencode, available: false, status: 'unverified-live' };
-      notes.push('E10: Target host "opencode" is unverified-live (static-packaged only; live CLI unavailable).');
+      const binaryAvailable = Boolean(hostCaps.opencode?.binary_available);
+      hostCaps.opencode = {
+        ...hostCaps.opencode,
+        available: false,
+        binary_available: binaryAvailable,
+        adapter_verified: false,
+        status: 'unverified-live',
+      };
+      notes.push(
+        binaryAvailable
+          ? 'E10: Target host "opencode" binary detected on PATH, but adapter remains unverified-live (adapter_verified=false).'
+          : 'E10: Target host "opencode" is unverified-live (static-packaged only; live CLI unavailable).',
+      );
     } else if (targetHost === 'cursor') {
       hostCaps.cursor = {
         ...hostCaps.cursor,
