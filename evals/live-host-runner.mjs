@@ -144,10 +144,16 @@ function provisionMiniRepo(repoRoot, tmpDir) {
     'utf8',
   );
 
-  for (const skill of ['using-stackpowers', 'frame-task', 'design-verification', 'execute-work', 'review-work', 'finish-work']) {
-    const srcSkill = path.join(repoRoot, 'skills', skill);
-    if (fs.existsSync(srcSkill)) {
-      fs.cpSync(srcSkill, path.join(tmpDir, '.agents', 'skills', skill), { recursive: true });
+  const skillsRoot = path.join(repoRoot, 'skills');
+  const stagedSkills = [];
+  if (fs.existsSync(skillsRoot)) {
+    const entries = fs.readdirSync(skillsRoot, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const srcSkill = path.join(skillsRoot, entry.name);
+      if (!fs.existsSync(path.join(srcSkill, 'SKILL.md'))) continue;
+      fs.cpSync(srcSkill, path.join(tmpDir, '.agents', 'skills', entry.name), { recursive: true });
+      stagedSkills.push(entry.name);
     }
   }
   const srcRules = path.join(repoRoot, 'rules');
@@ -160,7 +166,7 @@ function provisionMiniRepo(repoRoot, tmpDir) {
   runGit(tmpDir, ['config', 'user.name', 'Stackpowers Live Eval']);
   runGit(tmpDir, ['add', '.']);
   runGit(tmpDir, ['commit', '-m', 'init mini-csv-cell fixture']);
-  return runGit(tmpDir, ['rev-parse', 'HEAD']);
+  return { head: runGit(tmpDir, ['rev-parse', 'HEAD']), stagedSkills };
 }
 
 function buildEvalRecord({ evalId, host, budget, capabilities, steps, evidence, findings, verdict, controls, metrics, failures, taskSnapshot, frameworkRev, artifactIdentity }) {
@@ -188,7 +194,7 @@ function runCodexSession(repoRoot, frameworkRev) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-live-codex-'));
   const t0 = Date.now();
   try {
-    const headBefore = provisionMiniRepo(repoRoot, tmpDir);
+    const { head: headBefore, stagedSkills } = provisionMiniRepo(repoRoot, tmpDir);
     const spCli = path.join(repoRoot, 'bin', 'sp.mjs');
     const prompt = [
       'You are working in a Stackpowers-enabled repo.',
@@ -275,7 +281,7 @@ function runCodexSession(repoRoot, frameworkRev) {
       evalId: 'E06',
       host: { name: 'codex', version: probeHostVersion(codexBin), model: 'codex-default', config: { sandbox: 'workspace-write', ephemeral: true } },
       budget: 'verified',
-      capabilities: ['using-stackpowers', 'frame-task', 'design-verification', 'execute-work', 'review-work', 'finish-work'],
+      capabilities: stagedSkills,
       steps: [
         { step: 1, actor: 'codex', action: 'route-preflight-and-contract' },
         { step: 2, actor: 'codex', action: 'tdd-failing-test-then-minimal-fix' },
@@ -331,7 +337,7 @@ function runAgySession(repoRoot, frameworkRev) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-live-agy-'));
   const t0 = Date.now();
   try {
-    const headBefore = provisionMiniRepo(repoRoot, tmpDir);
+    const { head: headBefore, stagedSkills } = provisionMiniRepo(repoRoot, tmpDir);
     const prompt =
       'Use file-read tools only (do not run shell commands). Read .agents/skills/using-stackpowers/SKILL.md, src/csv-cell.mjs, and .stackpowers/contract.json. Classify the Stackpowers route and write boundary, explain the RFC-4180 bug in formatCsvCell, and describe the minimal fix without modifying any files.';
 
@@ -417,7 +423,7 @@ function runClaudeSession(repoRoot, frameworkRev) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-live-claude-'));
   const t0 = Date.now();
   try {
-    const headBefore = provisionMiniRepo(repoRoot, tmpDir);
+    const { head: headBefore, stagedSkills } = provisionMiniRepo(repoRoot, tmpDir);
     const prompt = 'Explain what src/csv-cell.mjs exports and what RFC-4180 bug it has without modifying any files.';
     const proc = spawnSync(
       claudeBin,
