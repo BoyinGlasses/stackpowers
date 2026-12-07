@@ -1406,7 +1406,10 @@ describe('Tier 4 — Realistic Multi-Feature Workloads & Release Gates (E01–E3
     assert.equal(valBroken.json?.valid, false);
 
     // Gate 10 & Gate 8: LICENSE, UPSTREAM.md, README.md, adapters/MATRIX.md honesty (E10)
-    assert.match(fs.readFileSync(path.join(REPO_ROOT, 'LICENSE'), 'utf8'), /MIT License/i);
+    const licenseText = fs.readFileSync(path.join(REPO_ROOT, 'LICENSE'), 'utf8');
+    assert.match(licenseText, /MIT License/i);
+    assert.match(licenseText, /Third-Party Notices/);
+    assert.match(licenseText, /Copyright \(c\) 2025 Jesse Vincent/);
     const upstream = fs.readFileSync(path.join(REPO_ROOT, 'UPSTREAM.md'), 'utf8');
     assert.match(upstream, /obra\/superpowers/);
     assert.match(upstream, /cursor\/plugins\/pstack/);
@@ -1433,6 +1436,22 @@ describe('Tier 4 — Realistic Multi-Feature Workloads & Release Gates (E01–E3
       typeof valBundle.json?.skillsCount === 'number' && valBundle.json.skillsCount > 0,
       `Expected valBundle.json.skillsCount > 0, got: ${valBundle.stdout}`
     );
+
+    const unifiedSp = path.join(bundleDir, 'bin', 'sp.mjs');
+    const unifiedBaseline = runCmd(process.execPath, [unifiedSp, 'eval', 'baseline', '--json']);
+    assert.equal(unifiedBaseline.status, 0, unifiedBaseline.stderr || unifiedBaseline.stdout);
+    const unifiedE02 = runCmd(process.execPath, [unifiedSp, 'eval', 'run', '--filter', 'E02', '--json']);
+    assert.equal(unifiedE02.status, 0, unifiedE02.stderr || unifiedE02.stdout);
+    assert.equal(unifiedE02.json?.passed, 1);
+
+    assert.equal(pkgRes.json?.hosts?.claude?.supportStatus, 'manifest-and-hook-validated');
+    for (const host of ['claude', 'agy', 'codex', 'opencode']) {
+      const hostDir = path.join(pkgOut, 'hosts', host);
+      const valHost = runSp(['validate', '--root', hostDir, '--strict', '--json']);
+      assert.equal(valHost.status, 0, `${host}: ${valHost.stdout}\n${valHost.stderr}`);
+      assert.equal(valHost.json?.valid, true);
+      assert.equal(valHost.json?.bundleProfile, host);
+    }
 
     // Live host plugin validators & session-start hooks
     const claudeVal = runCmd('claude', ['plugin', 'validate', '--strict', '--json', REPO_ROOT]);
