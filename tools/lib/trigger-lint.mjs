@@ -411,7 +411,13 @@ export function detectHostCapabilities() {
     codex: probeBinary('codex', opts),
     gh: probeBinary('gh', opts),
     opencode: { ...opencodeProbe, status: opencodeProbe.available ? 'live' : 'unverified-live' },
-    cursor: { ...cursorProbe, status: cursorProbe.available ? 'live' : 'unsupported' },
+    cursor: {
+      ...cursorProbe,
+      available: false,
+      binary_detected: cursorProbe.available,
+      adapter_verified: false,
+      status: 'unsupported',
+    },
     subagents_via_sp_cli: false,
     background_wake_daemon: false,
   };
@@ -495,7 +501,13 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
       hostCaps.opencode = { ...hostCaps.opencode, available: false, status: 'unverified-live' };
       notes.push('E10: Target host "opencode" is unverified-live (static-packaged only; live CLI unavailable).');
     } else if (targetHost === 'cursor') {
-      hostCaps.cursor = { ...hostCaps.cursor, available: false, status: 'unsupported' };
+      hostCaps.cursor = {
+        ...hostCaps.cursor,
+        available: false,
+        binary_detected: Boolean(hostCaps.cursor?.binary_detected),
+        adapter_verified: false,
+        status: 'unsupported',
+      };
       notes.push('E10: Target host "cursor" is unsupported/unverified.');
     } else if (!KNOWN_HOSTS.has(targetHost)) {
       Object.defineProperty(hostCaps, targetHost, {
