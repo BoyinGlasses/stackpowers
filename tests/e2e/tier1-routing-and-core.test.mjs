@@ -49,19 +49,37 @@ const CORE_RESPONSIBILITIES = [
 ];
 
 describe('Tier 1 — F01: using-stackpowers adaptive meta-skill', () => {
-  it('T1-F01-01 routes Vietnamese feature request directly to feature without slash commands', () => {
-    const res = runSp([
+  it('T1-F01-01 routes Vietnamese vague-perf prompt to performance (E18/E28) and clean Vietnamese feature prompt to feature without slash commands', () => {
+    const perfRes = runSp([
       'route-preflight',
       '--prompt',
       'minh dang muon trien khai chuc nang truy van du lieu nhanh thong qua 1 thanh tim kiem',
       '--json',
     ]);
-    assert.equal(res.status, 0, `Expected exit 0, got ${res.status}. stderr=${res.stderr}`);
-    assert.ok(res.json && typeof res.json === 'object', `Expected JSON output. parseError=${res.parseError?.message}`);
-    assert.equal(res.json.route, 'feature');
-    assert.equal(res.json.write_allowed, true);
-    assert.equal(res.json.endpoint, 'implement-and-verify');
-    assert.ok(CANONICAL_RIGORS.includes(res.json.rigor), `Unexpected rigor: ${res.json.rigor}`);
+    assert.equal(perfRes.status, 0, `Expected exit 0, got ${perfRes.status}. stderr=${perfRes.stderr}`);
+    assert.ok(perfRes.json && typeof perfRes.json === 'object', `Expected JSON output. parseError=${perfRes.parseError?.message}`);
+    assert.equal(perfRes.json.route, 'performance');
+    assert.equal(perfRes.json.clarification_needed, true);
+    assert.ok(perfRes.json.ambiguity_reasons?.some((r) => /E18/.test(r)), `Expected E18 ambiguity reason: ${perfRes.stdout}`);
+    assert.ok(perfRes.json.notes?.some((n) => /E28/.test(n)), `Expected E28 search/query note: ${perfRes.stdout}`);
+    assert.equal(perfRes.json.write_allowed, true);
+    assert.equal(perfRes.json.endpoint, 'implement-and-verify');
+    assert.ok(CANONICAL_RIGORS.includes(perfRes.json.rigor), `Unexpected rigor: ${perfRes.json.rigor}`);
+
+    const featRes = runSp([
+      'route-preflight',
+      '--prompt',
+      'minh dang muon trien khai chuc nang tim kiem san pham thong qua 1 thanh tim kiem',
+      '--json',
+    ]);
+    assert.equal(featRes.status, 0, `Expected exit 0, got ${featRes.status}. stderr=${featRes.stderr}`);
+    assert.ok(featRes.json && typeof featRes.json === 'object', `Expected JSON output. parseError=${featRes.parseError?.message}`);
+    assert.equal(featRes.json.route, 'feature');
+    assert.equal(featRes.json.clarification_needed, false);
+    assert.ok(featRes.json.notes?.some((n) => /E28/.test(n)), `Expected E28 search note: ${featRes.stdout}`);
+    assert.equal(featRes.json.write_allowed, true);
+    assert.equal(featRes.json.endpoint, 'implement-and-verify');
+    assert.ok(CANONICAL_RIGORS.includes(featRes.json.rigor), `Unexpected rigor: ${featRes.json.rigor}`);
   });
 
   it('T1-F01-02 emits single Claude Code SessionStart hookSpecificOutput without duplicate additional_context', () => {
