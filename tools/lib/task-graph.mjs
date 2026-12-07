@@ -978,12 +978,18 @@ export function transitionTask({
         },
       );
     }
-    if (integrationContextProvided) {
-      return reject(
-        1,
-        `Cannot transition "${id}" to ${to}: missing evidence receipt (provide --evidence/--receipt or node.evidence_ref).`,
-      );
-    }
+    return reject(
+      1,
+      `Cannot transition "${id}" to ${to}: missing evidence receipt (provide --evidence/--receipt or node.evidence_ref).`,
+      {
+        violations: [
+          {
+            code: 'E07_RECEIPT_REQUIRED',
+            message: `Task "${id}" requires a valid PASS evidence receipt to enter ${to}`,
+          },
+        ],
+      },
+    );
   }
 
   if (isAcceptOrShip && effectiveRepoDir && isNonEmptyString(nextBranch) && !branchSha) {
@@ -1052,7 +1058,7 @@ export function transitionTask({
     }
   }
 
-  if ((to === 'MERGE_READY' || to === 'MERGED') && integrationContextProvided) {
+  if (to === 'MERGE_READY' || to === 'MERGED') {
     const targetEndpoint = to === 'MERGED' ? 'merged' : 'merge-ready';
     const intRes = checkIntegration({
       repoDir: effectiveRepoDir,
