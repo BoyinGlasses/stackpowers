@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
-import { checkFreshness, resolveContractOwners, validateReceipt } from './evidence.mjs';
+import { checkFreshness, probeRepoCleanliness, resolveContractOwners, validateReceipt } from './evidence.mjs';
 
 const NUM_LITERAL_SRC = String.raw`(?:0[xX][0-9a-fA-F]+(?:_[0-9a-fA-F]+)*|0[bB][01]+(?:_[01]+)*|0[oO][0-7]+(?:_[0-7]+)*|[0-9]+(?:_[0-9]+)*(?:\.[0-9]+(?:_[0-9]+)*)?(?:[eE][+-]?[0-9]+(?:_[0-9]+)*)?)`;
 const THRESHOLD_RE = new RegExp(
@@ -12329,6 +12329,44 @@ function loadGitDiff(repoDir, diffBase) {
   }
 }
 
+function loadDefaultGitDiff(repoDir) {
+  if (!repoDir) return { diff: '', headRef: null };
+  const gitState = probeRepoCleanliness(repoDir);
+  if (!gitState.isGitRepo) return { diff: '', headRef: null };
+  const resolved = path.resolve(repoDir);
+  if (gitState.dirty) {
+    try {
+      const diff = execFileSync(
+        'git',
+        ['-C', resolved, '-c', 'core.quotePath=false', 'diff', '--find-renames', 'HEAD', '--'],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000 },
+      );
+      return { diff, headRef: null };
+    } catch {
+      return { diff: '', headRef: null };
+    }
+  }
+  try {
+    execFileSync('git', ['-C', resolved, 'rev-parse', '--verify', '--quiet', 'HEAD~1'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 3000,
+    });
+  } catch {
+    return { diff: '', headRef: null };
+  }
+  try {
+    const diff = execFileSync(
+      'git',
+      ['-C', resolved, '-c', 'core.quotePath=false', 'diff', '--find-renames', 'HEAD~1..HEAD', '--'],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000 },
+    );
+    return { diff, headRef: 'HEAD' };
+  } catch {
+    return { diff: '', headRef: null };
+  }
+}
+
 export function evaluateGate({
   contract,
   receipt,
@@ -12460,6 +12498,10 @@ export function evaluateGate({
     if (rangeMatch) {
       diffHeadRef = rangeMatch[1] ? rangeMatch[1].trim() : 'HEAD';
     }
+  } else if (repoDir) {
+    const autoDiff = loadDefaultGitDiff(repoDir);
+    resolvedDiff = autoDiff.diff;
+    diffHeadRef = autoDiff.headRef;
   }
   const weakeningRepoDir = repoDir || (diffBase !== null && diffBase !== undefined ? baseDir : null);
   const weakening = detectTestWeakening(resolvedDiff, { repoDir: weakeningRepoDir, headRef: diffHeadRef });
