@@ -6,11 +6,31 @@ import { REQUIRED_RECEIPT_FIELDS, VALID_ARTIFACT_KINDS, VALID_VERDICTS } from '.
 
 export { parseSkillFrontmatter };
 
-const REQUIRED_FILES = [
+const COMMON_REQUIRED_FILES = [
   'LICENSE',
   'UPSTREAM.md',
   'README.md',
   'package.json',
+  'skills/using-stackpowers/SKILL.md',
+  'registry/capabilities.json',
+];
+
+const HOST_REQUIRED_FILES = {
+  claude: ['.claude-plugin/plugin.json', 'hooks/hooks.json', 'hooks/session-start.mjs'],
+  agy: ['plugin.json', 'hooks.json', 'rules/stackpowers.md', 'hooks/session-start.mjs'],
+  codex: ['.codex-plugin/plugin.json', '.agents/plugins/marketplace.json'],
+  opencode: ['index.js', '.opencode/plugins/stackpowers.js'],
+};
+
+const HOST_PRESENCE_MARKERS = {
+  claude: ['.claude-plugin/plugin.json', 'hooks/hooks.json'],
+  agy: ['plugin.json', 'hooks.json', 'rules/stackpowers.md'],
+  codex: ['.codex-plugin/plugin.json', '.agents/plugins/marketplace.json'],
+  opencode: ['index.js', '.opencode/plugins/stackpowers.js'],
+};
+
+const REQUIRED_FILES = [
+  ...COMMON_REQUIRED_FILES,
   'plugin.json',
   'hooks.json',
   'rules/stackpowers.md',
@@ -22,9 +42,20 @@ const REQUIRED_FILES = [
   '.agents/plugins/marketplace.json',
   'index.js',
   '.opencode/plugins/stackpowers.js',
-  'skills/using-stackpowers/SKILL.md',
-  'registry/capabilities.json',
 ];
+
+function detectBundleProfile(root) {
+  if (fs.existsSync(path.join(root, '.claude-plugin/marketplace.json'))) {
+    return 'unified';
+  }
+  const presentHosts = [];
+  for (const [host, markers] of Object.entries(HOST_PRESENCE_MARKERS)) {
+    if (markers.some((rel) => fs.existsSync(path.join(root, rel)))) {
+      presentHosts.push(host);
+    }
+  }
+  return presentHosts.length === 1 ? presentHosts[0] : 'unified';
+}
 
 const FORBIDDEN_ROOT_FILES = ['AGENTS.md', 'GEMINI.md', 'CLAUDE.md'];
 const VALID_KINDS = new Set([
@@ -236,7 +267,13 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
   const warnings = [];
   const checkedPaths = [];
 
-  for (const rel of REQUIRED_FILES) {
+  const bundleProfile = detectBundleProfile(root);
+  const requiredFiles =
+    bundleProfile === 'unified'
+      ? REQUIRED_FILES
+      : [...COMMON_REQUIRED_FILES, ...HOST_REQUIRED_FILES[bundleProfile]];
+
+  for (const rel of requiredFiles) {
     const abs = path.join(root, rel);
     checkedPaths.push(rel);
     if (!fs.existsSync(abs)) {
@@ -415,6 +452,15 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
         }
       }
       validateHookCommands(cmds, 'hooks.json', errors);
+      for (const cmd of cmds) {
+        if (/['"]\.agents['"]|(?:,|\[)\s*['"]\.['"]/.test(cmd)) {
+          errors.push({
+            code: 'HOOK_UNTRUSTED_CWD',
+            file: 'hooks.json',
+            message: 'Antigravity root hooks.json must not probe untrusted CWD or .agents paths',
+          });
+        }
+      }
     }
   }
 
@@ -800,6 +846,7 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
   return {
     valid,
     strict,
+    bundleProfile,
     root,
     errors,
     warnings,
