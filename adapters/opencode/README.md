@@ -7,7 +7,7 @@
 ## Packaging & Hook Artifacts
 - [`package.json`](../../package.json) — Exports ESM entrypoint `./index.js` and plugin subpath `./.opencode/plugins/stackpowers.js`.
 - [`index.js`](../../index.js) — Re-exports `StackpowersPlugin`, `default`, and `setup` cleanly as Node ESM.
-- [`.opencode/plugins/stackpowers.js`](../../.opencode/plugins/stackpowers.js) — Dual V1 (`StackpowersPlugin` with `experimental.chat.messages.transform`) + V2 (`setup` with `skill.transform` and `session.hook` on `['context', 'compaction', 'generate']`) plugin, with child-session deduplication (`parentID`) and `BOOTSTRAP_MARKER`.
+- [`.opencode/plugins/stackpowers.js`](../../.opencode/plugins/stackpowers.js) — Dual V1 (`StackpowersPlugin` with `experimental.chat.messages.transform`) + V2 (`setup` with `skill.transform` and `session.hook` on `['context', 'compaction', 'generate']`) plugin, with child-session deduplication (`parentID`) and `BOOTSTRAP_MARKER` (adapting frontmatter/bootstrap/child-session patterns from `obra/superpowers`, MIT `Copyright (c) 2025 Jesse Vincent`).
 - [`skills/using-stackpowers/SKILL.md`](../../skills/using-stackpowers/SKILL.md) — Referenced dynamically via `getBootstrapContent` during unit tests.
 
 ## 8-Area Capability Mapping (`05-catalog-and-packaging.md`)
@@ -25,5 +25,5 @@
 
 ## Windows & `E10` Fallback Notes
 - `opencode.cmd` fails locally because `opencode-cli.exe` is not installed (`opencode` remains `unverified-live`).
-- `sp route-preflight --prompt "fix bug" --host opencode --json` returns exit `0` with `host_capabilities.opencode.available === false` and an explicit `E10` `unverified-live` note.
+- `sp route-preflight --prompt "fix bug" --host opencode --json` returns exit `0` with `host_capabilities.opencode.available === false`, `status: "unverified-live"`, `adapter_verified: false`, truthful live `binary_available` probing, and an explicit `E10` `unverified-live` note.
 - `sp budget route --step-type semantic --risk med --host opencode --json` returns exit `2` (`status: "BLOCKED"`, `tier: null`, `host_status: "unverified-live"`), whereas `--step-type tool` runs locally at `T0`.
