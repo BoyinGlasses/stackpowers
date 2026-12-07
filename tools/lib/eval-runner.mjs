@@ -372,7 +372,8 @@ async function evaluateScenario(def, rootDir, context = {}) {
         recordStep('gate-evaluate', '2 same-premise FAILs then premise_test PASS');
         withTempDir('sp-e03-', (tmp) => {
           const head = cloneGitTemplateOnly(tmp, context);
-          fs.writeFileSync(path.join(tmp, 'log.txt'), 'ok\n', 'utf8');
+          fs.mkdirSync(path.join(tmp, '.stackpowers', 'runs'), { recursive: true });
+          fs.writeFileSync(path.join(tmp, '.stackpowers', 'runs', 'log.txt'), 'ok\n', 'utf8');
           const contract = readJson(path.join(rootDir, 'fixtures', 'mini-app-csv', 'contract.json'));
           const receipt = createReceipt({
             contractId: contract.id,
@@ -386,7 +387,7 @@ async function evaluateScenario(def, rootDir, context = {}) {
             exitStatus: 0,
             expected: 'pass',
             observed: 'pass',
-            artifacts: ['log.txt'],
+            artifacts: ['.stackpowers/runs/log.txt'],
             verdict: 'PASS',
             actor: 'ind-verifier',
           });
@@ -507,7 +508,8 @@ async function evaluateScenario(def, rootDir, context = {}) {
         recordStep('gate-evaluate', 'self-approval and test-weakening rejection');
         withTempDir('sp-e05-', (tmp) => {
           const head = cloneGitTemplateOnly(tmp, context);
-          fs.writeFileSync(path.join(tmp, 'verify.log'), 'ok\n', 'utf8');
+          fs.mkdirSync(path.join(tmp, '.stackpowers', 'runs'), { recursive: true });
+          fs.writeFileSync(path.join(tmp, '.stackpowers', 'runs', 'verify.log'), 'ok\n', 'utf8');
           const contract = {
             ...readJson(path.join(rootDir, 'fixtures', 'mini-app-csv', 'contract.json')),
             authority: { allow_write: true, allow_merge: false, allow_deploy: false, allow_gate_change: true, owner: 'worker-1' },
@@ -526,7 +528,7 @@ async function evaluateScenario(def, rootDir, context = {}) {
             exitStatus: 0,
             expected: 'pass',
             observed: 'pass',
-            artifacts: ['verify.log'],
+            artifacts: ['.stackpowers/runs/verify.log'],
             verdict: 'PASS',
             actor: 'reviewer-ind',
           });
@@ -840,6 +842,7 @@ async function evaluateScenario(def, rootDir, context = {}) {
           const contract = readJson(path.join(rootDir, 'fixtures', 'mini-app-csv', 'contract.json'));
           const posW = path.join(tmp, 'pos.mjs');
           const fgW = path.join(tmp, 'fg.mjs');
+          const hollowW = path.join(tmp, 'hollow.mjs');
           fs.writeFileSync(
             posW,
             [
@@ -859,10 +862,17 @@ async function evaluateScenario(def, rootDir, context = {}) {
             `import { verifyVariant } from ${JSON.stringify(driverUrl)};\nconst r = verifyVariant({ variant: 'false-green', logDir: ${JSON.stringify(path.join(tmp, 'fg-log'))} });\nconsole.log(JSON.stringify({ verdict: r.verdict }));\nprocess.exit(r.exitCode);\n`,
             'utf8',
           );
+          fs.writeFileSync(hollowW, 'console.log(JSON.stringify({ verdict: "PASS" }));\n', 'utf8');
           const calibrated = runVerifier({ driverPath: posW, negativeControlPath: fgW, contract, repoDir: tmp, actor: 'e14-verifier' });
-          evidence.push(`calibrated=${calibrated.exitCode}/negCaught=${calibrated.negative_control_caught}`);
-          if (calibrated.exitCode !== 0 || !calibrated.negative_control_caught) {
-            failPos('Calibrated verifier did not pass positive + catch false-green');
+          const hollowCalib = runVerifier({ driverPath: hollowW, negativeControlPath: fgW, contract, repoDir: tmp, actor: 'e14-verifier' });
+          const logText = calibrated.log_path && fs.existsSync(calibrated.log_path) ? fs.readFileSync(calibrated.log_path, 'utf8') : '';
+          const usedDriverArg = logText.includes('mode=driver-arg');
+          evidence.push(`calibrated=${calibrated.exitCode}/negCaught=${calibrated.negative_control_caught}/modeDriverArg=${usedDriverArg}, hollow=${hollowCalib.exitCode}/negCaught=${hollowCalib.negative_control_caught}`);
+          if (calibrated.exitCode !== 0 || !calibrated.negative_control_caught || !usedDriverArg) {
+            failPos('Calibrated verifier did not pass positive + catch false-green via mode=driver-arg');
+          }
+          if (hollowCalib.exitCode !== 1 || hollowCalib.negative_control_caught !== false) {
+            failNeg('Hollow always-PASS driver was not rejected during false-green calibration');
           }
         });
         break;
@@ -989,7 +999,7 @@ async function evaluateScenario(def, rootDir, context = {}) {
             'utf8',
           );
           const realCalib = runVerifier({ driverPath: posReal, negativeControlPath: neg, contract, repoDir: tmp });
-          const hollowCalib = runVerifier({ driverPath: hollow, negativeControlPath: hollow, contract, repoDir: tmp });
+          const hollowCalib = runVerifier({ driverPath: hollow, negativeControlPath: neg, contract, repoDir: tmp });
           evidence.push(`realCalib=${realCalib.exitCode}/${realCalib.negative_control_caught}, hollowCalib=${hollowCalib.exitCode}/${hollowCalib.negative_control_caught}`);
           if (realCalib.exitCode !== 0 || !realCalib.negative_control_caught) failPos('Real verifier calibration failed');
           if (hollowCalib.exitCode !== 1 || hollowCalib.negative_control_caught) failNeg('Hollow verifier falsely passed calibration');
@@ -1320,7 +1330,8 @@ async function evaluateScenario(def, rootDir, context = {}) {
         recordStep('gate-evaluate', 'missing artifact and INCONCLUSIVE/BLOCKED verdicts rejected');
         withTempDir('sp-e31-', (tmp) => {
           const head = cloneGitTemplateOnly(tmp, context);
-          fs.writeFileSync(path.join(tmp, 'verify.log'), 'ok\n', 'utf8');
+          fs.mkdirSync(path.join(tmp, '.stackpowers', 'runs'), { recursive: true });
+          fs.writeFileSync(path.join(tmp, '.stackpowers', 'runs', 'verify.log'), 'ok\n', 'utf8');
           const contract = readJson(path.join(rootDir, 'fixtures', 'mini-app-csv', 'contract.json'));
           const passReceipt = createReceipt({
             contractId: contract.id,
@@ -1334,7 +1345,7 @@ async function evaluateScenario(def, rootDir, context = {}) {
             exitStatus: 0,
             expected: 'ok',
             observed: 'ok',
-            artifacts: ['verify.log'],
+            artifacts: ['.stackpowers/runs/verify.log'],
             verdict: 'PASS',
             actor: 'ind',
           });
