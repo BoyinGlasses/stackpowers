@@ -330,3 +330,24 @@ test('evals/transcripts contains real sanitized live host records without secret
     assertValidEvalResultRecord(parsed.eval_record, `transcript:${file}`);
   }
 });
+
+test('P1-6 & P0-5: BOOLEAN_FLAGS preserve positionals and missing eval suite returns exit 2 BLOCKED', (t) => {
+  const valBefore = runSp(['--json', 'validate']);
+  assert.equal(valBefore.status, 0, valBefore.stdout + valBefore.stderr);
+  assert.equal(valBefore.json?.valid, true);
+
+  const evalJsonBeforeSub = runSp(['eval', '--json', 'list']);
+  assert.equal(evalJsonBeforeSub.status, 0, evalJsonBeforeSub.stdout + evalJsonBeforeSub.stderr);
+  assert.equal(evalJsonBeforeSub.json?.ok, true);
+  assert.ok(evalJsonBeforeSub.json?.total >= 32);
+
+  // Lean single-host root without evals/ returns clean exit 2 BLOCKED (never exit 0 total:0 or ERR_MODULE_NOT_FOUND)
+  const leanDir = makeTempDir(t, 'sp-m5-lean-');
+  for (const sub of ['list', 'run', 'baseline']) {
+    const res = runSp(['eval', sub, '--root', leanDir, '--json']);
+    assert.equal(res.status, 2, `Expected exit 2 for eval ${sub} on lean root: ${res.stdout}\n${res.stderr}`);
+    assert.equal(res.json?.ok, false);
+    assert.equal(res.json?.verdict, 'BLOCKED');
+    assert.doesNotMatch(res.stderr || '', /ERR_MODULE_NOT_FOUND/i);
+  }
+});
