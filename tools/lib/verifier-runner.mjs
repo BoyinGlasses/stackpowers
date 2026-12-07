@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createReceipt, resolveGitHead, validateReceipt } from './evidence.mjs';
+import { probeGitState } from './checkpoint.mjs';
 
 const VALID_DRIVER_VERDICTS = new Set(['PASS', 'FAIL', 'INCONCLUSIVE', 'BLOCKED']);
 
@@ -202,6 +203,25 @@ export function runVerifier({
     overallExitCode = 1;
   }
 
+  // Probe git cleanliness after driver run and before writing verify.log so our own log never poisons cleanliness.
+  const gitState = resolvedRepo ? probeGitState(resolvedRepo) : null;
+  const dirtyRepoFiles = gitState?.isGitRepo
+    ? gitState.dirtyFiles.filter((line) => {
+        if (!line.startsWith('?? ')) return true;
+        const rel = line.slice(3).trim().replace(/^"|"$/g, '').replace(/\\/g, '/').replace(/^\.\//, '');
+        return !(
+          rel.startsWith('.stackpowers/runs/') ||
+          rel === '.stackpowers/receipt.json' ||
+          rel === '.stackpowers/history.json' ||
+          rel === '.stackpowers/checkpoint.json' ||
+          rel === '.stackpowers/contract.json' ||
+          rel === '.stackpowers/feature-map.json' ||
+          rel === '.stackpowers/deferred-work.md'
+        );
+      })
+    : [];
+  const isDirtyGitRepo = Boolean(gitState?.isGitRepo && dirtyRepoFiles.length > 0);
+
   // 3. Write real verification log artifact without polluting Stackpowers repo
   let logDir;
   if (outPath) {
@@ -226,15 +246,17 @@ export function runVerifier({
   fs.writeFileSync(logPath, `${logLines.join('\n')}\n`, 'utf8');
 
   // 4. Emit and validate 14-field Evidence Receipt
-  const headSha = resolvedRepo ? resolveGitHead(resolvedRepo) : null;
-  const artifactKind = headSha ? 'git-commit' : 'working-tree';
-  const artifactIdentity = headSha || 'working-tree';
-  const baseForValidation = resolvedRepo || logDir;
+  const headSha = gitState?.isGitRepo ? gitState.head : (resolvedRepo ? resolveGitHead(resolvedRepo) : null);
+  const artifactKind = headSha && !isDirtyGitRepo ? 'git-commit' : 'working-tree';
+  const artifactIdentity = headSha
+    ? (isDirtyGitRepo ? `working-tree@${headSha}` : headSha)
+    : 'working-tree';
   const normalizedRepoPrefix = resolvedRepo ? `${resolvedRepo}${path.sep}` : null;
-  const artifactRef =
-    normalizedRepoPrefix && path.resolve(logPath).startsWith(normalizedRepoPrefix)
-      ? path.relative(resolvedRepo, logPath).replace(/\\/g, '/')
-      : logPath;
+  const logInsideRepo = Boolean(normalizedRepoPrefix && path.resolve(logPath).startsWith(normalizedRepoPrefix));
+  const baseForValidation = logInsideRepo ? resolvedRepo : logDir;
+  const artifactRef = logInsideRepo
+    ? path.relative(resolvedRepo, logPath).replace(/\\/g, '/')
+    : logPath;
 
   const featureIds = Array.isArray(featureMap?.features)
     ? featureMap.features.map((f) => f.id).filter(Boolean)
