@@ -123,17 +123,17 @@ Stackpowers pairs 9 progressive-disclosure skills with 25 playbooks (`playbooks/
 
 ## Host support
 
-Manifest files alone do not prove runtime compatibility. Stackpowers separates live-tested hosts from static-packaged (`unverified-live`) and unsupported environments. All hooks and `sp` commands execute directly on Node.js (`>=20`) to avoid Windows `bash`/`python3`/`jq` failures.
+Manifest files alone do not prove runtime compatibility, and `BLOCKED` never counts as `PASS`. Stackpowers separates live-tested hosts from manifest-and-hook-validated, static-packaged (`unverified-live`), and unsupported environments. All hooks and `sp` commands execute directly on Node.js (`>=20`) to avoid Windows `bash`/`python3`/`jq` failures.
 
 | Host | Status | Packaging files | Verified notes | Guide |
 |---|---|---|---|---|
-| Claude Code (`claude`) | `live-tested` (`2.1.325`) | `.claude-plugin/{plugin,marketplace}.json`, `hooks/hooks.json`, `hooks/session-start.mjs` | `claude plugin validate --profile directory --strict --json .` exits `0` (`0` errors, `0` warnings). Hook emits `hookSpecificOutput` only to avoid duplicate context injection. | [Claude adapter](adapters/claude/README.md) |
-| Antigravity (`agy`) | `live-tested` (`1.5.24`) | `plugin.json`, `hooks.json`, `rules/stackpowers.md`, `hooks/session-start.mjs` | `agy plugin validate --json .` exits `0` (`0` errors). Co-hosted Claude `hooks/hooks.json` produces 1 warning at repo root under `--strict`; the `hosts/agy` release bundle excludes it and passes `--strict` with `0` warnings. | [Antigravity adapter](adapters/agy/README.md) |
-| Codex CLI (`codex`) | `live-tested` (`0.172.0`) | `.codex-plugin/plugin.json`, `.agents/plugins/marketplace.json` | `codex exec` runs live; `"hooks": {}` blocks auto-loading Claude hooks. `multi_agent` is deprecated and `codex plugin list` timed out locally (`>60s`). | [Codex adapter](adapters/codex/README.md) |
-| OpenCode (`opencode`) | `unverified-live` | `package.json`, `index.js`, `.opencode/plugins/stackpowers.js` | Dual V1/V2 ESM exports pass local Node unit tests. `opencode-cli.exe` is absent in the test environment; semantic routing returns exit `2` (`BLOCKED`). | [OpenCode adapter](adapters/opencode/README.md) |
-| Cursor (`cursor`) | `unsupported` | None packaged | No binary or manifest present. `route-preflight` reports `unsupported`; `budget route` exits `2` (`BLOCKED`). | [Cursor adapter](adapters/cursor/README.md) |
+| Claude Code (`claude`) | `manifest-and-hook-validated` (`2.1.325`) | `.claude-plugin/{plugin,marketplace}.json`, `hooks/hooks.json`, `hooks/session-start.mjs` | `claude plugin validate --profile directory --strict --json .` exits `0` (`0` errors, `0` warnings) and `hooks/session-start.mjs` emits `hookSpecificOutput`-only payload. Live LLM session in `evals/transcripts/claude-session.json` recorded `verdict: "BLOCKED"` due to `401 authentication_failed` (`BLOCKED != PASS`), awaiting an authenticated isolated rerun. | `adapters/claude/README.md` |
+| Antigravity (`agy`) | `live-tested` (`1.5.24`) | `plugin.json`, `hooks.json`, `rules/stackpowers.md`, `hooks/session-start.mjs` | `agy plugin validate --json .` exits `0` (`0` errors). Co-hosted Claude `hooks/hooks.json` produces 1 warning at repo root under `--strict`; the `hosts/agy` release bundle excludes it and passes `--strict` with `0` warnings. | `adapters/agy/README.md` |
+| Codex CLI (`codex`) | `live-tested` (`0.172.0`) | `.codex-plugin/plugin.json`, `.agents/plugins/marketplace.json` | `codex exec` runs live; `"hooks": {}` blocks auto-loading Claude hooks. `multi_agent` is deprecated and `codex plugin list` timed out locally (`>60s`). | `adapters/codex/README.md` |
+| OpenCode (`opencode`) | `unverified-live` | `package.json`, `index.js`, `.opencode/plugins/stackpowers.js` | Dual V1/V2 ESM exports pass local Node unit tests. `opencode-cli.exe` is absent in the test environment; semantic routing returns exit `2` (`BLOCKED`). | `adapters/opencode/README.md` |
+| Cursor (`cursor`) | `unsupported` | None packaged | No manifest packaged; `route-preflight` reports `unsupported` unconditionally and `budget route` exits `2` (`BLOCKED`). | `adapters/cursor/README.md` |
 
-Full 8-area capability breakdown and fallback rules: [adapters/MATRIX.md](adapters/MATRIX.md) and [docs/host-compatibility.md](docs/host-compatibility.md).
+Full 8-area capability breakdown, verification scope limits (including offline orchestration/forge boundaries and the `481c5a6` live transcript snapshot caveat), and fallback rules: [adapters/MATRIX.md](adapters/MATRIX.md) and [docs/host-compatibility.md](docs/host-compatibility.md).
 
 ## Verification, evals, and releases
 
