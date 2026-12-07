@@ -12273,8 +12273,21 @@ export function checkPremiseLoop(history = []) {
     const key = `${gate}::${premise}`;
 
     if (entry.type === 'premise_test' || entry.attack_the_premise === true || entry.premise_tested === true) {
-      streakByKey.set(key, 0);
-      if (lastTrigger && lastTrigger.key === key) lastTrigger = null;
+      if (entry.verdict === 'PASS' || entry.premise_holds === true) {
+        streakByKey.set(key, 0);
+        if (lastTrigger && lastTrigger.key === key) lastTrigger = null;
+      } else if (entry.verdict === 'FAIL' || entry.premise_holds === false) {
+        const failedAttempts = Math.max(streakByKey.get(key) || 0, 2);
+        streakByKey.set(key, failedAttempts);
+        lastTrigger = {
+          key,
+          gate,
+          premise,
+          failed_attempts: failedAttempts,
+          action_required: 'discard-false-premise-and-replan',
+          premise_falsified: true,
+        };
+      }
       continue;
     }
 
@@ -12282,7 +12295,15 @@ export function checkPremiseLoop(history = []) {
       const next = (streakByKey.get(key) || 0) + 1;
       streakByKey.set(key, next);
       if (next >= 2) {
-        lastTrigger = { key, gate, premise, failed_attempts: next };
+        const wasFalsified = Boolean(lastTrigger?.key === key && lastTrigger.premise_falsified);
+        lastTrigger = {
+          key,
+          gate,
+          premise,
+          failed_attempts: next,
+          action_required: wasFalsified ? 'discard-false-premise-and-replan' : 'attack-the-premise',
+          premise_falsified: wasFalsified,
+        };
       }
     } else if (entry.verdict === 'PASS') {
       streakByKey.set(key, 0);
@@ -12294,11 +12315,13 @@ export function checkPremiseLoop(history = []) {
     return {
       blocked: true,
       code: 'E03',
-      action_required: 'attack-the-premise',
+      action_required: lastTrigger.action_required || 'attack-the-premise',
       gate: lastTrigger.gate,
       premise: lastTrigger.premise,
       failed_attempts: lastTrigger.failed_attempts,
-      message: `Blocked after ${lastTrigger.failed_attempts} failed attempts sharing premise "${lastTrigger.premise}" at gate "${lastTrigger.gate}"; run a discriminating premise test before another patch.`,
+      message: lastTrigger.premise_falsified
+        ? `Premise "${lastTrigger.premise}" at gate "${lastTrigger.gate}" failed premise_test; discard false-premise edits and replan before another patch.`
+        : `Blocked after ${lastTrigger.failed_attempts} failed attempts sharing premise "${lastTrigger.premise}" at gate "${lastTrigger.gate}"; run a discriminating premise test before another patch.`,
     };
   }
 
