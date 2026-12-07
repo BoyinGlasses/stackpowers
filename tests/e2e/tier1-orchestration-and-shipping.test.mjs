@@ -235,9 +235,64 @@ describe('Tier 1 — F09: Orchestration, Checkpoint, Context Brief & Budget Rout
     assert.strictEqual(semRes.json.cost_per_accepted_pr, 'unavailable');
   });
 
-  it('T1-F09-05 drives multi-node 8-state task DAG lifecycle with dependency gating and schema validation', (t) => {
-    const workDir = makeTempDir('sp-e2e-dag-', { t });
-    const graphPath = path.join(workDir, 'graph.json');
+  it('T1-F09-05 drives multi-node 10-state task DAG lifecycle with dependency gating and schema validation', (t) => {
+    const tmpRepo = makeTempGitRepo(
+      (dir) => {
+        fs.mkdirSync(path.join(dir, '.stackpowers', 'runs'), { recursive: true });
+        fs.writeFileSync(path.join(dir, '.stackpowers', 'runs', 'verify.log'), 'PASS\n', 'utf8');
+        writeJson(
+          path.join(dir, '.stackpowers', 'contract.json'),
+          buildContractFixture({
+            id: 'dag-e2e-05',
+            revision: 1,
+            endpoint: 'merged',
+            authority: { allow_write: true, allow_merge: true, allow_deploy: false, allow_gate_change: false, owner: 'orch-1' },
+          })
+        );
+        writeJson(path.join(dir, '.stackpowers', 'ci-pass.json'), { status: 'pass', checks: [{ name: 'test', status: 'pass' }] });
+      },
+      { t }
+    );
+    for (const br of ['feat/a', 'feat/b', 'feat/c', 'feat/d']) {
+      gitMust(['branch', br], tmpRepo);
+    }
+    const receiptPath = path.join(tmpRepo, '.stackpowers', 'runs', 'receipt.json');
+    const mkRcpt = runSp([
+      'evidence',
+      'create',
+      '--contract-id',
+      'dag-e2e-05',
+      '--contract-revision',
+      '1',
+      '--repo',
+      tmpRepo,
+      '--verifier-id',
+      'v-e2e',
+      '--verifier-revision',
+      '1.0.0',
+      '--scenario',
+      'dag-e2e-05',
+      '--command',
+      'node --test',
+      '--exit-status',
+      '0',
+      '--expected',
+      'pass',
+      '--observed',
+      'pass',
+      '--artifacts',
+      '.stackpowers/runs/verify.log',
+      '--verdict',
+      'PASS',
+      '--actor',
+      'verifier-ind',
+      '--out',
+      receiptPath,
+      '--json',
+    ]);
+    assert.equal(mkRcpt.status, 0, `evidence create failed: ${mkRcpt.stderr}\n${mkRcpt.stdout}`);
+    const ciPassPath = path.join(tmpRepo, '.stackpowers', 'ci-pass.json');
+    const graphPath = path.join(tmpRepo, '.stackpowers', 'graph.json');
     const graphSeed = buildTaskGraphFixture({
       graph_id: 'graph-e2e-05',
       nodes: [
@@ -300,12 +355,8 @@ describe('Tier 1 — F09: Orchestration, Checkpoint, Context Brief & Budget Rout
     const initialReadyIds = (initReady.json.ready || initReady.json.ready_ids || []).map((n) => n.id || n);
     assert.deepEqual(initialReadyIds, ['A']);
 
-    for (const step of [
-      { id: 'A', to: 'RUNNING', owner: 'worker-a' },
-      { id: 'A', to: 'VERIFYING', owner: 'worker-a' },
-      { id: 'A', to: 'ACCEPTED', owner: 'worker-a' },
-    ]) {
-      const tr = runSp([
+    const runStep = (step) => {
+      const args = [
         'task',
         'transition',
         '--graph',
@@ -317,7 +368,22 @@ describe('Tier 1 — F09: Orchestration, Checkpoint, Context Brief & Budget Rout
         '--owner',
         step.owner,
         '--json',
-      ]);
+      ];
+      if (['ACCEPTED', 'MERGE_READY', 'MERGED'].includes(step.to)) {
+        args.push('--evidence', '.stackpowers/runs/receipt.json', '--repo', tmpRepo);
+      }
+      if (['MERGE_READY', 'MERGED'].includes(step.to)) {
+        args.push('--ci', ciPassPath, '--trunk', 'main');
+      }
+      return runSp(args);
+    };
+
+    for (const step of [
+      { id: 'A', to: 'RUNNING', owner: 'worker-a' },
+      { id: 'A', to: 'VERIFYING', owner: 'worker-a' },
+      { id: 'A', to: 'ACCEPTED', owner: 'worker-a' },
+    ]) {
+      const tr = runStep(step);
       assertImplementedCommand(tr, 'task', `T1-F09-05 ${step.id}->${step.to}`);
       assert.equal(tr.status, 0, `transition ${step.id}->${step.to} failed: ${tr.stderr}\n${tr.stdout}`);
     }
@@ -342,19 +408,7 @@ describe('Tier 1 — F09: Orchestration, Checkpoint, Context Brief & Budget Rout
       { id: 'C', to: 'VERIFYING', owner: 'worker-c' },
       { id: 'C', to: 'ACCEPTED', owner: 'worker-c' },
     ]) {
-      const tr = runSp([
-        'task',
-        'transition',
-        '--graph',
-        graphPath,
-        '--id',
-        step.id,
-        '--to',
-        step.to,
-        '--owner',
-        step.owner,
-        '--json',
-      ]);
+      const tr = runStep(step);
       assertImplementedCommand(tr, 'task', `T1-F09-05 ${step.id}->${step.to}`);
       assert.equal(tr.status, 0, `transition ${step.id}->${step.to} failed: ${tr.stderr}\n${tr.stdout}`);
     }
@@ -431,7 +485,16 @@ describe('Tier 1 — F10: Shipping & Integration Capabilities', () => {
     const headSha = gitHeadSha(tmpRepo);
     const ciDir = makeTempDir('sp-e2e-ci-', { t });
     const ciPath = path.join(ciDir, 'ci-pass.json');
-    writeJson(ciPath, { status: 'passing', checks: [{ name: 'test', status: 'pass' }] });
+    const receiptPath = path.join(ciDir, 'receipt.json');
+    writeJson(ciPath, { status: 'passing', head_sha: headSha, checks: [{ name: 'test', status: 'pass' }] });
+    const mk = runSp([
+      'evidence', 'create', '--contract-id', 't1-f10-02', '--contract-revision', '1',
+      '--repo', tmpRepo, '--verifier-id', 'v1', '--verifier-revision', '1.0.0',
+      '--scenario', 't1-f10-02', '--command', 'node --test', '--exit-status', '0',
+      '--expected', 'pass', '--observed', 'pass', '--artifacts', 'feature.js',
+      '--verdict', 'PASS', '--actor', 'verifier-ind', '--out', receiptPath, '--json',
+    ]);
+    assert.equal(mk.status, 0, mk.stdout);
 
     const res = runSp([
       'integration',
@@ -448,6 +511,8 @@ describe('Tier 1 — F10: Shipping & Integration Capabilities', () => {
       'merge-ready',
       '--ci',
       ciPath,
+      '--receipt',
+      receiptPath,
       '--json',
     ]);
     assertImplementedCommand(res, 'integration', 'T1-F10-02');
@@ -476,7 +541,16 @@ describe('Tier 1 — F10: Shipping & Integration Capabilities', () => {
     const headSha = gitHeadSha(tmpRepo);
     const ciDir = makeTempDir('sp-e2e-ci-', { t });
     const ciPath = path.join(ciDir, 'ci-pass.json');
-    writeJson(ciPath, { status: 'passing', checks: [{ name: 'test', status: 'pass' }] });
+    const receiptPath = path.join(ciDir, 'receipt.json');
+    writeJson(ciPath, { status: 'passing', head_sha: headSha, checks: [{ name: 'test', status: 'pass' }] });
+    const mk = runSp([
+      'evidence', 'create', '--contract-id', 't1-f10-03', '--contract-revision', '1',
+      '--repo', tmpRepo, '--verifier-id', 'v1', '--verifier-revision', '1.0.0',
+      '--scenario', 't1-f10-03', '--command', 'node --test', '--exit-status', '0',
+      '--expected', 'pass', '--observed', 'pass', '--artifacts', 'feature.js',
+      '--verdict', 'PASS', '--actor', 'verifier-ind', '--out', receiptPath, '--json',
+    ]);
+    assert.equal(mk.status, 0, mk.stdout);
 
     const res = runSp([
       'integration',
@@ -493,6 +567,8 @@ describe('Tier 1 — F10: Shipping & Integration Capabilities', () => {
       'merged',
       '--ci',
       ciPath,
+      '--receipt',
+      receiptPath,
       '--json',
     ]);
     assertImplementedCommand(res, 'integration', 'T1-F10-03');
@@ -548,12 +624,21 @@ describe('Tier 1 — F10: Shipping & Integration Capabilities', () => {
     const headSha = gitHeadSha(repoDir);
     const ciDir = makeTempDir('sp-e2e-shipping-ci-', { t });
     const ciPath = path.join(ciDir, 'ci-pass.json');
+    const receiptPath = path.join(ciDir, 'receipt.json');
     const existingCi = path.join(copiedFixture, 'ci-pass.json');
     if (fs.existsSync(existingCi)) {
       fs.copyFileSync(existingCi, ciPath);
     } else {
       writeJson(ciPath, { status: 'passing', checks: [{ name: 'test', status: 'pass' }] });
     }
+    const mk = runSp([
+      'evidence', 'create', '--contract-id', 'shipping-repo-fixture', '--contract-revision', '1',
+      '--repo', repoDir, '--verifier-id', 'v1', '--verifier-revision', '1.0.0',
+      '--scenario', 't1-f10-05', '--command', 'node --test test/unit.test.mjs', '--exit-status', '0',
+      '--expected', 'pass', '--observed', 'pass', '--artifacts', 'src/ship.mjs',
+      '--verdict', 'PASS', '--actor', 'verifier-ind', '--out', receiptPath, '--json',
+    ]);
+    assert.equal(mk.status, 0, mk.stdout);
 
     const res = runSp([
       'integration',
@@ -570,6 +655,8 @@ describe('Tier 1 — F10: Shipping & Integration Capabilities', () => {
       'merge-ready',
       '--ci',
       ciPath,
+      '--receipt',
+      receiptPath,
       '--json',
     ]);
     assertImplementedCommand(res, 'integration', 'T1-F10-05');
