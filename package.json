@@ -8,7 +8,10 @@
     "sp": "./bin/sp.mjs"
   },
   "scripts": {
-    "test": "node --test tests/m*.test.mjs",
+    "test": "node --test tests/m*.test.mjs tests/e2e/*.test.mjs tests/tier5-adversarial.test.mjs",
+    "test:unit": "node --test tests/m*.test.mjs",
+    "test:e2e": "node --test tests/e2e/*.test.mjs",
+    "test:tier5": "node --test tests/tier5-adversarial.test.mjs",
     "validate": "node bin/sp.mjs validate --strict"
   },
   "engines": {
