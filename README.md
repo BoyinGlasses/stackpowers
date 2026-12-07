@@ -86,9 +86,9 @@ Non-trivial tasks keep durable state outside chat history under `.stackpowers/` 
 Five rules stay active across skills and CLI gates:
 
 1. Once recorded in `contract.json`, the user's original `intent` stays immutable, separate from revisable plans and explicit `non_goals`. Unrelated problems spotted mid-task go into `deferred-work.md` instead of the active diff.
-2. Acceptance requires a 14-field Evidence Receipt bound to the current `git HEAD` SHA, `contract_revision`, and `verifier.revision`. `INCONCLUSIVE` and `BLOCKED` verdicts never satisfy `PASS`.
-3. `sp gate evaluate` rejects deleted assertions, loosened thresholds, and owner self-approval. Two failed patches sharing the same causal assumption at the same gate trigger `attack-the-premise`, pausing further patches until a discriminating test runs.
-4. Read-only routes (`investigation`, `review-only`) do not write product code, and shipping authority steps stay strictly separated (`accepted < merge-ready < merged < deployed`).
+2. Acceptance requires a 14-field Evidence Receipt bound to a clean `git HEAD` commit SHA (dirty trees stamp `working-tree@<HEAD>` and never satisfy commit-bound freshness), `contract_revision`, and `verifier.revision`, with in-repo artifact paths and driver-executed negative controls. `INCONCLUSIVE` and `BLOCKED` verdicts never satisfy `PASS`.
+3. `sp scope review` and `sp gate evaluate` inspect working-tree diffs or fall back to `HEAD~1..HEAD` on clean repos, rejecting out-of-scope changes, deleted or env-guarded assertions, loosened thresholds, and owner self-approval while preserving behavior-equivalent loop refactors. Two failed patches sharing the same causal premise trigger `attack-the-premise` until a passing discriminating premise test clears the lock.
+4. Read-only routes and endpoints (`investigation`, `review-only`, `plan`) do not write product code, and shipping authority steps (`accepted < merge-ready < merged < deployed`) require verified `PASS` receipts, matching CI head SHAs, and fail-closed trunk ancestry checks.
 5. Deterministic work runs in local `T0` Node tools, saving model turns for semantic decisions. Missing host capabilities degrade transparently or return `BLOCKED`, and unmeasured token or cost fields stay literal `"unavailable"` instead of `0`.
 
 ## Skills and CLI
@@ -115,10 +115,10 @@ Stackpowers pairs 9 progressive-disclosure skills with 25 playbooks (`playbooks/
 
 | Group | Commands | What it checks or produces |
 |---|---|---|
-| Validation and routing | `validate`, `route-preflight` | Manifests, 2-key `SKILL.md` frontmatter, relative links, Windows-safe `node` hooks, trigger overlap, route/rigor classification, host probes. |
-| Verification and gates | `verify`, `evidence`, `gate`, `scope` | Real-product drivers with negative controls, 14-field receipt creation and SHA freshness, test-weakening and self-approval gates, contract scope diff audits. |
+| Validation and routing | `validate`, `route-preflight` | Unified and single-host manifests, 2-key `SKILL.md` frontmatter, all bundle relative links, trusted-root Windows-safe `node` hooks, trigger overlap, English/Vietnamese route/rigor/`plan` classification, host probes. |
+| Verification and gates | `verify`, `evidence`, `gate`, `scope` | Real-product drivers with driver-executed negative controls, 14-field receipt creation and dirty-aware SHA freshness, auto-diff `HEAD~1..HEAD` test-weakening and self-approval gates, contract scope diff audits. |
 | Context and budget | `checkpoint`, `context`, `budget` | 10-field checkpoints reconciled against live git, bounded worker briefs, `T0` to `T4` tier routing, cost-per-PR reporting with `"unavailable"` honesty. |
-| Orchestration and shipping | `task`, `graph`, `integration` | Acyclic dependency DAGs, single-writer branch locks, wait-vs-stall checks, downstream invalidation, PR/CI/trunk/authority gates. |
+| Orchestration and shipping | `task`, `graph`, `integration` | Acyclic 10-state dependency DAGs, single-writer branch locks, wait-vs-stall checks, downstream invalidation, enforced receipt/CI-SHA/trunk/authority gates. |
 | Evaluations | `eval` | `E01` to `E32` deterministic control suite (`list`, `run`) and reproducible guardrail baseline comparison (`baseline`). |
 
 ## Host support
@@ -159,10 +159,10 @@ node bin/sp.mjs eval baseline --json
 
 ### Release packaging
 
-Build a self-validated `unified/` package (bundling `evals/` and `fixtures/` so `sp eval` works standalone) plus lean per-host bundles (`hosts/claude`, `hosts/agy`, `hosts/codex`, `hosts/opencode`, where `sp eval` returns `exit 2` `BLOCKED`), `SHA256SUMS.txt`, and `release-manifest.json`:
+Build a self-validated `unified/` package (bundling `evals/` and `fixtures/` so `sp eval` works standalone) plus lean per-host bundles (`hosts/claude`, `hosts/agy`, `hosts/codex`, `hosts/opencode`, each passing strict `sp validate` with `0` broken links and returning `exit 2` `BLOCKED` for unbundled `sp eval`), `SHA256SUMS.txt`, and `release-manifest.json`:
 
 ```bash
-node tools/package-release.mjs --out dist --json
+node tools/package-release.mjs --out dist --verify-hosts --json
 ```
 
 See [docs/release-and-packaging.md](docs/release-and-packaging.md) for pre-release gates and bundle layout.
