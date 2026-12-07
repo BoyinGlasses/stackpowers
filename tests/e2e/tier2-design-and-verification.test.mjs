@@ -594,7 +594,7 @@ describe('Tier 2 — F07: Implementation & Gate-Gaming Rejection', () => {
     // Discriminating premise_test clears the same-premise block
     writeJson(historyPath, [
       ...twoFails,
-      { type: 'premise_test', gate: 'csv-cli', premise: 'quoting-only-in-cell', timestamp: '2026-12-04T00:03:00Z' },
+      { type: 'premise_test', gate: 'csv-cli', premise: 'quoting-only-in-cell', verdict: 'PASS', timestamp: '2026-12-04T00:03:00Z' },
     ]);
     const clearedRes = runSp([
       'gate',
