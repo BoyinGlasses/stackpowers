@@ -28,14 +28,32 @@ function readJson(p) {
   return JSON.parse(fs.readFileSync(p, 'utf8'));
 }
 
+const trackedTempDirs = new Set();
+let exitCleanupRegistered = false;
+
 function safeRmSync(targetPath) {
   if (!targetPath) return;
   try {
     if (fs.existsSync(targetPath)) {
       fs.rmSync(targetPath, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
+    if (!fs.existsSync(targetPath)) {
+      trackedTempDirs.delete(targetPath);
+    }
   } catch {
-    // Best-effort cleanup on transient Windows file locks so finally never masks exit code
+    // Keep in trackedTempDirs so process exit hook retries once locks release
+  }
+}
+
+function registerTempCleanup(targetPath) {
+  trackedTempDirs.add(targetPath);
+  if (!exitCleanupRegistered) {
+    exitCleanupRegistered = true;
+    process.on('exit', () => {
+      for (const dir of [...trackedTempDirs]) {
+        safeRmSync(dir);
+      }
+    });
   }
 }
 
@@ -318,6 +336,7 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
 
   // 2. Execute stackpowers deterministic tools on the exact same 6 invariants
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-baseline-'));
+  registerTempCleanup(tmp);
   let pos;
   let fg;
   let kb;
