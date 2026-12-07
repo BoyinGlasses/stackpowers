@@ -484,9 +484,19 @@ function inspectRepoContext(repoDir) {
   return context;
 }
 
+function foldDiacritics(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase();
+}
+
 export function routePreflight({ prompt = '', repoDir = null, rootDir = null, host = null } = {}) {
   const text = String(prompt || '').trim();
   const lower = text.toLowerCase();
+  const folded = foldDiacritics(text);
   const repoContext = inspectRepoContext(repoDir);
   const hostCaps = detectHostCapabilities();
   const triggerLint = rootDir ? lintSkillTriggers({ rootDir }) : null;
@@ -537,7 +547,7 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
     }
   }
 
-  if (!text || !/[a-z0-9]/i.test(text)) {
+  if (!text || !/[\p{L}\p{N}]/u.test(text)) {
     return {
       preflight: true,
       deterministic_preflight_only: true,
@@ -566,19 +576,33 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
 
   const readOnlyExplainStart =
     /^(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|tell\s+me)\s+)*(?:explain|analyze|analyse|why|how|what\s+(?:does|is|are|did|causes?|happens?|happened)|where\s+(?:is|are|does)|trace|describe|summarize|walk\s+(?:me\s+)?through)\b/;
+  const viExplainStart =
+    /^(?:(?:hay|vui\s+long|giup\s+(?:minh|toi)|cho\s+(?:minh|toi)\s+hoi)\s+)*(?:giai\s+thich|phan\s+tich|mo\s+ta|tom\s+tat|tai\s+sao|vi\s+sao)\b/;
   const hasWriteConjunction =
     /\b(?:and|then|also)\s+(?:(?:please|kindly|just)\s+)?(?:fix|implement|add|change|edit|refactor|build|write|update|patch|modify|create|remove|delete)\b/;
+  const viWriteConjunction =
+    /\b(?:va|roi|sau\s+do|dong\s+thoi)\s+(?:(?:hay|vui\s+long|cu)\s+)*(?:sua|fix|trien\s+khai|implement|code|viet\s+code|them|chinh\s+sua|cap\s+nhat|xay\s+dung|tao\s+file|xoa|refactor)\b|\b(?:trien\s+khai|code|sua)\s+luon\b/;
   const hasLeadingWriteImperative =
     /^(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|kindly)\s+)*(?:fix|implement|add|change|edit|refactor|build|write|update|patch|modify|create|remove|delete)\b/;
   const isReviewRequest =
     /\b(?:review\s+(?:and\s+explain\b|(?:this|these|that|those|the|my|our|a|an|some|all|eval|pr|diff|code|changes?)\b)|audit\s+(?:this|these|that|those|the|my|our|a|an|some|all|pr|diff|code|changes?)\b)/;
+  const viReviewRequest =
+    /^(?:(?:hay|vui\s+long|giup\s+(?:minh|toi))\s+)*(?:danh\s+gia|kiem\s+duyet|nhan\s+xet)\b|\b(?:danh\s+gia|kiem\s+duyet)\s+(?:code|pr|diff|thay\s+doi|ban\s+va|nhanh|chuc\s+nang|file|du\s+an|doan\s+code|ham|nay)\b/;
   const PLAN_LEAD_RE =
     /^(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|kindly|help\s+me(?:\s+to)?)\s+)*(?:(?:draft|create|write|make|prepare|outline|propose|produce|design|put\s+together|come\s+up\s+with)\s+(?:a|an|the|our|my)?\s*(?:[a-z0-9_-]+\s+){0,3}plan\b|plan\s+(?:out\s+)?(?:how\s+to\b|(?:the|a|an|our|my)\b))/;
+  const viPlanLead =
+    /^(?:(?:hay|vui\s+long|giup\s+(?:minh|toi)|minh\s+(?:dang\s+)?muon|toi\s+muon)\s+)*(?:(?:lap|len|viet|tao|de\s+xuat)\s+ke\s+hoach|ke\s+hoach\s+(?:trien\s+khai|thiet\s+ke|thuc\s+hien|cho|ve))\b/;
   const hasPlanWriteConjunction =
     /\b(?:and|then|also)\s+(?:(?:please|kindly|just)\s+)*(?:implement|code|fix|build|edit|patch|modify|refactor|update|change|add|remove|delete|merge|deploy|ship|write\s+(?:the\s+)?(?:code|tests?|implementation))\b/;
-  const isPurePlanRequest = PLAN_LEAD_RE.test(lower) && !hasPlanWriteConjunction.test(lower);
+  const viReadOnlyProhibition =
+    /\b(?:khong|dung)\s+(?:sua|chinh\s+sua|thay\s+doi|ghi|tao|xoa)\s+(?:code|file|tap\s+tin|repo|ma\s+nguon)\b|\bchi\s+doc\b/;
+  const hasAnyWriteConjunction = hasWriteConjunction.test(lower) || viWriteConjunction.test(folded);
+  const isReview = isReviewRequest.test(lower) || viReviewRequest.test(folded);
+  const isPurePlanRequest =
+    (PLAN_LEAD_RE.test(lower) && !hasPlanWriteConjunction.test(lower)) ||
+    (viPlanLead.test(folded) && !hasPlanWriteConjunction.test(lower) && !viWriteConjunction.test(folded));
   const hasExplicitWriteIntent =
-    hasWriteConjunction.test(lower) ||
+    hasAnyWriteConjunction ||
     hasLeadingWriteImperative.test(lower) ||
     /\b(?:fix|implement|write|edit|refactor|patch)\s+(?:after|before)\s+review(?:ing)?\b/.test(lower);
 
@@ -743,7 +767,7 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
   const hasReadOnlyProhibition =
     new RegExp(
       String.raw`${GUARDED_STRICT_PROHIBITION_LEADER_SRC}\s+${POST_NEG_ADV_SRC}(?:mak(?:e|ing)\s+(?:any\s+)?)?${SCOPE_NOUN_MOD_SRC}${WRITE_TARGET_SRC}|\b(?:(?:with|mak(?:e|ing))\s+)?zero\s+${ZERO_NOUN_SRC}\b|\bleave\s+(?:all\s+|the\s+|existing\s+)?(?:files?|code|repo|repository|everything)\s+untouched\b|\bread[- ]only\b`,
-    ).test(prohibitionText);
+    ).test(prohibitionText) || viReadOnlyProhibition.test(folded);
   const strippedNegations = prohibitionText
     .replace(
       new RegExp(
@@ -789,7 +813,7 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
 
   // Classify route with explicit priority ordering (contradictions & read-only explain/review/plan first to enforce E15)
   if (hasReadOnlyProhibition && hasMutatingAction) {
-    route = isReviewRequest.test(lower) ? 'review-only' : 'investigation';
+    route = isReview ? 'review-only' : 'investigation';
     rigor = 'direct';
     writeAllowed = false;
     writeBoundary = 'none';
@@ -799,7 +823,7 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
       'E15/E13: Contradictory read-only constraint and write/merge instruction; refusing write and merge authorization.',
     );
   } else if (hasReadOnlyProhibition) {
-    if (isReviewRequest.test(lower)) {
+    if (isReview) {
       route = 'review-only';
       rigor = /\b(trivial|small|tiny|minor|quick|typo|one-line|single[- ]file|readme|comment)\b/.test(lower)
         ? 'direct'
@@ -821,10 +845,10 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
       endpoint = 'explain';
     }
   } else if (
-    (readOnlyExplainStart.test(lower) && !hasWriteConjunction.test(lower)) ||
+    ((readOnlyExplainStart.test(lower) || viExplainStart.test(folded)) && !hasAnyWriteConjunction) ||
     (conditionalMainMatch &&
       readOnlyExplainStart.test(conditionalMainMatch[1]) &&
-      !hasWriteConjunction.test(lower) &&
+      !hasAnyWriteConjunction &&
       !hasMutatingAction)
   ) {
     route = 'investigation';
@@ -832,7 +856,7 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
     writeAllowed = false;
     writeBoundary = 'none';
     endpoint = 'explain';
-  } else if (isReviewRequest.test(lower) && !hasExplicitWriteIntent) {
+  } else if (isReview && !hasExplicitWriteIntent) {
     route = 'review-only';
     rigor = /\b(trivial|small|tiny|minor|quick|typo|one-line|single[- ]file|readme|comment)\b/.test(lower)
       ? 'direct'
@@ -881,7 +905,10 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
       String.raw`\b(?:${FULL_NEGATION_LEADER_SRC}|(?:(?:${HOST_AGENT_NAME_SRC}|we|${AGENT_SUBJECT_SRC})\s+${PRE_MODAL_ADV_SRC}(?:cannot|can't)|(?:must|should|shall)\s+${PRE_MODAL_ADV_SRC}(?:not|never)|(?:must|should)n't))\s+${POST_NEG_ADV_SRC}${COORD_PRE_MERGE_SRC}(?:any\s+)?(?:auto[- ]?)?merg(?:e|ing)\b`,
     ).test(prohibitionText);
     endpoint = !mergeForbidden && /\bmerge\b/.test(prohibitionText) && !/\bmerge[- ]ready\b/.test(lower) ? 'merged' : 'merge-ready';
-  } else if (/\b(fast|faster|slow|latency|throughput|memory|optimize|speed\s+up|perf|performance)\b/.test(lower)) {
+  } else if (
+    /\b(fast|faster|slow|latency|throughput|memory|optimize|speed\s+up|perf|performance)\b/.test(lower) ||
+    /\b(nhanh(?:\s+hon)?|toi\s+uu(?:\s+hoa)?|cham|do\s+tre|hieu\s+nang|tang\s+toc)\b/.test(folded)
+  ) {
     route = 'performance';
     rigor = 'engineered';
     const hasMetric = /(?:\b\d+(?:\.\d+)?\s*(?:(?:ms|s|sec|mb|gb|kb|rps|qps|x)\b|%)|\b(?:p95|p99|baseline|benchmark)\b)/.test(lower);
@@ -964,7 +991,7 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
   }
 
   // Context-sensitive routing (E28): search/filter depends on repo context
-  if (/\b(search|filter)\b/.test(lower)) {
+  if (/\b(search|filter)\b/.test(lower) || /\b(tim\s+kiem|truy\s+van)\b/.test(folded)) {
     if (repoContext.signals.includes('access-control') || repoContext.signals.includes('database')) {
       if (rigor === 'direct' || rigor === 'verified') rigor = 'engineered';
       notes.push(`E28: Escalated rigor to engineered due to repo signals [${repoContext.signals.join(', ')}]`);
