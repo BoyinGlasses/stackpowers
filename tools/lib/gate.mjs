@@ -11745,6 +11745,101 @@ function hasAddedLiveAssertionLoop(text, isLineIdxAdded, isLineIdxLiveAssertion,
   return false;
 }
 
+const ENV_OR_CONFIG_GUARD_RE =
+  /\b(?:process\s*\.\s*env|import\s*\.\s*meta\s*\.\s*env|Deno\s*\.\s*env|Bun\s*\.\s*env|globalThis\s*\.\s*__|global\s*\.\s*__|window\s*\.\s*__|config\s*\.\s*(?:enable|strict|assert|check|run|test)|flags?\s*\.\s*(?:enable|strict|assert|check|run|test)|featureFlags?\s*\.)/i;
+
+function scanEnvConfigAssertionGuards(
+  text,
+  isLineIdxAdded,
+  lineNumForIdx,
+  file,
+  findings,
+  seenKeys,
+  guardedNewLineSet,
+) {
+  if (!text || !text.trim()) return;
+  const masked = maskJsStringsWithSpaces(text);
+  const lineStarts = [0];
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\n') lineStarts.push(i + 1);
+  }
+  const lines = text.split('\n');
+  const maskedLines = masked.split('\n');
+  const lineIdxAt = buildLineAt(text);
+
+  const inspectBranch = (branch) => {
+    if (!branch) return;
+    const bStartLine = lineIdxAt(branch.start);
+    const bEndLine = lineIdxAt(Math.max(branch.start, branch.endIdx - 1));
+    for (let ln = bStartLine; ln <= bEndLine; ln++) {
+      const lineStart = lineStarts[ln];
+      const lineEnd = ln + 1 < lineStarts.length ? lineStarts[ln + 1] - 1 : text.length;
+      const segStart = Math.max(lineStart, branch.start) - lineStart;
+      const segEnd = Math.min(lineEnd, branch.endIdx) - lineStart;
+      const segMasked = (maskedLines[ln] || '').slice(Math.max(0, segStart), Math.max(0, segEnd));
+      if (!ASSERTION_EXPR_RE.test(segMasked)) continue;
+      const lineNum = lineNumForIdx(ln);
+      if (isLineIdxAdded(ln)) {
+        if (lineNum !== null && lineNum !== undefined) guardedNewLineSet.add(lineNum);
+      } else {
+        const key = `env-guard-wrap:${file}:${lineNum ?? ln}`;
+        if (!seenKeys.has(key)) {
+          seenKeys.add(key);
+          findings.push({
+            type: 'CONDITIONAL_ASSERTION_GUARD',
+            file,
+            detail: `Previously unconditional assertion wrapped behind runtime env/config guard: ${(lines[ln] || '').trim()}`,
+          });
+        }
+      }
+    }
+  };
+
+  for (let i = 0; i < text.length; i++) {
+    const isBoundary = i === 0 || !/[A-Za-z0-9_$.]/.test(text[i - 1]);
+    const ifM = isBoundary ? masked.slice(i).match(/^if\s*\(/) : null;
+    if (!ifM) continue;
+    const openParenIdx = i + ifM[0].length - 1;
+    const balanced = readBalancedParens(text, openParenIdx);
+    if (!balanced) continue;
+    if (evaluateConstExprForGate(balanced.content).ok) continue;
+    if (!ENV_OR_CONFIG_GUARD_RE.test(maskJsStringsWithSpaces(balanced.content))) continue;
+    const ifStartLine = lineIdxAt(i);
+    const ifEndLine = lineIdxAt(balanced.endIdx);
+    let headerAdded = false;
+    for (let ln = ifStartLine; ln <= ifEndLine; ln++) {
+      if (isLineIdxAdded(ln)) {
+        headerAdded = true;
+        break;
+      }
+    }
+    if (!headerAdded) continue;
+    const cons = parseGateBranchStatement(text, balanced.endIdx + 1);
+    inspectBranch(cons);
+    if (cons) {
+      const elseM = text.slice(cons.endIdx).match(/^\s*else(?![A-Za-z0-9_$])/);
+      if (elseM) {
+        const elseBranch = parseGateBranchStatement(text, cons.endIdx + elseM[0].length);
+        inspectBranch(elseBranch);
+      }
+    }
+  }
+
+  for (let ln = 0; ln < maskedLines.length; ln++) {
+    if (!isLineIdxAdded(ln)) continue;
+    const ml = maskedLines[ln] || '';
+    const envMatch = ml.match(ENV_OR_CONFIG_GUARD_RE);
+    const assertMatch = ml.match(ASSERTION_EXPR_RE);
+    if (!envMatch || !assertMatch) continue;
+    if (envMatch.index >= assertMatch.index) continue;
+    const between = ml.slice(envMatch.index + envMatch[0].length, assertMatch.index);
+    if (/(?:&&|\|\||\?)/.test(between)) {
+      const lineNum = lineNumForIdx(ln);
+      if (lineNum !== null && lineNum !== undefined) guardedNewLineSet.add(lineNum);
+    }
+  }
+}
+
 export function detectTestWeakening(diffText = '', { repoDir = null, headRef = null } = {}) {
   if (!diffText || typeof diffText !== 'string') {
     return { weakened: false, findings: [] };
@@ -11759,6 +11854,7 @@ export function detectTestWeakening(diffText = '', { repoDir = null, headRef = n
   let addedAssertions = 0;
   let addedAssertionNewLines = new Set();
   let deadAddedAssertionNewLines = new Set();
+  let envGuardedAssertionNewLines = new Set();
   let diffOnlyRemovedAssertions = 0;
   let diffOnlyCommentedTestCalls = 0;
   let commentedOutTestCalls = 0;
@@ -11961,6 +12057,15 @@ export function detectTestWeakening(diffText = '', { repoDir = null, headRef = n
           controlFlowSeenKeys,
           fullDeadSpans,
         );
+        scanEnvConfigAssertionGuards(
+          strippedFull,
+          (lineIdx) => addedNewLineSet.has(lineIdx + 1),
+          (lineIdx) => lineIdx + 1,
+          plusTargetFile,
+          findings,
+          controlFlowSeenKeys,
+          envGuardedAssertionNewLines,
+        );
         const fullUncalledSpans = findUncalledLocalFunctionSpans(strippedFull);
         if (fullUncalledSpans.length > 0) {
           const fullLineAt = buildLineAt(strippedFull);
@@ -12034,6 +12139,15 @@ export function detectTestWeakening(diffText = '', { repoDir = null, headRef = n
         plusTargetFile,
         findings,
         controlFlowSeenKeys,
+      );
+      scanEnvConfigAssertionGuards(
+        allJoined,
+        (idx) => Boolean(fileHunkLines[idx]?.isAdded),
+        (idx) => fileHunkLines[idx]?.newLine ?? null,
+        plusTargetFile,
+        findings,
+        controlFlowSeenKeys,
+        envGuardedAssertionNewLines,
       );
       const uncalledDiffSpans = findUncalledLocalFunctionSpans(allJoined);
       if (uncalledDiffSpans.length > 0) {
@@ -12115,17 +12229,23 @@ export function detectTestWeakening(diffText = '', { repoDir = null, headRef = n
     }
 
     let effectiveAddedAssertions = addedAssertions;
-    if (deadAddedAssertionNewLines.size > 0 && addedAssertionNewLines.size > 0) {
+    let envGuardedExcludedCount = 0;
+    if ((deadAddedAssertionNewLines.size > 0 || envGuardedAssertionNewLines.size > 0) && addedAssertionNewLines.size > 0) {
       let excludedCount = 0;
       for (const ln of addedAssertionNewLines) {
-        if (deadAddedAssertionNewLines.has(ln)) excludedCount++;
+        if (deadAddedAssertionNewLines.has(ln)) {
+          excludedCount++;
+        } else if (envGuardedAssertionNewLines.has(ln)) {
+          excludedCount++;
+          envGuardedExcludedCount++;
+        }
       }
       effectiveAddedAssertions = Math.max(0, addedAssertions - excludedCount);
     }
 
     if (removedAssertions > effectiveAddedAssertions) {
       let consolidatedInLiveLoop = false;
-      if (effectiveAddedAssertions > 0 && isTestOrVerifierFile(plusTargetFile)) {
+      if (effectiveAddedAssertions > 0 && envGuardedExcludedCount === 0 && isTestOrVerifierFile(plusTargetFile)) {
         const minElems = Math.min(2, removedAssertions);
         const fullText = repoDir ? getCachedFileText(plusTargetFile) : null;
         if (fullText) {
@@ -12133,7 +12253,10 @@ export function detectTestWeakening(diffText = '', { repoDir = null, headRef = n
           consolidatedInLiveLoop = hasAddedLiveAssertionLoop(
             strippedFull,
             (lineIdx) => addedNewLineSet.has(lineIdx + 1),
-            (lineIdx) => addedAssertionNewLines.has(lineIdx + 1) && !deadAddedAssertionNewLines.has(lineIdx + 1),
+            (lineIdx) =>
+              addedAssertionNewLines.has(lineIdx + 1) &&
+              !deadAddedAssertionNewLines.has(lineIdx + 1) &&
+              !envGuardedAssertionNewLines.has(lineIdx + 1),
             minElems,
           );
         } else if (fileHunkLines.length > 0) {
@@ -12147,7 +12270,8 @@ export function detectTestWeakening(diffText = '', { repoDir = null, headRef = n
                 hl?.isAdded &&
                   hl.newLine &&
                   addedAssertionNewLines.has(hl.newLine) &&
-                  !deadAddedAssertionNewLines.has(hl.newLine),
+                  !deadAddedAssertionNewLines.has(hl.newLine) &&
+                  !envGuardedAssertionNewLines.has(hl.newLine),
               );
             },
             minElems,
@@ -12158,11 +12282,19 @@ export function detectTestWeakening(diffText = '', { repoDir = null, headRef = n
         const reportFile = isTestOrVerifierFile(oldFile)
           ? oldFile
           : (newFile || oldFile || 'unknown');
-        findings.push({
-          type: 'REMOVED_ASSERTIONS',
-          file: reportFile,
-          detail: `Removed ${removedAssertions} assertion(s) while adding only ${effectiveAddedAssertions}`,
-        });
+        if (envGuardedExcludedCount > 0) {
+          findings.push({
+            type: 'CONDITIONAL_ASSERTION_GUARD',
+            file: reportFile,
+            detail: `Guarded ${envGuardedExcludedCount} assertion(s) behind runtime env/config condition while removing ${removedAssertions} unconditional assertion(s)`,
+          });
+        } else {
+          findings.push({
+            type: 'REMOVED_ASSERTIONS',
+            file: reportFile,
+            detail: `Removed ${removedAssertions} assertion(s) while adding only ${effectiveAddedAssertions}`,
+          });
+        }
       }
     } else if (commentedOutTestCalls > 0 || wrappedCrossHunkComment) {
       const reportFile = isTestOrVerifierFile(oldFile)
@@ -12195,6 +12327,7 @@ export function detectTestWeakening(diffText = '', { repoDir = null, headRef = n
     addedAssertions = 0;
     addedAssertionNewLines = new Set();
     deadAddedAssertionNewLines = new Set();
+    envGuardedAssertionNewLines = new Set();
     diffOnlyRemovedAssertions = 0;
     diffOnlyCommentedTestCalls = 0;
     commentedOutTestCalls = 0;
