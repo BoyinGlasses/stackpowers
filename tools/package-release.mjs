@@ -40,10 +40,12 @@ const COMMON_DIRS = [
   'principles',
   'lenses',
   'roles',
-  'adapters',
   'integrations',
   'docs',
 ];
+
+const ALL_ADAPTER_HOSTS = ['claude', 'agy', 'codex', 'opencode', 'cursor'];
+const HOSTS_WITH_SESSION_HOOK = new Set(['claude', 'agy']);
 
 const SKIP_NAMES = new Set(['.git', '.stackpowers', 'dist', 'node_modules', '.DS_Store', 'Thumbs.db']);
 
@@ -168,7 +170,7 @@ function copyDirRecursive(srcDir, dstDir, { excludeDirs = new Set(), excludeRelP
   }
 }
 
-function copyCommonContent(srcRoot, dstRoot, outDirAbs) {
+function copyCommonContent(srcRoot, dstRoot, outDirAbs, { host = 'unified' } = {}) {
   for (const fileRel of COMMON_FILES) {
     copyFileIfPresent(srcRoot, dstRoot, fileRel);
   }
@@ -178,11 +180,57 @@ function copyCommonContent(srcRoot, dstRoot, outDirAbs) {
       outDirAbs,
     });
   }
+  if (host === 'unified') {
+    copyDirRecursive(path.join(srcRoot, 'adapters'), path.join(dstRoot, 'adapters'), {
+      srcRoot,
+      outDirAbs,
+    });
+  } else {
+    copyFileIfPresent(srcRoot, dstRoot, 'adapters/MATRIX.md');
+    copyDirRecursive(path.join(srcRoot, 'adapters', host), path.join(dstRoot, 'adapters', host), {
+      srcRoot,
+      outDirAbs,
+    });
+  }
+}
+
+function sanitizeHostPackageJson(dstRoot, host) {
+  if (host === 'opencode' || host === 'unified') return;
+  const pkgPath = path.join(dstRoot, 'package.json');
+  if (!fs.existsSync(pkgPath)) return;
+  const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+  if (Object.prototype.hasOwnProperty.call(pkg, 'main')) {
+    delete pkg.main;
+    fs.writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`, 'utf8');
+  }
+}
+
+function filterHostCapabilitiesRegistry(dstRoot, host) {
+  const regPath = path.join(dstRoot, 'registry', 'capabilities.json');
+  if (!fs.existsSync(regPath)) return;
+  const reg = JSON.parse(fs.readFileSync(regPath, 'utf8'));
+  if (!Array.isArray(reg.capabilities)) return;
+  const excludedPaths = new Set(
+    ALL_ADAPTER_HOSTS.filter((h) => h !== host).map((h) => `adapters/${h}/README.md`),
+  );
+  if (!HOSTS_WITH_SESSION_HOOK.has(host)) {
+    excludedPaths.add('hooks/session-start.mjs');
+  }
+  reg.capabilities = reg.capabilities.filter((cap) => {
+    const norm = String(cap?.path || '').replace(/^\.\//, '').replace(/\\/g, '/');
+    return !excludedPaths.has(norm);
+  });
+  fs.writeFileSync(regPath, `${JSON.stringify(reg, null, 2)}\n`, 'utf8');
+}
+
+function finalizeHostBundle(dstRoot, host) {
+  sanitizeHostPackageJson(dstRoot, host);
+  filterHostCapabilitiesRegistry(dstRoot, host);
 }
 
 function stageUnifiedBundle(srcRoot, dstRoot, outDirAbs) {
   fs.rmSync(dstRoot, { recursive: true, force: true });
-  copyCommonContent(srcRoot, dstRoot, outDirAbs);
+  copyCommonContent(srcRoot, dstRoot, outDirAbs, { host: 'unified' });
 
   for (const fileRel of ['plugin.json', 'hooks.json', 'index.js']) {
     copyFileIfPresent(srcRoot, dstRoot, fileRel);
@@ -199,16 +247,17 @@ function stageUnifiedBundle(srcRoot, dstRoot, outDirAbs) {
 
 function stageClaudeBundle(srcRoot, dstRoot, outDirAbs) {
   fs.rmSync(dstRoot, { recursive: true, force: true });
-  copyCommonContent(srcRoot, dstRoot, outDirAbs);
+  copyCommonContent(srcRoot, dstRoot, outDirAbs, { host: 'claude' });
 
   copyFileIfPresent(srcRoot, dstRoot, '.claude-plugin/plugin.json');
   copyFileIfPresent(srcRoot, dstRoot, 'hooks/hooks.json');
   copyFileIfPresent(srcRoot, dstRoot, 'hooks/session-start.mjs');
+  finalizeHostBundle(dstRoot, 'claude');
 }
 
 function stageAgyBundle(srcRoot, dstRoot, outDirAbs) {
   fs.rmSync(dstRoot, { recursive: true, force: true });
-  copyCommonContent(srcRoot, dstRoot, outDirAbs);
+  copyCommonContent(srcRoot, dstRoot, outDirAbs, { host: 'agy' });
 
   copyFileIfPresent(srcRoot, dstRoot, 'plugin.json');
   copyFileIfPresent(srcRoot, dstRoot, 'hooks.json');
@@ -217,11 +266,12 @@ function stageAgyBundle(srcRoot, dstRoot, outDirAbs) {
     srcRoot,
     outDirAbs,
   });
+  finalizeHostBundle(dstRoot, 'agy');
 }
 
 function stageCodexBundle(srcRoot, dstRoot, outDirAbs) {
   fs.rmSync(dstRoot, { recursive: true, force: true });
-  copyCommonContent(srcRoot, dstRoot, outDirAbs);
+  copyCommonContent(srcRoot, dstRoot, outDirAbs, { host: 'codex' });
 
   for (const dirRel of ['.codex-plugin', '.agents']) {
     copyDirRecursive(path.join(srcRoot, dirRel), path.join(dstRoot, dirRel), {
@@ -230,17 +280,19 @@ function stageCodexBundle(srcRoot, dstRoot, outDirAbs) {
       outDirAbs,
     });
   }
+  finalizeHostBundle(dstRoot, 'codex');
 }
 
 function stageOpencodeBundle(srcRoot, dstRoot, outDirAbs) {
   fs.rmSync(dstRoot, { recursive: true, force: true });
-  copyCommonContent(srcRoot, dstRoot, outDirAbs);
+  copyCommonContent(srcRoot, dstRoot, outDirAbs, { host: 'opencode' });
 
   copyFileIfPresent(srcRoot, dstRoot, 'index.js');
   copyDirRecursive(path.join(srcRoot, '.opencode'), path.join(dstRoot, '.opencode'), {
     srcRoot,
     outDirAbs,
   });
+  finalizeHostBundle(dstRoot, 'opencode');
 }
 
 function collectFilesWithSha256(baseDir, filterFn = null) {
@@ -392,10 +444,17 @@ function runHostVerifier(host, hostDir) {
 
   if (host === 'agy') {
     const bin = resolveHostBinary('agy');
-    const stdout = execFileSync(bin, ['plugin', 'validate', '--strict', '--json', hostDir], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    const useCmd = process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin);
+    const stdout = execFileSync(
+      useCmd ? 'cmd.exe' : bin,
+      useCmd
+        ? ['/d', '/c', bin, 'plugin', 'validate', '--strict', '--json', hostDir]
+        : ['plugin', 'validate', '--strict', '--json', hostDir],
+      {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    );
     const parsed = JSON.parse(stdout);
     const findings = parsed?.findings || [];
     if (findings.length > 0) {
