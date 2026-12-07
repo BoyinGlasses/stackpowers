@@ -50,12 +50,15 @@ function parsePorcelainStatusPath(line) {
 }
 
 export function isIgnorableUntrackedStateLine(porcelainLine) {
-  if (!String(porcelainLine || '').startsWith('?? ')) return false;
-  const rel = parsePorcelainStatusPath(porcelainLine);
+  const raw = String(porcelainLine || '');
+  const rel = parsePorcelainStatusPath(raw);
   const lower = rel.toLowerCase();
-  if (lower.startsWith('.stackpowers/')) {
-    return /\.(?:json|diff|patch|log|txt|md|ya?ml)$/.test(lower);
+  // Stackpowers control-plane data/log files under .stackpowers/ (never executable scripts)
+  if (lower.startsWith('.stackpowers/') && /\.(?:json|diff|patch|log|txt|md|ya?ml)$/.test(lower)) {
+    return true;
   }
+  // Outside .stackpowers/, tracked modifications are ALWAYS dirty; only untracked CLI I/O artifacts are ignored.
+  if (!raw.startsWith('?? ')) return false;
   const base = path.posix.basename(lower);
   if (/\.(?:diff|patch|log)$/.test(base)) return true;
   if (
