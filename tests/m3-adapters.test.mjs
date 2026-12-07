@@ -158,7 +158,7 @@ test('adapters/MATRIX.md and per-host READMEs enforce E10 line-level honesty and
   assert.equal(fs.existsSync(matrixPath), true, 'Missing adapters/MATRIX.md');
   const matrixText = fs.readFileSync(matrixPath, 'utf8');
 
-  assert.match(matrixText, /claude.*live-tested/i);
+  assert.match(matrixText, /claude.*manifest-and-hook-validated/i);
   assert.match(matrixText, /agy.*live-tested/i);
   assert.match(matrixText, /codex.*live-tested/i);
   assert.match(matrixText, /opencode.*unverified-live/i);
