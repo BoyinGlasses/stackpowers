@@ -58,6 +58,20 @@ function detectBundleProfile(root) {
 }
 
 const FORBIDDEN_ROOT_FILES = ['AGENTS.md', 'GEMINI.md', 'CLAUDE.md'];
+const MARKDOWN_ROOT_FILES = ['README.md', 'CHANGELOG.md', 'UPSTREAM.md'];
+const MARKDOWN_SCAN_DIRS = [
+  'rules',
+  'docs',
+  'adapters',
+  'evals',
+  'integrations',
+  'skills',
+  'playbooks',
+  'principles',
+  'lenses',
+  'roles',
+  'templates',
+];
 const VALID_KINDS = new Set([
   'meta',
   'skill',
@@ -266,6 +280,13 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
   const errors = [];
   const warnings = [];
   const checkedPaths = [];
+  const checkedMdFiles = new Set();
+  const checkMdOnce = (mdFile) => {
+    const key = path.resolve(mdFile);
+    if (checkedMdFiles.has(key) || !fs.existsSync(key)) return;
+    checkedMdFiles.add(key);
+    checkMarkdownLinks(key, root, checkedPaths, errors, rootReal);
+  };
 
   const bundleProfile = detectBundleProfile(root);
   const requiredFiles =
@@ -304,13 +325,13 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
           message: `rules/${entry.name} is ${size} bytes (max ${ANTIGRAVITY_RULE_MAX_BYTES})`,
         });
       }
-      checkMarkdownLinks(abs, root, checkedPaths, errors, rootReal);
+      checkMdOnce(abs);
     }
   }
 
   const readmePath = path.join(root, 'README.md');
   if (fs.existsSync(readmePath)) {
-    checkMarkdownLinks(readmePath, root, checkedPaths, errors, rootReal);
+    checkMdOnce(readmePath);
     const readme = fs.readFileSync(readmePath, 'utf8');
     if (!/\/plugin install\s+stackpowers\s+--marketplace\s+[^\s]+/.test(readme)) {
       warnings.push({
@@ -323,7 +344,7 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
 
   const upstreamPath = path.join(root, 'UPSTREAM.md');
   if (fs.existsSync(upstreamPath)) {
-    checkMarkdownLinks(upstreamPath, root, checkedPaths, errors, rootReal);
+    checkMdOnce(upstreamPath);
     const upstreamText = fs.readFileSync(upstreamPath, 'utf8');
     const missingProvenance = [];
     if (!/obra\/superpowers/i.test(upstreamText)) missingProvenance.push('obra/superpowers reference');
@@ -568,7 +589,7 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
       const skillDirAbs = path.dirname(skillAbs);
       const mdFiles = [skillAbs, ...listFilesRecursive(path.join(skillDirAbs, 'references'), (p) => p.endsWith('.md'))];
       for (const mdFile of mdFiles) {
-        checkMarkdownLinks(mdFile, root, checkedPaths, errors, rootReal);
+        checkMdOnce(mdFile);
       }
     }
   }
@@ -576,8 +597,19 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
   for (const catDir of ['playbooks', 'principles', 'lenses', 'roles']) {
     const catAbs = path.join(root, catDir);
     for (const mdFile of listFilesRecursive(catAbs, (p) => p.endsWith('.md'))) {
-      checkMarkdownLinks(mdFile, root, checkedPaths, errors, rootReal);
+      checkMdOnce(mdFile);
       catalogArtifactsOnDisk.push(path.relative(root, mdFile).replace(/\\/g, '/'));
+    }
+  }
+
+  // Scan all remaining markdown files across the bundle for broken relative links (E23)
+  for (const relMd of MARKDOWN_ROOT_FILES) {
+    checkMdOnce(path.join(root, relMd));
+  }
+  for (const mdDir of MARKDOWN_SCAN_DIRS) {
+    const dirAbs = path.join(root, mdDir);
+    for (const mdFile of listFilesRecursive(dirAbs, (p) => p.endsWith('.md'))) {
+      checkMdOnce(mdFile);
     }
   }
 
