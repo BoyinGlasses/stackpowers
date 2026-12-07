@@ -12677,6 +12677,111 @@ function loadDefaultGitDiff(repoDir) {
   }
 }
 
+const REQUIRED_CONTRACT_FIELDS = [
+  'id',
+  'revision',
+  'intent',
+  'goal',
+  'non_goals',
+  'invariants',
+  'acceptance',
+  'verification',
+  'scope',
+  'endpoint',
+  'authority',
+  'budget',
+];
+
+const VALID_CONTRACT_ENDPOINTS = new Set([
+  'explain',
+  'plan',
+  'review',
+  'implement-and-verify',
+  'accepted',
+  'merge-ready',
+  'merged',
+  'deployed',
+]);
+
+function validateContractForGate(contract) {
+  const violations = [];
+  if (!contract || typeof contract !== 'object' || Array.isArray(contract)) {
+    return [{ code: 'CONTRACT_MISSING', message: 'Missing or invalid contract object' }];
+  }
+  const isNonEmptyStr = (v) => typeof v === 'string' && v.trim().length > 0;
+  const isPlainObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+  const isStrOrObj = (v) => isNonEmptyStr(v) || isPlainObj(v);
+
+  for (const reqKey of REQUIRED_CONTRACT_FIELDS) {
+    if (contract[reqKey] === undefined || contract[reqKey] === null || contract[reqKey] === '') {
+      violations.push({ code: 'CONTRACT_INVALID', field: reqKey, message: `Contract missing required field: ${reqKey}` });
+    }
+  }
+  if (contract.id !== undefined && !isNonEmptyStr(contract.id)) {
+    violations.push({ code: 'CONTRACT_INVALID', field: 'id', message: 'Contract id must be a non-empty string' });
+  }
+  if (contract.revision !== undefined && (!Number.isInteger(contract.revision) || contract.revision < 1)) {
+    violations.push({ code: 'CONTRACT_INVALID', field: 'revision', message: 'Contract revision must be an integer >= 1' });
+  }
+  if (contract.intent !== undefined && !isNonEmptyStr(contract.intent)) {
+    violations.push({ code: 'CONTRACT_INVALID', field: 'intent', message: 'Contract intent must be a non-empty string' });
+  }
+  if (contract.goal !== undefined && !isNonEmptyStr(contract.goal)) {
+    violations.push({ code: 'CONTRACT_INVALID', field: 'goal', message: 'Contract goal must be a non-empty string' });
+  }
+  if (
+    contract.non_goals !== undefined &&
+    (!Array.isArray(contract.non_goals) || !contract.non_goals.every(isNonEmptyStr))
+  ) {
+    violations.push({ code: 'CONTRACT_INVALID', field: 'non_goals', message: 'Contract non_goals must be an array of non-empty strings' });
+  }
+  if (
+    contract.invariants !== undefined &&
+    (!Array.isArray(contract.invariants) || !contract.invariants.every(isNonEmptyStr))
+  ) {
+    violations.push({ code: 'CONTRACT_INVALID', field: 'invariants', message: 'Contract invariants must be an array of non-empty strings' });
+  }
+  if (
+    contract.acceptance !== undefined &&
+    (!Array.isArray(contract.acceptance) || contract.acceptance.length === 0 || !contract.acceptance.every(isNonEmptyStr))
+  ) {
+    violations.push({
+      code: 'CONTRACT_INVALID',
+      field: 'acceptance',
+      message: 'Contract acceptance must be a non-empty array of non-empty strings',
+    });
+  }
+  if (contract.verification !== undefined) {
+    const validVer =
+      isNonEmptyStr(contract.verification) ||
+      (isPlainObj(contract.verification) && isNonEmptyStr(contract.verification.strategy));
+    if (!validVer) {
+      violations.push({
+        code: 'CONTRACT_INVALID',
+        field: 'verification',
+        message: 'Contract verification must be a non-empty string or object with non-empty strategy',
+      });
+    }
+  }
+  if (contract.scope !== undefined && !isStrOrObj(contract.scope)) {
+    violations.push({ code: 'CONTRACT_INVALID', field: 'scope', message: 'Contract scope must be a non-empty string or object' });
+  }
+  if (contract.endpoint !== undefined && (!isNonEmptyStr(contract.endpoint) || !VALID_CONTRACT_ENDPOINTS.has(contract.endpoint))) {
+    violations.push({
+      code: 'CONTRACT_INVALID',
+      field: 'endpoint',
+      message: `Contract endpoint must be one of ${[...VALID_CONTRACT_ENDPOINTS].join('|')}`,
+    });
+  }
+  if (contract.authority !== undefined && !isStrOrObj(contract.authority)) {
+    violations.push({ code: 'CONTRACT_INVALID', field: 'authority', message: 'Contract authority must be a non-empty string or object' });
+  }
+  if (contract.budget !== undefined && !isStrOrObj(contract.budget)) {
+    violations.push({ code: 'CONTRACT_INVALID', field: 'budget', message: 'Contract budget must be a non-empty string or object' });
+  }
+  return violations;
+}
+
 export function evaluateGate({
   contract,
   receipt,
@@ -12690,24 +12795,9 @@ export function evaluateGate({
   baseDir = process.cwd(),
   gateChangeApprovedBy = null,
 } = {}) {
-  const violations = [];
-
-  if (!contract || typeof contract !== 'object') {
-    return {
-      verdict: 'FAIL',
-      exitCode: 1,
-      action_required: null,
-      violations: [{ code: 'CONTRACT_MISSING', message: 'Missing or invalid contract object' }],
-    };
-  }
-
-  for (const reqKey of ['id', 'revision', 'intent', 'goal', 'acceptance', 'endpoint']) {
-    if (contract[reqKey] === undefined || contract[reqKey] === null || contract[reqKey] === '') {
-      violations.push({ code: 'CONTRACT_INVALID', field: reqKey, message: `Contract missing required field: ${reqKey}` });
-    }
-  }
-  if (violations.length > 0) {
-    return { verdict: 'FAIL', exitCode: 1, action_required: null, violations };
+  const contractViolations = validateContractForGate(contract);
+  if (contractViolations.length > 0) {
+    return { verdict: 'FAIL', exitCode: 1, action_required: null, violations: contractViolations };
   }
 
   // 1. Validate 14-field receipt & artifact existence (E31)
