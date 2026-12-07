@@ -5599,17 +5599,35 @@ test('Tier5 R10-F3: shipStack rejects duplicate node IDs, missing IDs, unknown s
     assert.equal(res.blocked_at, 'A');
   }
 
-  // 4. Positive control: A (ACCEPTED) -> B (PENDING) on distinct branches remains compatible
+  // 4. Positive control: A (ACCEPTED) -> B (PENDING) on distinct branches with fresh receipts remains compatible under P1-1 merge-ready gate
   fs.rmSync(dupPath, { force: true });
   execFileSync('git', ['-C', repoDir, 'branch', 'feat/b'], { stdio: 'ignore' });
   const okReceiptRel = '.stackpowers/runs/t5/r10-f3-ok.json';
   writeFreshPassReceipt(repoDir, okReceiptRel, contract, { actor: 'verifier-ind' });
+  const missingReceiptRes = shipStack({
+    graph: {
+      graph_id: 'r10-f3-missing-receipt',
+      contract_ref: '.stackpowers/contract.json',
+      nodes: [
+        { id: 'A', title: 'Base', state: 'ACCEPTED', owner: 'w1', branch: 'main', worktree: null, depends_on: [], contract_ref: '.stackpowers/contract.json', evidence_ref: okReceiptRel, invalidated_by: [] },
+        { id: 'B', title: 'Downstream placeholder without receipt', state: 'PENDING', owner: 'w2', branch: 'feat/b', worktree: null, depends_on: ['A'], contract_ref: '.stackpowers/contract.json', evidence_ref: null, invalidated_by: [] },
+      ],
+    },
+    repoDir,
+    trunk: 'main',
+    endpoint: 'merge-ready',
+    authority: 'merge-ready',
+    ciPath,
+  });
+  assert.equal(missingReceiptRes.exitCode, 2, JSON.stringify(missingReceiptRes));
+  assert.equal(missingReceiptRes.ready, false);
+  assert.equal(missingReceiptRes.blocked_at, 'B');
   const okGraph = {
     graph_id: 'r10-f3-ok',
     contract_ref: '.stackpowers/contract.json',
     nodes: [
       { id: 'A', title: 'Base', state: 'ACCEPTED', owner: 'w1', branch: 'main', worktree: null, depends_on: [], contract_ref: '.stackpowers/contract.json', evidence_ref: okReceiptRel, invalidated_by: [] },
-      { id: 'B', title: 'Downstream placeholder', state: 'PENDING', owner: 'w2', branch: 'feat/b', worktree: null, depends_on: ['A'], contract_ref: '.stackpowers/contract.json', evidence_ref: null, invalidated_by: [] },
+      { id: 'B', title: 'Downstream placeholder', state: 'PENDING', owner: 'w2', branch: 'feat/b', worktree: null, depends_on: ['A'], contract_ref: '.stackpowers/contract.json', evidence_ref: okReceiptRel, invalidated_by: [] },
     ],
   };
   const okRes = shipStack({
