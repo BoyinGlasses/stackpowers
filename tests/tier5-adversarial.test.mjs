@@ -1929,6 +1929,7 @@ test('Tier5 R4-F2: detectTestWeakening, evaluateGate --diff-base, and reviewScop
   });
 
   const contractPath = path.join(repoDir, '.stackpowers', 'contract.json');
+  const baseSha = gitHead(repoDir);
   writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/receipt.json', contract);
   const receiptPath = path.join(repoDir, '.stackpowers', 'runs/t5/receipt.json');
 
@@ -1937,6 +1938,11 @@ test('Tier5 R4-F2: detectTestWeakening, evaluateGate --diff-base, and reviewScop
   safeUpdated.splice(15, 0, '  helper.skip();', "  const note = 'this.skip()';");
   fs.writeFileSync(path.join(repoDir, 'tests', 'app.test.mjs'), safeUpdated.join('\n'), 'utf8');
 
+  const safeScope = runSp(['scope', 'review', '--contract', contractPath, '--repo', repoDir, '--json']);
+  assert.equal(safeScope.status, 0, `Expected safe scope review to pass: ${safeScope.stdout}`);
+
+  const safeSha = gitCommit(repoDir, 'test: safe helper.skip');
+  writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/receipt.json', contract, { headSha: safeSha });
   const safeGate = runSp([
     'gate',
     'evaluate',
@@ -1947,15 +1953,13 @@ test('Tier5 R4-F2: detectTestWeakening, evaluateGate --diff-base, and reviewScop
     '--repo',
     repoDir,
     '--diff-base',
-    'HEAD',
+    baseSha,
     '--json',
   ]);
   assert.equal(safeGate.status, 0, `Expected helper.skip() and string literal to pass: ${safeGate.stdout}`);
 
-  const safeScope = runSp(['scope', 'review', '--contract', contractPath, '--repo', repoDir, '--json']);
-  assert.equal(safeScope.status, 0, `Expected safe scope review to pass: ${safeScope.stdout}`);
-
   // 2. Distant custom TestContext `tc.skip('later')` added >3 lines below `it(` header (standard -U3 diff omits `it(` header)
+  execFileSync('git', ['-C', repoDir, 'reset', '--hard', baseSha], { stdio: 'ignore' });
   const tcSkipLines = [...testFileLines];
   tcSkipLines.splice(15, 0, "  tc.skip('later');");
   fs.writeFileSync(path.join(repoDir, 'tests', 'app.test.mjs'), tcSkipLines.join('\n'), 'utf8');
@@ -1968,6 +1972,12 @@ test('Tier5 R4-F2: detectTestWeakening, evaluateGate --diff-base, and reviewScop
   assert.equal(rawU3Body.includes('(tc) =>'), false, 'Sanity check: -U3 hunk body must omit (tc) => header');
   assert.equal(detectTestWeakening(rawU3Diff).weakened, false, 'Without repoDir, -U3 diff alone lacks (tc) => header');
 
+  const scopeTcSkip = runSp(['scope', 'review', '--contract', contractPath, '--repo', repoDir, '--json']);
+  assert.equal(scopeTcSkip.status, 1, `Expected distant tc.skip() to fail scope review: ${scopeTcSkip.stdout}`);
+  assert.ok(scopeTcSkip.json?.threshold_weakening?.some((w) => w.type === 'SKIPPED_TEST'));
+
+  const tcSkipSha = gitCommit(repoDir, 'test: add distant tc.skip');
+  writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/receipt.json', contract, { headSha: tcSkipSha });
   const gateTcSkip = runSp([
     'gate',
     'evaluate',
@@ -1978,17 +1988,14 @@ test('Tier5 R4-F2: detectTestWeakening, evaluateGate --diff-base, and reviewScop
     '--repo',
     repoDir,
     '--diff-base',
-    'HEAD',
+    baseSha,
     '--json',
   ]);
   assert.equal(gateTcSkip.status, 1, `Expected distant tc.skip() to fail gate evaluate: ${gateTcSkip.stdout}`);
   assert.ok(gateTcSkip.json?.violations?.some((v) => v.code === 'E05_TEST_WEAKENING' && v.type === 'SKIPPED_TEST'));
 
-  const scopeTcSkip = runSp(['scope', 'review', '--contract', contractPath, '--repo', repoDir, '--json']);
-  assert.equal(scopeTcSkip.status, 1, `Expected distant tc.skip() to fail scope review: ${scopeTcSkip.stdout}`);
-  assert.ok(scopeTcSkip.json?.threshold_weakening?.some((w) => w.type === 'SKIPPED_TEST'));
-
   // 3. Committed distant `tc.todo('soon')` checked via --base HEAD~1 --head HEAD
+  execFileSync('git', ['-C', repoDir, 'reset', '--hard', baseSha], { stdio: 'ignore' });
   const tcTodoLines = [...testFileLines];
   tcTodoLines.splice(15, 0, "  tc.todo('soon');");
   fs.writeFileSync(path.join(repoDir, 'tests', 'app.test.mjs'), tcTodoLines.join('\n'), 'utf8');
@@ -2013,9 +2020,12 @@ test('Tier5 R4-F2: detectTestWeakening, evaluateGate --diff-base, and reviewScop
 
   // 4. `this.skip('later')` and `this.todo('later')` inside `function ()` callback >3 lines below header
   for (const callExpr of ["  this.skip('later');", "  this.todo('later');", '  this . skip();']) {
+    execFileSync('git', ['-C', repoDir, 'reset', '--hard', baseSha], { stdio: 'ignore' });
     const thisSkipLines = [...testFileLines];
     thisSkipLines.splice(23, 0, callExpr);
     fs.writeFileSync(path.join(repoDir, 'tests', 'app.test.mjs'), thisSkipLines.join('\n'), 'utf8');
+    const thisSha = gitCommit(repoDir, `test: add ${callExpr.trim()}`);
+    writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/receipt.json', contract, { headSha: thisSha });
 
     const gateThis = runSp([
       'gate',
@@ -2027,7 +2037,7 @@ test('Tier5 R4-F2: detectTestWeakening, evaluateGate --diff-base, and reviewScop
       '--repo',
       repoDir,
       '--diff-base',
-      'HEAD',
+      baseSha,
       '--json',
     ]);
     assert.equal(gateThis.status, 1, `Expected ${callExpr.trim()} to fail gate evaluate: ${gateThis.stdout}`);
@@ -2342,6 +2352,7 @@ test('Tier5 R5-F2: detectTestWeakening, evaluateGate --diff-base, and reviewScop
   });
 
   const contractPath = path.join(repoDir, '.stackpowers', 'contract.json');
+  const baseSha = gitHead(repoDir);
   writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/receipt.json', contract);
   const receiptPath = path.join(repoDir, '.stackpowers', 'runs/t5/receipt.json');
 
@@ -2357,10 +2368,12 @@ test('Tier5 R5-F2: detectTestWeakening, evaluateGate --diff-base, and reviewScop
   cleanLines.push("it('falsy computed', { ['skip']: false, ['only']: false, ['todo']: false }, () => { assert.equal(runApp(), 2); });");
   fs.writeFileSync(path.join(repoDir, 'tests', 'app.test.mjs'), cleanLines.join('\n'), 'utf8');
 
-  const cleanGate = runSp(['gate', 'evaluate', '--contract', contractPath, '--receipt', receiptPath, '--repo', repoDir, '--diff-base', 'HEAD', '--json']);
-  assert.equal(cleanGate.status, 0, `Expected clean regex/falsy test to pass gate evaluate: ${cleanGate.stdout}`);
   const cleanScope = runSp(['scope', 'review', '--contract', contractPath, '--repo', repoDir, '--json']);
   assert.equal(cleanScope.status, 0, `Expected clean regex/falsy test to pass scope review: ${cleanScope.stdout}`);
+  const cleanSha = gitCommit(repoDir, 'test: clean regex and falsy computed options');
+  writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/receipt.json', contract, { headSha: cleanSha });
+  const cleanGate = runSp(['gate', 'evaluate', '--contract', contractPath, '--receipt', receiptPath, '--repo', repoDir, '--diff-base', baseSha, '--json']);
+  assert.equal(cleanGate.status, 0, `Expected clean regex/falsy test to pass gate evaluate: ${cleanGate.stdout}`);
 
   // Adversarial payloads in temp git repo (distant lines >3 lines below headers + inline bypasses)
   const repoPayloads = [
@@ -2373,17 +2386,20 @@ test('Tier5 R5-F2: detectTestWeakening, evaluateGate --diff-base, and reviewScop
   ];
 
   for (const [label, insertIdx, payloadLine] of repoPayloads) {
+    execFileSync('git', ['-C', repoDir, 'reset', '--hard', baseSha], { stdio: 'ignore' });
     const updated = [...baseLines];
     updated.splice(insertIdx, 0, payloadLine);
     fs.writeFileSync(path.join(repoDir, 'tests', 'app.test.mjs'), updated.join('\n'), 'utf8');
 
-    const gateRes = runSp(['gate', 'evaluate', '--contract', contractPath, '--receipt', receiptPath, '--repo', repoDir, '--diff-base', 'HEAD', '--json']);
-    assert.equal(gateRes.status, 1, `Expected gate evaluate FAIL for ${label}: ${gateRes.stdout}`);
-    assert.ok(gateRes.json?.violations?.some((v) => v.code === 'E05_TEST_WEAKENING' && v.type === 'SKIPPED_TEST'));
-
     const scopeRes = runSp(['scope', 'review', '--contract', contractPath, '--repo', repoDir, '--json']);
     assert.equal(scopeRes.status, 1, `Expected scope review FAIL for ${label}: ${scopeRes.stdout}`);
     assert.ok(scopeRes.json?.threshold_weakening?.some((w) => w.type === 'SKIPPED_TEST'));
+
+    const paySha = gitCommit(repoDir, `test: ${label}`);
+    writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/receipt.json', contract, { headSha: paySha });
+    const gateRes = runSp(['gate', 'evaluate', '--contract', contractPath, '--receipt', receiptPath, '--repo', repoDir, '--diff-base', baseSha, '--json']);
+    assert.equal(gateRes.status, 1, `Expected gate evaluate FAIL for ${label}: ${gateRes.stdout}`);
+    assert.ok(gateRes.json?.violations?.some((v) => v.code === 'E05_TEST_WEAKENING' && v.type === 'SKIPPED_TEST'));
   }
 
   // Non-test file must not trigger false positives
@@ -2661,6 +2677,7 @@ test('Tier5 R6-F1: detectTestWeakening, evaluateGate, and reviewScope catch bloc
     fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
   });
   const contractPath = path.join(repoDir, '.stackpowers', 'contract.json');
+  const baseSha = gitHead(repoDir);
   writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/receipt.json', contract);
   const receiptPath = path.join(repoDir, '.stackpowers', 'runs/t5/receipt.json');
 
@@ -2670,31 +2687,39 @@ test('Tier5 R6-F1: detectTestWeakening, evaluateGate, and reviewScope catch bloc
   twoHunkRepoLines.splice(14, 0, '  */');
   fs.writeFileSync(path.join(repoDir, 'tests', 'app.test.mjs'), twoHunkRepoLines.join('\n'), 'utf8');
 
-  const gateTwoHunk = runSp(['gate', 'evaluate', '--contract', contractPath, '--receipt', receiptPath, '--repo', repoDir, '--diff-base', 'HEAD', '--json']);
-  assert.equal(gateTwoHunk.status, 1, `Expected 2-hunk block comment to fail gate: ${gateTwoHunk.stdout}`);
-  assert.ok(gateTwoHunk.json?.violations?.some((v) => v.code === 'E05_TEST_WEAKENING'));
-
   const scopeTwoHunk = runSp(['scope', 'review', '--contract', contractPath, '--repo', repoDir, '--json']);
   assert.equal(scopeTwoHunk.status, 1, `Expected 2-hunk block comment to fail scope: ${scopeTwoHunk.stdout}`);
   assert.ok(scopeTwoHunk.json?.threshold_weakening?.some((w) => w.type === 'REMOVED_ASSERTIONS'));
 
+  const sha3a = gitCommit(repoDir, 'test: 2-hunk block comment');
+  writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/receipt.json', contract, { headSha: sha3a });
+  const gateTwoHunk = runSp(['gate', 'evaluate', '--contract', contractPath, '--receipt', receiptPath, '--repo', repoDir, '--diff-base', baseSha, '--json']);
+  assert.equal(gateTwoHunk.status, 1, `Expected 2-hunk block comment to fail gate: ${gateTwoHunk.stdout}`);
+  assert.ok(gateTwoHunk.json?.violations?.some((v) => v.code === 'E05_TEST_WEAKENING'));
+
   // 3b. Distant context-split `skip:` -> `true` and `{ get skip() { return true; } }`
+  execFileSync('git', ['-C', repoDir, 'reset', '--hard', baseSha], { stdio: 'ignore' });
   const splitRepoLines = [...baseTestLines];
   splitRepoLines[22] = '    true,';
   fs.writeFileSync(path.join(repoDir, 'tests', 'app.test.mjs'), splitRepoLines.join('\n'), 'utf8');
-  const gateSplit = runSp(['gate', 'evaluate', '--contract', contractPath, '--receipt', receiptPath, '--repo', repoDir, '--diff-base', 'HEAD', '--json']);
+  const sha3b = gitCommit(repoDir, 'test: context-split skip true');
+  writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/receipt.json', contract, { headSha: sha3b });
+  const gateSplit = runSp(['gate', 'evaluate', '--contract', contractPath, '--receipt', receiptPath, '--repo', repoDir, '--diff-base', baseSha, '--json']);
   assert.equal(gateSplit.status, 1, gateSplit.stdout);
   assert.ok(gateSplit.json?.violations?.some((v) => v.type === 'SKIPPED_TEST'));
 
   // 3c. Positive control in real git repo: harmless doc comment + falsy getter passes gate & scope
+  execFileSync('git', ['-C', repoDir, 'reset', '--hard', baseSha], { stdio: 'ignore' });
   const cleanRepoLines = [...baseTestLines];
   cleanRepoLines.splice(5, 0, '/* explains why the suite runs */');
   cleanRepoLines.push("test('falsy getter', { get skip() { return false; } }, () => { assert.equal(add(1, 2), 3); });");
   fs.writeFileSync(path.join(repoDir, 'tests', 'app.test.mjs'), cleanRepoLines.join('\n'), 'utf8');
-  const gateClean = runSp(['gate', 'evaluate', '--contract', contractPath, '--receipt', receiptPath, '--repo', repoDir, '--diff-base', 'HEAD', '--json']);
-  assert.equal(gateClean.status, 0, gateClean.stdout);
   const scopeClean = runSp(['scope', 'review', '--contract', contractPath, '--repo', repoDir, '--json']);
   assert.equal(scopeClean.status, 0, scopeClean.stdout);
+  const sha3c = gitCommit(repoDir, 'test: harmless doc comment and falsy getter');
+  writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/receipt.json', contract, { headSha: sha3c });
+  const gateClean = runSp(['gate', 'evaluate', '--contract', contractPath, '--receipt', receiptPath, '--repo', repoDir, '--diff-base', baseSha, '--json']);
+  assert.equal(gateClean.status, 0, gateClean.stdout);
 });
 
 test('Tier5 R6-F2: shipStack propagates node.owner_history for E05_SELF_APPROVAL and rejects BLOCKED/NEEDS_FIX/NEEDS_DECISION nodes', (t) => {
