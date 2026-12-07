@@ -174,7 +174,31 @@ function normalizeCheckStatus(raw) {
   return 'unknown';
 }
 
-export function evaluateCiStatus(ciData) {
+const CI_SHA_KEYS = ['head_sha', 'commit_sha', 'sha'];
+
+function extractCiSha(obj) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { present: false, value: null };
+  for (const key of CI_SHA_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(obj, key) && obj[key] !== undefined && obj[key] !== null) {
+      return { present: true, value: obj[key] };
+    }
+  }
+  return { present: false, value: null };
+}
+
+function shasMatch(actual, expected) {
+  if (!isNonEmptyString(actual) || !isNonEmptyString(expected)) return false;
+  const a = actual.trim().toLowerCase();
+  const e = expected.trim().toLowerCase();
+  if (a === e) return true;
+  const hexRe = /^[0-9a-f]{7,64}$/;
+  if (hexRe.test(a) && hexRe.test(e)) {
+    return e.startsWith(a) || a.startsWith(e);
+  }
+  return false;
+}
+
+export function evaluateCiStatus(ciData, { expectedSha = null } = {}) {
   if (ciData === null || ciData === undefined) {
     return {
       ci_status: 'unavailable',
@@ -195,6 +219,21 @@ export function evaluateCiStatus(ciData) {
 
   const rawChecks = Array.isArray(ciData) ? ciData : Array.isArray(ciData.checks) ? ciData.checks : [];
   const topStatus = Array.isArray(ciData) ? null : normalizeCheckStatus(ciData.status);
+  const topShaInfo = extractCiSha(ciData);
+  const ciSha = topShaInfo.present ? topShaInfo.value : null;
+  let ciShaFresh = null;
+  const staleShaBlockers = [];
+
+  if (isNonEmptyString(expectedSha) && topShaInfo.present) {
+    if (!shasMatch(topShaInfo.value, expectedSha)) {
+      ciShaFresh = false;
+      staleShaBlockers.push(
+        `Stale CI report (E07/E32): CI commit SHA "${String(topShaInfo.value)}" does not match PR head "${expectedSha.trim().slice(0, 12)}".`,
+      );
+    } else {
+      ciShaFresh = true;
+    }
+  }
 
   const failedChecks = [];
   const pendingChecks = [];
@@ -224,7 +263,36 @@ export function evaluateCiStatus(ciData) {
       else if (st === 'pending') pendingChecks.push(name);
       else if (st === 'pass') passedChecks.push(name);
       else unknownChecks.push(name);
+
+      if (isNonEmptyString(expectedSha)) {
+        const itemShaInfo = extractCiSha(item);
+        if (itemShaInfo.present) {
+          if (!shasMatch(itemShaInfo.value, expectedSha)) {
+            ciShaFresh = false;
+            staleShaBlockers.push(
+              `Stale CI check "${name}" (E07/E32): commit SHA "${String(itemShaInfo.value)}" does not match PR head "${expectedSha.trim().slice(0, 12)}".`,
+            );
+          } else if (ciShaFresh === null) {
+            ciShaFresh = true;
+          }
+        }
+      }
     }
+  }
+
+  const shaFields = {
+    ...(ciSha !== null ? { ci_sha: ciSha } : {}),
+    ...(ciShaFresh !== null ? { ci_sha_fresh: ciShaFresh } : {}),
+  };
+
+  if (staleShaBlockers.length > 0) {
+    return {
+      ci_status: 'fail',
+      ci_passed: false,
+      ...shaFields,
+      checks: normalizedChecks,
+      blockers: staleShaBlockers,
+    };
   }
 
   const blockers = [];
@@ -237,6 +305,7 @@ export function evaluateCiStatus(ciData) {
     return {
       ci_status: 'fail',
       ci_passed: false,
+      ...shaFields,
       checks: normalizedChecks,
       blockers,
     };
@@ -251,6 +320,7 @@ export function evaluateCiStatus(ciData) {
     return {
       ci_status: 'pending',
       ci_passed: false,
+      ...shaFields,
       checks: normalizedChecks,
       blockers,
     };
@@ -265,6 +335,7 @@ export function evaluateCiStatus(ciData) {
     return {
       ci_status: 'fail',
       ci_passed: false,
+      ...shaFields,
       checks: normalizedChecks,
       blockers,
     };
@@ -274,6 +345,7 @@ export function evaluateCiStatus(ciData) {
     return {
       ci_status: 'pass',
       ci_passed: true,
+      ...shaFields,
       checks: normalizedChecks,
       blockers: [],
     };
@@ -282,6 +354,7 @@ export function evaluateCiStatus(ciData) {
   return {
     ci_status: 'unavailable',
     ci_passed: false,
+    ...shaFields,
     checks: normalizedChecks,
     blockers: ['CI report contains neither status nor checks'],
   };
@@ -658,8 +731,10 @@ export function checkIntegration({
     }
   }
 
-  // CI check & Forge availability honesty (E10, E26)
-  const ciEval = ciLoaded.evaluation;
+  // CI check & Forge availability honesty (E10, E26, E07/E32 SHA freshness)
+  const ciEval = ciLoaded.ciData !== null
+    ? evaluateCiStatus(ciLoaded.ciData, { expectedSha: resolvedPrSha })
+    : ciLoaded.evaluation;
   const ciStatus = ciEval.ci_status;
   const ciPassed = ciEval.ci_passed;
   if (ciStatus === 'fail') {
@@ -714,6 +789,7 @@ export function checkIntegration({
     ci_passed: ciPassed,
     ci_status: ciStatus,
     ci_checks: ciEval.checks,
+    ...(ciEval.ci_sha_fresh !== undefined ? { ci_sha_fresh: ciEval.ci_sha_fresh } : {}),
     receipt_valid: receiptValid,
     receipt_fresh: receiptFresh,
     self_approval: selfApproval,
