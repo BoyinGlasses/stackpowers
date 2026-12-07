@@ -334,15 +334,41 @@ test('babysitPR, shipPR, shipStack, postMergeAudit, and CLI sp integration subco
   const sha = gitHead(repoDir);
   execFileSync('git', ['-C', repoDir, 'checkout', '-b', 'feat/a'], { stdio: 'ignore' });
   fs.writeFileSync(path.join(repoDir, 'a.mjs'), 'export const a = 1;\n', 'utf8');
-  gitCommit(repoDir, 'feat: a');
+  const shaA = gitCommit(repoDir, 'feat: a');
   execFileSync('git', ['-C', repoDir, 'checkout', '-b', 'feat/b'], { stdio: 'ignore' });
   fs.writeFileSync(path.join(repoDir, 'b.mjs'), 'export const b = 1;\n', 'utf8');
-  gitCommit(repoDir, 'feat: b');
+  const shaB = gitCommit(repoDir, 'feat: b');
   execFileSync('git', ['-C', repoDir, 'checkout', 'main'], { stdio: 'ignore' });
+  fs.mkdirSync(path.join(repoDir, '.stackpowers', 'runs'), { recursive: true });
+  fs.writeFileSync(path.join(repoDir, '.stackpowers', 'runs', 'verify.log'), 'PASS\n', 'utf8');
+  const writeRcpt = (rel, identity) => {
+    const r = createReceipt({
+      contractId: 'stack-c1',
+      contractRevision: 1,
+      artifactIdentity: identity,
+      verifierId: 'v-ind',
+      verifierRevision: '1.0.0',
+      scenario: 'stack-ship',
+      properties: ['ship'],
+      command: 'node --test',
+      exitStatus: 0,
+      expected: 'pass',
+      observed: 'pass',
+      artifacts: ['.stackpowers/runs/verify.log'],
+      verdict: 'PASS',
+      actor: 'verifier-ind',
+    });
+    fs.writeFileSync(path.join(repoDir, rel), JSON.stringify(r, null, 2), 'utf8');
+    return path.join(repoDir, rel);
+  };
+  const mainReceiptPath = writeRcpt('.stackpowers/runs/main-receipt.json', sha);
+  writeRcpt('.stackpowers/runs/a-receipt.json', shaA);
+  writeRcpt('.stackpowers/runs/b-receipt.json', shaB);
   const babWait = babysitPR({
     repoDir,
     prHead: sha,
     ciPath: path.join(repoDir, 'ci-pending.json'),
+    receiptPath: mainReceiptPath,
   });
   assert.equal(babWait.exitCode, 2);
   assert.equal(babWait.action, 'wait-for-ci');
@@ -352,6 +378,7 @@ test('babysitPR, shipPR, shipStack, postMergeAudit, and CLI sp integration subco
     prHead: sha,
     authority: 'merge-ready',
     ciPath: path.join(repoDir, 'ci-pass.json'),
+    receiptPath: mainReceiptPath,
   });
   assert.equal(shipDenied.exitCode, 1);
   assert.equal(shipDenied.action, 'stop-at-authority');
@@ -369,7 +396,7 @@ test('babysitPR, shipPR, shipStack, postMergeAudit, and CLI sp integration subco
         worktree: null,
         depends_on: [],
         contract_ref: 'contract.json',
-        evidence_ref: null,
+        evidence_ref: '.stackpowers/runs/a-receipt.json',
         invalidated_by: [],
       },
       {
@@ -381,7 +408,7 @@ test('babysitPR, shipPR, shipStack, postMergeAudit, and CLI sp integration subco
         worktree: null,
         depends_on: ['A'],
         contract_ref: 'contract.json',
-        evidence_ref: null,
+        evidence_ref: '.stackpowers/runs/b-receipt.json',
         invalidated_by: [],
       },
     ],
@@ -393,7 +420,7 @@ test('babysitPR, shipPR, shipStack, postMergeAudit, and CLI sp integration subco
     authority: 'merge-ready',
     ciPath: path.join(repoDir, 'ci-pass.json'),
   });
-  assert.equal(stackOk.exitCode, 0);
+  assert.equal(stackOk.exitCode, 0, JSON.stringify(stackOk.results));
   assert.deepEqual(stackOk.order, ['A', 'B']);
 
   // postMergeAudit on trunk
@@ -417,9 +444,11 @@ test('babysitPR, shipPR, shipStack, postMergeAudit, and CLI sp integration subco
     'merge-ready',
     '--ci',
     path.join(repoDir, 'ci-pass.json'),
+    '--receipt',
+    mainReceiptPath,
     '--json',
   ]);
-  assert.equal(cliJson.status, 0);
+  assert.equal(cliJson.status, 0, cliJson.stdout);
   assert.equal(cliJson.json?.ready, true);
 
   const cliHuman = runSp([
@@ -437,8 +466,10 @@ test('babysitPR, shipPR, shipStack, postMergeAudit, and CLI sp integration subco
     'merge-ready',
     '--ci',
     path.join(repoDir, 'ci-pass.json'),
+    '--receipt',
+    mainReceiptPath,
   ]);
-  assert.equal(cliHuman.status, 0);
+  assert.equal(cliHuman.status, 0, cliHuman.stdout);
   assert.match(cliHuman.stdout, /integration check: status=READY ready=true/);
 });
 
@@ -643,4 +674,115 @@ test('regression E13/E07/E32: resolveAuthority contradictions, prHead without re
   assert.equal(wtRes.exitCode, 0, JSON.stringify(wtRes.results));
   assert.equal(wtRes.ready, true);
   assert.equal(wtRes.results[0].worktree, wtDir);
+});
+
+test('P1-1: missing trunk ref fails closed, ship endpoints require receipt, and stale CI commit SHA is rejected', (t) => {
+  const repoDir = makeTempGitRepo(t, (dir) => {
+    fs.writeFileSync(path.join(dir, 'index.mjs'), 'export const v = 1;\n', 'utf8');
+    fs.mkdirSync(path.join(dir, '.stackpowers', 'runs'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'runs', 'verify.log'), 'PASS\n', 'utf8');
+  });
+  const sha1 = gitHead(repoDir);
+  fs.writeFileSync(path.join(repoDir, 'index.mjs'), 'export const v = 2;\n', 'utf8');
+  const sha2 = gitCommit(repoDir, 'feat: v2');
+
+  const contract = {
+    id: 'p1-1-int',
+    revision: 1,
+    endpoint: 'deployed',
+    verification: { strategy: 'cli', driver: 'verify.mjs', independent_required: false },
+    authority: { allow_write: true, allow_merge: true, allow_deploy: true },
+  };
+  const receipt = createReceipt({
+    contractId: contract.id,
+    contractRevision: contract.revision,
+    repoDir,
+    verifierId: 'v1',
+    verifierRevision: '1.0.0',
+    scenario: 'p1-1',
+    properties: ['p1'],
+    command: 'node --test',
+    exitStatus: 0,
+    expected: 'pass',
+    observed: 'pass',
+    artifacts: ['.stackpowers/runs/verify.log'],
+    verdict: 'PASS',
+    actor: 'verifier-1',
+  });
+
+  // 1. Missing --trunk ref fails closed in checkTrunkDrift and checkIntegration
+  const missingTrunk = checkTrunkDrift(repoDir, sha2, 'nonexistent-trunk');
+  assert.equal(missingTrunk.ok, false);
+  assert.equal(missingTrunk.trunk_exists, false);
+  assert.ok(missingTrunk.blockers.some((b) => /nonexistent-trunk/.test(b)));
+
+  const missingTrunkInt = checkIntegration({
+    repoDir,
+    prHead: sha2,
+    trunk: 'nonexistent-trunk',
+    endpoint: 'merge-ready',
+    authority: 'merge-ready',
+    ciData: { status: 'pass', head_sha: sha2, checks: ['unit'] },
+    contract,
+    receipt,
+  });
+  assert.equal(missingTrunkInt.exitCode, 1);
+  assert.equal(missingTrunkInt.ready, false);
+  assert.ok(missingTrunkInt.blockers.some((b) => /nonexistent-trunk/.test(b)));
+
+  // 2. Omitted receipt for merge-ready, merged, and deployed fails closed even with independent_required=false
+  for (const ep of ['merge-ready', 'merged', 'deployed']) {
+    const noRcpt = checkIntegration({
+      repoDir,
+      prHead: sha2,
+      trunk: 'main',
+      endpoint: ep,
+      authority: ep,
+      ciData: { status: 'pass', head_sha: sha2, checks: ['unit'] },
+      contract,
+    });
+    assert.equal(noRcpt.ready, false, `Expected ${ep} without receipt not ready`);
+    assert.equal(noRcpt.exitCode, 2, `Expected ${ep} without receipt exitCode 2 BLOCKED`);
+    assert.equal(noRcpt.receipt_valid, false);
+    assert.ok(noRcpt.blockers.some((b) => /missing required evidence receipt/i.test(b)));
+  }
+
+  // 3. Stale CI commit SHA (head_sha / commit_sha / sha) rejected even when CI status is pass
+  for (const field of ['head_sha', 'commit_sha', 'sha']) {
+    const staleEval = evaluateCiStatus({ status: 'pass', [field]: sha1, checks: ['unit'] }, { expectedSha: sha2 });
+    assert.equal(staleEval.ci_passed, false, `Expected stale CI (${field}) rejected`);
+    assert.equal(staleEval.ci_status, 'fail');
+    assert.equal(staleEval.ci_sha_fresh, false);
+
+    const staleInt = checkIntegration({
+      repoDir,
+      prHead: sha2,
+      trunk: 'main',
+      endpoint: 'merge-ready',
+      authority: 'merge-ready',
+      ciData: { status: 'pass', [field]: sha1, checks: ['unit'] },
+      contract,
+      receipt,
+    });
+    assert.equal(staleInt.exitCode, 1);
+    assert.equal(staleInt.ready, false);
+    assert.equal(staleInt.ci_passed, false);
+    assert.equal(staleInt.ci_sha_fresh, false);
+    assert.ok(staleInt.blockers.some((b) => /stale ci report/i.test(b)));
+  }
+
+  // 4. Positive control: matching head_sha + existing trunk + fresh PASS receipt succeeds
+  const freshInt = checkIntegration({
+    repoDir,
+    prHead: sha2,
+    trunk: 'main',
+    endpoint: 'deployed',
+    authority: 'deployed',
+    ciData: { status: 'pass', head_sha: sha2, checks: [{ name: 'unit', status: 'pass', commit_sha: sha2 }] },
+    contract,
+    receipt,
+  });
+  assert.equal(freshInt.exitCode, 0, JSON.stringify(freshInt.blockers));
+  assert.equal(freshInt.ready, true);
+  assert.equal(freshInt.ci_sha_fresh, true);
 });
