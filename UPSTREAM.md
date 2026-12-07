@@ -1,6 +1,6 @@
 # Upstream Provenance, License Notices & Capability Matrix
 
-Stackpowers synthesizes engineering workflows, verification discipline, and plugin packaging patterns from two primary open-source foundations and four supporting references. No upstream repository is vendored wholesale; all reused ideas are adapted cleanly under compatible licensing.
+Stackpowers synthesizes engineering workflows, verification discipline, and plugin packaging patterns from two primary open-source foundations and four supporting references. No upstream repository is vendored wholesale. Where code is adapted directly—specifically frontmatter extraction, bootstrap injection, and child-session deduplication in `.opencode/plugins/stackpowers.js`, adapted from `obra/superpowers` under MIT—upstream attribution and license notices are preserved verbatim. All other concepts are independently implemented under compatible licensing.
 
 ---
 
@@ -10,6 +10,7 @@ Stackpowers synthesizes engineering workflows, verification discipline, and plug
 - **Repository:** `https://github.com/obra/superpowers`
 - **Pinned Snapshot:** Version `7.0.2`, commit `22f0b463e7a5e579904dd6211a520321035526f7` (`2026-11-03`)
 - **Local Observation Note:** Local clone at `C:\Users\habayakka\.superpowers` is at commit `6fd4507659784c351abbd2bc264c7162cfd386dc` (`v5.1.0`+1), while the installed official plugin cache holds `7.0.2`.
+- **Adapted Code Scope:** `.opencode/plugins/stackpowers.js` adapts YAML frontmatter stripping, bootstrap message injection, and child-session deduplication patterns from `obra/superpowers` under the MIT License. The upstream `Copyright (c) 2025 Jesse Vincent` notice is preserved in both `.opencode/plugins/stackpowers.js` and the Third-Party Notices section of [LICENSE](LICENSE).
 - **License:** MIT License (`Copyright (c) 2025 Jesse Vincent`)
 - **Verbatim Upstream Notice:**
   ```text
@@ -21,8 +22,9 @@ Stackpowers synthesizes engineering workflows, verification discipline, and plug
 ### 1.2 `cursor/plugins/pstack`
 - **Repository:** `https://github.com/cursor/plugins/tree/main/pstack`
 - **Pinned Snapshot:** Version `0.15.50`, commit `ee0b0d82edfc0b352f78943a4703b7866d0f98e6`
+- **Copied Code Scope:** Zero code is copied from `pstack`; all Stackpowers skills, playbooks, schemas, and `T0` Node CLI modules are original implementations informed only by conceptual design notes.
 - **Snapshot Caveat:** Counts, file paths, and commit hash originate from the Stackpowers handoff `07-sources.md` research notes; no local clone of `pstack` exists in this workspace environment.
-- **License:** MIT License (recorded at pinned snapshot `ee0b0d82edfc0b352f78943a4703b7866d0f98e6` in `07-sources.md`; re-verify before copying any literal upstream code).
+- **License:** MIT License (recorded at pinned snapshot `ee0b0d82edfc0b352f78943a4703b7866d0f98e6` in `07-sources.md`). Because no local checkout was inspected, the exact upstream `LICENSE` text and copyright holder at `ee0b0d82edfc0b352f78943a4703b7866d0f98e6` must be verified directly before any literal upstream code reuse.
 
 ---
 
