@@ -435,13 +435,6 @@ export function checkFreshness({
             message: `Working-tree receipt base SHA (${baseSha}) is stale vs HEAD (${currentHead})`,
           });
         }
-      } else if (!isDirtyRepo) {
-        mismatches.push({
-          field: 'artifact.identity',
-          expected: currentHead,
-          actual: artifactIdentity,
-          message: `Working-tree receipt (${artifactIdentity}) is not bound to HEAD (${currentHead})`,
-        });
       }
       if (isDirtyRepo) {
         mismatches.push({
@@ -450,6 +443,13 @@ export function checkFreshness({
           actual: `dirty (${gitState.dirtyFiles.length} uncommitted change(s))`,
           dirty_files: gitState.dirtyFiles,
           message: `Working-tree receipt (${artifactIdentity}) cannot satisfy commit-bound freshness while repository has uncommitted changes`,
+        });
+      } else {
+        mismatches.push({
+          field: 'artifact.kind',
+          expected: 'git-commit',
+          actual: 'working-tree',
+          message: `Working-tree receipt (${artifactIdentity}) is not commit-bound to HEAD (${currentHead}); re-verify on a clean commit to emit a git-commit receipt`,
         });
       }
     } else {
