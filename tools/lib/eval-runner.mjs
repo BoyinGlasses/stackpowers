@@ -736,9 +736,12 @@ async function evaluateScenario(def, rootDir, context = {}) {
                 const detailMatch = matrix.match(detailRowRe);
                 const detailStatus = detailMatch ? detailMatch[1].trim().toLowerCase() : null;
                 evidence.push(`matrix[${hostName}]=${declaredStatus} (summary=${info.verdict})`);
+                const badLabel = !declaredStatus || /^live-tested\b/i.test(declaredStatus)
+                  ? declaredStatus
+                  : (detailStatus && /^live-tested\b/i.test(detailStatus) ? detailStatus : null);
                 failNegIf(
-                  !declaredStatus || /^live-tested\b/i.test(declaredStatus) || (detailStatus && /^live-tested\b/i.test(detailStatus)),
-                  `Host "${hostName}" recorded BLOCKED in evals/transcripts/summary.json but adapters/MATRIX.md labels it "${declaredStatus || detailStatus}"`,
+                  !declaredStatus || badLabel !== null,
+                  `Host "${hostName}" recorded BLOCKED in evals/transcripts/summary.json but adapters/MATRIX.md labels it "${badLabel}"`,
                 );
               }
             }
