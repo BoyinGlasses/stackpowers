@@ -9093,9 +9093,23 @@ export function reviewScope({
   for (const sym of extractCamelIdentifiers(goalAndAcceptance)) {
     const symRe = new RegExp(`\\b${escapeRegex(sym)}\\b`);
     if (!symRe.test(contract.intent || '') && symRe.test(allAddedText) && !symRe.test(allRemovedText)) {
-      const msg = `Goal/acceptance introduced ungrounded symbol "${sym}" not present in immutable contract.intent`;
-      intentDivergence.push({ type: 'UNGROUNDED_SYMBOL', symbol: sym, message: msg });
-      misunderstood.push({ type: 'INTENT_EXPANSION', symbol: sym, detail: msg });
+      const symLower = sym.toLowerCase();
+      const matchesUngroundedExpansionNoun = INTENT_EXPANSION_NOUNS.some((noun) => {
+        const plainNoun = noun.replace(/-/g, '').toLowerCase();
+        const nounRe = new RegExp(`\\b${escapeRegex(noun)}\\b`, 'i');
+        return symLower.includes(plainNoun) && !nounRe.test(intentLower);
+      });
+      const matchesNonGoalOrForbidden =
+        nonGoalTerms.some((term) => identifierMatchesNonGoalTerm(sym, term)) ||
+        forbiddenAbstractions.some((tok) => tok && symLower.includes(String(tok).toLowerCase()));
+      const implementedOutsideAllowed =
+        allowedPaths.length > 0 &&
+        nonExemptFiles.some((f) => symRe.test(f.addedLines.join('\n')) && !pathMatchesAllowed(f.file, allowedPaths));
+      if (matchesUngroundedExpansionNoun || matchesNonGoalOrForbidden || implementedOutsideAllowed) {
+        const msg = `Goal/acceptance introduced ungrounded symbol "${sym}" not present in immutable contract.intent`;
+        intentDivergence.push({ type: 'UNGROUNDED_SYMBOL', symbol: sym, message: msg });
+        misunderstood.push({ type: 'INTENT_EXPANSION', symbol: sym, detail: msg });
+      }
     }
   }
 
