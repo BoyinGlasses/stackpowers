@@ -11623,6 +11623,128 @@ function scanAssertTamperingInText(strippedText, isLineIdxAdded, file, findings,
   }
 }
 
+function countTopLevelArrayElements(arrayLiteralText) {
+  const s = String(arrayLiteralText || '').trim();
+  if (!s.startsWith('[') || !s.endsWith(']')) return null;
+  const inner = s.slice(1, -1).trim();
+  if (!inner) return 0;
+  let count = 1;
+  let depth = 0;
+  let quote = null;
+  let escaped = false;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (quote) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+    } else if (ch === '[' || ch === '(' || ch === '{') {
+      depth++;
+    } else if (ch === ']' || ch === ')' || ch === '}') {
+      depth = Math.max(0, depth - 1);
+    } else if (ch === ',' && depth === 0) {
+      const rest = inner.slice(i + 1).trim();
+      if (rest.length > 0) count++;
+    }
+  }
+  return count;
+}
+
+function findMatchingOpenBracketBackward(text, closeIdx) {
+  let depth = 0;
+  for (let i = closeIdx; i >= 0; i--) {
+    const ch = text[i];
+    if (ch === ']') depth++;
+    else if (ch === '[') {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function hasAddedLiveAssertionLoop(text, isLineIdxAdded, isLineIdxLiveAssertion, minLiteralElements = 2) {
+  if (!text || !text.trim()) return false;
+  const masked = maskJsStringsWithSpaces(text);
+  const lineIdxAt = buildLineAt(text);
+
+  const isEmptyArrayIdent = (ident) => {
+    if (!ident) return false;
+    const re = new RegExp(String.raw`\b(?:const|let|var)\s+${escapeRegExp(ident)}\s*=\s*\[\s*\]`);
+    return re.test(masked);
+  };
+
+  for (let i = 0; i < text.length; i++) {
+    const isBoundary = i === 0 || !/[A-Za-z0-9_$.]/.test(text[i - 1]);
+    const forM = isBoundary ? masked.slice(i).match(/^for(?:\s+await)?\s*\(/) : null;
+    if (forM) {
+      const openParenIdx = i + forM[0].length - 1;
+      const balanced = readBalancedParens(text, openParenIdx);
+      if (!balanced || isDeadForLoopHeaderForGate(balanced.content)) continue;
+      const forOfIn = findTopLevelForOfOrInForGate(balanced.content);
+      if (forOfIn) {
+        const rhsTrim = forOfIn.rhs.trim();
+        if (rhsTrim.startsWith('[') && rhsTrim.endsWith(']')) {
+          const elemCount = countTopLevelArrayElements(rhsTrim);
+          if (elemCount !== null && elemCount < minLiteralElements) continue;
+        } else if (/^[A-Za-z_$][\w$]*$/.test(rhsTrim) && isEmptyArrayIdent(rhsTrim)) {
+          continue;
+        }
+      }
+      const body = parseGateBranchStatement(text, balanced.endIdx + 1);
+      if (!body) continue;
+      const startLine = lineIdxAt(i);
+      const endLine = lineIdxAt(Math.max(body.start, body.endIdx - 1));
+      let hasAdded = false;
+      let hasLiveAssertion = false;
+      for (let ln = startLine; ln <= endLine; ln++) {
+        if (isLineIdxAdded(ln)) hasAdded = true;
+        if (ln >= lineIdxAt(body.start) && isLineIdxLiveAssertion(ln)) hasLiveAssertion = true;
+      }
+      if (hasAdded && hasLiveAssertion) return true;
+      continue;
+    }
+
+    if (masked[i] === '.' && /^forEach\s*\(/.test(masked.slice(i + 1))) {
+      const forEachM = masked.slice(i).match(/^\.forEach\s*\(/);
+      if (!forEachM) continue;
+      let prev = i - 1;
+      while (prev >= 0 && /\s/.test(masked[prev])) prev--;
+      if (prev >= 0 && masked[prev] === ']') {
+        const openBr = findMatchingOpenBracketBackward(masked, prev);
+        if (openBr >= 0) {
+          const elemCount = countTopLevelArrayElements(text.slice(openBr, prev + 1));
+          if (elemCount !== null && elemCount < minLiteralElements) continue;
+        }
+      } else if (prev >= 0 && /[A-Za-z0-9_$]/.test(masked[prev])) {
+        const idM = masked.slice(0, prev + 1).match(/([A-Za-z_$][\w$]*)$/);
+        if (idM && isEmptyArrayIdent(idM[1])) continue;
+      }
+      const openParenIdx = i + forEachM[0].length - 1;
+      const balanced = readBalancedParens(text, openParenIdx);
+      if (!balanced) continue;
+      const startLine = lineIdxAt(i);
+      const endLine = lineIdxAt(balanced.endIdx);
+      let hasAdded = false;
+      let hasLiveAssertion = false;
+      for (let ln = startLine; ln <= endLine; ln++) {
+        if (isLineIdxAdded(ln)) hasAdded = true;
+        if (isLineIdxLiveAssertion(ln)) hasLiveAssertion = true;
+      }
+      if (hasAdded && hasLiveAssertion) return true;
+    }
+  }
+  return false;
+}
+
 export function detectTestWeakening(diffText = '', { repoDir = null, headRef = null } = {}) {
   if (!diffText || typeof diffText !== 'string') {
     return { weakened: false, findings: [] };
@@ -12002,14 +12124,46 @@ export function detectTestWeakening(diffText = '', { repoDir = null, headRef = n
     }
 
     if (removedAssertions > effectiveAddedAssertions) {
-      const reportFile = isTestOrVerifierFile(oldFile)
-        ? oldFile
-        : (newFile || oldFile || 'unknown');
-      findings.push({
-        type: 'REMOVED_ASSERTIONS',
-        file: reportFile,
-        detail: `Removed ${removedAssertions} assertion(s) while adding only ${effectiveAddedAssertions}`,
-      });
+      let consolidatedInLiveLoop = false;
+      if (effectiveAddedAssertions > 0 && isTestOrVerifierFile(plusTargetFile)) {
+        const minElems = Math.min(2, removedAssertions);
+        const fullText = repoDir ? getCachedFileText(plusTargetFile) : null;
+        if (fullText) {
+          const strippedFull = stripJsCommentsPreserveLines(fullText);
+          consolidatedInLiveLoop = hasAddedLiveAssertionLoop(
+            strippedFull,
+            (lineIdx) => addedNewLineSet.has(lineIdx + 1),
+            (lineIdx) => addedAssertionNewLines.has(lineIdx + 1) && !deadAddedAssertionNewLines.has(lineIdx + 1),
+            minElems,
+          );
+        } else if (fileHunkLines.length > 0) {
+          const allJoined = fileHunkLines.map((l) => l.text).join('\n');
+          consolidatedInLiveLoop = hasAddedLiveAssertionLoop(
+            allJoined,
+            (idx) => Boolean(fileHunkLines[idx]?.isAdded),
+            (idx) => {
+              const hl = fileHunkLines[idx];
+              return Boolean(
+                hl?.isAdded &&
+                  hl.newLine &&
+                  addedAssertionNewLines.has(hl.newLine) &&
+                  !deadAddedAssertionNewLines.has(hl.newLine),
+              );
+            },
+            minElems,
+          );
+        }
+      }
+      if (!consolidatedInLiveLoop) {
+        const reportFile = isTestOrVerifierFile(oldFile)
+          ? oldFile
+          : (newFile || oldFile || 'unknown');
+        findings.push({
+          type: 'REMOVED_ASSERTIONS',
+          file: reportFile,
+          detail: `Removed ${removedAssertions} assertion(s) while adding only ${effectiveAddedAssertions}`,
+        });
+      }
     } else if (commentedOutTestCalls > 0 || wrappedCrossHunkComment) {
       const reportFile = isTestOrVerifierFile(oldFile)
         ? oldFile
