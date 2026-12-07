@@ -142,6 +142,16 @@ function isNonEmptyString(v) {
   return typeof v === 'string' && v.trim().length > 0;
 }
 
+function isContainedPath(candidatePath, baseDirPath) {
+  const normBase = path.resolve(baseDirPath);
+  const normTarget = path.resolve(candidatePath);
+  const rel =
+    process.platform === 'win32'
+      ? path.relative(normBase.toLowerCase(), normTarget.toLowerCase())
+      : path.relative(normBase, normTarget);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
 export function resolveContractOwners(contract) {
   if (!contract || typeof contract !== 'object') return [];
   const owners = [];
@@ -307,18 +317,51 @@ export function validateReceipt(receipt, { baseDir = process.cwd() } = {}) {
           message: 'PASS verdict requires at least one existing artifact path in artifacts[]',
         });
       }
+      const resolvedBase = path.resolve(baseDir);
+      let realBase = resolvedBase;
+      try {
+        if (fs.existsSync(resolvedBase)) {
+          realBase = fs.realpathSync(resolvedBase);
+        }
+      } catch {
+        realBase = resolvedBase;
+      }
       for (const artPath of receipt.artifacts) {
         if (!isNonEmptyString(artPath)) {
           errors.push({ code: 'E31_BAD_ARTIFACT_PATH', field: 'artifacts', message: 'Empty artifact path entry' });
           continue;
         }
-        const resolved = path.isAbsolute(artPath) ? artPath : path.resolve(baseDir, artPath);
+        const resolved = path.isAbsolute(artPath) ? path.resolve(artPath) : path.resolve(resolvedBase, artPath);
+        if (!isContainedPath(resolved, resolvedBase)) {
+          errors.push({
+            code: 'E31_ARTIFACT_PATH_TRAVERSAL',
+            field: 'artifacts',
+            path: artPath,
+            message: `Evidence artifact path escapes baseDir (${resolvedBase}): ${artPath}`,
+          });
+          continue;
+        }
         if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
           errors.push({
             code: 'E31_ARTIFACT_NOT_FOUND',
             field: 'artifacts',
             path: artPath,
             message: `Evidence artifact path does not exist on disk: ${artPath}`,
+          });
+          continue;
+        }
+        let realTarget = resolved;
+        try {
+          realTarget = fs.realpathSync(resolved);
+        } catch {
+          realTarget = resolved;
+        }
+        if (!isContainedPath(realTarget, realBase)) {
+          errors.push({
+            code: 'E31_ARTIFACT_PATH_TRAVERSAL',
+            field: 'artifacts',
+            path: artPath,
+            message: `Evidence artifact realpath escapes baseDir (${realBase}): ${artPath}`,
           });
         }
       }
