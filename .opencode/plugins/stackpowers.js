@@ -1,6 +1,12 @@
 /**
  * Stackpowers plugin for OpenCode (dual V1 + V2 ESM compatible).
  * Zero external runtime dependencies.
+ *
+ * Portions of the frontmatter extraction, bootstrap injection, and
+ * child-session caching logic are adapted from obra/superpowers
+ * (https://github.com/obra/superpowers), Copyright (c) 2025 Jesse Vincent,
+ * licensed under the MIT License. See LICENSE (Third-Party Notices) and
+ * UPSTREAM.md for full attribution and license terms.
  */
 
 import fs from 'node:fs';
