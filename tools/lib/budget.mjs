@@ -1,4 +1,5 @@
 import { checkFreshness, resolveContractOwners, validateReceipt } from './evidence.mjs';
+import { detectHostCapabilities } from './trigger-lint.mjs';
 
 export const TELEMETRY_UNAVAILABLE = 'unavailable';
 
@@ -444,6 +445,8 @@ export function routeBudget({
   const normalizedHost = typeof host === 'string' && host.trim() ? host.trim().toLowerCase() : null;
   let hostStatus = null;
   let hostNote = null;
+  let opencodeBinaryAvailable = null;
+  let opencodeAdapterVerified = null;
 
   if (normalizedHost) {
     if (normalizedHost === 'cursor' || !SUPPORTED_HOSTS.has(normalizedHost)) {
@@ -464,6 +467,9 @@ export function routeBudget({
     }
 
     if (normalizedHost === 'opencode') {
+      const opencodeCap = detectHostCapabilities().opencode;
+      opencodeBinaryAvailable = Boolean(opencodeCap?.binary_available);
+      opencodeAdapterVerified = false;
       hostStatus = 'unverified-live';
       if (normalizedStepType === 'semantic') {
         return {
@@ -473,15 +479,21 @@ export function routeBudget({
           unsupported: false,
           host: normalizedHost,
           host_status: 'unverified-live',
+          binary_available: opencodeBinaryAvailable,
+          adapter_verified: false,
           tier: null,
           executor: null,
           model_required: false,
-          reason: 'E10: Host "opencode" is unverified-live in this environment; semantic model routing is blocked.',
+          reason: opencodeBinaryAvailable
+            ? 'E10: Host "opencode" binary is installed, but adapter is unverified-live (adapter_verified=false); semantic model routing is blocked.'
+            : 'E10: Host "opencode" is unverified-live in this environment; semantic model routing is blocked.',
           cost_per_accepted_pr: TELEMETRY_UNAVAILABLE,
           metrics: normalizeTelemetry(),
         };
       }
-      hostNote = 'Host "opencode" is unverified-live; deterministic T0 tool execution runs locally via Node.';
+      hostNote = opencodeBinaryAvailable
+        ? 'Host "opencode" binary detected, but adapter is unverified-live; deterministic T0 tool execution runs locally via Node.'
+        : 'Host "opencode" is unverified-live; deterministic T0 tool execution runs locally via Node.';
     } else {
       hostStatus = 'supported';
     }
@@ -538,6 +550,8 @@ export function routeBudget({
     risk: normalizedRisk,
     host: normalizedHost,
     ...(hostStatus ? { host_status: hostStatus } : {}),
+    ...(opencodeBinaryAvailable !== null ? { binary_available: opencodeBinaryAvailable } : {}),
+    ...(opencodeAdapterVerified !== null ? { adapter_verified: opencodeAdapterVerified } : {}),
     ...(hostNote ? { host_note: hostNote } : {}),
     tier,
     executor,
