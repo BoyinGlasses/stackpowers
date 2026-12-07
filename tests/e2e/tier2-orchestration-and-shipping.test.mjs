@@ -730,12 +730,17 @@ describe('Tier 2 — F11: Eval Runner & Gate Integrity Negative Guards', () => {
     const posWrapper = path.join(tmpRoot, 'wrapper-positive.mjs');
     const negWrapper = path.join(tmpRoot, 'wrapper-false-green.mjs');
 
-    const writeWrapper = (outFile, variant, logDir, outReceipt) => {
+    const writeWrapper = (outFile, defaultVariant, defaultLogDir, defaultReceipt) => {
       fs.writeFileSync(
         outFile,
         [
           "import { spawnSync } from 'node:child_process';",
-          `const r = spawnSync(process.execPath, [${JSON.stringify(driverPath)}, '--variant', ${JSON.stringify(variant)}, '--log-dir', ${JSON.stringify(logDir)}, '--out-receipt', ${JSON.stringify(outReceipt)}, '--json'], { stdio: 'inherit', shell: false });`,
+          "const negArg = process.argv[2] || process.env.SP_NEGATIVE_CONTROL_PATH || '';",
+          `const isNeg = /false-green/i.test(negArg);`,
+          `const variant = isNeg ? 'false-green' : ${JSON.stringify(defaultVariant)};`,
+          `const logDir = isNeg ? ${JSON.stringify(negLogDir)} : ${JSON.stringify(defaultLogDir)};`,
+          `const outReceipt = isNeg ? ${JSON.stringify(negReceipt)} : ${JSON.stringify(defaultReceipt)};`,
+          `const r = spawnSync(process.execPath, [${JSON.stringify(driverPath)}, '--variant', variant, '--log-dir', logDir, '--out-receipt', outReceipt, '--json'], { stdio: 'inherit', shell: false });`,
           'process.exit(r.status ?? 1);',
           '',
         ].join('\n'),
