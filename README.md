@@ -137,10 +137,13 @@ Full 8-area capability breakdown, verification scope limits (including offline o
 
 ## Verification, evals, and releases
 
-Run the test suite, strict manifest validator, and 32-scenario eval suite locally:
+Run the full test suite (unit + E2E + Tier 5 adversarial), targeted test suites, strict manifest validator, and 32-scenario eval suite locally:
 
 ```bash
-npm test
+npm test              # runs all suites: unit + E2E + Tier 5 adversarial
+npm run test:unit     # unit/module suites (tests/m*.test.mjs)
+npm run test:e2e      # end-to-end suites (tests/e2e/*.test.mjs)
+npm run test:tier5    # adversarial suite (tests/tier5-adversarial.test.mjs)
 npm run validate
 node bin/sp.mjs eval run --tier all --json
 node bin/sp.mjs eval baseline --json
@@ -148,15 +151,15 @@ node bin/sp.mjs eval baseline --json
 
 ### Guardrail baseline (`eval baseline`)
 
-`sp eval baseline` runs 6 held-constant checks (`C1` to `C6`) across `fixtures/mini-app-csv`, `fixtures/multi-task-repo`, and `fixtures/shipping-repo`, comparing plain `node --test` (`baseline_unit_only`) against Stackpowers' deterministic CLI checks:
+`sp eval baseline` is a deterministic `T0` guardrail ablation running 6 held-constant checks (`C1` to `C6`) across `fixtures/mini-app-csv`, `fixtures/multi-task-repo`, and `fixtures/shipping-repo`, comparing plain `node --test` (`baseline_unit_only`) against Stackpowers' deterministic CLI checks:
 
 - `baseline_unit_only` caught `1/6` checks (known-bad CSV logic). It missed a mocked false-green CLI failure, overengineered abstractions, owner self-approval, DAG cycles and branch collisions, and unauthorized merge escalation.
 - `stackpowers` deterministic tools caught `6/6` checks.
-- `sp eval baseline` marks upstream frameworks (`superpowers` and `pstack`) as `not-executed` because fair head-to-head comparison requires controlled live LLM trials, and keeps unmeasured token and cost metrics as `"unavailable"`. Details live in `evals/README.md` and `evals/records/baseline-comparison.json`.
+- `sp eval baseline` marks upstream frameworks (`superpowers` and `pstack`) as `not-executed` until controlled live LLM A/B trials run, and keeps unmeasured token and cost metrics as `"unavailable"`. Orchestration (`sp graph`, `sp task`) and shipping (`sp integration`) are currently verified via deterministic `T0` CLI tests and local git repos (live multi-subagent sessions and remote GitHub/GitLab forge PR/CI integration remain unverified offline). Details live in `evals/README.md` and `evals/records/baseline-comparison.json`.
 
 ### Release packaging
 
-Build a self-validated `unified/` package plus clean per-host bundles (`hosts/claude`, `hosts/agy`, `hosts/codex`, `hosts/opencode`), `SHA256SUMS.txt`, and `release-manifest.json`:
+Build a self-validated `unified/` package (bundling `evals/` and `fixtures/` so `sp eval` works standalone) plus lean per-host bundles (`hosts/claude`, `hosts/agy`, `hosts/codex`, `hosts/opencode`, where `sp eval` returns `exit 2` `BLOCKED`), `SHA256SUMS.txt`, and `release-manifest.json`:
 
 ```bash
 node tools/package-release.mjs --out dist --json
@@ -168,7 +171,7 @@ See [docs/release-and-packaging.md](docs/release-and-packaging.md) for pre-relea
 
 - [Architecture](docs/architecture.md): plugin-only boundary, five-layer layout, and `.stackpowers/` state model.
 - [CLI Reference](docs/cli-reference.md): all 13 `sp` commands, flags, exit codes, and JSON schemas.
-- [Host Compatibility](docs/host-compatibility.md) and [Cross-Host Adapter Matrix](adapters/MATRIX.md): live-tested vs `unverified-live` capabilities and `E10` fallbacks.
+- [Host Compatibility](docs/host-compatibility.md) and [Cross-Host Adapter Matrix](adapters/MATRIX.md): live-tested vs manifest-and-hook-validated vs `unverified-live` capabilities and `E10` fallbacks.
 - [Release and Packaging](docs/release-and-packaging.md): unified and per-host bundling rules.
 - [Optional Integrations](integrations/README.md): guides for GitHub/GitLab, Playwright, Linear, databases, code intelligence, docs, and observability.
 - [Changelog](CHANGELOG.md): release history starting at `0.1.0`.
