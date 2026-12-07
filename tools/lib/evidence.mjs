@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { probeGitState } from './checkpoint.mjs';
 
 export const REQUIRED_RECEIPT_FIELDS = [
   'contract_id',
@@ -36,6 +37,43 @@ export function resolveGitHead(repoDir) {
   } catch {
     return null;
   }
+}
+
+function parsePorcelainStatusPath(line) {
+  let p = String(line || '').slice(3).trim();
+  const arrowIdx = p.indexOf(' -> ');
+  if (arrowIdx !== -1) p = p.slice(arrowIdx + 4).trim();
+  if (p.startsWith('"') && p.endsWith('"') && p.length >= 2) {
+    p = p.slice(1, -1);
+  }
+  return p.replace(/\\/g, '/').replace(/^\.\//, '');
+}
+
+function isIgnorableUntrackedStateLine(porcelainLine) {
+  if (!String(porcelainLine || '').startsWith('?? ')) return false;
+  const rel = parsePorcelainStatusPath(porcelainLine);
+  return (
+    rel.startsWith('.stackpowers/runs/') ||
+    rel === '.stackpowers/receipt.json' ||
+    rel === '.stackpowers/history.json' ||
+    rel === '.stackpowers/checkpoint.json' ||
+    rel === '.stackpowers/contract.json' ||
+    rel === '.stackpowers/feature-map.json' ||
+    rel === '.stackpowers/deferred-work.md'
+  );
+}
+
+export function probeRepoCleanliness(repoDir) {
+  const git = probeGitState(repoDir);
+  if (!git.isGitRepo) {
+    return { ...git, dirty: false, dirtyFiles: [] };
+  }
+  const dirtyFiles = git.dirtyFiles.filter((line) => !isIgnorableUntrackedStateLine(line));
+  return {
+    ...git,
+    dirty: dirtyFiles.length > 0,
+    dirtyFiles,
+  };
 }
 
 export function computeFileSha256(filePath) {
@@ -327,14 +365,61 @@ export function checkFreshness({
     }
   }
 
-  const currentHead = headSha || resolveGitHead(repoDir);
-  if (currentHead && receipt?.artifact?.identity !== currentHead) {
-    mismatches.push({
-      field: 'artifact.identity',
-      expected: currentHead,
-      actual: receipt?.artifact?.identity ?? null,
-      message: `Receipt artifact.identity (${receipt?.artifact?.identity}) is stale vs HEAD (${currentHead})`,
-    });
+  const gitState = repoDir ? probeRepoCleanliness(repoDir) : null;
+  const currentHead = headSha || gitState?.head || resolveGitHead(repoDir);
+  const isDirtyRepo = Boolean(gitState?.isGitRepo && gitState.dirty);
+  const artifactKind = receipt?.artifact?.kind || 'git-commit';
+  const artifactIdentity = receipt?.artifact?.identity ?? null;
+
+  if (currentHead) {
+    if (artifactKind === 'working-tree') {
+      const prefix = 'working-tree@';
+      if (typeof artifactIdentity === 'string' && artifactIdentity.startsWith(prefix)) {
+        const baseSha = artifactIdentity.slice(prefix.length);
+        if (baseSha !== currentHead) {
+          mismatches.push({
+            field: 'artifact.identity',
+            expected: currentHead,
+            actual: artifactIdentity,
+            message: `Working-tree receipt base SHA (${baseSha}) is stale vs HEAD (${currentHead})`,
+          });
+        }
+      } else if (!isDirtyRepo) {
+        mismatches.push({
+          field: 'artifact.identity',
+          expected: currentHead,
+          actual: artifactIdentity,
+          message: `Working-tree receipt (${artifactIdentity}) is not bound to HEAD (${currentHead})`,
+        });
+      }
+      if (isDirtyRepo) {
+        mismatches.push({
+          field: 'artifact.working_tree',
+          expected: 'clean',
+          actual: `dirty (${gitState.dirtyFiles.length} uncommitted change(s))`,
+          dirty_files: gitState.dirtyFiles,
+          message: `Working-tree receipt (${artifactIdentity}) cannot satisfy commit-bound freshness while repository has uncommitted changes`,
+        });
+      }
+    } else {
+      if (artifactIdentity !== currentHead) {
+        mismatches.push({
+          field: 'artifact.identity',
+          expected: currentHead,
+          actual: artifactIdentity,
+          message: `Receipt artifact.identity (${artifactIdentity}) is stale vs HEAD (${currentHead})`,
+        });
+      }
+      if (artifactKind === 'git-commit' && isDirtyRepo) {
+        mismatches.push({
+          field: 'artifact.working_tree',
+          expected: 'clean',
+          actual: `dirty (${gitState.dirtyFiles.length} uncommitted change(s))`,
+          dirty_files: gitState.dirtyFiles,
+          message: `Uncommitted working-tree changes (${gitState.dirtyFiles.length} file(s)) invalidate git-commit receipt (${artifactIdentity})`,
+        });
+      }
+    }
   }
 
   const expectedVerifierRev = verifierRevision || (verifierPath ? computeFileSha256(verifierPath) : null);
@@ -351,9 +436,9 @@ export function checkFreshness({
     return { fresh: true, justified: false, mismatches: [], code: null };
   }
 
-  // Check explicit equivalence justification (must not be self-approved by contract owner, task owner/history, or receipt actor,
-  // and must NEVER bypass a contract_id mismatch)
-  const hasContractIdMismatch = mismatches.some((m) => m.field === 'contract_id');
+  // Explicit equivalence justification may ONLY justify artifact.identity mismatch (e.g. docs-only commit per E24);
+  // it can NEVER bypass contract_id, contract_revision, verifier.revision, or dirty working-tree mismatches.
+  const onlyIdentityMismatch = mismatches.every((m) => m.field === 'artifact.identity');
   const eq = receipt?.equivalence_justification;
   const disallowedApprovers = new Set([
     ...resolveContractOwners(contract),
@@ -365,7 +450,7 @@ export function checkFreshness({
   const approvedBy = isNonEmptyString(eq?.approved_by) ? eq.approved_by.trim() : null;
   const actor = isNonEmptyString(receipt?.actor) ? receipt.actor.trim() : null;
   const hasJustification =
-    !hasContractIdMismatch &&
+    onlyIdentityMismatch &&
     eq &&
     typeof eq === 'object' &&
     isNonEmptyString(eq.reason) &&
