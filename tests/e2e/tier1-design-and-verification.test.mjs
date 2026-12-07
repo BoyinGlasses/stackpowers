@@ -288,8 +288,21 @@ describe('Tier 1 — F06: Verification Capabilities', () => {
     const tmpRepo = makeTempGitRepo(
       (dir) => {
         fs.mkdirSync(path.join(dir, 'verify'), { recursive: true });
-        fs.writeFileSync(path.join(dir, 'verify', 'good.mjs'), 'process.exit(0);\n', 'utf8');
-        fs.writeFileSync(path.join(dir, 'verify', 'bad.mjs'), 'process.exit(1);\n', 'utf8');
+        fs.writeFileSync(
+          path.join(dir, 'verify', 'good.mjs'),
+          [
+            "import assert from 'node:assert/strict';",
+            "const target = process.argv[2];",
+            'if (target) {',
+            '  const mod = await import(new URL(target, import.meta.url).href);',
+            '  assert.equal(mod.ok, true);',
+            '}',
+            'process.exit(0);',
+            '',
+          ].join('\n'),
+          'utf8'
+        );
+        fs.writeFileSync(path.join(dir, 'verify', 'bad.mjs'), 'export const ok = false;\n', 'utf8');
         writeJson(
           path.join(dir, '.stackpowers', 'contract.json'),
           buildContractFixture({ id: 'task-f06-04', revision: 1 })
