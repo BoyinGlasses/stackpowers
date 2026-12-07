@@ -70,16 +70,28 @@ test('sp verify run executes isolated mini-app-csv driver with feature-map and w
   assert.equal(valRes.json.pass_eligible, true);
 });
 
-test('E06 & E19: standalone negative control passes when caught and fails when uncaught', (t) => {
+test('E06 & E19: negative control calibration passes when driver catches bad target and fails when uncaught', (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-m2-verify-neg-'));
   t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
 
   const good = path.join(tmpDir, 'good.mjs');
   const bad = path.join(tmpDir, 'bad.mjs');
   const hollowCtrl = path.join(tmpDir, 'hollow-ctrl.mjs');
-  fs.writeFileSync(good, 'process.exit(0);\n');
-  fs.writeFileSync(bad, 'process.exit(1);\n');
-  fs.writeFileSync(hollowCtrl, 'process.exit(0);\n');
+  fs.writeFileSync(
+    good,
+    [
+      "import assert from 'node:assert/strict';",
+      'const target = process.argv[2];',
+      'if (target) {',
+      '  const mod = await import(new URL(target, import.meta.url).href);',
+      '  assert.equal(mod.ok, true);',
+      '}',
+      'process.exit(0);',
+      '',
+    ].join('\n'),
+  );
+  fs.writeFileSync(bad, 'export const ok = false;\n');
+  fs.writeFileSync(hollowCtrl, 'export const ok = true;\n');
 
   const caughtRes = runSp([
     'verify',
