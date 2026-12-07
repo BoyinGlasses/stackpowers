@@ -309,31 +309,46 @@ function readGitCommit(rootDir) {
 
 function readSupportStatuses(rootDir) {
   const statuses = {
-    claude: 'live-tested',
+    claude: 'manifest-and-hook-validated',
     agy: 'live-tested',
     codex: 'live-tested',
     opencode: 'unverified-live',
     cursor: 'unsupported',
   };
   const matrixPath = path.join(rootDir, 'adapters', 'MATRIX.md');
-  if (!fs.existsSync(matrixPath)) return statuses;
+  if (fs.existsSync(matrixPath)) {
+    const text = fs.readFileSync(matrixPath, 'utf8');
+    if (/\*\*OpenCode[^|]*\|\s*[^|]*\|\s*`([^`]+)`/i.test(text)) {
+      statuses.opencode = RegExp.$1;
+    }
+    if (/\*\*Cursor[^|]*\|\s*[^|]*\|\s*`([^`]+)`/i.test(text)) {
+      statuses.cursor = RegExp.$1;
+    }
+    for (const [label, key] of [
+      ['Claude Code', 'claude'],
+      ['Antigravity', 'agy'],
+      ['Codex CLI', 'codex'],
+    ]) {
+      const re = new RegExp(`\\*\\*${label}[^|]*\\|\\s*[^|]*\\|\\s*\`([^\`]+)\``, 'i');
+      const m = text.match(re);
+      if (m) statuses[key] = m[1];
+    }
+  }
 
-  const text = fs.readFileSync(matrixPath, 'utf8');
-  if (/\*\*OpenCode[^|]*\|\s*[^|]*\|\s*`([^`]+)`/i.test(text)) {
-    statuses.opencode = RegExp.$1;
+  // E10 honesty guard: never emit live-tested for a host whose recorded live session was BLOCKED/FAIL
+  const summaryPath = path.join(rootDir, 'evals', 'transcripts', 'summary.json');
+  if (fs.existsSync(summaryPath)) {
+    try {
+      const summary = JSON.parse(fs.readFileSync(summaryPath, 'utf8'));
+      const claudeVerdict = summary?.hosts?.claude?.verdict;
+      if (claudeVerdict && claudeVerdict !== 'PASS' && statuses.claude === 'live-tested') {
+        statuses.claude = 'manifest-and-hook-validated';
+      }
+    } catch {
+      // Ignore unreadable summary and keep MATRIX.md / default status
+    }
   }
-  if (/\*\*Cursor[^|]*\|\s*[^|]*\|\s*`([^`]+)`/i.test(text)) {
-    statuses.cursor = RegExp.$1;
-  }
-  for (const [label, key] of [
-    ['Claude Code', 'claude'],
-    ['Antigravity', 'agy'],
-    ['Codex CLI', 'codex'],
-  ]) {
-    const re = new RegExp(`\\*\\*${label}[^|]*\\|\\s*[^|]*\\|\\s*\`([^\`]+)\``, 'i');
-    const m = text.match(re);
-    if (m) statuses[key] = m[1];
-  }
+
   return statuses;
 }
 
