@@ -499,3 +499,40 @@ test('computeCostMetrics handles __proto__ model/comparison keys safely while pr
     strong: { total_cost: 6, accepted_prs: 1, cost_per_accepted_pr: 6 },
   });
 });
+
+test('P1-2: budget route --host opencode preserves truthful binary_available while keeping semantic BLOCKED and tool T0', (t) => {
+  const fakeBin = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-m3-oc-'));
+  t.after(() => fs.rmSync(fakeBin, { recursive: true, force: true }));
+  const isWin = process.platform === 'win32';
+  const shim = path.join(fakeBin, isWin ? 'opencode.cmd' : 'opencode');
+  fs.writeFileSync(shim, isWin ? '@echo 1.0.0\r\n' : '#!/bin/sh\necho 1.0.0\n', { mode: 0o755 });
+  const env = { ...process.env, SP_DISABLE_PROBE_CACHE: '1', PATH: `${fakeBin}${path.delimiter}${process.env.PATH || ''}` };
+
+  const runWithEnv = (args) => {
+    try {
+      const stdout = execFileSync(process.execPath, [SP_CLI, ...args], {
+        cwd: REPO_ROOT,
+        env,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      return { status: 0, json: JSON.parse(stdout) };
+    } catch (err) {
+      return { status: err.status ?? 1, json: JSON.parse(String(err.stdout || '{}')) };
+    }
+  };
+
+  const sem = runWithEnv(['budget', 'route', '--step-type', 'semantic', '--risk', 'med', '--host', 'opencode', '--json']);
+  assert.equal(sem.status, 2);
+  assert.equal(sem.json.status, 'BLOCKED');
+  assert.equal(sem.json.host_status, 'unverified-live');
+  assert.equal(sem.json.binary_available, true);
+  assert.equal(sem.json.adapter_verified, false);
+
+  const tool = runWithEnv(['budget', 'route', '--step-type', 'tool', '--risk', 'low', '--host', 'opencode', '--json']);
+  assert.equal(tool.status, 0);
+  assert.equal(tool.json.tier, 'T0');
+  assert.equal(tool.json.host_status, 'unverified-live');
+  assert.equal(tool.json.binary_available, true);
+  assert.equal(tool.json.adapter_verified, false);
+});
