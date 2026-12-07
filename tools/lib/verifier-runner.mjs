@@ -161,39 +161,24 @@ export function runVerifier({
   });
   const driverOutcome = interpretChildResult(driverProc);
 
-  // 2. Dual-mode negative control calibration (if requested)
+  // 2. Driver-evaluated negative control calibration (Mode A only — driver must catch negative control itself)
   let negativeControlCaught = null;
   let negDetails = '';
   if (absNeg) {
     let relPosixNeg = path.relative(path.dirname(absDriver), absNeg).replace(/\\/g, '/');
     if (!relPosixNeg.startsWith('.')) relPosixNeg = `./${relPosixNeg}`;
 
-    // Mode A: pass relative POSIX module/target path to driver via argv[2]
-    const negRun1 = spawnSync(process.execPath, [absDriver, relPosixNeg], {
+    const negRun = spawnSync(process.execPath, [absDriver, relPosixNeg], {
       cwd: execCwd,
+      env: { ...process.env, SP_NEGATIVE_CONTROL_PATH: absNeg },
       encoding: 'utf8',
       shell: false,
       timeout: timeoutMs,
     });
-    const out1 = interpretChildResult(negRun1);
+    const out1 = interpretChildResult(negRun);
     const caughtByDriver = out1.verdict === 'FAIL' || out1.exitCode === 1;
-
-    if (caughtByDriver) {
-      negativeControlCaught = true;
-      negDetails = `negative_control mode=driver-arg exit=${out1.status} verdict=${out1.verdict}`;
-    } else {
-      // Mode B: execute standalone negative-control script directly
-      const negRun2 = spawnSync(process.execPath, [absNeg], {
-        cwd: execCwd,
-        encoding: 'utf8',
-        shell: false,
-        timeout: timeoutMs,
-      });
-      const out2 = interpretChildResult(negRun2);
-      const caughtByDirectExec = out2.verdict === 'FAIL' || out2.exitCode === 1;
-      negativeControlCaught = caughtByDirectExec;
-      negDetails = `negative_control mode=dual exit1=${out1.status} exit2=${out2.status} caught=${negativeControlCaught}`;
-    }
+    negativeControlCaught = caughtByDriver;
+    negDetails = `negative_control mode=driver-arg exit=${out1.status} verdict=${out1.verdict} caught=${negativeControlCaught}`;
   }
 
   let overallVerdict = driverOutcome.verdict;
