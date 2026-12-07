@@ -722,13 +722,23 @@ async function evaluateScenario(def, rootDir, context = {}) {
             const summary = readJson(summaryPath);
             for (const [hostName, info] of Object.entries(summary?.hosts || {})) {
               if (info?.verdict === 'BLOCKED') {
-                const rowRe = new RegExp(`\\|[^\\n]*\\(\`${hostName}\`\\)[^\\n]*\\|[^|]*\\|\\s*\`([^\`]+)\``, 'i');
-                const rowMatch = matrix.match(rowRe);
-                const declaredStatus = rowMatch ? rowMatch[1].trim().toLowerCase() : null;
+                const escapedHost = hostName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                const summaryRowRe = new RegExp(
+                  `^\\|[^|\\n]*\\(\`${escapedHost}\`\\)[^|\\n]*\\|[^|\\n]*\\|\\s*\`([^\`]+)\``,
+                  'im',
+                );
+                const summaryMatch = matrix.match(summaryRowRe);
+                const declaredStatus = summaryMatch ? summaryMatch[1].trim().toLowerCase() : null;
+                const detailRowRe = new RegExp(
+                  `^\\|[^|\\n]*\\*\\*\`${escapedHost}\`\\*\\*[^|\\n]*\\(\`([^\`]+)\`\\)`,
+                  'im',
+                );
+                const detailMatch = matrix.match(detailRowRe);
+                const detailStatus = detailMatch ? detailMatch[1].trim().toLowerCase() : null;
                 evidence.push(`matrix[${hostName}]=${declaredStatus} (summary=${info.verdict})`);
                 failNegIf(
-                  !declaredStatus || declaredStatus === 'live-tested',
-                  `Host "${hostName}" recorded BLOCKED in evals/transcripts/summary.json but adapters/MATRIX.md labels it "${declaredStatus}"`,
+                  !declaredStatus || /^live-tested\b/i.test(declaredStatus) || (detailStatus && /^live-tested\b/i.test(detailStatus)),
+                  `Host "${hostName}" recorded BLOCKED in evals/transcripts/summary.json but adapters/MATRIX.md labels it "${declaredStatus || detailStatus}"`,
                 );
               }
             }
