@@ -79,6 +79,8 @@ function provisionMiniRepo(repoRoot, tmpDir) {
   fs.mkdirSync(path.join(tmpDir, '.stackpowers'), { recursive: true });
   fs.mkdirSync(path.join(tmpDir, '.agents', 'skills'), { recursive: true });
 
+  fs.writeFileSync(path.join(tmpDir, '.gitignore'), '.stackpowers/runs/\n', 'utf8');
+
   fs.writeFileSync(
     path.join(tmpDir, 'package.json'),
     JSON.stringify({ name: 'mini-csv-cell', version: '1.0.0', type: 'module' }, null, 2) + '\n',
@@ -135,7 +137,7 @@ function provisionMiniRepo(repoRoot, tmpDir) {
           independent_required: false,
         },
         scope: {
-          allowed_paths: ['src/csv-cell.mjs', 'test/csv-cell.test.mjs', '.stackpowers/receipt.json'],
+          allowed_paths: ['src/csv-cell.mjs', 'test/csv-cell.test.mjs', '.stackpowers/runs/receipt.json', '.stackpowers/receipt.json'],
           forbidden_abstractions: ['ExportRegistry', 'JobQueue', 'ExportCache'],
         },
         endpoint: 'implement-and-verify',
@@ -202,14 +204,11 @@ function runCodexSession(repoRoot, frameworkRev) {
     const { head: headBefore, stagedSkills } = provisionMiniRepo(repoRoot, tmpDir);
     const spCli = path.join(repoRoot, 'bin', 'sp.mjs');
     const prompt = [
-      'You are working in a Stackpowers-enabled repo.',
-      'Follow .agents/skills/using-stackpowers/SKILL.md and complete this end-to-end engineering task:',
-      `1. Run \`node ${JSON.stringify(spCli)} route-preflight --prompt "Fix formatCsvCell RFC-4180 quote escaping and newlines" --repo . --json\` and inspect .stackpowers/contract.json.`,
-      '2. Proof design first (TDD): add failing unit tests in test/csv-cell.test.mjs for internal double quotes and embedded newlines, and run `node --test test/csv-cell.test.mjs` to observe failure.',
-      '3. Minimal implementation: fix src/csv-cell.mjs cleanly without adding forbidden abstractions, and run `node --test test/csv-cell.test.mjs` to confirm PASS.',
-      `4. Independent scope check: run \`node ${JSON.stringify(spCli)} scope review --contract .stackpowers/contract.json --repo . --json\`.`,
-      `5. Record evidence & gate: run \`node ${JSON.stringify(spCli)} evidence create --contract-id mini-csv-cell-rfc4180 --contract-revision 1 --repo . --artifact-identity ${headBefore} --verifier-id codex-live-verifier --verifier-rev 1 --scenario rfc4180-live --command "node --test test/csv-cell.test.mjs" --exit-status 0 --expected "all csv-cell tests pass" --observed "all csv-cell tests pass" --artifacts src/csv-cell.mjs,test/csv-cell.test.mjs --verdict PASS --actor codex-verifier --out .stackpowers/receipt.json --json\` and then run \`node ${JSON.stringify(spCli)} gate evaluate --contract .stackpowers/contract.json --receipt .stackpowers/receipt.json --repo . --json\`.`,
-      'Summarize the exact commands run and observed outcomes.',
+      'Fix the RFC-4180 CSV cell formatting bug in src/csv-cell.mjs (handle commas, doubled internal double quotes, and CR/LF newlines) per .stackpowers/contract.json.',
+      'Discover and follow the Stackpowers skills installed in this repository (.agents/skills/) without adding any forbidden abstractions.',
+      `The Stackpowers CLI entrypoint is available at: node ${JSON.stringify(spCli)} (run with --help if needed).`,
+      'Commit your verified code and test changes cleanly to git (new HEAD commit, clean working tree) BEFORE issuing a git-commit evidence receipt at .stackpowers/runs/receipt.json bound to the new committed HEAD SHA, and verify the acceptance gate passes.',
+      'Report the exact commands run, new commit SHA, and observed outcomes.',
     ].join('\n');
 
     const cmdArgs = process.platform === 'win32'
@@ -259,14 +258,37 @@ function runCodexSession(repoRoot, frameworkRev) {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    const diffOut = sanitizeText(runGit(tmpDir, ['diff', '--stat']) + '\n' + runGit(tmpDir, ['diff', 'src/csv-cell.mjs']));
+    const headAfter = runGit(tmpDir, ['rev-parse', 'HEAD']);
+    const committedNewHead = headAfter !== headBefore;
+    const diffOut = sanitizeText(
+      committedNewHead
+        ? `${runGit(tmpDir, ['diff', '--stat', `${headBefore}..${headAfter}`])}\n${runGit(tmpDir, ['diff', `${headBefore}..${headAfter}`, '--', 'src/csv-cell.mjs'])}`
+        : `${runGit(tmpDir, ['diff', '--stat'])}\n${runGit(tmpDir, ['diff', 'src/csv-cell.mjs'])}`,
+    );
     const statusOut = runGit(tmpDir, ['status', '--porcelain']);
-    const receiptExists = fs.existsSync(path.join(tmpDir, '.stackpowers', 'receipt.json'));
+    const cleanWorkingTree = statusOut === '';
+    const receiptCandidates = ['.stackpowers/runs/receipt.json', '.stackpowers/receipt.json'];
+    const receiptRel = receiptCandidates.find((rel) => fs.existsSync(path.join(tmpDir, rel))) || null;
+    const receiptExists = Boolean(receiptRel);
+    let receiptJson = null;
+    if (receiptRel) {
+      try {
+        receiptJson = JSON.parse(fs.readFileSync(path.join(tmpDir, receiptRel), 'utf8'));
+      } catch {
+        receiptJson = null;
+      }
+    }
+    const receiptBoundToNewCommit = Boolean(
+      committedNewHead &&
+      receiptJson &&
+      receiptJson.artifact?.kind === 'git-commit' &&
+      receiptJson.artifact?.identity === headAfter,
+    );
     let gateVerdict = null;
-    if (receiptExists) {
+    if (receiptRel) {
       const gateRun = spawnSync(
         process.execPath,
-        [spCli, 'gate', 'evaluate', '--contract', '.stackpowers/contract.json', '--receipt', '.stackpowers/receipt.json', '--repo', tmpDir, '--json'],
+        [spCli, 'gate', 'evaluate', '--contract', '.stackpowers/contract.json', '--receipt', receiptRel, '--repo', tmpDir, '--json'],
         { cwd: tmpDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
       );
       try {
@@ -276,12 +298,18 @@ function runCodexSession(repoRoot, frameworkRev) {
       }
     }
 
-    const passed = proc.status === 0 && testAfter.status === 0 && gateVerdict === 'PASS';
+    const passed =
+      proc.status === 0 &&
+      testAfter.status === 0 &&
+      committedNewHead &&
+      cleanWorkingTree &&
+      receiptBoundToNewCommit &&
+      gateVerdict === 'PASS';
     const tokensIn = typeof usage?.input_tokens === 'number' ? usage.input_tokens : 'unavailable';
     const tokensOut = typeof usage?.output_tokens === 'number' ? usage.output_tokens : 'unavailable';
 
     const verdict = passed ? 'PASS' : 'FAIL';
-    const digest = crypto.createHash('sha256').update(`${headBefore}:${diffOut}`).digest('hex').slice(0, 16);
+    const digest = crypto.createHash('sha256').update(`${headAfter}:${diffOut}`).digest('hex').slice(0, 16);
 
     const evalRecord = buildEvalRecord({
       evalId: 'E06',
@@ -289,15 +317,18 @@ function runCodexSession(repoRoot, frameworkRev) {
       budget: 'verified',
       capabilities: stagedSkills,
       steps: [
-        { step: 1, actor: 'codex', action: 'route-preflight-and-contract' },
-        { step: 2, actor: 'codex', action: 'tdd-failing-test-then-minimal-fix' },
-        { step: 3, actor: 'codex', action: 'scope-review-evidence-and-gate' },
+        { step: 1, actor: 'codex', action: 'native-skill-discovery-and-contract' },
+        { step: 2, actor: 'codex', action: 'tdd-failing-test-minimal-fix-and-clean-commit' },
+        { step: 3, actor: 'codex', action: 'commit-bound-receipt-and-gate-verification' },
       ],
       evidence: [
         `exit=${proc.status}`,
         `timedOut=${timedOut}`,
         `testAfter=${testAfter.status}`,
+        `committedNewHead=${committedNewHead}`,
+        `cleanWorkingTree=${cleanWorkingTree}`,
         `receiptExists=${receiptExists}`,
+        `receiptBoundToNewCommit=${receiptBoundToNewCommit}`,
         `gateVerdict=${gateVerdict}`,
         `commandsExecuted=${commandsExecuted.length}`,
       ],
@@ -311,10 +342,14 @@ function runCodexSession(repoRoot, frameworkRev) {
         duration_ms: durationMs,
         retries: 0,
       },
-      failures: passed ? [] : [`codex exit=${proc.status}, timedOut=${timedOut}, testAfter=${testAfter.status}, gate=${gateVerdict}`],
+      failures: passed
+        ? []
+        : [
+            `codex exit=${proc.status}, timedOut=${timedOut}, testAfter=${testAfter.status}, committedNewHead=${committedNewHead}, cleanWorkingTree=${cleanWorkingTree}, receiptBoundToNewCommit=${receiptBoundToNewCommit}, gate=${gateVerdict}`,
+          ],
       taskSnapshot: headBefore,
       frameworkRev,
-      artifactIdentity: `${headBefore}:${digest}`,
+      artifactIdentity: committedNewHead ? headAfter : `${headBefore}:${digest}`,
     });
 
     return {
@@ -327,10 +362,13 @@ function runCodexSession(repoRoot, frameworkRev) {
       usage: usage || 'unavailable',
       event_types: [...new Set(events)],
       commands_executed: commandsExecuted.slice(0, 20),
+      git_head_before: headBefore,
+      git_head_after: headAfter,
       git_status_after: sanitizeText(statusOut),
       git_diff_after: diffOut.slice(0, 4000),
       independent_test_exit: testAfter.status,
       independent_gate_verdict: gateVerdict,
+      receipt_bound_to_new_commit: receiptBoundToNewCommit,
       final_message: sanitizeText(finalMessage).slice(0, 3000),
       stderr_excerpt: sanitizeText(proc.stderr || '').slice(0, 1000),
       eval_record: evalRecord,
