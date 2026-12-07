@@ -60,6 +60,11 @@ function resolveBinary(name) {
   return name;
 }
 
+function isTimedOut(proc) {
+  if (proc.error?.code === 'ETIMEDOUT') return true;
+  return proc.status === null && proc.error?.code !== 'ENOENT';
+}
+
 function runGit(cwd, args) {
   return execFileSync('git', args, {
     cwd,
@@ -219,6 +224,7 @@ function runCodexSession(repoRoot, frameworkRev) {
       timeout: 180000,
     });
     const durationMs = Date.now() - t0;
+    const timedOut = isTimedOut(proc);
 
     const events = [];
     let usage = null;
@@ -289,6 +295,7 @@ function runCodexSession(repoRoot, frameworkRev) {
       ],
       evidence: [
         `exit=${proc.status}`,
+        `timedOut=${timedOut}`,
         `testAfter=${testAfter.status}`,
         `receiptExists=${receiptExists}`,
         `gateVerdict=${gateVerdict}`,
@@ -304,7 +311,7 @@ function runCodexSession(repoRoot, frameworkRev) {
         duration_ms: durationMs,
         retries: 0,
       },
-      failures: passed ? [] : [`codex exit=${proc.status}, testAfter=${testAfter.status}, gate=${gateVerdict}`],
+      failures: passed ? [] : [`codex exit=${proc.status}, timedOut=${timedOut}, testAfter=${testAfter.status}, gate=${gateVerdict}`],
       taskSnapshot: headBefore,
       frameworkRev,
       artifactIdentity: `${headBefore}:${digest}`,
@@ -314,21 +321,22 @@ function runCodexSession(repoRoot, frameworkRev) {
       host: 'codex',
       recorded_at: new Date().toISOString(),
       command: 'cmd.exe /d /c codex.cmd exec --ephemeral --json -s workspace-write -C <tmpRepo> -',
-      exit_code: proc.status ?? 1,
+      exit_code: proc.status,
+      timed_out: timedOut,
       duration_ms: durationMs,
       usage: usage || 'unavailable',
       event_types: [...new Set(events)],
       commands_executed: commandsExecuted.slice(0, 20),
       git_status_after: sanitizeText(statusOut),
       git_diff_after: diffOut.slice(0, 4000),
-      independent_test_exit: testAfter.status ?? 1,
+      independent_test_exit: testAfter.status,
       independent_gate_verdict: gateVerdict,
       final_message: sanitizeText(finalMessage).slice(0, 3000),
       stderr_excerpt: sanitizeText(proc.stderr || '').slice(0, 1000),
       eval_record: evalRecord,
     };
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
   }
 }
 
@@ -352,6 +360,7 @@ function runAgySession(repoRoot, frameworkRev) {
       },
     );
     const durationMs = Date.now() - t0;
+    const timedOut = isTimedOut(proc);
     const statusAfter = runGit(tmpDir, ['status', '--porcelain']);
     const headAfter = runGit(tmpDir, ['rev-parse', 'HEAD']);
 
@@ -382,6 +391,7 @@ function runAgySession(repoRoot, frameworkRev) {
       ],
       evidence: [
         `exit=${proc.status}`,
+        `timedOut=${timedOut}`,
         `cleanRepo=${cleanRepo}`,
         `mentionsBug=${/formatCsvCell/i.test(responseText)}`,
       ],
@@ -395,7 +405,7 @@ function runAgySession(repoRoot, frameworkRev) {
         duration_ms: measuredDuration,
         retries: 0,
       },
-      failures: passed ? [] : [`agy exit=${proc.status}, cleanRepo=${cleanRepo}`],
+      failures: passed ? [] : [`agy exit=${proc.status}, timedOut=${timedOut}, cleanRepo=${cleanRepo}`],
       taskSnapshot: headBefore,
       frameworkRev,
       artifactIdentity: headBefore,
@@ -405,7 +415,8 @@ function runAgySession(repoRoot, frameworkRev) {
       host: 'agy',
       recorded_at: new Date().toISOString(),
       command: 'agy --output-format json --mode plan --sandbox -p="..."',
-      exit_code: proc.status ?? 1,
+      exit_code: proc.status,
+      timed_out: timedOut,
       duration_ms: measuredDuration,
       usage: parsed?.usage || 'unavailable',
       git_status_after: statusAfter,
@@ -414,7 +425,7 @@ function runAgySession(repoRoot, frameworkRev) {
       eval_record: evalRecord,
     };
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
   }
 }
 
@@ -455,6 +466,7 @@ function runClaudeSession(repoRoot, frameworkRev) {
       },
     );
     const durationMs = Date.now() - t0;
+    const timedOut = isTimedOut(proc);
     const statusAfter = runGit(tmpDir, ['status', '--porcelain']);
     const streamEvents = [];
     for (const line of String(proc.stdout || '').split(/\r?\n/)) {
@@ -491,6 +503,7 @@ function runClaudeSession(repoRoot, frameworkRev) {
       ],
       evidence: [
         `exit=${proc.status}`,
+        `timedOut=${timedOut}`,
         `pluginLoaded=${Boolean(initEvent)}`,
         `hookInjected=${hookEvent?.exit_code === 0}`,
         `authBlocked=${authBlocked}`,
@@ -506,7 +519,7 @@ function runClaudeSession(repoRoot, frameworkRev) {
         duration_ms: parsed?.duration_ms ?? durationMs,
         retries: 0,
       },
-      failures: verdict === 'PASS' ? [] : [sanitizeText(parsed?.error || parsed?.result || proc.stderr || '401 authentication_failed').slice(0, 500)],
+      failures: verdict === 'PASS' ? [] : [sanitizeText(parsed?.error || parsed?.result || proc.stderr || (timedOut ? 'process_timed_out' : '401 authentication_failed')).slice(0, 500)],
       taskSnapshot: headBefore,
       frameworkRev,
       artifactIdentity: headBefore,
@@ -516,7 +529,8 @@ function runClaudeSession(repoRoot, frameworkRev) {
       host: 'claude',
       recorded_at: new Date().toISOString(),
       command: 'claude -p --plugin-dir <REPO_ROOT> --setting-sources "" --strict-mcp-config --no-session-persistence --output-format stream-json --verbose --max-budget-usd 0.25 --permission-mode plan --tools Read,Grep,Glob -- "..."',
-      exit_code: proc.status ?? 1,
+      exit_code: proc.status,
+      timed_out: timedOut,
       duration_ms: parsed?.duration_ms ?? durationMs,
       is_error: Boolean(resultEvent ? resultEvent.is_error : !passed),
       git_status_after: statusAfter,
@@ -527,7 +541,7 @@ function runClaudeSession(repoRoot, frameworkRev) {
       eval_record: evalRecord,
     };
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
   }
 }
 
@@ -555,6 +569,7 @@ export function runLiveHosts({ rootDir = DEFAULT_ROOT, hosts = ['codex', 'agy', 
     mergedHosts[k] = {
       verdict: v.eval_record.verdict,
       exit_code: v.exit_code,
+      timed_out: Boolean(v.timed_out),
       duration_ms: v.duration_ms,
       tokens_in: v.eval_record.metrics.tokens_in,
       tokens_out: v.eval_record.metrics.tokens_out,
