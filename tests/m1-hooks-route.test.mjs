@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -8,7 +9,7 @@ import opencodePluginDefault, {
   StackpowersPlugin,
 } from '../index.js';
 import { BOOTSTRAP_MARKER, isChildSession } from '../.opencode/plugins/stackpowers.js';
-import { lintSkillTriggers, routePreflight } from '../tools/lib/trigger-lint.mjs';
+import { getProbeCachePath, lintSkillTriggers, routePreflight } from '../tools/lib/trigger-lint.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -345,4 +346,131 @@ test('Iteration 3 hardening: E15 explain/review read-only routes, write conjunct
   assert.equal(emptyV1Out.messages[0].parts.length, 1);
   assert.equal(emptyV1Out.messages[0].parts[0].type, 'text');
   assert.ok(emptyV1Out.messages[0].parts[0].text.startsWith(BOOTSTRAP_MARKER));
+});
+
+test('P1-2, P2-2, P2-3: plan endpoint, Vietnamese routing, opencode/cursor honesty, and secure probe cache', (t) => {
+  // 1. Pure planning prompts -> endpoint: "plan", write_allowed: false, write_boundary: "none" (E15)
+  for (const prompt of [
+    'Draft an implementation plan for CSV export',
+    'Create a plan for adding OAuth',
+    'Write a design plan for auth refactor',
+    'Write a design plan for CSV export, do not edit any files',
+    'Lập kế hoạch triển khai tính năng xuất CSV',
+    'ke hoach thiet ke thanh tim kiem',
+  ]) {
+    const res = routePreflight({ prompt });
+    assert.equal(res.endpoint, 'plan', `Expected endpoint=plan for "${prompt}", got ${res.endpoint}`);
+    assert.equal(res.write_allowed, false, `Expected write_allowed=false for "${prompt}"`);
+    assert.equal(res.write_boundary, 'none', `Expected write_boundary=none for "${prompt}"`);
+    assert.equal(res.clarification_needed, false, `Unexpected clarification for "${prompt}"`);
+  }
+
+  // Plan + explicit write/implement request still allows writes and does not stay endpoint: "plan"
+  for (const prompt of [
+    'Draft an implementation plan for CSV export and implement it',
+    'Create a plan and then fix the escaping bug',
+    'Lập kế hoạch rồi triển khai tính năng xuất CSV',
+  ]) {
+    const res = routePreflight({ prompt });
+    assert.notEqual(res.endpoint, 'plan', `Expected non-plan endpoint for "${prompt}"`);
+    assert.equal(res.write_allowed, true, `Expected write_allowed=true for "${prompt}"`);
+  }
+
+  // 2. Vietnamese support: E18 vague perf (canonical handoff prompt), E28 search/query, E15 read-only
+  const canonicalVn = routePreflight({
+    prompt: 'minh dang muon trien khai chuc nang truy van du lieu nhanh thong qua 1 thanh tim kiem',
+  });
+  assert.equal(canonicalVn.route, 'performance');
+  assert.equal(canonicalVn.clarification_needed, true);
+  assert.ok(canonicalVn.ambiguity_reasons.some((r) => r.includes('E18')));
+  assert.ok(canonicalVn.notes.some((n) => n.includes('E28')));
+
+  const vnPerfWithMetric = routePreflight({ prompt: 'Tối ưu truy vấn tìm kiếm dưới 50ms' });
+  assert.equal(vnPerfWithMetric.route, 'performance');
+  assert.equal(vnPerfWithMetric.clarification_needed, false);
+
+  const vnExplain = routePreflight({ prompt: 'Giải thích cách hoạt động của bin/sp.mjs' });
+  assert.equal(vnExplain.route, 'investigation');
+  assert.equal(vnExplain.endpoint, 'explain');
+  assert.equal(vnExplain.write_allowed, false);
+
+  const vnReview = routePreflight({ prompt: 'Đánh giá PR này giúp mình' });
+  assert.equal(vnReview.route, 'review-only');
+  assert.equal(vnReview.endpoint, 'review');
+  assert.equal(vnReview.write_allowed, false);
+
+  // Vietnamese E28 DB repo escalation
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-m1-vn-'));
+  t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+  const dbRepo = path.join(tmpRoot, 'db-repo');
+  fs.mkdirSync(dbRepo, { recursive: true });
+  fs.writeFileSync(path.join(dbRepo, 'package.json'), JSON.stringify({ dependencies: { pg: '^8.0.0' } }), 'utf8');
+  const vnDbSearch = routePreflight({ prompt: 'Thêm thanh tìm kiếm sản phẩm', repoDir: dbRepo });
+  assert.equal(vnDbSearch.rigor, 'engineered');
+  assert.ok(vnDbSearch.notes.some((n) => n.includes('E28')));
+
+  // 3. P1-2 & P2-3: opencode & cursor honesty even when binaries exist on PATH
+  const fakeBin = path.join(tmpRoot, 'fake-bin');
+  fs.mkdirSync(fakeBin, { recursive: true });
+  const isWin = process.platform === 'win32';
+  for (const binName of ['opencode', 'cursor']) {
+    const p = path.join(fakeBin, isWin ? `${binName}.cmd` : binName);
+    fs.writeFileSync(p, isWin ? '@echo 9.9.9\r\n' : '#!/bin/sh\necho 9.9.9\n', { mode: 0o755 });
+  }
+  const fakeEnv = {
+    ...process.env,
+    SP_DISABLE_PROBE_CACHE: '1',
+    PATH: `${fakeBin}${path.delimiter}${process.env.PATH || ''}`,
+  };
+  const ocOut = JSON.parse(
+    execFileSync(process.execPath, [SP_CLI, 'route-preflight', '--prompt', 'fix bug', '--host', 'opencode', '--json'], {
+      cwd: REPO_ROOT,
+      env: fakeEnv,
+      encoding: 'utf8',
+    }),
+  );
+  assert.equal(ocOut.host_capabilities.opencode.status, 'unverified-live');
+  assert.equal(ocOut.host_capabilities.opencode.available, false);
+  assert.equal(ocOut.host_capabilities.opencode.binary_available, true);
+  assert.equal(ocOut.host_capabilities.opencode.adapter_verified, false);
+
+  const curOut = JSON.parse(
+    execFileSync(process.execPath, [SP_CLI, 'route-preflight', '--prompt', 'fix bug', '--host', 'cursor', '--json'], {
+      cwd: REPO_ROOT,
+      env: fakeEnv,
+      encoding: 'utf8',
+    }),
+  );
+  assert.equal(curOut.host_capabilities.cursor.status, 'unsupported');
+  assert.equal(curOut.host_capabilities.cursor.available, false);
+  assert.equal(curOut.host_capabilities.cursor.binary_detected, true);
+
+  // 4. P2-2: probe cache lives outside flat os.tmpdir() and refuses non-regular/symlink cache targets
+  const defaultCachePath = getProbeCachePath();
+  assert.notEqual(path.dirname(defaultCachePath), path.resolve(os.tmpdir()));
+
+  const poisonedDir = path.join(tmpRoot, 'cache-guard');
+  fs.mkdirSync(poisonedDir, { recursive: true });
+  const poisonedTarget = path.join(tmpRoot, 'victim.txt');
+  fs.writeFileSync(poisonedTarget, 'DO_NOT_OVERWRITE', 'utf8');
+  const cacheFile = path.join(poisonedDir, 'probe-cache-v1.json');
+  let symlinkTested = false;
+  try {
+    fs.symlinkSync(poisonedTarget, cacheFile);
+    symlinkTested = true;
+  } catch {
+    // Fallback on Windows environments without symlink privileges: directory at target path
+    fs.mkdirSync(cacheFile);
+  }
+  execFileSync(process.execPath, [SP_CLI, 'route-preflight', '--prompt', 'explain auth', '--json'], {
+    cwd: REPO_ROOT,
+    env: { ...process.env, SP_PROBE_CACHE_DIR: poisonedDir, SP_DISABLE_PROBE_CACHE: '0' },
+    encoding: 'utf8',
+  });
+  if (symlinkTested) {
+    assert.equal(fs.lstatSync(cacheFile).isSymbolicLink(), true, 'Symlink cache target must not be replaced');
+    assert.equal(fs.readFileSync(poisonedTarget, 'utf8'), 'DO_NOT_OVERWRITE', 'Symlink target must remain untouched');
+  } else {
+    assert.equal(fs.lstatSync(cacheFile).isDirectory(), true, 'Non-file cache target must not be replaced');
+  }
 });
