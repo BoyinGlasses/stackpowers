@@ -122,6 +122,47 @@ test('E06 & E19: negative control calibration passes when driver catches bad tar
   assert.equal(uncaughtRes.status, 1, uncaughtRes.stdout);
   assert.equal(uncaughtRes.json.verdict, 'FAIL');
   assert.equal(uncaughtRes.json.negative_control_caught, false);
+
+  // P0-3: Hollow always-PASS driver MUST fail calibration even when negative control exits 1 standalone
+  const hollowDriver = path.join(tmpDir, 'hollow-driver.mjs');
+  const standaloneFailNeg = path.join(tmpDir, 'standalone-fail-neg.mjs');
+  fs.writeFileSync(hollowDriver, 'console.log(JSON.stringify({ verdict: "PASS" }));\n');
+  fs.writeFileSync(standaloneFailNeg, 'process.exit(1);\n');
+  const hollowRes = runSp([
+    'verify',
+    'run',
+    '--driver',
+    hollowDriver,
+    '--negative-control',
+    standaloneFailNeg,
+    '--out',
+    path.join(tmpDir, 'hollow', 'receipt.json'),
+    '--json',
+  ]);
+  assert.equal(hollowRes.status, 1, hollowRes.stdout);
+  assert.equal(hollowRes.json.verdict, 'FAIL');
+  assert.equal(hollowRes.json.negative_control_caught, false);
+
+  // Driver reading SP_NEGATIVE_CONTROL_PATH env var catches negative control via Mode A
+  const envDriver = path.join(tmpDir, 'env-driver.mjs');
+  fs.writeFileSync(
+    envDriver,
+    'if (process.env.SP_NEGATIVE_CONTROL_PATH) { console.log(JSON.stringify({ verdict: "FAIL" })); process.exit(1); }\nconsole.log(JSON.stringify({ verdict: "PASS" }));\n',
+  );
+  const envRes = runSp([
+    'verify',
+    'run',
+    '--driver',
+    envDriver,
+    '--negative-control',
+    standaloneFailNeg,
+    '--out',
+    path.join(tmpDir, 'env', 'receipt.json'),
+    '--json',
+  ]);
+  assert.equal(envRes.status, 0, envRes.stdout);
+  assert.equal(envRes.json.verdict, 'PASS');
+  assert.equal(envRes.json.negative_control_caught, true);
 });
 
 test('E04: module-target driver using argv[2] + new URL(..., import.meta.url) catches known-bad module', (t) => {
