@@ -5564,12 +5564,15 @@ test('Tier5 R10-F3: shipStack rejects duplicate node IDs, missing IDs, unknown s
   }
 
   // 4. Positive control: A (ACCEPTED) -> B (PENDING) on distinct branches remains compatible
+  fs.rmSync(dupPath, { force: true });
   execFileSync('git', ['-C', repoDir, 'branch', 'feat/b'], { stdio: 'ignore' });
+  const okReceiptRel = '.stackpowers/runs/t5/r10-f3-ok.json';
+  writeFreshPassReceipt(repoDir, okReceiptRel, contract, { actor: 'verifier-ind' });
   const okGraph = {
     graph_id: 'r10-f3-ok',
     contract_ref: '.stackpowers/contract.json',
     nodes: [
-      { id: 'A', title: 'Base', state: 'ACCEPTED', owner: 'w1', branch: 'main', worktree: null, depends_on: [], contract_ref: '.stackpowers/contract.json', evidence_ref: null, invalidated_by: [] },
+      { id: 'A', title: 'Base', state: 'ACCEPTED', owner: 'w1', branch: 'main', worktree: null, depends_on: [], contract_ref: '.stackpowers/contract.json', evidence_ref: okReceiptRel, invalidated_by: [] },
       { id: 'B', title: 'Downstream placeholder', state: 'PENDING', owner: 'w2', branch: 'feat/b', worktree: null, depends_on: ['A'], contract_ref: '.stackpowers/contract.json', evidence_ref: null, invalidated_by: [] },
     ],
   };
@@ -11852,6 +11855,9 @@ test('Tier5 R16-F3: shipStack and integration ship-stack enforce schema contract
   assert.equal(emptyNodeContractRes.ready, false);
 
   // 4. Positive control: valid graph.contract_ref + inherited node.contract_ref (null) + valid branch passes under independent_required: false
+  fs.rmSync(nullGraphFile, { force: true });
+  const okReceiptRel = '.stackpowers/runs/t5/r16-f3-ok.json';
+  writeFreshPassReceipt(repoDir, okReceiptRel, optContract, { actor: 'verifier-ind' });
   const okGraph = {
     graph_id: 'r16-f3-ok',
     contract_ref: '.stackpowers/contract.json',
@@ -11877,7 +11883,7 @@ test('Tier5 R16-F3: shipStack and integration ship-stack enforce schema contract
         worktree: null,
         depends_on: ['M'],
         contract_ref: null,
-        evidence_ref: null,
+        evidence_ref: okReceiptRel,
         invalidated_by: [],
       },
     ],
