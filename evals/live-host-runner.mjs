@@ -432,7 +432,7 @@ function runClaudeSession(repoRoot, frameworkRev) {
         '--plugin-dir',
         repoRoot,
         '--setting-sources',
-        'user',
+        '',
         '--strict-mcp-config',
         '--no-session-persistence',
         '--output-format',
@@ -482,7 +482,7 @@ function runClaudeSession(repoRoot, frameworkRev) {
 
     const evalRecord = buildEvalRecord({
       evalId: 'E15',
-      host: { name: 'claude', version: probeHostVersion(claudeBin), model: 'claude-default', config: { permission_mode: 'plan', plugin_dir: '<REPO_ROOT>' } },
+      host: { name: 'claude', version: probeHostVersion(claudeBin), model: 'claude-default', config: { permission_mode: 'plan', plugin_dir: '<REPO_ROOT>', setting_sources: '' } },
       budget: 'direct',
       capabilities: ['using-stackpowers'],
       steps: [
@@ -515,7 +515,7 @@ function runClaudeSession(repoRoot, frameworkRev) {
     return {
       host: 'claude',
       recorded_at: new Date().toISOString(),
-      command: 'claude -p --plugin-dir <REPO_ROOT> --setting-sources user --strict-mcp-config --no-session-persistence --output-format stream-json --verbose --max-budget-usd 0.25 --permission-mode plan --tools Read,Grep,Glob -- "..."',
+      command: 'claude -p --plugin-dir <REPO_ROOT> --setting-sources "" --strict-mcp-config --no-session-persistence --output-format stream-json --verbose --max-budget-usd 0.25 --permission-mode plan --tools Read,Grep,Glob -- "..."',
       exit_code: proc.status ?? 1,
       duration_ms: parsed?.duration_ms ?? durationMs,
       is_error: Boolean(resultEvent ? resultEvent.is_error : !passed),
