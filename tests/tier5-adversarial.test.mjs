@@ -1495,7 +1495,8 @@ test('Tier5 R3-F2: reviewScope catches OUT_OF_SCOPE_PATH and blast_radius when g
   assert.ok(committedRes.json?.extra?.some((e) => e.type === 'OUT_OF_SCOPE_PATH' && e.file === 'src/auth.mjs'));
   assert.ok(committedRes.json?.blast_radius?.some((b) => b.type === 'BROKEN_CONSUMER_CONTRACT' && b.file === 'src/auth.mjs'));
 
-  // Positive control: normal exempt state write in .stackpowers/runs/ passes
+  // Positive control: after resetting back to the clean baseline commit, normal exempt state write in .stackpowers/runs/ passes
+  execFileSync('git', ['-C', repoDir, 'reset', '--hard', 'HEAD~1'], { stdio: 'ignore' });
   fs.mkdirSync(path.join(repoDir, '.stackpowers', 'runs', 'ok'), { recursive: true });
   fs.writeFileSync(path.join(repoDir, '.stackpowers', 'runs', 'ok', 'summary.json'), '{"ok":true}\n', 'utf8');
   const okRes = runSp(['scope', 'review', '--contract', contractPath, '--repo', repoDir, '--json']);
