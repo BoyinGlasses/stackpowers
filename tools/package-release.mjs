@@ -635,6 +635,28 @@ export function packageRelease({
   for (const h of targetHosts) {
     const hostDir = path.join(resolvedOut, 'hosts', h);
     stagers[h](resolvedRoot, hostDir, resolvedOut);
+    const hostVal = validateBundle({ rootDir: hostDir, strict: true });
+    if (!hostVal.valid || hostVal.bundleProfile !== h) {
+      const errors = [...hostVal.errors];
+      if (hostVal.bundleProfile !== h) {
+        errors.push({
+          code: 'HOST_PROFILE_MISMATCH',
+          file: `hosts/${h}`,
+          message: `Expected staged host bundle profile "${h}", got "${hostVal.bundleProfile}"`,
+        });
+      }
+      return {
+        ok: false,
+        valid: false,
+        exitCode: 1,
+        rootDir: resolvedRoot,
+        outDir: resolvedOut,
+        bundleDir,
+        error: `Staged ${h} bundle failed strict self-validation`,
+        errors,
+        warnings: hostVal.warnings,
+      };
+    }
     const stats = computeBundleDigest(hostDir);
     hostsMeta[h] = {
       staged: true,
