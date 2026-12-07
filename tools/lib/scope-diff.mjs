@@ -8915,7 +8915,13 @@ export function reviewScope({
         ? `${resolvedDiff.endsWith('\n') ? resolvedDiff : `${resolvedDiff}\n`}${untrackedDiff}`
         : untrackedDiff;
     }
-    if (!resolvedDiff.trim() && verifyGitRef(effectiveRepoRoot, 'HEAD~1').ok) {
+    const wtParsed = parseUnifiedDiff(resolvedDiff);
+    const hasNonExemptWtChanges = wtParsed.some((f) => {
+      if (!isExemptStatePath(f.file, contract)) return true;
+      const oldPath = f.oldFile || f.renameFrom;
+      return Boolean(oldPath && oldPath !== f.file && !isExemptStatePath(oldPath, contract));
+    });
+    if (!hasNonExemptWtChanges && verifyGitRef(effectiveRepoRoot, 'HEAD~1').ok) {
       const commitDiff = execFileSync(
         'git',
         ['-C', effectiveRepoRoot, '-c', 'core.quotePath=false', 'diff', '--find-renames', 'HEAD~1..HEAD'],
@@ -8926,7 +8932,9 @@ export function reviewScope({
         },
       );
       if (commitDiff.trim()) {
-        resolvedDiff = commitDiff;
+        resolvedDiff = resolvedDiff.trim()
+          ? `${commitDiff.endsWith('\n') ? commitDiff : `${commitDiff}\n`}${resolvedDiff}`
+          : commitDiff;
         effectiveBase = 'HEAD~1';
         effectiveHead = 'HEAD';
       }
