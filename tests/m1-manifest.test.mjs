@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -338,4 +339,85 @@ test('Iteration 3 hardening: sp validate rejects cmd/wsl hooks, file marketplace
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('P0-5 / E23: sp validate scans CHANGELOG.md, docs, adapters, evals, integrations, and templates for broken links and blocks untrusted CWD hooks', (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-m1-e23-all-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 }));
+
+  fs.cpSync(REPO_ROOT, tmpDir, {
+    recursive: true,
+    filter: (p) => {
+      const rel = path.relative(REPO_ROOT, p).split(path.sep);
+      return !rel.some((seg) => ['.git', '.stackpowers', 'dist', 'node_modules'].includes(seg)) &&
+        !p.includes(`${path.sep}.agents${path.sep}teamwork`);
+    },
+  });
+
+  const targets = [
+    ['CHANGELOG.md', '\n- [Broken Changelog](docs/missing-changelog-ref.md)\n'],
+    ['docs/architecture.md', '\n- [Broken Doc](../missing-doc-ref.md)\n'],
+    ['adapters/MATRIX.md', '\n- [Broken Matrix](../missing-matrix-ref.md)\n'],
+    ['evals/README.md', '\n- [Broken Eval](missing-eval-ref.json)\n'],
+    ['integrations/README.md', '\n- [Broken Integration](missing-integration-ref.md)\n'],
+    ['templates/checkpoint.md', '\n- [Broken Template](../missing-template-ref.md)\n'],
+  ];
+  for (const [relFile, line] of targets) {
+    fs.appendFileSync(path.join(tmpDir, relFile), line, 'utf8');
+  }
+
+  fs.writeFileSync(
+    path.join(tmpDir, 'hooks.json'),
+    JSON.stringify({
+      'stackpowers-session-start': {
+        SessionStart: [
+          {
+            type: 'command',
+            command: "node -e \"for(var d of[process.env.AGY_PLUGIN_ROOT,'.']){}\"",
+            timeout: 5,
+          },
+        ],
+      },
+    }),
+    'utf8',
+  );
+
+  const res = runSp(['validate', '--root', tmpDir, '--strict', '--json']);
+  assert.equal(res.status, 1);
+  const parsed = JSON.parse(res.stdout);
+  assert.equal(parsed.valid, false);
+
+  for (const [relFile] of targets) {
+    assert.ok(
+      parsed.errors.some((e) => e.code === 'E23_BROKEN_MD_LINK' && e.file === relFile),
+      `Expected E23_BROKEN_MD_LINK for ${relFile}, got: ${JSON.stringify(parsed.errors)}`,
+    );
+  }
+  assert.ok(
+    parsed.errors.some((e) => e.code === 'HOOK_UNTRUSTED_CWD' && e.file === 'hooks.json'),
+    `Expected HOOK_UNTRUSTED_CWD for hooks.json, got: ${JSON.stringify(parsed.errors)}`,
+  );
+});
+
+test('P1-4 / P1-5 / P2-5: LICENSE, OpenCode plugin MIT attribution, package.json test scripts, and .gitattributes LF hygiene', () => {
+  const license = fs.readFileSync(path.join(REPO_ROOT, 'LICENSE'), 'utf8');
+  assert.match(license, /Third-Party Notices/);
+  assert.match(license, /obra\/superpowers/);
+  assert.match(license, /Copyright \(c\) 2025 Jesse Vincent/);
+
+  const opencodePlugin = fs.readFileSync(path.join(REPO_ROOT, '.opencode', 'plugins', 'stackpowers.js'), 'utf8');
+  assert.match(opencodePlugin, /obra\/superpowers/);
+  assert.match(opencodePlugin, /Copyright \(c\) 2025 Jesse Vincent/);
+  assert.match(opencodePlugin, /MIT License/);
+
+  const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+  assert.equal(pkg.scripts.test, 'node --test tests/m*.test.mjs tests/e2e/*.test.mjs tests/tier5-adversarial.test.mjs');
+  assert.equal(pkg.scripts['test:unit'], 'node --test tests/m*.test.mjs');
+  assert.equal(pkg.scripts['test:e2e'], 'node --test tests/e2e/*.test.mjs');
+  assert.equal(pkg.scripts['test:tier5'], 'node --test tests/tier5-adversarial.test.mjs');
+
+  const gitattrs = fs.readFileSync(path.join(REPO_ROOT, '.gitattributes'), 'utf8');
+  assert.equal(gitattrs.includes('\r'), false, '.gitattributes must use LF line endings');
+  assert.match(gitattrs, /^\* text=auto eol=lf$/m);
+  assert.match(gitattrs, /^\*\.png binary$/m);
 });
