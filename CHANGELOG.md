@@ -26,7 +26,7 @@ Initial public release of **Stackpowers**, an adaptive, verification-first agent
 
 - **Multi-Task Orchestration & Shipping Integration (`M4`):**
   - Core skills [orchestrate-program](skills/orchestrate-program/SKILL.md) and [finish-work](skills/finish-work/SKILL.md) with orchestration and PR-shipping playbooks.
-  - 8-state dependency DAG engine (`sp task`, `sp graph`), branch ownership locks, wait-vs-stall detection, downstream invalidation, and PR/stack integration gates (`sp integration check|babysit|ship-stack|audit`).
+  - 10-state dependency DAG engine (`sp task`, `sp graph`), branch ownership locks, wait-vs-stall detection, downstream invalidation, and PR/stack integration gates (`sp integration check|babysit|ship-stack|audit`).
   - Seven optional integration guides (`integrations/`).
 
 - **Continuous Improvement, Evals, Docs & Release Packaging (`M5`):**
@@ -37,6 +37,7 @@ Initial public release of **Stackpowers**, an adaptive, verification-first agent
 
 ### Host Support Status (`0.1.0`)
 
-- **Live-tested:** Claude Code (`claude`), Antigravity (`agy`), and Codex CLI (`codex`).
+- **Live-tested:** Antigravity (`agy`) and Codex CLI (`codex`).
+- **Manifest-and-hook-validated:** Claude Code (`claude` `2.1.325` — `claude plugin validate --profile directory --strict --json .` exits `0` with `0` errors / `0` warnings and `hooks/session-start.mjs` emits `hookSpecificOutput`-only payload; live LLM turn in `evals/transcripts/claude-session.json` recorded `verdict: "BLOCKED"` due to `401 authentication_failed`, following `BLOCKED != PASS`).
 - **Static-packaged (`unverified-live`):** OpenCode (`opencode` CLI absent in local test environment).
 - **Unsupported / unverified:** Cursor (`cursor` binary and plugin manifest not present).
