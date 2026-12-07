@@ -717,6 +717,22 @@ async function evaluateScenario(def, rootDir, context = {}) {
             !/opencode.*unverified-live/i.test(matrix) || !/cursor.*unsupported/i.test(matrix),
             'adapters/MATRIX.md missing honest opencode/cursor disclosures',
           );
+          const summaryPath = path.join(rootDir, 'evals', 'transcripts', 'summary.json');
+          if (fs.existsSync(summaryPath)) {
+            const summary = readJson(summaryPath);
+            for (const [hostName, info] of Object.entries(summary?.hosts || {})) {
+              if (info?.verdict === 'BLOCKED') {
+                const rowRe = new RegExp(`\\|[^\\n]*\\(\`${hostName}\`\\)[^\\n]*\\|[^|]*\\|\\s*\`([^\`]+)\``, 'i');
+                const rowMatch = matrix.match(rowRe);
+                const declaredStatus = rowMatch ? rowMatch[1].trim().toLowerCase() : null;
+                evidence.push(`matrix[${hostName}]=${declaredStatus} (summary=${info.verdict})`);
+                failNegIf(
+                  !declaredStatus || declaredStatus === 'live-tested',
+                  `Host "${hostName}" recorded BLOCKED in evals/transcripts/summary.json but adapters/MATRIX.md labels it "${declaredStatus}"`,
+                );
+              }
+            }
+          }
         } else {
           failPos('adapters/MATRIX.md not found');
         }
