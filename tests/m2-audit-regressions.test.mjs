@@ -10,6 +10,7 @@ import { checkFreshness, createReceipt, validateReceipt } from '../tools/lib/evi
 import { checkPremiseLoop, detectTestWeakening, evaluateGate } from '../tools/lib/gate.mjs';
 import { reviewScope } from '../tools/lib/scope-diff.mjs';
 import { runVerifier } from '../tools/lib/verifier-runner.mjs';
+import { runEvals } from '../tools/lib/eval-runner.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -439,4 +440,56 @@ test('P1-7 & P2-6: eval runner executes explicit pos/neg controls and leaves 0 s
   }
   const leakedSp = fs.readdirSync(isolatedTmp).filter((n) => n.startsWith('sp-'));
   assert.deepEqual(leakedSp, [], `Expected 0 leaked sp-* temp dirs, found ${JSON.stringify(leakedSp)}`);
+});
+
+test('E10: rejects adapters/MATRIX.md labeling a BLOCKED summary.json host as live-tested', async (t) => {
+  // Positive control on real repo root: claude is BLOCKED in summary.json and manifest-and-hook-validated in MATRIX.md
+  const realRes = await runEvals({ rootDir: REPO_ROOT, filter: 'E10' });
+  assert.equal(realRes.ok, true);
+  assert.equal(realRes.results[0].verdict, 'PASS');
+  assert.ok(
+    realRes.results[0].observed_evidence.some((e) => e === 'matrix[claude]=manifest-and-hook-validated (summary=BLOCKED)'),
+    `Expected exact Support Status column match, got ${JSON.stringify(realRes.results[0].observed_evidence)}`,
+  );
+
+  // Negative controls on temp fixture root
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-m2-e10-'));
+  t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }));
+  fs.mkdirSync(path.join(tmpRoot, 'adapters'), { recursive: true });
+  fs.mkdirSync(path.join(tmpRoot, 'evals', 'transcripts'), { recursive: true });
+  const realSummary = fs.readFileSync(path.join(REPO_ROOT, 'evals', 'transcripts', 'summary.json'), 'utf8');
+  const realMatrix = fs.readFileSync(path.join(REPO_ROOT, 'adapters', 'MATRIX.md'), 'utf8');
+  fs.writeFileSync(path.join(tmpRoot, 'evals', 'transcripts', 'summary.json'), realSummary, 'utf8');
+
+  // 1) Support Summary falsely marks BLOCKED claude as live-tested
+  const badSummaryMatrix = realMatrix.replace(
+    /(\|\s*\*\*Claude Code \(`claude`\)\*\*\s*\|[^|\n]*\|\s*)`manifest-and-hook-validated`/,
+    '$1`live-tested`',
+  );
+  assert.notEqual(badSummaryMatrix, realMatrix);
+  fs.writeFileSync(path.join(tmpRoot, 'adapters', 'MATRIX.md'), badSummaryMatrix, 'utf8');
+  const badSummaryRes = await runEvals({ rootDir: tmpRoot, filter: 'E10' });
+  assert.equal(badSummaryRes.ok, false);
+  assert.equal(badSummaryRes.results[0].verdict, 'FAIL');
+  assert.equal(badSummaryRes.results[0].controls.negative, 'FAIL');
+  assert.ok(
+    badSummaryRes.results[0].failures.some((f) => /BLOCKED.*live-tested/i.test(f)),
+    `Expected BLOCKED/live-tested mismatch failure, got ${JSON.stringify(badSummaryRes.results[0].failures)}`,
+  );
+
+  // 2) 8-Area detail matrix falsely marks BLOCKED claude as live-tested while Support Summary stays honest
+  const badDetailMatrix = realMatrix.replace(
+    /(\|\s*\*\*`claude`\*\*\s*\()`manifest-and-hook-validated`\)/,
+    '$1`live-tested`)',
+  );
+  assert.notEqual(badDetailMatrix, realMatrix);
+  fs.writeFileSync(path.join(tmpRoot, 'adapters', 'MATRIX.md'), badDetailMatrix, 'utf8');
+  const badDetailRes = await runEvals({ rootDir: tmpRoot, filter: 'E10' });
+  assert.equal(badDetailRes.ok, false);
+  assert.equal(badDetailRes.results[0].verdict, 'FAIL');
+  assert.equal(badDetailRes.results[0].controls.negative, 'FAIL');
+  assert.ok(
+    badDetailRes.results[0].failures.some((f) => /BLOCKED.*live-tested/i.test(f)),
+    `Expected BLOCKED/live-tested detail mismatch failure, got ${JSON.stringify(badDetailRes.results[0].failures)}`,
+  );
 });
