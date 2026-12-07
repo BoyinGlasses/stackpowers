@@ -120,9 +120,43 @@ export function lintSkillTriggers({ rootDir = process.cwd(), overlapThreshold = 
   };
 }
 
-const PROBE_CACHE_PATH = path.join(os.tmpdir(), 'stackpowers-probe-cache-v1.json');
 const PROBE_CACHE_TTL_MS = 300_000;
 const hostCapabilitiesCache = new Map();
+
+function resolveProbeCacheDir() {
+  const customDir = process.env.SP_PROBE_CACHE_DIR && process.env.SP_PROBE_CACHE_DIR.trim();
+  if (customDir) return path.resolve(customDir);
+  const home = os.homedir();
+  if (home) return path.join(home, '.cache', 'stackpowers');
+  const userTag = (
+    process.env.USER ||
+    process.env.USERNAME ||
+    `uid-${typeof process.getuid === 'function' ? process.getuid() : 'local'}`
+  ).replace(/[^a-zA-Z0-9._-]/g, '_');
+  return path.join(os.tmpdir(), `stackpowers-cache-${userTag}`);
+}
+
+export function getProbeCachePath() {
+  return path.join(resolveProbeCacheDir(), 'probe-cache-v1.json');
+}
+
+function isSafeCacheDir(dirPath) {
+  try {
+    const st = fs.lstatSync(dirPath);
+    return !st.isSymbolicLink() && st.isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function isSafeRegularOrMissingFile(filePath) {
+  try {
+    const st = fs.lstatSync(filePath);
+    return !st.isSymbolicLink() && st.isFile();
+  } catch (err) {
+    return err?.code === 'ENOENT';
+  }
+}
 
 function getDirEntries(dir, dirCache) {
   if (dirCache.has(dir)) return dirCache.get(dir);
@@ -208,8 +242,13 @@ function resolveBinaryOnPath(name, dirCache = new Map()) {
 
 function readProbeDiskCache() {
   if (process.env.SP_DISABLE_PROBE_CACHE === '1') return null;
+  const cachePath = getProbeCachePath();
+  const cacheDir = path.dirname(cachePath);
   try {
-    const raw = fs.readFileSync(PROBE_CACHE_PATH, 'utf8');
+    if (!isSafeCacheDir(cacheDir)) return {};
+    const st = fs.lstatSync(cachePath);
+    if (st.isSymbolicLink() || !st.isFile()) return {};
+    const raw = fs.readFileSync(cachePath, 'utf8');
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
     return parsed;
@@ -221,8 +260,14 @@ function readProbeDiskCache() {
 function writeProbeDiskCache(updates) {
   if (process.env.SP_DISABLE_PROBE_CACHE === '1') return;
   if (!updates || Object.keys(updates).length === 0) return;
-  const tmpFile = `${PROBE_CACHE_PATH}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+  const cachePath = getProbeCachePath();
+  const cacheDir = path.dirname(cachePath);
+  const tmpFile = path.join(cacheDir, `.probe-cache.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`);
   try {
+    fs.mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
+    if (!isSafeCacheDir(cacheDir)) return;
+    if (!isSafeRegularOrMissingFile(cachePath)) return;
+
     const now = Date.now();
     const existing = readProbeDiskCache() || {};
     const merged = {};
@@ -231,13 +276,17 @@ function writeProbeDiskCache(updates) {
         merged[k] = v;
       }
     }
-    fs.writeFileSync(tmpFile, JSON.stringify(merged), 'utf8');
-    fs.renameSync(tmpFile, PROBE_CACHE_PATH);
+    fs.writeFileSync(tmpFile, JSON.stringify(merged), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    const tmpStat = fs.lstatSync(tmpFile);
+    if (tmpStat.isSymbolicLink() || !tmpStat.isFile()) return;
+    if (!isSafeRegularOrMissingFile(cachePath)) return;
+    fs.renameSync(tmpFile, cachePath);
   } catch {
     // best-effort cache write; ignore EPERM/EBUSY/ENOENT under concurrency
   } finally {
     try {
-      if (fs.existsSync(tmpFile)) fs.rmSync(tmpFile, { force: true });
+      const st = fs.lstatSync(tmpFile);
+      if (!st.isSymbolicLink() && st.isFile()) fs.rmSync(tmpFile, { force: true });
     } catch {
       // ignore cleanup error
     }
