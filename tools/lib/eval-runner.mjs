@@ -119,21 +119,52 @@ export function listEvals({ rootDir = DEFAULT_ROOT, tier = 'all', filter = null 
   };
 }
 
+const trackedTempDirs = new Set();
+let exitCleanupRegistered = false;
+
+function safeRmSync(dir) {
+  if (!dir) return;
+  try {
+    if (fs.existsSync(dir)) {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+    }
+    if (!fs.existsSync(dir)) {
+      trackedTempDirs.delete(dir);
+    }
+  } catch {
+    // Keep in trackedTempDirs so process exit hook retries once locks release
+  }
+}
+
+function registerTempCleanup(dir) {
+  trackedTempDirs.add(dir);
+  if (!exitCleanupRegistered) {
+    exitCleanupRegistered = true;
+    process.on('exit', () => {
+      for (const d of [...trackedTempDirs]) {
+        safeRmSync(d);
+      }
+    });
+  }
+}
+
 function withTempDir(prefix, fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  registerTempCleanup(dir);
   try {
     return fn(dir);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    safeRmSync(dir);
   }
 }
 
 async function withTempDirAsync(prefix, fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  registerTempCleanup(dir);
   try {
     return await fn(dir);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    safeRmSync(dir);
   }
 }
 
@@ -1467,9 +1498,15 @@ function runScenarioInWorker(def, rootDir, frameworkRev, taskSnapshot, seq, cont
     const worker = new Worker(__filename, {
       workerData: { def, rootDir, frameworkRev, taskSnapshot, seq, context },
     });
-    worker.once('message', (msg) => resolve(msg));
+    let settled = false;
+    const finish = (record) => {
+      if (settled) return;
+      settled = true;
+      worker.terminate().catch(() => {}).finally(() => resolve(record));
+    };
+    worker.once('message', (msg) => finish(msg));
     worker.once('error', (err) => {
-      resolve(
+      finish(
         buildEvalRecord(
           def,
           rootDir,
