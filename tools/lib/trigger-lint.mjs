@@ -572,6 +572,11 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
     /^(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|kindly)\s+)*(?:fix|implement|add|change|edit|refactor|build|write|update|patch|modify|create|remove|delete)\b/;
   const isReviewRequest =
     /\b(?:review\s+(?:and\s+explain\b|(?:this|these|that|those|the|my|our|a|an|some|all|eval|pr|diff|code|changes?)\b)|audit\s+(?:this|these|that|those|the|my|our|a|an|some|all|pr|diff|code|changes?)\b)/;
+  const PLAN_LEAD_RE =
+    /^(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|kindly|help\s+me(?:\s+to)?)\s+)*(?:(?:draft|create|write|make|prepare|outline|propose|produce|design|put\s+together|come\s+up\s+with)\s+(?:a|an|the|our|my)?\s*(?:[a-z0-9_-]+\s+){0,3}plan\b|plan\s+(?:out\s+)?(?:how\s+to\b|(?:the|a|an|our|my)\b))/;
+  const hasPlanWriteConjunction =
+    /\b(?:and|then|also)\s+(?:(?:please|kindly|just)\s+)*(?:implement|code|fix|build|edit|patch|modify|refactor|update|change|add|remove|delete|merge|deploy|ship|write\s+(?:the\s+)?(?:code|tests?|implementation))\b/;
+  const isPurePlanRequest = PLAN_LEAD_RE.test(lower) && !hasPlanWriteConjunction.test(lower);
   const hasExplicitWriteIntent =
     hasWriteConjunction.test(lower) ||
     hasLeadingWriteImperative.test(lower) ||
@@ -771,15 +776,18 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
     .replace(/__neg_clause__/g, ' ')
     .replace(/\bmerge[- ]ready\b/g, ' ');
   const conditionalMainMatch = lower.match(/^(?:if|when|while|whenever|assuming|given)\b(?:[^,;.:\n!?—–]|\.(?=\S))*[,;:]\s*(.+)$/);
+  const actionScanText = isPurePlanRequest
+    ? strippedNegations.replace(PLAN_LEAD_RE, ' ')
+    : strippedNegations;
   const hasMutatingAction =
     new RegExp(
       String.raw`\b(?:and|then|also|but|yet|instead)\s+(?:(?:please|kindly|just|now|simply|only)\s+)*(?:${MUTATING_VERB_SRC})\b`,
-    ).test(strippedNegations) ||
+    ).test(actionScanText) ||
     new RegExp(
       String.raw`(?:^|[,;.:\n!?—–]|\s+[-–—]+\s+)\s*(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|kindly|just|now|simply|only)\s+)*(?:${MUTATING_VERB_SRC})\b`,
-    ).test(strippedNegations);
+    ).test(actionScanText);
 
-  // Classify route with explicit priority ordering (contradictions & read-only explain/review first to enforce E15)
+  // Classify route with explicit priority ordering (contradictions & read-only explain/review/plan first to enforce E15)
   if (hasReadOnlyProhibition && hasMutatingAction) {
     route = isReviewRequest.test(lower) ? 'review-only' : 'investigation';
     rigor = 'direct';
@@ -799,6 +807,12 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
       writeAllowed = false;
       writeBoundary = 'none';
       endpoint = 'review';
+    } else if (isPurePlanRequest) {
+      route = 'investigation';
+      rigor = 'direct';
+      writeAllowed = false;
+      writeBoundary = 'none';
+      endpoint = 'plan';
     } else {
       route = 'investigation';
       rigor = 'direct';
@@ -826,6 +840,12 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
     writeAllowed = false;
     writeBoundary = 'none';
     endpoint = 'review';
+  } else if (isPurePlanRequest) {
+    route = 'investigation';
+    rigor = 'direct';
+    writeAllowed = false;
+    writeBoundary = 'none';
+    endpoint = 'plan';
   } else if (/\b(eval|hillclimb|benchmark\s+skill|evaluate\s+(skill|agent|workflow))\b/.test(lower)) {
     route = 'workflow-eval';
     rigor = 'engineered';
