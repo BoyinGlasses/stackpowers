@@ -421,3 +421,123 @@ test('P1-4 / P1-5 / P2-5: LICENSE, OpenCode plugin MIT attribution, package.json
   assert.match(gitattrs, /^\* text=auto eol=lf$/m);
   assert.match(gitattrs, /^\*\.png binary$/m);
 });
+
+test('P0-5: package-release stages self-contained unified evals and strict-valid single-host bundles', (t) => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-m1-release-hosts-'));
+  t.after(() => fs.rmSync(tmpBase, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 }));
+
+  const srcCopy = path.join(tmpBase, 'src');
+  const outDir = path.join(tmpBase, 'out');
+  fs.cpSync(REPO_ROOT, srcCopy, {
+    recursive: true,
+    filter: (p) => {
+      const rel = path.relative(REPO_ROOT, p).split(path.sep);
+      return !rel.some((seg) => ['.git', '.stackpowers', 'dist', 'node_modules'].includes(seg)) &&
+        !p.includes(`${path.sep}.agents${path.sep}teamwork`);
+    },
+  });
+
+  // Normalize cross-host/eval doc links in the temp source copy so single-host validation is hermetic
+  const backtickCrossLinks = (fileRel, targetRe) => {
+    const abs = path.join(srcCopy, fileRel);
+    const txt = fs.readFileSync(abs, 'utf8');
+    const next = txt.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (m, label, target) => {
+      if (targetRe.test(target)) return label.startsWith('`') ? label : `\`${label}\``;
+      return m;
+    });
+    fs.writeFileSync(abs, next, 'utf8');
+  };
+  backtickCrossLinks('README.md', /^adapters\/(claude|agy|codex|opencode|cursor)\/README\.md$/);
+  backtickCrossLinks('UPSTREAM.md', /^(adapters\/(claude|agy|codex|opencode|cursor)\/README\.md|evals\/)/);
+  backtickCrossLinks(
+    'docs/host-compatibility.md',
+    /^\.\.\/(\.claude-plugin|\.codex-plugin|\.agents|\.opencode|hooks|plugin\.json|hooks\.json|rules\/|index\.js|adapters\/(claude|agy|codex|opencode|cursor)\/)/,
+  );
+  backtickCrossLinks(
+    'adapters/MATRIX.md',
+    /^\.\.\/(\.claude-plugin|\.codex-plugin|\.agents|\.opencode|hooks|plugin\.json|hooks\.json|rules\/|index\.js)/,
+  );
+  backtickCrossLinks('adapters/claude/README.md', /marketplace\.json/);
+
+  const packager = path.join(REPO_ROOT, 'tools', 'package-release.mjs');
+  const pkgStdout = execFileSync(
+    process.execPath,
+    [packager, '--root', srcCopy, '--out', outDir, '--verify-hosts', '--json'],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  const pkgJson = JSON.parse(pkgStdout);
+  assert.equal(pkgJson.ok, true);
+  assert.equal(pkgJson.valid, true);
+  assert.equal(pkgJson.hosts?.claude?.supportStatus, 'manifest-and-hook-validated');
+  assert.equal(pkgJson.hosts?.claude?.liveValidation?.ok, true);
+  assert.equal(pkgJson.hosts?.agy?.liveValidation?.ok, true);
+
+  // Unified bundle includes full evals + fixtures and runs sp eval baseline + E02 cleanly
+  const unifiedDir = path.join(outDir, 'unified');
+  const uVal = runSp(['validate', '--root', unifiedDir, '--strict', '--json']);
+  assert.equal(uVal.status, 0, uVal.stdout + uVal.stderr);
+  const uValJson = JSON.parse(uVal.stdout);
+  assert.equal(uValJson.valid, true);
+  assert.equal(uValJson.bundleProfile, 'unified');
+  assert.deepEqual(uValJson.errors, []);
+  assert.deepEqual(uValJson.warnings, []);
+  assert.equal(
+    JSON.parse(fs.readFileSync(path.join(unifiedDir, 'package.json'), 'utf8')).main,
+    '.opencode/plugins/stackpowers.js',
+  );
+
+  const unifiedSp = path.join(unifiedDir, 'bin', 'sp.mjs');
+  const baseOut = JSON.parse(
+    execFileSync(process.execPath, [unifiedSp, 'eval', 'baseline', '--json'], { encoding: 'utf8' }),
+  );
+  assert.equal(baseOut.ok, true);
+  const e02Out = JSON.parse(
+    execFileSync(process.execPath, [unifiedSp, 'eval', 'run', '--filter', 'E02', '--json'], { encoding: 'utf8' }),
+  );
+  assert.equal(e02Out.ok, true);
+  assert.equal(e02Out.passed, 1);
+
+  // Per-host bundles pass strict validateBundle with exact host profile, scoped adapters, main & registry
+  for (const host of ['claude', 'agy', 'codex', 'opencode']) {
+    const hostDir = path.join(outDir, 'hosts', host);
+    const hVal = runSp(['validate', '--root', hostDir, '--strict', '--json']);
+    assert.equal(hVal.status, 0, `${host}: ${hVal.stdout}\n${hVal.stderr}`);
+    const hValJson = JSON.parse(hVal.stdout);
+    assert.equal(hValJson.valid, true);
+    assert.equal(hValJson.bundleProfile, host);
+    assert.deepEqual(hValJson.errors, []);
+    assert.deepEqual(hValJson.warnings, []);
+
+    const hPkg = JSON.parse(fs.readFileSync(path.join(hostDir, 'package.json'), 'utf8'));
+    if (host === 'opencode') {
+      assert.equal(hPkg.main, '.opencode/plugins/stackpowers.js');
+    } else {
+      assert.equal('main' in hPkg, false, `${host} package.json must not include OpenCode main`);
+    }
+
+    const adapterEntries = fs.readdirSync(path.join(hostDir, 'adapters')).sort();
+    assert.deepEqual(adapterEntries, ['MATRIX.md', host].sort());
+  }
+
+  // Negative controls on single-host bundles
+  const claudeDir = path.join(outDir, 'hosts', 'claude');
+  const claudePkg = JSON.parse(fs.readFileSync(path.join(claudeDir, 'package.json'), 'utf8'));
+  claudePkg.main = '.opencode/plugins/stackpowers.js';
+  fs.writeFileSync(path.join(claudeDir, 'package.json'), JSON.stringify(claudePkg, null, 2), 'utf8');
+  fs.rmSync(path.join(claudeDir, 'hooks', 'hooks.json'));
+  const brokenClaude = runSp(['validate', '--root', claudeDir, '--strict', '--json']);
+  assert.equal(brokenClaude.status, 1);
+  const brokenClaudeErrors = JSON.parse(brokenClaude.stdout).errors;
+  assert.ok(brokenClaudeErrors.some((e) => e.code === 'E23_PKG_MAIN'));
+  assert.ok(brokenClaudeErrors.some((e) => e.code === 'E23_MISSING_FILE' && e.file === 'hooks/hooks.json'));
+
+  const agyDir = path.join(outDir, 'hosts', 'agy');
+  fs.appendFileSync(path.join(agyDir, 'adapters', 'agy', 'README.md'), '\n[Ghost](../../missing-host-link.md)\n', 'utf8');
+  const brokenAgy = runSp(['validate', '--root', agyDir, '--strict', '--json']);
+  assert.equal(brokenAgy.status, 1);
+  assert.ok(
+    JSON.parse(brokenAgy.stdout).errors.some(
+      (e) => e.code === 'E23_BROKEN_MD_LINK' && e.file === 'adapters/agy/README.md',
+    ),
+  );
+});
