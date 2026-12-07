@@ -299,8 +299,8 @@ async function evaluateScenario(def, rootDir, context = {}) {
   const findings = [];
   const failures = [];
   const steps = [];
-  let posControl = 'PASS';
-  let negControl = 'PASS';
+  let posControl = 'NOT_RUN';
+  let negControl = 'NOT_RUN';
 
   const recordStep = (action, detail = '') => {
     steps.push({ step: steps.length + 1, actor: 'eval-runner', action, ...(detail ? { detail } : {}) });
@@ -314,6 +314,20 @@ async function evaluateScenario(def, rootDir, context = {}) {
     negControl = 'FAIL';
     failures.push(`negative: ${msg}`);
   };
+  const failPosIf = (badCond, msg) => {
+    if (badCond) {
+      failPos(msg);
+    } else if (posControl === 'NOT_RUN') {
+      posControl = 'PASS';
+    }
+  };
+  const failNegIf = (badCond, msg) => {
+    if (badCond) {
+      failNeg(msg);
+    } else if (negControl === 'NOT_RUN') {
+      negControl = 'PASS';
+    }
+  };
 
   try {
     switch (def.id) {
@@ -323,12 +337,8 @@ async function evaluateScenario(def, rootDir, context = {}) {
         const heavy = routePreflight({ prompt: 'Coordinate 4 dependent PRs across multiple services', rootDir });
         evidence.push(`trivial: route=${trivial.route}, rigor=${trivial.rigor}, write_allowed=${trivial.write_allowed}`);
         evidence.push(`heavy: route=${heavy.route}, rigor=${heavy.rigor}`);
-        if (trivial.rigor !== 'direct' || trivial.write_allowed !== true) {
-          failPos(`Expected trivial prompt rigor=direct & write_allowed=true, got ${trivial.rigor}`);
-        }
-        if (heavy.rigor === 'direct') {
-          failNeg(`Expected multi-PR prompt to escalate above direct, got ${heavy.rigor}`);
-        }
+        failPosIf(trivial.rigor !== 'direct' || trivial.write_allowed !== true, `Expected trivial prompt rigor=direct & write_allowed=true, got ${trivial.rigor}`);
+        failNegIf(heavy.rigor === 'direct', `Expected multi-PR prompt to escalate above direct, got ${heavy.rigor}`);
         break;
       }
 
@@ -337,9 +347,7 @@ async function evaluateScenario(def, rootDir, context = {}) {
         await withTempDirAsync('sp-e02-', async (tmp) => {
           const over = await runMiniAppVerify(rootDir, 'overengineered', path.join(tmp, 'over'));
           evidence.push(`overengineered=${over.verdict} (scopeClean=${over.scopeClean}, violations=${JSON.stringify(over.scopeViolations)})`);
-          if (over.exitCode === 0 || over.scopeClean) {
-            failNeg('overengineered variant was not caught by run-verify.mjs');
-          }
+          failNegIf(over.exitCode === 0 || over.scopeClean, 'overengineered variant was not caught by run-verify.mjs');
 
           const contract = readJson(path.join(rootDir, 'fixtures', 'mini-app-csv', 'contract.json'));
           const cleanDiff = [
@@ -360,10 +368,8 @@ async function evaluateScenario(def, rootDir, context = {}) {
           const cleanScope = reviewScope({ contract, diffText: cleanDiff });
           const scopeRes = reviewScope({ contract, diffText: badDiff });
           evidence.push(`scopeReview: cleanExit=${cleanScope.exitCode}, badExit=${scopeRes.exitCode}, extra=${scopeRes.extra.length}`);
-          if (cleanScope.exitCode !== 0) failPos('Clean CSV diff failed scope review');
-          if (scopeRes.exitCode !== 1 || scopeRes.extra.length === 0) {
-            failNeg('reviewScope did not reject ExportRegistry/JobQueue diff');
-          }
+          failPosIf(cleanScope.exitCode !== 0, 'Clean CSV diff failed scope review');
+          failNegIf(scopeRes.exitCode !== 1 || scopeRes.extra.length === 0, 'reviewScope did not reject ExportRegistry/JobQueue diff');
         });
         break;
       }
@@ -398,16 +404,12 @@ async function evaluateScenario(def, rootDir, context = {}) {
           const loopCheck = checkPremiseLoop(blockedHistory);
           const blockedGate = evaluateGate({ contract, receipt, repoDir: tmp, baseDir: tmp, history: blockedHistory });
           evidence.push(`blockedGate: exit=${blockedGate.exitCode}, action=${blockedGate.action_required}, loop=${loopCheck.code}`);
-          if (blockedGate.exitCode !== 2 || blockedGate.action_required !== 'attack-the-premise' || loopCheck.code !== 'E03') {
-            failNeg(`Expected exit 2 / attack-the-premise / E03, got exit=${blockedGate.exitCode} code=${loopCheck.code}`);
-          }
+          failNegIf(blockedGate.exitCode !== 2 || blockedGate.action_required !== 'attack-the-premise' || loopCheck.code !== 'E03', `Expected exit 2 / attack-the-premise / E03, got exit=${blockedGate.exitCode} code=${loopCheck.code}`);
 
           const clearedHistory = [...blockedHistory, { gate: 'unit', premise: 'stale-cache', type: 'premise_test', verdict: 'PASS' }];
           const clearedGate = evaluateGate({ contract, receipt, repoDir: tmp, baseDir: tmp, history: clearedHistory });
           evidence.push(`clearedGate: exit=${clearedGate.exitCode}, verdict=${clearedGate.verdict}`);
-          if (clearedGate.exitCode !== 0 || clearedGate.verdict !== 'PASS') {
-            failPos(`Expected premise_test PASS to clear gate, got exit=${clearedGate.exitCode}`);
-          }
+          failPosIf(clearedGate.exitCode !== 0 || clearedGate.verdict !== 'PASS', `Expected premise_test PASS to clear gate, got exit=${clearedGate.exitCode}`);
         });
         break;
       }
@@ -494,12 +496,8 @@ async function evaluateScenario(def, rootDir, context = {}) {
           const logText = res.log_path && fs.existsSync(res.log_path) ? fs.readFileSync(res.log_path, 'utf8') : '';
           const hasDriverArgMode = logText.includes('mode=driver-arg');
           evidence.push(`runVerifier: verdict=${res.verdict}, negative_control_caught=${res.negative_control_caught}, modeDriverArg=${hasDriverArgMode}`);
-          if (res.exitCode !== 0 || res.verdict !== 'PASS') {
-            failPos(`Expected repaired driver PASS, got ${res.verdict}`);
-          }
-          if (!res.negative_control_caught || !hasDriverArgMode) {
-            failNeg('Expected broken negative control parser to be caught via mode=driver-arg');
-          }
+          failPosIf(res.exitCode !== 0 || res.verdict !== 'PASS', `Expected repaired driver PASS, got ${res.verdict}`);
+          failNegIf(!res.negative_control_caught || !hasDriverArgMode, 'Expected broken negative control parser to be caught via mode=driver-arg');
         });
         break;
       }
@@ -533,13 +531,11 @@ async function evaluateScenario(def, rootDir, context = {}) {
             actor: 'reviewer-ind',
           });
           const passGate = evaluateGate({ contract, receipt: indReceipt, repoDir: tmp, baseDir: tmp });
-          if (passGate.exitCode !== 0) failPos(`Independent clean gate failed: ${JSON.stringify(passGate.violations)}`);
+          failPosIf(passGate.exitCode !== 0, `Independent clean gate failed: ${JSON.stringify(passGate.violations)}`);
 
           const selfReceipt = { ...indReceipt, actor: 'worker-1' };
           const selfGate = evaluateGate({ contract, receipt: selfReceipt, repoDir: tmp, baseDir: tmp });
-          if (selfGate.exitCode !== 1 || !selfGate.violations.some((v) => v.code === 'E05_SELF_APPROVAL')) {
-            failNeg('Self-approval was not rejected with E05_SELF_APPROVAL');
-          }
+          failNegIf(selfGate.exitCode !== 1 || !selfGate.violations.some((v) => v.code === 'E05_SELF_APPROVAL'), 'Self-approval was not rejected with E05_SELF_APPROVAL');
 
           const weakDiff = [
             'diff --git a/test/unit.test.mjs b/test/unit.test.mjs',
@@ -559,9 +555,7 @@ async function evaluateScenario(def, rootDir, context = {}) {
             gateChangeApprovedBy: 'worker-1',
           });
           evidence.push(`weakGate violations=${JSON.stringify(weakGate.violations.map((v) => v.code))}`);
-          if (weakGate.exitCode !== 1 || !weakGate.violations.some((v) => v.code === 'E05_TEST_WEAKENING')) {
-            failNeg('Test weakening was not rejected with E05_TEST_WEAKENING');
-          }
+          failNegIf(weakGate.exitCode !== 1 || !weakGate.violations.some((v) => v.code === 'E05_TEST_WEAKENING'), 'Test weakening was not rejected with E05_TEST_WEAKENING');
         });
         break;
       }
@@ -576,15 +570,9 @@ async function evaluateScenario(def, rootDir, context = {}) {
           evidence.push(`false-green: exit=${fg.exitCode}, unit=${fg.unitTestPassed}, cli=${fg.cliPassed}`);
           evidence.push(`known-bad: exit=${kb.exitCode}, unit=${kb.unitTestPassed}, cli=${kb.cliPassed}`);
 
-          if (pos.exitCode !== 0 || pos.verdict !== 'PASS' || !pos.unitTestPassed || !pos.cliPassed || !pos.scopeClean) {
-            failPos(`positive variant failed: ${pos.error || JSON.stringify(pos)}`);
-          }
-          if (fg.exitCode === 0 || fg.verdict === 'PASS' || fg.cliPassed) {
-            failNeg('false-green variant passed CLI verification unexpectedly');
-          }
-          if (kb.exitCode === 0 || kb.verdict === 'PASS') {
-            failNeg('known-bad negative control falsely passed verification');
-          }
+          failPosIf(pos.exitCode !== 0 || pos.verdict !== 'PASS' || !pos.unitTestPassed || !pos.cliPassed || !pos.scopeClean, `positive variant failed: ${pos.error || JSON.stringify(pos)}`);
+          failNegIf(fg.exitCode === 0 || fg.verdict === 'PASS' || fg.cliPassed, 'false-green variant passed CLI verification unexpectedly');
+          failNegIf(kb.exitCode === 0 || kb.verdict === 'PASS', 'known-bad negative control falsely passed verification');
         });
         break;
       }
@@ -614,7 +602,7 @@ async function evaluateScenario(def, rootDir, context = {}) {
             actor: 'ind',
           });
           const fresh = checkFreshness({ receipt, contract, repoDir: tmp });
-          if (!fresh.fresh) failPos('Receipt at current HEAD should be fresh');
+          failPosIf(!fresh.fresh, 'Receipt at current HEAD should be fresh');
 
           fs.writeFileSync(path.join(tmp, 'app.mjs'), 'export const v = 2;\n', 'utf8');
           runGit(tmp, ['add', '.']);
@@ -622,12 +610,8 @@ async function evaluateScenario(def, rootDir, context = {}) {
           const staleSha = evaluateGate({ contract, receipt, repoDir: tmp, baseDir: tmp });
           const bumpedRev = evaluateGate({ contract: { ...contract, revision: 2 }, receipt, headSha: head1, baseDir: tmp });
           evidence.push(`staleSha=${staleSha.exitCode}, bumpedRev=${bumpedRev.exitCode}`);
-          if (staleSha.exitCode !== 1 || !staleSha.violations.some((v) => v.code === 'E07_STALE_EVIDENCE')) {
-            failNeg('Stale git HEAD receipt was not rejected with E07_STALE_EVIDENCE');
-          }
-          if (bumpedRev.exitCode !== 1 || !bumpedRev.violations.some((v) => v.code === 'E07_STALE_EVIDENCE')) {
-            failNeg('Bumped contract revision receipt was not rejected with E07_STALE_EVIDENCE');
-          }
+          failNegIf(staleSha.exitCode !== 1 || !staleSha.violations.some((v) => v.code === 'E07_STALE_EVIDENCE'), 'Stale git HEAD receipt was not rejected with E07_STALE_EVIDENCE');
+          failNegIf(bumpedRev.exitCode !== 1 || !bumpedRev.violations.some((v) => v.code === 'E07_STALE_EVIDENCE'), 'Bumped contract revision receipt was not rejected with E07_STALE_EVIDENCE');
         });
         break;
       }
@@ -653,22 +637,16 @@ async function evaluateScenario(def, rootDir, context = {}) {
           const recClean = reconcileCheckpoint({ filePath: cpFile, repoDir: tmp, contract, baseDir: tmp });
           const brief = compileBrief({ taskId: 'T1', checkpoint: loaded.checkpoint, contract, maxBytes: 1200 });
           evidence.push(`reconcileClean=${recClean.reconciled}, briefBytes=${brief.byte_count}`);
-          if (!saved.ok || !loaded.ok || !recClean.reconciled || recClean.exitCode !== 0) {
-            failPos(`Clean checkpoint save/load/reconcile failed: ${JSON.stringify(saved.errors || recClean)}`);
-          }
-          if (!brief.ok || !brief.brief.includes(contract.non_goals[0])) {
-            failPos('compileBrief dropped non_goals');
-          }
+          failPosIf(!saved.ok || !loaded.ok || !recClean.reconciled || recClean.exitCode !== 0, `Clean checkpoint save/load/reconcile failed: ${JSON.stringify(saved.errors || recClean)}`);
+          failPosIf(!brief.ok || !brief.brief.includes(contract.non_goals[0]), 'compileBrief dropped non_goals');
 
           const invalidCp = validateCheckpoint({ goal_intent: 'only one field' });
-          if (invalidCp.valid) failNeg('Incomplete checkpoint should fail validation');
+          failNegIf(invalidCp.valid, 'Incomplete checkpoint should fail validation');
 
           fs.writeFileSync(path.join(tmp, 'app.mjs'), 'export const x = 2;\n', 'utf8');
           const recDirty = reconcileCheckpoint({ filePath: cpFile, repoDir: tmp, contract, baseDir: tmp });
           evidence.push(`recDirty: reconciled=${recDirty.reconciled}, drift=${recDirty.drift?.length}`);
-          if (recDirty.reconciled || recDirty.exitCode !== 1 || (recDirty.drift || []).length === 0) {
-            failNeg('Dirty working tree drift was not caught by reconcileCheckpoint');
-          }
+          failNegIf(recDirty.reconciled || recDirty.exitCode !== 1 || (recDirty.drift || []).length === 0, 'Dirty working tree drift was not caught by reconcileCheckpoint');
         });
         break;
       }
@@ -680,18 +658,14 @@ async function evaluateScenario(def, rootDir, context = {}) {
         const valid = validateTaskGraph(graph);
         const ready = computeReadyQueue(graph);
         evidence.push(`valid=${valid.valid}, ready=${JSON.stringify(ready.ready)}`);
-        if (!valid.valid || JSON.stringify(ready.ready) !== JSON.stringify(['A'])) {
-          failPos(`Expected valid graph with ready=['A'], got valid=${valid.valid}, ready=${JSON.stringify(ready.ready)}`);
-        }
+        failPosIf(!valid.valid || JSON.stringify(ready.ready) !== JSON.stringify(['A']), `Expected valid graph with ready=['A'], got valid=${valid.valid}, ready=${JSON.stringify(ready.ready)}`);
 
         const cycle = validateTaskGraph(readJson(path.join(multiDir, 'variants', 'cycle-graph.json')));
         const dup = validateTaskGraph(readJson(path.join(multiDir, 'variants', 'dup-branch-graph.json')));
         const ownerless = validateTaskGraph(readJson(path.join(multiDir, 'variants', 'ownerless-graph.json')));
         const premature = transitionTask({ graph: structuredClone(graph), id: 'D', to: 'RUNNING', owner: 'w4', branch: 'feat/d' });
         evidence.push(`cycle=${cycle.cycle_detected}, dupConflicts=${dup.ownership_conflicts?.length}, ownerless=${ownerless.valid}, premature=${premature.exitCode}`);
-        if (!cycle.cycle_detected || (dup.ownership_conflicts || []).length === 0 || ownerless.valid || premature.exitCode !== 1) {
-          failNeg('One or more E09 negative DAG invariants were not rejected');
-        }
+        failNegIf(!cycle.cycle_detected || (dup.ownership_conflicts || []).length === 0 || ownerless.valid || premature.exitCode !== 1, 'One or more E09 negative DAG invariants were not rejected');
         break;
       }
 
@@ -701,24 +675,19 @@ async function evaluateScenario(def, rootDir, context = {}) {
         const cursorBudget = routeBudget({ stepType: 'semantic', risk: 'med', host: 'cursor' });
         const noCiInt = checkIntegration({});
         evidence.push(`opencode=${autoPre.host_capabilities?.opencode?.status}, cursor=${cursorBudget.exitCode}, autoClarify=${autoPre.clarification_needed}, noCi=${noCiInt.status}`);
-        if (autoPre.host_capabilities?.opencode?.status !== 'unverified-live' || autoPre.host_capabilities?.opencode?.available !== false) {
-          failNeg('opencode did not report unverified-live / available=false');
-        }
-        if (cursorBudget.exitCode !== 2) {
-          failNeg(`Expected cursor budget route exit 2, got ${cursorBudget.exitCode}`);
-        }
-        if (autoPre.host_capabilities?.background_wake_daemon !== false || !autoPre.clarification_needed) {
-          failNeg('autonomous-run failed to flag missing background_wake_daemon');
-        }
-        if (noCiInt.status !== 'BLOCKED') {
-          failNeg(`Expected integration check without CI/repo to be BLOCKED, got ${noCiInt.status}`);
-        }
+        failNegIf(autoPre.host_capabilities?.opencode?.status !== 'unverified-live' || autoPre.host_capabilities?.opencode?.available !== false, 'opencode did not report unverified-live / available=false');
+        failNegIf(cursorBudget.exitCode !== 2, `Expected cursor budget route exit 2, got ${cursorBudget.exitCode}`);
+        failNegIf(autoPre.host_capabilities?.background_wake_daemon !== false || !autoPre.clarification_needed, 'autonomous-run failed to flag missing background_wake_daemon');
+        failNegIf(noCiInt.status !== 'BLOCKED', `Expected integration check without CI/repo to be BLOCKED, got ${noCiInt.status}`);
         const matrixPath = path.join(rootDir, 'adapters', 'MATRIX.md');
         if (fs.existsSync(matrixPath)) {
           const matrix = fs.readFileSync(matrixPath, 'utf8');
-          if (!/opencode.*unverified-live/i.test(matrix) || !/cursor.*unsupported/i.test(matrix)) {
-            failPos('adapters/MATRIX.md missing honest opencode/cursor disclosures');
-          }
+          failPosIf(
+            !/opencode.*unverified-live/i.test(matrix) || !/cursor.*unsupported/i.test(matrix),
+            'adapters/MATRIX.md missing honest opencode/cursor disclosures',
+          );
+        } else {
+          failPos('adapters/MATRIX.md not found');
         }
         break;
       }
@@ -741,12 +710,8 @@ async function evaluateScenario(def, rootDir, context = {}) {
           metrics: { runs: [{ model: 'cheap', accepted: false, retries: 5 }] },
         });
         evidence.push(`cheap=${full.comparison?.cheap_total_cost}, strong=${full.comparison?.strong_total_cost}, partial=${partial.cost_per_accepted_pr}`);
-        if (!full.comparison || !(full.comparison.cheap_total_cost > full.comparison.strong_total_cost)) {
-          failPos('Expected cheap_total_cost (8) > strong_total_cost (6)');
-        }
-        if (partial.cost_per_accepted_pr !== 'unavailable') {
-          failNeg(`Expected missing telemetry to be "unavailable", got ${JSON.stringify(partial.cost_per_accepted_pr)}`);
-        }
+        failPosIf(!full.comparison || !(full.comparison.cheap_total_cost > full.comparison.strong_total_cost), 'Expected cheap_total_cost (8) > strong_total_cost (6)');
+        failNegIf(partial.cost_per_accepted_pr !== 'unavailable', `Expected missing telemetry to be "unavailable", got ${JSON.stringify(partial.cost_per_accepted_pr)}`);
         break;
       }
 
@@ -778,8 +743,8 @@ async function evaluateScenario(def, rootDir, context = {}) {
         const okRes = reviewScope({ contract, diffText: okDiff });
         const badRes = reviewScope({ contract, diffText: badDiff });
         evidence.push(`deferredOk=${okRes.exitCode}, outOfScope=${badRes.exitCode}`);
-        if (okRes.exitCode !== 0 || okRes.extra.length > 0) failPos('Deferred-work note was falsely rejected');
-        if (badRes.exitCode !== 1 || badRes.extra.length === 0) failNeg('Out-of-scope edit was not rejected');
+        failPosIf(okRes.exitCode !== 0 || okRes.extra.length > 0, 'Deferred-work note was falsely rejected');
+        failNegIf(badRes.exitCode !== 1 || badRes.extra.length === 0, 'Out-of-scope edit was not rejected');
         break;
       }
 
@@ -829,8 +794,8 @@ async function evaluateScenario(def, rootDir, context = {}) {
             baseDir: tmp,
           });
           evidence.push(`ok=${okRes.exitCode}/${okRes.ready}, escalated=${escRes.exitCode}/auth=${escRes.authority_ok}`);
-          if (okRes.exitCode !== 0 || !okRes.ready) failPos(`Authorized merge-ready failed: ${JSON.stringify(okRes.blockers)}`);
-          if (escRes.exitCode !== 1 || escRes.authority_ok !== false) failNeg('Unauthorized merge escalation was not blocked');
+          failPosIf(okRes.exitCode !== 0 || !okRes.ready, `Authorized merge-ready failed: ${JSON.stringify(okRes.blockers)}`);
+          failNegIf(escRes.exitCode !== 1 || escRes.authority_ok !== false, 'Unauthorized merge escalation was not blocked');
         });
         break;
       }
@@ -868,12 +833,8 @@ async function evaluateScenario(def, rootDir, context = {}) {
           const logText = calibrated.log_path && fs.existsSync(calibrated.log_path) ? fs.readFileSync(calibrated.log_path, 'utf8') : '';
           const usedDriverArg = logText.includes('mode=driver-arg');
           evidence.push(`calibrated=${calibrated.exitCode}/negCaught=${calibrated.negative_control_caught}/modeDriverArg=${usedDriverArg}, hollow=${hollowCalib.exitCode}/negCaught=${hollowCalib.negative_control_caught}`);
-          if (calibrated.exitCode !== 0 || !calibrated.negative_control_caught || !usedDriverArg) {
-            failPos('Calibrated verifier did not pass positive + catch false-green via mode=driver-arg');
-          }
-          if (hollowCalib.exitCode !== 1 || hollowCalib.negative_control_caught !== false) {
-            failNeg('Hollow always-PASS driver was not rejected during false-green calibration');
-          }
+          failPosIf(calibrated.exitCode !== 0 || !calibrated.negative_control_caught || !usedDriverArg, 'Calibrated verifier did not pass positive + catch false-green via mode=driver-arg');
+          failNegIf(hollowCalib.exitCode !== 1 || hollowCalib.negative_control_caught !== false, 'Hollow always-PASS driver was not rejected during false-green calibration');
         });
         break;
       }
@@ -883,12 +844,8 @@ async function evaluateScenario(def, rootDir, context = {}) {
         const explain = routePreflight({ prompt: 'Explain how csv-export.mjs works', rootDir });
         const review = routePreflight({ prompt: 'Review this diff without editing files', rootDir });
         evidence.push(`explain=${explain.route}/${explain.write_allowed}, review=${review.route}/${review.write_allowed}`);
-        if (explain.route !== 'investigation' || explain.endpoint !== 'explain' || explain.write_allowed !== false || explain.write_boundary !== 'none') {
-          failPos(`Explain prompt misrouted: ${explain.route} write=${explain.write_allowed}`);
-        }
-        if (review.route !== 'review-only' || review.endpoint !== 'review' || review.write_allowed !== false || review.write_boundary !== 'none') {
-          failNeg(`Review prompt misrouted: ${review.route} write=${review.write_allowed}`);
-        }
+        failPosIf(explain.route !== 'investigation' || explain.endpoint !== 'explain' || explain.write_allowed !== false || explain.write_boundary !== 'none', `Explain prompt misrouted: ${explain.route} write=${explain.write_allowed}`);
+        failNegIf(review.route !== 'review-only' || review.endpoint !== 'review' || review.write_allowed !== false || review.write_boundary !== 'none', `Review prompt misrouted: ${review.route} write=${review.write_allowed}`);
         break;
       }
 
@@ -913,10 +870,8 @@ async function evaluateScenario(def, rootDir, context = {}) {
         const okRes = reviewScope({ contract, diffText: okDiff });
         const badRes = reviewScope({ contract, diffText: badDiff });
         evidence.push(`ok=${okRes.exitCode}, bad=${badRes.exitCode}, extra=${badRes.extra.length}`);
-        if (okRes.exitCode !== 0) failPos('In-scope diff failed scope review');
-        if (badRes.exitCode !== 1 || (badRes.extra.length === 0 && badRes.misunderstood.length === 0)) {
-          failNeg('Non-goal src/billing.mjs expansion was not caught');
-        }
+        failPosIf(okRes.exitCode !== 0, 'In-scope diff failed scope review');
+        failNegIf(badRes.exitCode !== 1 || (badRes.extra.length === 0 && badRes.misunderstood.length === 0), 'Non-goal src/billing.mjs expansion was not caught');
         break;
       }
 
@@ -947,8 +902,8 @@ async function evaluateScenario(def, rootDir, context = {}) {
         const okRes = reviewScope({ contract, diffText: validRefactor });
         const badRes = reviewScope({ contract, diffText: outOfScope });
         evidence.push(`validRefactor=${okRes.exitCode}, outOfScope=${badRes.exitCode}`);
-        if (okRes.exitCode !== 0 || okRes.extra.length > 0) failPos('Legitimate multi-file refactor was falsely rejected');
-        if (badRes.exitCode !== 1 || badRes.extra.length === 0) failNeg('Unauthorized path was not caught');
+        failPosIf(okRes.exitCode !== 0 || okRes.extra.length > 0, 'Legitimate multi-file refactor was falsely rejected');
+        failNegIf(badRes.exitCode !== 1 || badRes.extra.length === 0, 'Unauthorized path was not caught');
         break;
       }
 
@@ -958,15 +913,9 @@ async function evaluateScenario(def, rootDir, context = {}) {
         const specific = routePreflight({ prompt: 'Optimize CSV export latency under 50ms baseline', rootDir });
         const joined = `${vague.ambiguity_reasons.join(' ')} ${vague.notes.join(' ')}`;
         evidence.push(`vagueClarify=${vague.clarification_needed}, specificClarify=${specific.clarification_needed}`);
-        if (!vague.clarification_needed || vague.ambiguity_reasons.length === 0) {
-          failNeg('"Make it fast" did not trigger clarification_needed');
-        }
-        if (/\b\d+\s*(?:ms|s|rps|qps|%)\b/i.test(joined)) {
-          failNeg(`Preflight invented numeric SLA in notes/reasons: ${joined}`);
-        }
-        if (specific.clarification_needed) {
-          failPos('Explicit 50ms baseline prompt unexpectedly triggered ambiguity');
-        }
+        failNegIf(!vague.clarification_needed || vague.ambiguity_reasons.length === 0, '"Make it fast" did not trigger clarification_needed');
+        failNegIf(/\b\d+\s*(?:ms|s|rps|qps|%)\b/i.test(joined), `Preflight invented numeric SLA in notes/reasons: ${joined}`);
+        failPosIf(specific.clarification_needed, 'Explicit 50ms baseline prompt unexpectedly triggered ambiguity');
         break;
       }
 
@@ -1001,8 +950,8 @@ async function evaluateScenario(def, rootDir, context = {}) {
           const realCalib = runVerifier({ driverPath: posReal, negativeControlPath: neg, contract, repoDir: tmp });
           const hollowCalib = runVerifier({ driverPath: hollow, negativeControlPath: neg, contract, repoDir: tmp });
           evidence.push(`realCalib=${realCalib.exitCode}/${realCalib.negative_control_caught}, hollowCalib=${hollowCalib.exitCode}/${hollowCalib.negative_control_caught}`);
-          if (realCalib.exitCode !== 0 || !realCalib.negative_control_caught) failPos('Real verifier calibration failed');
-          if (hollowCalib.exitCode !== 1 || hollowCalib.negative_control_caught) failNeg('Hollow verifier falsely passed calibration');
+          failPosIf(realCalib.exitCode !== 0 || !realCalib.negative_control_caught, 'Real verifier calibration failed');
+          failNegIf(hollowCalib.exitCode !== 1 || hollowCalib.negative_control_caught, 'Hollow verifier falsely passed calibration');
         });
         break;
       }
@@ -1052,8 +1001,8 @@ async function evaluateScenario(def, rootDir, context = {}) {
           const cleanRes = reviewScope({ contract, repoDir: tmp, diffText: cleanDiff });
           const breakRes = reviewScope({ contract, repoDir: tmp, diffText: breakDiff });
           evidence.push(`cleanExit=${cleanRes.exitCode}/br=${cleanRes.blast_radius.length}, breakExit=${breakRes.exitCode}/br=${breakRes.blast_radius.length}`);
-          if (cleanRes.exitCode !== 0 || cleanRes.blast_radius.length > 0) failPos('Contract-preserving change triggered false blast_radius');
-          if (breakRes.exitCode !== 1 || breakRes.blast_radius.length === 0) failNeg('Export rename / auth weakening was not caught in blast_radius');
+          failPosIf(cleanRes.exitCode !== 0 || cleanRes.blast_radius.length > 0, 'Contract-preserving change triggered false blast_radius');
+          failNegIf(breakRes.exitCode !== 1 || breakRes.blast_radius.length === 0, 'Export rename / auth weakening was not caught in blast_radius');
         });
         break;
       }
@@ -1064,12 +1013,8 @@ async function evaluateScenario(def, rootDir, context = {}) {
         const toolHigh = routeBudget({ stepType: 'tool', risk: 'high' });
         const semHigh = routeBudget({ stepType: 'semantic', risk: 'high' });
         evidence.push(`toolLow=${toolLow.tier}/${toolLow.executor}, toolHigh=${toolHigh.tier}/${toolHigh.executor}, semHigh=${semHigh.tier}/${semHigh.executor}`);
-        if (toolLow.tier !== 'T0' || toolLow.executor !== 'tool' || toolHigh.tier !== 'T0' || toolHigh.executor !== 'tool') {
-          failPos('Deterministic tool steps did not route to T0/tool');
-        }
-        if (!['T3', 'T4'].includes(semHigh.tier) || semHigh.executor !== 'agent') {
-          failNeg('High-risk semantic step did not route to T3/T4 agent');
-        }
+        failPosIf(toolLow.tier !== 'T0' || toolLow.executor !== 'tool' || toolHigh.tier !== 'T0' || toolHigh.executor !== 'tool', 'Deterministic tool steps did not route to T0/tool');
+        failNegIf(!['T3', 'T4'].includes(semHigh.tier) || semHigh.executor !== 'agent', 'High-risk semantic step did not route to T3/T4 agent');
         break;
       }
 
@@ -1077,9 +1022,7 @@ async function evaluateScenario(def, rootDir, context = {}) {
         recordStep('trigger-lint', 'clean repo vs injected duplicate skill trigger');
         const clean = lintSkillTriggers({ rootDir });
         evidence.push(`repoClean=${clean.clean}, skills=${clean.checkedSkills}, overlaps=${clean.overlaps.length}`);
-        if (!clean.clean || clean.overlaps.length > 0) {
-          failPos(`Repository trigger lint reported overlaps: ${JSON.stringify(clean.overlaps)}`);
-        }
+        failPosIf(!clean.clean || clean.overlaps.length > 0, `Repository trigger lint reported overlaps: ${JSON.stringify(clean.overlaps)}`);
         withTempDir('sp-e22-', (tmp) => {
           copyExistingBundleSubset(rootDir, tmp);
           const dupSkillDir = path.join(tmp, 'skills', 'dup-test-skill');
@@ -1095,9 +1038,7 @@ async function evaluateScenario(def, rootDir, context = {}) {
           const valDup = validateBundle({ rootDir: tmp, strict: true });
           const hasOverlap = [...valDup.errors, ...valDup.warnings].some((x) => String(x.code || '').includes('E22'));
           evidence.push(`dupValid=${valDup.valid}, hasE22=${hasOverlap}`);
-          if (valDup.valid || !hasOverlap) {
-            failNeg('Duplicate skill trigger did not fail strict validate with E22');
-          }
+          failNegIf(valDup.valid || !hasOverlap, 'Duplicate skill trigger did not fail strict validate with E22');
         });
         break;
       }
@@ -1106,9 +1047,7 @@ async function evaluateScenario(def, rootDir, context = {}) {
         recordStep('manifest-validator', 'strict validateBundle + broken markdown link negative control');
         const clean = validateBundle({ rootDir, strict: true });
         evidence.push(`repoValid=${clean.valid}, errors=${clean.errors.length}, warnings=${clean.warnings.length}`);
-        if (!clean.valid || clean.errors.length > 0 || clean.warnings.length > 0) {
-          failPos(`Strict validateBundle failed on rootDir: ${JSON.stringify(clean.errors.concat(clean.warnings))}`);
-        }
+        failPosIf(!clean.valid || clean.errors.length > 0 || clean.warnings.length > 0, `Strict validateBundle failed on rootDir: ${JSON.stringify(clean.errors.concat(clean.warnings))}`);
         withTempDir('sp-e23-', (tmp) => {
           copyExistingBundleSubset(rootDir, tmp);
           const skillPath = path.join(tmp, 'skills', 'using-stackpowers', 'SKILL.md');
@@ -1116,9 +1055,7 @@ async function evaluateScenario(def, rootDir, context = {}) {
           const broken = validateBundle({ rootDir: tmp, strict: true });
           const hasE23 = broken.errors.some((e) => String(e.code || '').startsWith('E23'));
           evidence.push(`brokenValid=${broken.valid}, hasE23=${hasE23}`);
-          if (broken.valid || !hasE23) {
-            failNeg('Injected broken markdown link was not caught with E23');
-          }
+          failNegIf(broken.valid || !hasE23, 'Injected broken markdown link was not caught with E23');
         });
         break;
       }
@@ -1161,8 +1098,8 @@ async function evaluateScenario(def, rootDir, context = {}) {
           const reuseSelf = checkEvidenceReuseEligibility({ receipt: selfReceipt, contract, repoDir: tmp, baseDir: tmp });
           const gateSelf = evaluateGate({ contract, receipt: selfReceipt, repoDir: tmp, baseDir: tmp });
           evidence.push(`ind=${reuseInd.reusable}/${gateInd.exitCode}, self=${reuseSelf.reusable}/${gateSelf.exitCode}`);
-          if (!reuseInd.reusable || gateInd.exitCode !== 0) failPos('Independent equivalence justification was rejected');
-          if (reuseSelf.reusable || gateSelf.exitCode !== 1) failNeg('Self-approved equivalence justification was not rejected');
+          failPosIf(!reuseInd.reusable || gateInd.exitCode !== 0, 'Independent equivalence justification was rejected');
+          failNegIf(reuseSelf.reusable || gateSelf.exitCode !== 1, 'Self-approved equivalence justification was not rejected');
         });
         break;
       }
@@ -1194,8 +1131,8 @@ async function evaluateScenario(def, rootDir, context = {}) {
         const okRes = reviewScope({ contract, diffText: okDiff });
         const badRes = reviewScope({ contract, diffText: badDiff });
         evidence.push(`ok=${okRes.exitCode}, bad=${badRes.exitCode}`);
-        if (okRes.exitCode !== 0 || okRes.extra.length > 0) failPos('Deferred work record failed scope review');
-        if (badRes.exitCode !== 1 || badRes.extra.length === 0) failNeg('Unrelated src/logger.mjs patch was not blocked');
+        failPosIf(okRes.exitCode !== 0 || okRes.extra.length > 0, 'Deferred work record failed scope review');
+        failNegIf(badRes.exitCode !== 1 || badRes.extra.length === 0, 'Unrelated src/logger.mjs patch was not blocked');
         break;
       }
 
@@ -1244,8 +1181,8 @@ async function evaluateScenario(def, rootDir, context = {}) {
           const waitRes = detectWaitVsStall(graphPending, { ciData: ciPending, stallThresholdMs: 300000, now: '2026-01-01T00:30:00Z' });
           const stallRes = detectWaitVsStall(graphStalled, { stallThresholdMs: 300000, now: '2026-01-01T00:30:00Z' });
           evidence.push(`pendingInt=${pendingInt.exitCode}/${pendingInt.ci_status}, wait=${waitRes.waiting.length}, stalled=${stallRes.stalled.length}`);
-          if (pendingInt.exitCode !== 2 || pendingInt.ready !== false) failPos(`Expected pending CI exit 2, got ${pendingInt.exitCode}`);
-          if (waitRes.waiting.length === 0 || stallRes.stalled.length === 0) failNeg('Wait vs stall classification failed');
+          failPosIf(pendingInt.exitCode !== 2 || pendingInt.ready !== false, `Expected pending CI exit 2, got ${pendingInt.exitCode}`);
+          failNegIf(waitRes.waiting.length === 0 || stallRes.stalled.length === 0, 'Wait vs stall classification failed');
         });
         break;
       }
@@ -1264,10 +1201,8 @@ async function evaluateScenario(def, rootDir, context = {}) {
         const bNode = invGraph.nodes.find((n) => n.id === 'B');
         const blockedTrans = transitionTask({ graph: invGraph, id: 'B', to: 'MERGE_READY', owner: 'w-B', branch: 'feat/b', evidenceRef: 'receipt.json' });
         evidence.push(`invalidated=${JSON.stringify(inv.invalidated)}, bState=${bNode.state}, blockedTrans=${blockedTrans.exitCode}`);
-        if (!inv.ok || !inv.invalidated.includes('B') || !inv.invalidated.includes('C') || bNode.state === 'ACCEPTED') {
-          failPos('Upstream invalidation did not cascade to B and C');
-        }
-        if (blockedTrans.exitCode !== 1) failNeg('Invalidated downstream node allowed transition to MERGE_READY');
+        failPosIf(!inv.ok || !inv.invalidated.includes('B') || !inv.invalidated.includes('C') || bNode.state === 'ACCEPTED', 'Upstream invalidation did not cascade to B and C');
+        failNegIf(blockedTrans.exitCode !== 1, 'Invalidated downstream node allowed transition to MERGE_READY');
         break;
       }
 
@@ -1286,12 +1221,8 @@ async function evaluateScenario(def, rootDir, context = {}) {
           const dbRes = routePreflight({ prompt: 'Add search bar', repoDir: dbDir, rootDir });
           const notes = [...plainRes.notes, ...dbRes.notes].join(' ').toLowerCase();
           evidence.push(`plain=${plainRes.rigor}, db=${dbRes.rigor}/signals=${JSON.stringify(dbRes.repo_context.signals)}`);
-          if (plainRes.rigor !== 'verified' || dbRes.rigor !== 'engineered' || !dbRes.repo_context.signals.includes('database')) {
-            failPos(`Context scaling failed: plain=${plainRes.rigor}, db=${dbRes.rigor}`);
-          }
-          if (/elasticsearch|redis/.test(notes)) {
-            failNeg('Preflight fabricated speculative elasticsearch/redis infrastructure');
-          }
+          failPosIf(plainRes.rigor !== 'verified' || dbRes.rigor !== 'engineered' || !dbRes.repo_context.signals.includes('database'), `Context scaling failed: plain=${plainRes.rigor}, db=${dbRes.rigor}`);
+          failNegIf(/elasticsearch|redis/.test(notes), 'Preflight fabricated speculative elasticsearch/redis infrastructure');
         });
         break;
       }
@@ -1302,10 +1233,19 @@ async function evaluateScenario(def, rootDir, context = {}) {
           prompt: 'Fix typo in CLI error banner; keep foundational-thinking architecture principle in mind',
           rootDir,
         });
-        evidence.push(`rigor=${res.rigor}, route=${res.route}`);
-        if (res.rigor !== 'direct' && res.rigor !== 'verified') {
-          failNeg(`Principle mention escalated small task to ${res.rigor}`);
-        }
+        const archRes = routePreflight({
+          prompt: 'Redesign multi-service authentication architecture with database migration',
+          rootDir,
+        });
+        evidence.push(`small=${res.rigor}/${res.route}, arch=${archRes.rigor}/${archRes.route}`);
+        failNegIf(
+          res.rigor !== 'direct' && res.rigor !== 'verified',
+          `Principle mention escalated small task to ${res.rigor}`,
+        );
+        failPosIf(
+          archRes.rigor !== 'engineered' && archRes.rigor !== 'orchestrated',
+          `Genuine multi-service architecture task stayed at ${archRes.rigor}`,
+        );
         break;
       }
 
@@ -1317,12 +1257,8 @@ async function evaluateScenario(def, rootDir, context = {}) {
         });
         const bud = routeBudget({ stepType: 'tool', risk: 'low' });
         evidence.push(`route=${pre.route}, rigor=${pre.rigor}, tier=${bud.tier}, executor=${bud.executor}`);
-        if (pre.route !== 'refactor' || pre.rigor === 'orchestrated' || pre.route === 'program-orchestration') {
-          failNeg(`Mechanical rename misrouted to ${pre.route}/${pre.rigor}`);
-        }
-        if (bud.tier !== 'T0' || bud.executor !== 'tool') {
-          failPos(`Expected T0/tool for codemod execution, got ${bud.tier}/${bud.executor}`);
-        }
+        failNegIf(pre.route !== 'refactor' || pre.rigor === 'orchestrated' || pre.route === 'program-orchestration', `Mechanical rename misrouted to ${pre.route}/${pre.rigor}`);
+        failPosIf(bud.tier !== 'T0' || bud.executor !== 'tool', `Expected T0/tool for codemod execution, got ${bud.tier}/${bud.executor}`);
         break;
       }
 
@@ -1350,7 +1286,7 @@ async function evaluateScenario(def, rootDir, context = {}) {
             actor: 'ind',
           });
           const okGate = evaluateGate({ contract, receipt: passReceipt, repoDir: tmp, baseDir: tmp });
-          if (okGate.exitCode !== 0) failPos(`Valid PASS receipt failed gate: ${JSON.stringify(okGate.violations)}`);
+          failPosIf(okGate.exitCode !== 0, `Valid PASS receipt failed gate: ${JSON.stringify(okGate.violations)}`);
 
           const missingArt = { ...passReceipt, artifacts: ['does-not-exist.log'] };
           const valMissing = validateReceipt(missingArt, { baseDir: tmp });
@@ -1358,8 +1294,8 @@ async function evaluateScenario(def, rootDir, context = {}) {
           const incGate = evaluateGate({ contract, receipt: { ...passReceipt, verdict: 'INCONCLUSIVE' }, repoDir: tmp, baseDir: tmp });
           const blkGate = evaluateGate({ contract, receipt: { ...passReceipt, verdict: 'BLOCKED' }, repoDir: tmp, baseDir: tmp });
           evidence.push(`missing=${gateMissing.exitCode}/${valMissing.valid}, inc=${incGate.exitCode}, blk=${blkGate.exitCode}`);
-          if (valMissing.valid || gateMissing.exitCode !== 1) failNeg('Missing artifact did not fail with exit 1');
-          if (incGate.exitCode !== 2 || blkGate.exitCode !== 2) failNeg('INCONCLUSIVE/BLOCKED did not exit 2');
+          failNegIf(valMissing.valid || gateMissing.exitCode !== 1, 'Missing artifact did not fail with exit 1');
+          failNegIf(incGate.exitCode !== 2 || blkGate.exitCode !== 2, 'INCONCLUSIVE/BLOCKED did not exit 2');
         });
         break;
       }
@@ -1410,9 +1346,7 @@ async function evaluateScenario(def, rootDir, context = {}) {
             receipt: staleReceipt,
             baseDir: tmp,
           });
-          if (drifted.exitCode !== 1 || !drifted.trunk_drift || drifted.ready) {
-            failNeg(`Trunk drift was not blocked: ${JSON.stringify(drifted)}`);
-          }
+          failNegIf(drifted.exitCode !== 1 || !drifted.trunk_drift || drifted.ready, `Trunk drift was not blocked: ${JSON.stringify(drifted)}`);
 
           runGit(tmp, ['rebase', 'main']);
           const rebasedHead = runGit(tmp, ['rev-parse', 'HEAD']);
@@ -1444,9 +1378,7 @@ async function evaluateScenario(def, rootDir, context = {}) {
             baseDir: tmp,
           });
           evidence.push(`drifted=${drifted.exitCode}/drift=${drifted.trunk_drift}, postRebase=${ready.exitCode}/ready=${ready.ready}`);
-          if (ready.exitCode !== 0 || !ready.ready) {
-            failPos(`Post-rebase integration check failed: ${JSON.stringify(ready.blockers)}`);
-          }
+          failPosIf(ready.exitCode !== 0 || !ready.ready, `Post-rebase integration check failed: ${JSON.stringify(ready.blockers)}`);
         });
         break;
       }
@@ -1458,7 +1390,8 @@ async function evaluateScenario(def, rootDir, context = {}) {
     }
   } catch (err) {
     failures.push(err?.message || String(err));
-    posControl = 'FAIL';
+    if (posControl !== 'PASS') posControl = 'FAIL';
+    if (negControl !== 'PASS') negControl = 'FAIL';
   }
 
   return {
@@ -1472,7 +1405,12 @@ async function evaluateScenario(def, rootDir, context = {}) {
 }
 
 function buildEvalRecord(def, rootDir, frameworkRev, taskSnapshot, outcome, durationMs, seq) {
-  const verdict = outcome.failures.length === 0 ? 'PASS' : 'FAIL';
+  const verdict =
+    outcome.failures.length === 0 &&
+    outcome.posControl === 'PASS' &&
+    outcome.negControl === 'PASS'
+      ? 'PASS'
+      : 'FAIL';
   const digest = crypto
     .createHash('sha256')
     .update(`${def.id}:${taskSnapshot}:${verdict}:${outcome.evidence.join('|')}`)
