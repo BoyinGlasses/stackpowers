@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { createReceipt, resolveGitHead, validateReceipt } from './evidence.mjs';
+import { createReceipt, isIgnorableUntrackedStateLine, resolveGitHead, validateReceipt } from './evidence.mjs';
 import { probeGitState } from './checkpoint.mjs';
 
 const VALID_DRIVER_VERDICTS = new Set(['PASS', 'FAIL', 'INCONCLUSIVE', 'BLOCKED']);
@@ -191,19 +191,7 @@ export function runVerifier({
   // Probe git cleanliness after driver run and before writing verify.log so our own log never poisons cleanliness.
   const gitState = resolvedRepo ? probeGitState(resolvedRepo) : null;
   const dirtyRepoFiles = gitState?.isGitRepo
-    ? gitState.dirtyFiles.filter((line) => {
-        if (!line.startsWith('?? ')) return true;
-        const rel = line.slice(3).trim().replace(/^"|"$/g, '').replace(/\\/g, '/').replace(/^\.\//, '');
-        return !(
-          rel.startsWith('.stackpowers/runs/') ||
-          rel === '.stackpowers/receipt.json' ||
-          rel === '.stackpowers/history.json' ||
-          rel === '.stackpowers/checkpoint.json' ||
-          rel === '.stackpowers/contract.json' ||
-          rel === '.stackpowers/feature-map.json' ||
-          rel === '.stackpowers/deferred-work.md'
-        );
-      })
+    ? gitState.dirtyFiles.filter((line) => !isIgnorableUntrackedStateLine(line))
     : [];
   const isDirtyGitRepo = Boolean(gitState?.isGitRepo && dirtyRepoFiles.length > 0);
 
