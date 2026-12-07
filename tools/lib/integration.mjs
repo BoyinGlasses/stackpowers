@@ -325,13 +325,12 @@ export function checkTrunkDrift(repoDir, prHead = null, trunk = 'main') {
   const trunkVerify = runGit(absRepo, ['rev-parse', '--verify', '--quiet', trunk]);
   if (!trunkVerify.ok || !trunkVerify.stdout) {
     return {
-      ok: true,
+      ok: false,
       trunk,
       trunk_exists: false,
       trunk_drift: false,
       trunk_commits_ahead: 0,
-      blockers: [],
-      warning: `Trunk ref "${trunk}" does not exist in ${absRepo}`,
+      blockers: [`Trunk ref "${trunk}" does not exist in ${absRepo}`],
     };
   }
 
