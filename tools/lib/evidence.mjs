@@ -49,18 +49,23 @@ function parsePorcelainStatusPath(line) {
   return p.replace(/\\/g, '/').replace(/^\.\//, '');
 }
 
-function isIgnorableUntrackedStateLine(porcelainLine) {
+export function isIgnorableUntrackedStateLine(porcelainLine) {
   if (!String(porcelainLine || '').startsWith('?? ')) return false;
   const rel = parsePorcelainStatusPath(porcelainLine);
-  return (
-    rel.startsWith('.stackpowers/runs/') ||
-    rel === '.stackpowers/receipt.json' ||
-    rel === '.stackpowers/history.json' ||
-    rel === '.stackpowers/checkpoint.json' ||
-    rel === '.stackpowers/contract.json' ||
-    rel === '.stackpowers/feature-map.json' ||
-    rel === '.stackpowers/deferred-work.md'
-  );
+  const lower = rel.toLowerCase();
+  if (lower.startsWith('.stackpowers/')) {
+    return /\.(?:json|diff|patch|log|txt|md|ya?ml)$/.test(lower);
+  }
+  const base = path.posix.basename(lower);
+  if (/\.(?:diff|patch|log)$/.test(base)) return true;
+  if (
+    /(?:^|[\s._-])(?:contract|receipt|history|checkpoint|feature-map|task-graph|ci-(?:pass|fail|pending))(?:[\s._-][^/]*)?\.json$/.test(
+      base,
+    )
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function probeRepoCleanliness(repoDir) {
