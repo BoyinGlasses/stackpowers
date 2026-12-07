@@ -339,14 +339,15 @@ test('Tier5 F2: transitionTask rejects ACCEPTED/MERGE_READY/MERGED with null evi
   assert.match(resMgCiOnly.error || '', /missing evidence receipt/i);
   assert.equal(JSON.parse(fs.readFileSync(gMg, 'utf8')).nodes[0].state, 'MERGE_READY');
 
-  // 4. Positive control A: pure graph-only transitions (no repoDir, no ciPath) still work
+  // 4. P1-1 enforcement: graph-only transitions without receipt or repo/CI integration context fail closed
   const pureGraph = makeSeed('VERIFYING');
   const pureAcc = transitionTask({ graph: pureGraph, id: 'A', to: 'ACCEPTED' });
-  assert.equal(pureAcc.exitCode, 0, pureAcc.error);
-  const pureMr = transitionTask({ graph: pureAcc.graph, id: 'A', to: 'MERGE_READY' });
-  assert.equal(pureMr.exitCode, 0, pureMr.error);
-  const pureMg = transitionTask({ graph: pureMr.graph, id: 'A', to: 'MERGED' });
-  assert.equal(pureMg.exitCode, 0, pureMg.error);
+  assert.equal(pureAcc.exitCode, 1, `Expected ACCEPTED without receipt to fail: ${JSON.stringify(pureAcc)}`);
+  assert.match(pureAcc.error || '', /missing evidence receipt/i);
+  const pureMr = transitionTask({ graph: makeSeed('ACCEPTED'), id: 'A', to: 'MERGE_READY' });
+  assert.equal(pureMr.exitCode, 1, `Expected MERGE_READY without receipt/repo/CI to fail: ${JSON.stringify(pureMr)}`);
+  const pureMg = transitionTask({ graph: makeSeed('MERGE_READY'), id: 'A', to: 'MERGED' });
+  assert.equal(pureMg.exitCode, 1, `Expected MERGED without receipt/repo/CI to fail: ${JSON.stringify(pureMg)}`);
 
   // 5. Positive control B: repoDir + valid receipt passes VERIFYING -> ACCEPTED -> MERGE_READY -> MERGED
   writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/receipt.json', contract);
@@ -2249,14 +2250,23 @@ test('Tier5 R5-F1: checkIntegration, babysitPR, shipPR, and shipStack fail close
   assert.equal(stackOk.exitCode, 0, JSON.stringify(stackOk));
   assert.equal(stackOk.ready, true);
 
-  // Compatible with independent_required: false and omitted contract
-  const optOk = checkIntegration({ repoDir, prHead: sha, trunk: 'main', endpoint: 'merged', authority: 'merged', ciPath, contract: optContract });
-  assert.equal(optOk.exitCode, 0);
-  assert.equal(optOk.ready, true);
-  assert.equal(optOk.receipt_valid, null);
+  // P1-1: missing receipt on ship endpoints blocks (exit 2) even when independent_required: false or contract omitted; passing a valid receipt succeeds
+  const optMissing = checkIntegration({ repoDir, prHead: sha, trunk: 'main', endpoint: 'merged', authority: 'merged', ciPath, contract: optContract });
+  assert.equal(optMissing.exitCode, 2, JSON.stringify(optMissing));
+  assert.equal(optMissing.ready, false);
+  assert.equal(optMissing.receipt_valid, false);
 
-  const noContractOk = checkIntegration({ repoDir, prHead: sha, trunk: 'main', endpoint: 'merge-ready', authority: 'merge-ready', ciPath });
-  assert.equal(noContractOk.exitCode, 0);
+  const optOk = checkIntegration({ repoDir, prHead: sha, trunk: 'main', endpoint: 'merged', authority: 'merged', ciPath, contract: optContract, receiptPath });
+  assert.equal(optOk.exitCode, 0, JSON.stringify(optOk));
+  assert.equal(optOk.ready, true);
+  assert.equal(optOk.receipt_valid, true);
+
+  const noContractMissing = checkIntegration({ repoDir, prHead: sha, trunk: 'main', endpoint: 'merge-ready', authority: 'merge-ready', ciPath });
+  assert.equal(noContractMissing.exitCode, 2, JSON.stringify(noContractMissing));
+  assert.equal(noContractMissing.ready, false);
+
+  const noContractOk = checkIntegration({ repoDir, prHead: sha, trunk: 'main', endpoint: 'merge-ready', authority: 'merge-ready', ciPath, receiptPath });
+  assert.equal(noContractOk.exitCode, 0, JSON.stringify(noContractOk));
   assert.equal(noContractOk.ready, true);
 });
 
