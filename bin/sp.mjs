@@ -33,6 +33,15 @@ const __dirname = path.dirname(__filename);
 const DEFAULT_ROOT = path.resolve(__dirname, '..');
 
 const FUTURE_COMMANDS = new Set([]);
+const BOOLEAN_FLAGS = new Set([
+  'json',
+  'strict',
+  'escalate',
+  'clear-invalidation',
+  'help',
+  'dry-run',
+  'all',
+]);
 
 function parseArgs(argv) {
   const positionals = [];
@@ -49,12 +58,16 @@ function parseArgs(argv) {
         flags[token.slice(2, eqIdx)] = token.slice(eqIdx + 1);
       } else {
         const key = token.slice(2);
-        const next = argv[i + 1];
-        if (next !== undefined && !next.startsWith('--')) {
-          flags[key] = next;
-          i++;
-        } else {
+        if (BOOLEAN_FLAGS.has(key)) {
           flags[key] = true;
+        } else {
+          const next = argv[i + 1];
+          if (next !== undefined && !next.startsWith('--')) {
+            flags[key] = next;
+            i++;
+          } else {
+            flags[key] = true;
+          }
         }
       }
     } else if (token === '-h') {
