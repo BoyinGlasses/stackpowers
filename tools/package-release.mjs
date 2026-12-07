@@ -184,11 +184,11 @@ function stageUnifiedBundle(srcRoot, dstRoot, outDirAbs) {
   fs.rmSync(dstRoot, { recursive: true, force: true });
   copyCommonContent(srcRoot, dstRoot, outDirAbs);
 
-  for (const fileRel of ['plugin.json', 'hooks.json', 'index.js', 'evals/README.md', 'evals/scenarios.json']) {
+  for (const fileRel of ['plugin.json', 'hooks.json', 'index.js']) {
     copyFileIfPresent(srcRoot, dstRoot, fileRel);
   }
 
-  for (const dirRel of ['.claude-plugin', '.codex-plugin', '.agents', '.opencode', 'hooks', 'rules']) {
+  for (const dirRel of ['.claude-plugin', '.codex-plugin', '.agents', '.opencode', 'hooks', 'rules', 'evals', 'fixtures']) {
     copyDirRecursive(path.join(srcRoot, dirRel), path.join(dstRoot, dirRel), {
       excludeDirs: new Set(['.agents/teamwork']),
       srcRoot,
