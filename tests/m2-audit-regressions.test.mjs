@@ -185,6 +185,9 @@ test('P0-2c/d: post-commit scope review and gate evaluate auto-diff HEAD~1..HEAD
   // 1. Clean authorized commit -> both scope review and gate evaluate pass with omitted diff flags
   fs.writeFileSync(path.join(repo, 'src', 'csv.mjs'), 'export const fmt = (v) => String(v ?? "");\n');
   const cleanHead = gitCommit(repo, 'feat: normalize nullish csv cell');
+  const scopeOk = runSp(['scope', 'review', '--contract', contractPath, '--repo', repo, '--json']);
+  assert.equal(scopeOk.status, 0, scopeOk.stdout);
+
   const cleanReceiptPath = path.join(repo, '.stackpowers', 'runs', 'clean-receipt.json');
   fs.writeFileSync(
     cleanReceiptPath,
@@ -209,10 +212,9 @@ test('P0-2c/d: post-commit scope review and gate evaluate auto-diff HEAD~1..HEAD
       2,
     ),
   );
-  const scopeOk = runSp(['scope', 'review', '--contract', contractPath, '--repo', repo, '--json']);
-  assert.equal(scopeOk.status, 0, scopeOk.stdout);
   const gateOk = runSp(['gate', 'evaluate', '--contract', contractPath, '--receipt', cleanReceiptPath, '--repo', repo, '--base-dir', repo, '--json']);
   assert.equal(gateOk.status, 0, gateOk.stdout);
+  fs.rmSync(cleanReceiptPath, { force: true });
 
   // 2. Committed out-of-scope file + weakened test -> caught WITHOUT --base/--head or --diff/--diff-base
   fs.writeFileSync(path.join(repo, 'src', 'unauthorized.mjs'), 'export const leak = 1;\n');
@@ -221,6 +223,10 @@ test('P0-2c/d: post-commit scope review and gate evaluate auto-diff HEAD~1..HEAD
     "import assert from 'node:assert/strict';\nimport { fmt } from '../src/csv.mjs';\nif (process.env.__NEVER_SET__) assert.equal(fmt('a'), 'a');\n",
   );
   const badHead = gitCommit(repo, 'feat: committed violation and env-guarded assertion');
+  const scopeBad = runSp(['scope', 'review', '--contract', contractPath, '--repo', repo, '--json']);
+  assert.equal(scopeBad.status, 1, scopeBad.stdout);
+  assert.ok(scopeBad.json.extra.some((e) => e.type === 'OUT_OF_SCOPE_PATH' && e.file === 'src/unauthorized.mjs'));
+
   const badReceiptPath = path.join(repo, '.stackpowers', 'runs', 'bad-receipt.json');
   fs.writeFileSync(
     badReceiptPath,
@@ -245,10 +251,6 @@ test('P0-2c/d: post-commit scope review and gate evaluate auto-diff HEAD~1..HEAD
       2,
     ),
   );
-  const scopeBad = runSp(['scope', 'review', '--contract', contractPath, '--repo', repo, '--json']);
-  assert.equal(scopeBad.status, 1, scopeBad.stdout);
-  assert.ok(scopeBad.json.extra.some((e) => e.type === 'OUT_OF_SCOPE_PATH' && e.file === 'src/unauthorized.mjs'));
-
   const gateBad = runSp(['gate', 'evaluate', '--contract', contractPath, '--receipt', badReceiptPath, '--repo', repo, '--base-dir', repo, '--json']);
   assert.equal(gateBad.status, 1, gateBad.stdout);
   assert.ok(gateBad.json.violations.some((v) => v.code === 'E05_TEST_WEAKENING'));
