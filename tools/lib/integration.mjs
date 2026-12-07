@@ -16,6 +16,7 @@ export const ENDPOINT_ORDER = [
 ];
 
 const ENDPOINT_RANK = new Map(ENDPOINT_ORDER.map((ep, idx) => [ep, idx]));
+const RECEIPT_REQUIRED_ENDPOINTS = new Set(['merge-ready', 'merged', 'deployed']);
 
 const PASS_STATUSES = new Set(['pass', 'passing', 'passed', 'success', 'succeeded', 'ok', 'green']);
 const FAIL_STATUSES = new Set([
@@ -709,6 +710,13 @@ export function checkIntegration({
     receiptFresh = false;
     blockers.push(
       'Missing required independent evidence receipt (E05 / E07): contract requires verification.independent_required = true.',
+    );
+  } else if (RECEIPT_REQUIRED_ENDPOINTS.has(requestedEndpoint)) {
+    hasWaitOrBlock = true;
+    receiptValid = false;
+    receiptFresh = false;
+    blockers.push(
+      `Missing required evidence receipt (E07): endpoint "${requestedEndpoint}" requires a valid, fresh PASS evidence receipt (pass --receipt <path>).`,
     );
   }
 
