@@ -113,8 +113,38 @@ test('validateTaskGraph validates multi-task-repo positive fixture and rejects c
 });
 
 test('computeReadyQueue and transitionTask enforce dependency gating, jumps, and full 4-node DAG lifecycle (E09)', (t) => {
-  const tmpDir = makeTempDir(t);
-  const graphPath = path.join(tmpDir, 'task-graph.json');
+  const repoDir = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, '.stackpowers', 'runs'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'runs', 'verify.log'), 'PASS\n', 'utf8');
+    const contract = readJson(path.join(MULTI_TASK_FIXTURE, 'contract.json'));
+    contract.endpoint = 'merged';
+    contract.authority.allow_merge = true;
+    fs.writeFileSync(path.join(dir, 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
+    fs.writeFileSync(path.join(dir, 'ci-pass.json'), JSON.stringify({ status: 'pass', checks: ['unit'] }), 'utf8');
+  });
+  for (const br of ['feat/base', 'feat/left', 'feat/right', 'feat/join']) {
+    execFileSync('git', ['-C', repoDir, 'branch', br], { stdio: 'ignore' });
+  }
+  const receipt = createReceipt({
+    contractId: 'multi-task-repo-fixture',
+    contractRevision: 1,
+    repoDir,
+    verifierId: 'v-ind',
+    verifierRevision: '1.0.0',
+    scenario: 'dag-lifecycle',
+    properties: ['dag'],
+    command: 'node --test',
+    exitStatus: 0,
+    expected: 'pass',
+    observed: 'pass',
+    artifacts: ['.stackpowers/runs/verify.log'],
+    verdict: 'PASS',
+    actor: 'verifier-ind',
+  });
+  const receiptPath = path.join(repoDir, '.stackpowers', 'runs', 'receipt.json');
+  fs.writeFileSync(receiptPath, JSON.stringify(receipt, null, 2), 'utf8');
+  const ciPath = path.join(repoDir, 'ci-pass.json');
+  const graphPath = path.join(repoDir, 'task-graph.json');
   fs.copyFileSync(path.join(MULTI_TASK_FIXTURE, 'task-graph.json'), graphPath);
 
   const q0 = computeReadyQueue(readJson(graphPath));
@@ -129,9 +159,15 @@ test('computeReadyQueue and transitionTask enforce dependency gating, jumps, and
   assert.equal(badJump.exitCode, 1);
   assert.equal(readJson(graphPath).nodes[0].state, 'READY');
 
-  // Drive A -> ACCEPTED
+  // Drive A -> ACCEPTED with valid PASS receipt
   for (const to of ['RUNNING', 'VERIFYING', 'ACCEPTED']) {
-    const res = transitionTask({ graphPath, id: 'A', to, owner: 'w-a' });
+    const res = transitionTask({
+      graphPath,
+      id: 'A',
+      to,
+      owner: 'w-a',
+      ...(to === 'ACCEPTED' ? { evidenceRef: '.stackpowers/runs/receipt.json', repoDir } : {}),
+    });
     assert.equal(res.exitCode, 0, res.error);
   }
 
@@ -141,7 +177,13 @@ test('computeReadyQueue and transitionTask enforce dependency gating, jumps, and
   // Drive B & C directly from PENDING -> RUNNING -> VERIFYING -> ACCEPTED
   for (const id of ['B', 'C']) {
     for (const to of ['RUNNING', 'VERIFYING', 'ACCEPTED']) {
-      const res = transitionTask({ graphPath, id, to, owner: `w-${id.toLowerCase()}` });
+      const res = transitionTask({
+        graphPath,
+        id,
+        to,
+        owner: `w-${id.toLowerCase()}`,
+        ...(to === 'ACCEPTED' ? { evidenceRef: '.stackpowers/runs/receipt.json', repoDir } : {}),
+      });
       assert.equal(res.exitCode, 0, res.error);
     }
   }
@@ -150,7 +192,15 @@ test('computeReadyQueue and transitionTask enforce dependency gating, jumps, and
   assert.deepEqual(q2.ready, ['D']);
 
   for (const to of ['RUNNING', 'VERIFYING', 'ACCEPTED', 'MERGE_READY', 'MERGED']) {
-    const res = transitionTask({ graphPath, id: 'D', to, owner: 'w-d' });
+    const res = transitionTask({
+      graphPath,
+      id: 'D',
+      to,
+      owner: 'w-d',
+      ...(to === 'ACCEPTED' || to === 'MERGE_READY' || to === 'MERGED'
+        ? { evidenceRef: '.stackpowers/runs/receipt.json', repoDir, ciPath, trunk: 'main' }
+        : {}),
+    });
     assert.equal(res.exitCode, 0, res.error);
   }
   assert.equal(readJson(graphPath).nodes.find((n) => n.id === 'D').state, 'MERGED');
@@ -700,4 +750,95 @@ test('regression E26: detectWaitVsStall per-check pending CI, malformed timestam
 
   const badStatusNow = runSp(['graph', 'status', '--graph', gPath, '--now', 'invalid-ts', '--json']);
   assert.equal(badStatusNow.status, 2);
+});
+
+test('P1-1: transitionTask requires PASS receipt for ACCEPTED+ and repo/CI integration context for MERGE_READY/MERGED', (t) => {
+  const repoDir = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, '.stackpowers', 'runs'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'runs', 'verify.log'), 'PASS\n', 'utf8');
+    fs.writeFileSync(
+      path.join(dir, '.stackpowers', 'contract.json'),
+      JSON.stringify({ id: 'p1-1-tg', revision: 1, endpoint: 'merged', authority: { allow_write: true, allow_merge: true } }),
+      'utf8',
+    );
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'ci-pass.json'), JSON.stringify({ status: 'pass', checks: ['unit'] }), 'utf8');
+  });
+  execFileSync('git', ['-C', repoDir, 'branch', 'feat/a'], { stdio: 'ignore' });
+  const receipt = createReceipt({
+    contractId: 'p1-1-tg',
+    contractRevision: 1,
+    repoDir,
+    verifierId: 'v-ind',
+    verifierRevision: '1.0.0',
+    scenario: 'p1-1',
+    properties: ['p1'],
+    command: 'node --test',
+    exitStatus: 0,
+    expected: 'pass',
+    observed: 'pass',
+    artifacts: ['.stackpowers/runs/verify.log'],
+    verdict: 'PASS',
+    actor: 'verifier-ind',
+  });
+  const receiptPath = path.join(repoDir, '.stackpowers', 'runs', 'receipt.json');
+  fs.writeFileSync(receiptPath, JSON.stringify(receipt, null, 2), 'utf8');
+
+  const mkGraph = (state, evidenceRef = null) => ({
+    graph_id: 'p1-1-graph',
+    contract_ref: '.stackpowers/contract.json',
+    nodes: [
+      {
+        id: 'A',
+        title: 'Task A',
+        state,
+        owner: 'w-a',
+        branch: 'feat/a',
+        worktree: null,
+        depends_on: [],
+        contract_ref: '.stackpowers/contract.json',
+        evidence_ref: evidenceRef,
+        invalidated_by: [],
+      },
+    ],
+  });
+
+  // 1. ACCEPTED without receipt fails even with no --repo/--ci
+  const noRcptAcc = transitionTask({ graph: mkGraph('VERIFYING'), id: 'A', to: 'ACCEPTED' });
+  assert.equal(noRcptAcc.ok, false);
+  assert.equal(noRcptAcc.exitCode, 1);
+  assert.match(noRcptAcc.error, /missing evidence receipt/i);
+
+  // 2. MERGE_READY / MERGED with receipt but WITHOUT --repo or --ci is blocked
+  const noCtxMr = transitionTask({
+    graph: mkGraph('ACCEPTED', receiptPath),
+    id: 'A',
+    to: 'MERGE_READY',
+    baseDir: repoDir,
+  });
+  assert.equal(noCtxMr.ok, false);
+  assert.equal(noCtxMr.exitCode, 2);
+  assert.match(noCtxMr.error, /integration gate blocked/i);
+
+  const noCiMg = transitionTask({
+    graph: mkGraph('MERGE_READY', '.stackpowers/runs/receipt.json'),
+    id: 'A',
+    to: 'MERGED',
+    repoDir,
+  });
+  assert.equal(noCiMg.ok, false);
+  assert.equal(noCiMg.exitCode, 2);
+  assert.match(noCiMg.error, /ci|unavailable/i);
+
+  // 3. Full repo + CI + fresh PASS receipt succeeds
+  const okMg = transitionTask({
+    graph: mkGraph('MERGE_READY', '.stackpowers/runs/receipt.json'),
+    id: 'A',
+    to: 'MERGED',
+    repoDir,
+    ciPath: path.join(repoDir, '.stackpowers', 'ci-pass.json'),
+    trunk: 'main',
+  });
+  assert.equal(okMg.ok, true, okMg.error);
+  assert.equal(okMg.exitCode, 0);
+  assert.equal(okMg.state, 'MERGED');
 });
