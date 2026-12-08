@@ -58,7 +58,7 @@ function runGit(repoDir, args) {
     const stdout = execFileSync('git', ['-C', path.resolve(repoDir), ...args], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 5000,
+      timeout: 15000,
       shell: false,
     });
     return { ok: true, status: 0, stdout: stdout.trim(), stderr: '' };
@@ -606,19 +606,16 @@ export function checkTrunkDrift(repoDir, prHead = null, trunk = 'main', { smartR
   const aheadRes = runGit(absRepo, ['rev-list', '--count', `${targetVerify.stdout}..${trunkVerify.stdout}`]);
   const aheadCount = aheadRes.ok ? Number.parseInt(aheadRes.stdout, 10) || 1 : 1;
 
-  // Compute Smart Rebase Impact: compare files changed on trunk vs PR branch since merge-base
-  const mbRes = runGit(absRepo, ['merge-base', trunkVerify.stdout, targetVerify.stdout]);
+  // Compute Smart Rebase Impact: compare files changed on trunk vs PR branch since merge-base via 3-dot diff
   let overlappingFiles = [];
   let disjointChanges = false;
-  if (mbRes.ok && mbRes.stdout) {
-    const trunkFilesRes = runGit(absRepo, ['diff', '--name-only', `${mbRes.stdout}..${trunkVerify.stdout}`]);
-    const prFilesRes = runGit(absRepo, ['diff', '--name-only', `${mbRes.stdout}..${targetVerify.stdout}`]);
-    if (trunkFilesRes.ok && prFilesRes.ok) {
-      const trunkSet = new Set(trunkFilesRes.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean));
-      const prFiles = prFilesRes.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-      overlappingFiles = prFiles.filter((f) => trunkSet.has(f));
-      disjointChanges = overlappingFiles.length === 0;
-    }
+  const trunkFilesRes = runGit(absRepo, ['diff', '--name-only', `${targetVerify.stdout}...${trunkVerify.stdout}`]);
+  const prFilesRes = runGit(absRepo, ['diff', '--name-only', `${trunkVerify.stdout}...${targetVerify.stdout}`]);
+  if (trunkFilesRes.ok && prFilesRes.ok) {
+    const trunkSet = new Set(trunkFilesRes.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean));
+    const prFiles = prFilesRes.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    overlappingFiles = prFiles.filter((f) => trunkSet.has(f));
+    disjointChanges = overlappingFiles.length === 0;
   }
 
   const rebaseImpact = disjointChanges ? 'disjoint-safe' : 'overlapping-conflict-risk';
