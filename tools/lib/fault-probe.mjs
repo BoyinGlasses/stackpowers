@@ -121,58 +121,106 @@ function isCrashOutput(outputText) {
   return CRASH_PATTERNS.some((re) => re.test(outputText));
 }
 
-function mutateProductContent(content, filePath = '') {
+function isProbeTestSupportFile(filePath = '') {
+  if (isTestOrVerifierFile(filePath)) return true;
+  const norm = normalizePosix(filePath);
+  if (!norm) return false;
+  return (
+    /(?:^|\/)(?:test[-_]?(?:utils?|helpers?)|testing)\//i.test(norm) ||
+    /(?:^|\/)(?:conftest\.py|(?:[^/]*[-_.])?test[-_.]helpers?\.[^/]+)$/i.test(norm)
+  );
+}
+
+export function mutateProductContent(content, filePath = '', hunks = []) {
   const lines = content.split(/\r?\n/);
-  const variants = [];
   const isPy = /\.py$/i.test(filePath);
+  const isGo = /\.go$/i.test(filePath);
+  const isRust = /\.rs$/i.test(filePath);
 
-  for (let idx = 0; idx < lines.length; idx++) {
-    const line = lines[idx];
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('#') || /^(?:import|from|export\s+\{)/.test(trimmed)) {
-      continue;
-    }
-
-    const replacements = [
-      ...(isPy
-        ? [[/\braise\s+\w+(?:\([^)]*\))?/, 'pass', 'deny-neutralize']]
-        : [[/\bthrow\s+new\s+\w+\([^)]*\)/, 'void 0', 'deny-neutralize']]),
-      [/\breturn\s+true\b/, 'return false', 'logic-flip'],
-      [/\breturn\s+false\b/, 'return true', 'deny-neutralize'],
-      ...(isPy
-        ? [
-            [/\breturn\s+True\b/, 'return False', 'logic-flip'],
-            [/\breturn\s+False\b/, 'return True', 'deny-neutralize'],
-          ]
-        : []),
-      [/===/, '!==', 'logic-flip'],
-      [/!==/, '===', 'logic-flip'],
-      [/==/, '!=', 'logic-flip'],
-      [/!=/, '==', 'logic-flip'],
-      [/>=/, '<', 'logic-flip'],
-      [/<=/, '>', 'logic-flip'],
-      [/\+/, '-', 'logic-flip'],
-      [/\*/, '/', 'logic-flip'],
-      [/\b(\d+\.\d+)\b/, (_, f) => String(Number(f) + 97.5), 'logic-flip'],
-      [/\breturn\s+(['"`])([^'"`]+)\1/, (_, q) => `return ${q}__sp_fault_probe__${q}`, 'logic-flip'],
-      [/\breturn\s+(\d+)\b/, (_, n) => `return ${Number(n) + 997}`, 'logic-flip'],
-      [/\breturn\s+([A-Za-z_$][\w$]*)\s*([;}]|$)/, (_, _id, tail) => (isPy ? 'return None' : `return null${tail}`), 'logic-flip'],
-    ];
-
-    for (const [pattern, replacement, tag] of replacements) {
-      if (pattern.test(line)) {
-        const nextLines = [...lines];
-        nextLines[idx] = line.replace(pattern, replacement);
-        if (nextLines[idx] !== line) {
-          variants.push({ line: idx + 1, tag, mutatedContent: nextLines.join('\n') });
-          break;
-        }
+  const hunkLines = new Set();
+  for (const h of Array.isArray(hunks) ? hunks : []) {
+    if (Array.isArray(h?.modifiedNewLines)) {
+      for (const ln of h.modifiedNewLines) {
+        if (Number.isInteger(ln) && ln >= 1 && ln <= lines.length) hunkLines.add(ln - 1);
       }
     }
-    if (variants.length >= 4) break;
+    if (Number.isInteger(h?.newStart) && Number.isInteger(h?.newEnd)) {
+      for (let ln = h.newStart; ln <= Math.min(h.newEnd, lines.length); ln++) {
+        if (ln >= 1) hunkLines.add(ln - 1);
+      }
+    }
   }
 
-  return variants;
+  const replacements = [
+    ...(isPy
+      ? [[/\braise\s+\w+(?:\([^)]*\))?/, 'pass', 'deny-neutralize']]
+      : isGo
+        ? [[/\bhttp\.Status(?:Unauthorized|Forbidden)\b/, 'http.StatusOK', 'deny-neutralize']]
+        : isRust
+          ? [[/\breturn\s+Err\s*\([^)]+\)/, '()', 'deny-neutralize']]
+          : [[/\bthrow\s+new\s+\w+\([^)]*\)/, 'void 0', 'deny-neutralize']]),
+    [/\breturn\s+true\b/, 'return false', 'logic-flip'],
+    [/\breturn\s+false\b/, 'return true', 'deny-neutralize'],
+    ...(isPy
+      ? [
+          [/\breturn\s+True\b/, 'return False', 'logic-flip'],
+          [/\breturn\s+False\b/, 'return True', 'deny-neutralize'],
+        ]
+      : []),
+    [/===/, '!==', 'logic-flip'],
+    [/!==/, '===', 'logic-flip'],
+    [/==/, '!=', 'logic-flip'],
+    [/!=/, '==', 'logic-flip'],
+    [/>=/, '<', 'logic-flip'],
+    [/<=/, '>', 'logic-flip'],
+    [/\+\+/, '--', 'logic-flip'],
+    [/\+=/, '-=', 'logic-flip'],
+    [/(?<!\+)\+(?![+=])/, '-', 'logic-flip'],
+    [/\*/, '/', 'logic-flip'],
+    [/\b(\d+\.\d+)\b/, (_, f) => String(Number(f) + 97.5), 'logic-flip'],
+    [/\breturn\s+(['"`])([^'"`]+)\1/, (_, q) => `return ${q}__sp_fault_probe__${q}`, 'logic-flip'],
+    [/\breturn\s+(\d+)\b/, (_, n) => `return ${Number(n) + 997}`, 'logic-flip'],
+    ...(!isRust
+      ? [
+          [
+            /\breturn\s+([A-Za-z_$][\w$]*)\s*([;}]|$)/,
+            (_, _id, tail) => (isPy ? 'return None' : isGo ? `return nil${tail}` : `return null${tail}`),
+            'logic-flip',
+          ],
+        ]
+      : []),
+  ];
+
+  const collectForIndices = (indices) => {
+    const out = [];
+    for (const idx of indices) {
+      const line = lines[idx];
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('#') || /^(?:import|from|package|use\s+|export\s+\{)/.test(trimmed)) {
+        continue;
+      }
+      for (const [pattern, replacement, tag] of replacements) {
+        if (pattern.test(line)) {
+          const nextLines = [...lines];
+          nextLines[idx] = line.replace(pattern, replacement);
+          if (nextLines[idx] !== line) {
+            out.push({ line: idx + 1, tag, mutatedContent: nextLines.join('\n') });
+            break;
+          }
+        }
+      }
+      if (out.length >= 4) break;
+    }
+    return out;
+  };
+
+  if (hunkLines.size > 0) {
+    const orderedHunkIdx = [...hunkLines].sort((a, b) => a - b);
+    const hunkVariants = collectForIndices(orderedHunkIdx);
+    if (hunkVariants.length > 0) return hunkVariants;
+  }
+
+  return collectForIndices(lines.map((_, idx) => idx));
 }
 
 export function runFaultProbe({
@@ -425,7 +473,7 @@ export function runFaultProbe({
 
   const parsedDiff = parseUnifiedDiff(diffText);
   const productFiles = parsedDiff.filter(
-    (f) => !isTestOrVerifierFile(f.file) && !isExemptStatePath(f.file, contract || {}),
+    (f) => !isProbeTestSupportFile(f.file) && !isExemptStatePath(f.file, contract || {}),
   );
 
   if (productFiles.length === 0) {
@@ -452,10 +500,14 @@ export function runFaultProbe({
           fs.rmSync(targetAbs, { force: true });
         } else {
           const oldRel = pf.oldFile || pf.renameFrom || pf.file;
+          if (oldRel !== pf.file) {
+            fs.rmSync(targetAbs, { force: true });
+          }
+          const restoreAbs = path.join(tmpWorkspace, oldRel);
           const oldContent = readGitFileAtRef(gitRoot, base, oldRel);
           if (oldContent !== null) {
-            fs.mkdirSync(path.dirname(targetAbs), { recursive: true });
-            fs.writeFileSync(targetAbs, oldContent, 'utf8');
+            fs.mkdirSync(path.dirname(restoreAbs), { recursive: true });
+            fs.writeFileSync(restoreAbs, oldContent, 'utf8');
           }
         }
       }
@@ -522,10 +574,10 @@ export function runFaultProbe({
       const fileIsAuth = /(?:auth|acl|perm|role|tenant|guard|admin)/i.test(pf.file);
 
       const candidates = [];
-      for (const mut of mutateProductContent(originalText, pf.file)) {
+      for (const mut of mutateProductContent(originalText, pf.file, pf.hunks)) {
         candidates.push({ kind: `line-${mut.line}-mutation`, tag: mut.tag, content: mut.mutatedContent });
       }
-      if (pf.status === 'modified') {
+      if (candidates.length === 0 && pf.status === 'modified') {
         const baseText = readGitFileAtRef(gitRoot, base, pf.oldFile || pf.file);
         if (baseText !== null && baseText !== originalText) {
           candidates.push({ kind: 'base-revert', tag: 'base-revert', content: baseText });
