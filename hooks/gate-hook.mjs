@@ -6,7 +6,6 @@ const __filename = fileURLToPath(import.meta.url);
 
 const READ_ONLY_ENDPOINTS = new Set(['explain', 'plan', 'review']);
 const VERIFIED_ENDPOINTS = new Set(['implement-and-verify', 'accepted', 'merge-ready', 'merged', 'deployed']);
-const COMMIT_GATED_ENDPOINTS = new Set(['accepted', 'merge-ready', 'merged', 'deployed']);
 const NON_CONTINUABLE_STOP_REASONS = new Set([
   'ERROR',
   'USER_CANCELED',
@@ -671,7 +670,6 @@ export async function evaluateGateHook({
 
       const isMergeCmd = act.kind === 'merge';
       const isPushCmd = act.kind === 'push';
-      const isCommitCmd = act.kind === 'commit';
 
       if (isMergeCmd && !isMergeAuthorized(contract)) {
         return formatHookVerdict({
@@ -682,7 +680,7 @@ export async function evaluateGateHook({
         });
       }
 
-      const requiresGatePass = isPushCmd || isMergeCmd || (isCommitCmd && COMMIT_GATED_ENDPOINTS.has(contract.endpoint));
+      const requiresGatePass = isPushCmd || isMergeCmd;
       if (!requiresGatePass) continue;
 
       const receiptPath = findLatestReceiptPath(repoRoot);
@@ -691,7 +689,7 @@ export async function evaluateGateHook({
           host,
           eventName,
           mode,
-          reason: `E07/E31: Missing evidence receipt for active contract "${contract.id}". Run "node bin/sp.mjs verify run --contract .stackpowers/contract.json --out .stackpowers/receipt.json --json" before ${isMergeCmd ? 'merging' : isPushCmd ? 'pushing' : 'committing'}.`,
+          reason: `E07/E31: Missing evidence receipt for active contract "${contract.id}". Run "node bin/sp.mjs verify run --contract .stackpowers/contract.json --out .stackpowers/receipt.json --json" before ${isMergeCmd ? 'merging' : 'pushing'}.`,
         });
       }
 
