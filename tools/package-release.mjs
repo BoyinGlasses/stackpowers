@@ -215,7 +215,9 @@ function filterHostCapabilitiesRegistry(dstRoot, host) {
   );
   if (!HOSTS_WITH_SESSION_HOOK.has(host)) {
     excludedPaths.add('hooks/session-start.mjs');
-    excludedPaths.add('hooks/gate-hook.mjs');
+    if (host !== 'opencode') {
+      excludedPaths.add('hooks/gate-hook.mjs');
+    }
   }
   reg.capabilities = reg.capabilities.filter((cap) => {
     const norm = String(cap?.path || '').replace(/^\.\//, '').replace(/\\/g, '/');
@@ -291,6 +293,7 @@ function stageOpencodeBundle(srcRoot, dstRoot, outDirAbs) {
   copyCommonContent(srcRoot, dstRoot, outDirAbs, { host: 'opencode' });
 
   copyFileIfPresent(srcRoot, dstRoot, 'index.js');
+  copyFileIfPresent(srcRoot, dstRoot, 'hooks/gate-hook.mjs');
   copyDirRecursive(path.join(srcRoot, '.opencode'), path.join(dstRoot, '.opencode'), {
     srcRoot,
     outDirAbs,
