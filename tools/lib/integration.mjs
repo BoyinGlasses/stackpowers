@@ -1267,7 +1267,7 @@ const NON_SHIPPABLE_SHIP_STATES = new Set([
 export function shipStack({
   graph,
   repoDir = null,
-  trunk = 'main',
+  trunk = null,
   endpoint = 'merge-ready',
   authority = null,
   ciPath = null,
@@ -1339,6 +1339,11 @@ export function shipStack({
     };
   }
 
+  const effectiveTrunk = isNonEmptyString(trunk)
+    ? trunk.trim()
+    : isNonEmptyString(graph.integration_branch)
+      ? graph.integration_branch.trim()
+      : 'main';
   const resolvedBase = baseDir || repoDir || process.cwd();
   const stateById = new Map(graph.nodes.map((n) => [n.id, n.state]));
   const OWNER_REQUIRED_SHIP_STATES = new Set(['RUNNING', 'VERIFYING', 'ACCEPTED', 'MERGE_READY']);
@@ -1498,7 +1503,7 @@ export function shipStack({
           repoDir: targetRepoDir,
           prHead: branchSha,
           expectedHead: branchSha,
-          trunk,
+          trunk: effectiveTrunk,
           endpoint,
           authority,
           ciPath,
