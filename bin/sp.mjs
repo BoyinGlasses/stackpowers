@@ -28,6 +28,7 @@ import {
   validateTaskGraph,
 } from '../tools/lib/task-graph.mjs';
 import { generateKetchupBrief } from '../tools/lib/ketchup.mjs';
+import { runProseAblation } from '../tools/lib/prose-ablation.mjs';
 import {
   babysitPR,
   checkIntegration,
@@ -202,6 +203,7 @@ const COMMAND_EXAMPLES = {
   eval: [
     'node bin/sp.mjs eval run --tier all --json',
     'node bin/sp.mjs eval baseline --json',
+    'node bin/sp.mjs eval ablate-prose --json',
   ],
   garden: [
     'node bin/sp.mjs garden audit --repo . --json',
@@ -300,6 +302,7 @@ function usageText() {
     '  eval run [--tier <all|structural|M0..M6>] [--filter <id>] [--root <dir>] [--out <path>] [--dry-run] [--json]',
     '  eval list [--tier <all|structural|M0..M6>] [--filter <id>] [--root <dir>] [--json]',
     '  eval baseline [--root <dir>] [--in <path>] [--out <path>] [--dry-run] [--json]',
+    '  eval ablate-prose [--root <dir>] [--out <path>] [--dry-run] [--json]',
     '  garden audit [--repo <dir>] [--diff-only] [--since <ref>] [--out <path>] [--save] [--dry-run] [--json]',
     '  perf vet --report <path> [--json]',
   ].join('\n');
@@ -1471,9 +1474,22 @@ async function main() {
     if (cmd === 'eval') {
       if (flags.help) emitCommandHelp('eval', jsonMode);
       if (!sub) {
-        const msg = 'Bare "sp eval" requires a subcommand; use run|list|baseline.';
+        const msg = 'Bare "sp eval" requires a subcommand; use run|list|baseline|ablate-prose.';
         emit({ ok: false, error: msg, command: 'eval' }, jsonMode, [msg]);
         process.exit(2);
+      }
+
+      if (sub === 'ablate-prose') {
+        const rootArg = requireNonEmptyFlag(flags, 'root', jsonMode, 'eval ablate-prose');
+        const rootDir = rootArg ? path.resolve(rootArg) : DEFAULT_ROOT;
+        const outPath = flags.out !== undefined ? requireNonEmptyFlag(flags, 'out', jsonMode, 'eval ablate-prose') : null;
+        const res = runProseAblation({ rootDir, outPath, dryRun });
+        emit(res, jsonMode, [
+          res.ok
+            ? `eval ablate-prose: armA=${res.arms.arm_a_full.estimated_tokens}tok armB=${res.arms.arm_b_router_plus_t0.estimated_tokens}tok (-${res.arms.arm_b_router_plus_t0.token_reduction_vs_full_pct}%) armC=${res.arms.arm_c_minimal_rule.estimated_tokens}tok (-${res.arms.arm_c_minimal_rule.token_reduction_vs_full_pct}%) candidates=${res.ablation_candidates_count}`
+            : `Error: ${res.error}`,
+        ]);
+        process.exit(res.exitCode);
       }
 
       const { listEvals, runEvals } = await import('../tools/lib/eval-runner.mjs');
