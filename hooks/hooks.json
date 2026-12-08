@@ -15,7 +15,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Bash",
+        "matcher": "Bash|Edit|MultiEdit|Write|NotebookEdit|mcp__.*(?:apply_edits|run_checks)",
         "hooks": [
           {
             "type": "command",
