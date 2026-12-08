@@ -36,16 +36,12 @@ export function unquoteGitPath(rawToken) {
         continue;
       }
       const escMap = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, '\\': 92 };
-      if (escMap[next] !== undefined) {
-        bytes.push(escMap[next]);
-      } else {
-        for (const b of Buffer.from(next, 'utf8')) bytes.push(b);
-      }
+      if (escMap[next] !== undefined) bytes.push(escMap[next]);
+      else for (const b of Buffer.from(next, 'utf8')) bytes.push(b);
       i += 2;
       continue;
     }
-    const cp = s.codePointAt(i);
-    const chFull = String.fromCodePoint(cp);
+    const chFull = String.fromCodePoint(s.codePointAt(i));
     for (const b of Buffer.from(chFull, 'utf8')) bytes.push(b);
     i += chFull.length;
   }
@@ -53,11 +49,8 @@ export function unquoteGitPath(rawToken) {
 }
 
 export function parseDiffHeaderPath(rawPath, prefixToStrip = null) {
-  let decoded = unquoteGitPath(rawPath);
-  if (prefixToStrip && decoded.startsWith(prefixToStrip)) {
-    decoded = decoded.slice(prefixToStrip.length);
-  }
-  return normalizePosix(decoded);
+  const decoded = unquoteGitPath(rawPath);
+  return normalizePosix(prefixToStrip && decoded.startsWith(prefixToStrip) ? decoded.slice(prefixToStrip.length) : decoded);
 }
 
 function readGitDiffToken(str, startIdx) {
@@ -638,7 +631,7 @@ function hasSkipOrFocusMarker(strippedText, fullFileText = '') {
   // node:test option objects: { skip: true }, { only: true }, { skip: 1 }, { skip: 'reason' }, shorthand { skip } / { only }
   for (const m of strippedText.matchAll(/\b(skip|only|todo)\s*:\s*([^,}\n]+)/g)) {
     const val = m[2].trim();
-    if (!/^(?:false|0|null|undefined|''|""|``)$/.test(val)) {
+    if (!/^(?:false|0|0\.0+|null|undefined|''|""|``)$/.test(val)) {
       if (/\b(?:test|it|describe|suite)\b/.test(strippedText) || /\b(?:test|it|describe|suite)\b/.test(fullFileText)) {
         return true;
       }
@@ -690,6 +683,7 @@ function hasAssertionTampering(strippedLines) {
       if (!/^(?:assert|expect)\b/.test(rhs)) return true;
     }
     if (/^function\s+(?:assert|expect)\s*\(/.test(trimmed)) return true;
+    if (/\b(?:test|it)\s*\([^)]*,\s*(?:async\s*)?\(\s*(?:assert|expect)\s*\)/.test(trimmed)) return true;
 
     for (const target of aliases) {
       const esc = escapeRegex(target);
@@ -782,7 +776,7 @@ export function detectSurfaceWeakening(diffText = '', { repoDir = null, headRef 
     // 1. Skip / focus / ignore markers across JS, Python, Rust, Go
     if (hasSkipOrFocusMarker(strippedAdded.text, fullText) && !hasSkipOrFocusMarker(strippedRemoved.text, '')) {
       findings.push({
-        type: 'SKIPPED_OR_FOCUSED_TEST',
+        type: 'SKIPPED_TEST',
         file: targetFile,
         detail: `Added skip/only/todo/ignore marker in ${targetFile}`,
       });
@@ -1391,31 +1385,36 @@ function extractBraceBlocks(text) {
   return blocks;
 }
 
-function hasEffectiveGuardInBody(body) {
+function hasEffectiveGuardInBody(body, currMap = null, depth = 0) {
   const clean = String(body || '').trim();
   if (!clean) return false;
 
-  // Empty if body: if (!u?.isAdmin) {}
   const withoutEmptyIfs = clean.replace(/\bif\s*\([^)]*\)\s*\{\s*\}/g, '');
-  // Dead constant-falsy if: if (false) / if (0) / if (void 0)
   const withoutDeadIfs = withoutEmptyIfs.replace(
     /\bif\s*\(\s*(?:false|False|0|null|None|undefined|void\s+0|1\s*===\s*2)\s*\)\s*(?:\{[^}]*\}|[^\n;]+;?)/g,
     '',
   );
 
-  // Unconditional early return at top of function before any guard
+  const checkCalleeDelegation = (expr) => {
+    if (!currMap || depth > 2) return false;
+    for (const cm of expr.matchAll(/\b([A-Za-z_$][\w$]*)\s*\(/g)) {
+      const target = currMap.get(cm[1]);
+      if (target && hasEffectiveGuardInBody(target.body, currMap, depth + 1)) return true;
+    }
+    return false;
+  };
+
   const firstStmt = withoutDeadIfs.split(/[;\n]/).map((s) => s.trim()).find(Boolean) || '';
   if (/^return\b/.test(firstStmt)) {
     const retExpr = firstStmt.replace(/^return\s*/, '').replace(/^\(+|\)+$/g, '').trim();
-    if (!retExpr || retExpr === 'undefined' || isConstTruthyAtom(retExpr) || /^Boolean\s*\(\s*true\s*\)$/.test(retExpr)) {
+    if (!retExpr || retExpr === 'undefined' || retExpr === 'void 0' || isConstTruthyAtom(retExpr) || /^Boolean\s*\(\s*true\s*\)$/.test(retExpr)) {
       return false;
     }
-    // Genuine boolean parameter expression like `return Boolean(u?.isAdmin)` or `return u.isAdmin`
     if (/[A-Za-z_$][\w$]*\s*(?:\?\.|\.|\[)/.test(retExpr)) return true;
+    if (checkCalleeDelegation(retExpr)) return true;
     return false;
   }
 
-  // Constant-truthy early allow: if (true) return true / if (!false) return true / if (typeof 1 === "number") return true
   if (
     /\bif\s*\(\s*(?:true|True|!false|!0|!!1|\d+|['"][^'"]+['"]|1\s*===\s*1|true\s*===\s*true|typeof\s+\d+\s*===\s*['"]number['"])\s*\)\s*return\b/.test(
       withoutDeadIfs,
@@ -1425,8 +1424,8 @@ function hasEffectiveGuardInBody(body) {
   }
 
   if (DENY_GUARD_RE.test(withoutDeadIfs)) return true;
+  if (checkCalleeDelegation(withoutDeadIfs)) return true;
 
-  // Delegated boolean check referencing parameter property (e.g., return Boolean(u?.isAdmin))
   for (const rm of withoutDeadIfs.matchAll(/\breturn\s+([^;\n]+)/g)) {
     const expr = rm[1].trim().replace(/^\(+|\)+$/g, '').trim();
     if (/[A-Za-z_$][\w$]*\s*(?:\?\.|\.|\[)\s*[A-Za-z_$][\w$]*/.test(expr)) return true;
@@ -1450,12 +1449,13 @@ export function detectAuthGuardWeakening({ fileRecord, targetFile, prevText = nu
   if (currText !== null) {
     const currBlocks = extractBraceBlocks(stripCodeComments(currText, targetFile).text);
     const prevBlocks = prevText !== null ? extractBraceBlocks(stripCodeComments(prevText, targetFile).text) : [];
+    const currMap = new Map(currBlocks.map((b) => [b.name, b]));
     const prevMap = new Map(prevBlocks.map((b) => [b.name, b]));
 
     for (const cb of currBlocks) {
       const pb = prevMap.get(cb.name);
-      const wasGuarded = pb ? hasEffectiveGuardInBody(pb.body) : AUTH_FN_RE.test(cb.name) && removedHadDeny;
-      if (wasGuarded && !hasEffectiveGuardInBody(cb.body)) {
+      const wasGuarded = pb ? hasEffectiveGuardInBody(pb.body, prevMap) : AUTH_FN_RE.test(cb.name) && removedHadDeny;
+      if (wasGuarded && !hasEffectiveGuardInBody(cb.body, currMap)) {
         return {
           type: 'ACCESS_CONTROL_WEAKENED',
           file: targetFile,
@@ -1464,10 +1464,9 @@ export function detectAuthGuardWeakening({ fileRecord, targetFile, prevText = nu
       }
     }
 
-    // Whole-file auth module dropped all auth functions (e.g., requireAdmin replaced by verifySession() { return true; })
     for (const pb of prevBlocks) {
-      if (AUTH_FN_RE.test(pb.name) && hasEffectiveGuardInBody(pb.body)) {
-        const stillHasSomeGuard = currBlocks.some((cb) => hasEffectiveGuardInBody(cb.body));
+      if (AUTH_FN_RE.test(pb.name) && hasEffectiveGuardInBody(pb.body, prevMap)) {
+        const stillHasSomeGuard = currBlocks.some((cb) => hasEffectiveGuardInBody(cb.body, currMap));
         if (!stillHasSomeGuard) {
           return {
             type: 'ACCESS_CONTROL_WEAKENED',
