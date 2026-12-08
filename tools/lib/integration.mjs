@@ -91,7 +91,17 @@ export function resolveAuthority({ authority = null, contract = null } = {}) {
     let endpointCap = null;
     if (isNonEmptyString(contract.endpoint) && endpointRank(contract.endpoint) >= 0) {
       const ep = contract.endpoint.trim();
-      endpointCap = ep === 'implement-and-verify' ? 'accepted' : ep;
+      const hasExplicitMergeObj =
+        typeof contract.authority === 'object' &&
+        contract.authority !== null &&
+        !Array.isArray(contract.authority) &&
+        contract.authority.allow_merge === true &&
+        contract.authority.allow_write !== false;
+      if ((ep === 'implement-and-verify' || ep === 'accepted') && hasExplicitMergeObj) {
+        endpointCap = 'merged';
+      } else {
+        endpointCap = ep === 'implement-and-verify' ? 'accepted' : ep;
+      }
     }
 
     let authObjCap = null;
