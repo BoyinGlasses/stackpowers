@@ -9,6 +9,17 @@
     "graph_id": { "type": "string", "minLength": 1 },
     "contract_ref": { "type": "string", "minLength": 1 },
     "updated_at": { "type": "string" },
+    "hold": {
+      "type": "object",
+      "properties": {
+        "active": { "type": "boolean" },
+        "reason": { "type": "string" },
+        "actor": { "type": "string" },
+        "held_at": { "type": "string" },
+        "released_at": { "type": "string" },
+        "released_by": { "type": "string" }
+      }
+    },
     "nodes": {
       "type": "array",
       "items": {
@@ -55,7 +66,9 @@
           "invalidated_by": {
             "type": "array",
             "items": { "type": "string", "minLength": 1 }
-          }
+          },
+          "last_heartbeat_at": { "type": ["string", "null"] },
+          "waiting_reason": { "type": ["string", "null"] }
         },
         "additionalProperties": true
       }
