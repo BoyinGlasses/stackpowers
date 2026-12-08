@@ -1348,7 +1348,7 @@ const DENY_GUARD_RE =
 function extractBraceBlocks(text) {
   const blocks = [];
   const sigRe =
-    /(?:(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\([^)]*\)|(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>|(?:async\s+)?([A-Za-z_$][\w$]*)\s*(?::\s*(?:async\s*)?\([^)]*\)\s*=>|\([^)]*\)))\s*\{?/g;
+    /(?:(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*\{|(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>\s*\{?|(?:async\s+)?([A-Za-z_$][\w$]*)\s*(?::\s*(?:async\s*)?\([^)]*\)\s*=>\s*\{?|\([^)]*\)\s*\{))/g;
   const KEYWORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'function', 'return']);
   let m;
   while ((m = sigRe.exec(text)) !== null) {
