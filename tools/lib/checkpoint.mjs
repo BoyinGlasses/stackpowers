@@ -24,6 +24,7 @@ export const VALID_CHECKPOINT_STAGES = new Set([
   'accepted',
   'merge-ready',
   'merged',
+  'blocked',
 ]);
 
 export const VALID_VERDICTS = new Set(['PASS', 'FAIL', 'INCONCLUSIVE', 'BLOCKED']);
