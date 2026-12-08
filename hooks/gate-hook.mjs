@@ -505,6 +505,90 @@ function resolveReceiptBaseDir(receiptPath, fallbackRepoDir) {
 }
 
 const DAG_MERGEABLE_STATES = new Set(['ACCEPTED', 'MERGE_READY', 'MERGED']);
+const DAG_REMAINING_WAVE_STATES = new Set(['PENDING', 'READY', 'RUNNING', 'BLOCKED', 'NEEDS_DECISION']);
+
+function isCommitAncestor(repoDir, ancestorSha, descendantRef) {
+  if (!repoDir || typeof ancestorSha !== 'string' || typeof descendantRef !== 'string') return false;
+  const anc = ancestorSha.trim();
+  const desc = descendantRef.trim();
+  if (!anc || !desc || anc.startsWith('-') || desc.startsWith('-')) return false;
+  try {
+    execFileSync('git', ['-C', path.resolve(repoDir), 'merge-base', '--is-ancestor', `${anc}^{commit}`, `${desc}^{commit}`], {
+      stdio: ['ignore', 'ignore', 'ignore'],
+      timeout: 3000,
+      shell: false,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function isDagWaveBoundaryStopAllowed(repoRoot, contract) {
+  const graph = loadTaskGraphSafe(repoRoot);
+  if (!graph || !Array.isArray(graph.nodes) || graph.nodes.length === 0) {
+    return false;
+  }
+  if (graph.hold?.active === true) {
+    return true;
+  }
+
+  const completedNodes = [];
+  const remainingNodes = [];
+  for (const node of graph.nodes) {
+    const st = node?.state;
+    if (DAG_MERGEABLE_STATES.has(st)) {
+      completedNodes.push(node);
+    } else if (DAG_REMAINING_WAVE_STATES.has(st)) {
+      remainingNodes.push(node);
+    } else {
+      return false;
+    }
+  }
+
+  if (completedNodes.length === 0 || remainingNodes.length === 0) {
+    return false;
+  }
+
+  const { probeRepoCleanliness, validateReceipt } = await import('../tools/lib/evidence.mjs');
+  if (probeRepoCleanliness(repoRoot).dirty) {
+    return false;
+  }
+
+  const trunkRef =
+    typeof graph.integration_branch === 'string' && graph.integration_branch.trim()
+      ? graph.integration_branch.trim()
+      : 'HEAD';
+
+  for (const node of completedNodes) {
+    if (Array.isArray(node.invalidated_by) && node.invalidated_by.length > 0) {
+      return false;
+    }
+    const ctx = resolveDagNodeContext(node, repoRoot, contract);
+    if (!ctx.receipt || ctx.receipt.verdict !== 'PASS') {
+      return false;
+    }
+    const val = validateReceipt(ctx.receipt, { baseDir: ctx.receiptBaseDir });
+    if (!val.valid) {
+      return false;
+    }
+    const receiptSha = typeof ctx.receipt?.artifact?.identity === 'string' ? ctx.receipt.artifact.identity.trim() : '';
+    if (!/^[0-9a-f]{7,64}$/i.test(receiptSha)) {
+      return false;
+    }
+    const branch = typeof node.branch === 'string' ? node.branch.trim() : '';
+    const branchSha = branch ? resolveGitCommitSha(ctx.wtDir || repoRoot, `refs/heads/${branch}`) : null;
+    const matchesBranch = Boolean(branchSha && receiptSha === branchSha);
+    const mergedIntoTrunk =
+      isCommitAncestor(repoRoot, receiptSha, trunkRef) ||
+      (trunkRef !== 'HEAD' && isCommitAncestor(repoRoot, receiptSha, 'HEAD'));
+    if (!matchesBranch && !mergedIntoTrunk) {
+      return false;
+    }
+  }
+
+  return true;
+}
 
 function resolveGitCommitSha(repoDir, refExpr) {
   if (!repoDir || typeof refExpr !== 'string') return null;
@@ -1088,6 +1172,10 @@ export async function evaluateGateHook({
       } catch {
         // ignore invalid checkpoint and check receipt
       }
+    }
+
+    if (await isDagWaveBoundaryStopAllowed(repoRoot, contract)) {
+      return allowPayload;
     }
 
     const receiptPath = findLatestReceiptPath(repoRoot);
