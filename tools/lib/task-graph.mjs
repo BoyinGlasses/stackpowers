@@ -174,6 +174,17 @@ export function validateTaskGraph(graph, { repoDir = null, baseDir = null } = {}
   if (!isNonEmptyString(graph.contract_ref)) {
     errors.push({ code: 'SCHEMA_MISSING_FIELD', field: 'contract_ref', message: 'contract_ref must be a non-empty string' });
   }
+  if (
+    graph.integration_branch !== undefined &&
+    graph.integration_branch !== null &&
+    !isNonEmptyString(graph.integration_branch)
+  ) {
+    errors.push({
+      code: 'SCHEMA_BAD_FIELD',
+      field: 'integration_branch',
+      message: 'integration_branch must be a non-empty string when present',
+    });
+  }
   if (!Array.isArray(graph.nodes)) {
     errors.push({ code: 'SCHEMA_MISSING_FIELD', field: 'nodes', message: 'nodes must be an array' });
     return {
