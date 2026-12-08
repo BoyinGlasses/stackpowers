@@ -10,7 +10,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DEFAULT_ROOT = path.resolve(__dirname, '..');
 
-const VALID_HOSTS = new Set(['all', 'unified', 'claude', 'agy', 'codex', 'opencode']);
+const VALID_HOSTS = new Set(['all', 'unified', 'claude', 'agy', 'codex', 'opencode', 'cursor']);
 const VALUE_FLAGS = new Set(['root', 'out', 'version', 'host']);
 const BOOLEAN_FLAGS = new Set(['verify-hosts', 'json', 'help']);
 
@@ -57,7 +57,7 @@ function usageText() {
     '  --root <dir>       Source repository root (default: repo root)',
     '  --out <dir>        Output directory for staged bundles (default: <root>/dist)',
     '  --version <ver>    Release version override (default: package.json version)',
-    '  --host <target>    Target bundle: all|unified|claude|agy|codex|opencode (default: all)',
+    '  --host <target>    Target bundle: all|unified|claude|agy|codex|opencode|cursor (default: all)',
     '  --verify-hosts     Run live claude/agy strict plugin validators and OpenCode ESM check',
     '  --json             Emit structured JSON output',
     '  --help, -h         Show this help message and exit 0',
@@ -298,6 +298,50 @@ function stageOpencodeBundle(srcRoot, dstRoot, outDirAbs) {
   finalizeHostBundle(dstRoot, 'opencode');
 }
 
+function stageCursorBundle(srcRoot, dstRoot, outDirAbs, resolvedVersion = '0.2.0') {
+  fs.rmSync(dstRoot, { recursive: true, force: true });
+  copyCommonContent(srcRoot, dstRoot, outDirAbs, { host: 'cursor' });
+
+  const cursorPluginDir = path.join(dstRoot, '.cursor-plugin');
+  const cursorRulesDir = path.join(dstRoot, '.cursor', 'rules');
+  fs.mkdirSync(cursorPluginDir, { recursive: true });
+  fs.mkdirSync(cursorRulesDir, { recursive: true });
+
+  const cursorManifest = {
+    name: 'stackpowers',
+    version: resolvedVersion,
+    description: 'Adaptive SDLC, real-product verification, and evidence-gated shipping for coding agents.',
+    license: 'MIT',
+    skills: './skills/',
+    rules: './.cursor/rules/stackpowers.mdc',
+    icon: './assets/icon.png',
+    support_status: 'unverified-live',
+  };
+  fs.writeFileSync(
+    path.join(cursorPluginDir, 'plugin.json'),
+    `${JSON.stringify(cursorManifest, null, 2)}\n`,
+    'utf8',
+  );
+
+  const coreRulePath = path.join(srcRoot, 'rules', 'stackpowers.md');
+  const coreRuleBody = fs.existsSync(coreRulePath)
+    ? fs.readFileSync(coreRulePath, 'utf8').trim()
+    : '# Stackpowers Core Rules\n\nRoute requests through `skills/using-stackpowers/SKILL.md`.';
+  const mdcContent = [
+    '---',
+    'description: Stackpowers adaptive engineering router and real-product verification policy',
+    'globs: "**/*"',
+    'alwaysApply: true',
+    '---',
+    '',
+    coreRuleBody,
+    '',
+  ].join('\n');
+  fs.writeFileSync(path.join(cursorRulesDir, 'stackpowers.mdc'), mdcContent, 'utf8');
+
+  finalizeHostBundle(dstRoot, 'cursor');
+}
+
 function collectFilesWithSha256(baseDir, filterFn = null) {
   const results = [];
   if (!fs.existsSync(baseDir)) return results;
@@ -492,6 +536,16 @@ function runHostVerifier(host, hostDir) {
     return { ok: true, validator: 'codex-manifest-check' };
   }
 
+  if (host === 'cursor') {
+    const pluginJsonPath = path.join(hostDir, '.cursor-plugin', 'plugin.json');
+    const mdcPath = path.join(hostDir, '.cursor', 'rules', 'stackpowers.mdc');
+    const plugin = JSON.parse(fs.readFileSync(pluginJsonPath, 'utf8'));
+    if (!plugin.skills || !fs.existsSync(path.resolve(hostDir, plugin.skills)) || !fs.existsSync(mdcPath)) {
+      throw new Error(`Cursor manifest or stackpowers.mdc missing in ${hostDir}`);
+    }
+    return { ok: true, validator: 'cursor-static-manifest-check', status: 'static-packaged-unverified-live' };
+  }
+
   return { ok: true };
 }
 
@@ -589,7 +643,7 @@ export function packageRelease({
 
   const includeUnified = host === 'all' || host === 'unified';
   const targetHosts =
-    host === 'all' ? ['claude', 'agy', 'codex', 'opencode'] : host === 'unified' ? [] : [host];
+    host === 'all' ? ['claude', 'agy', 'codex', 'opencode', 'cursor'] : host === 'unified' ? [] : [host];
 
   const checksumsFile = path.join(resolvedOut, 'SHA256SUMS.txt');
   const manifestFile = path.join(resolvedOut, 'release-manifest.json');
@@ -633,11 +687,12 @@ export function packageRelease({
     agy: stageAgyBundle,
     codex: stageCodexBundle,
     opencode: stageOpencodeBundle,
+    cursor: stageCursorBundle,
   };
 
   for (const h of targetHosts) {
     const hostDir = path.join(resolvedOut, 'hosts', h);
-    stagers[h](resolvedRoot, hostDir, resolvedOut);
+    stagers[h](resolvedRoot, hostDir, resolvedOut, resolvedVersion);
     const hostVal = validateBundle({ rootDir: hostDir, strict: true });
     if (!hostVal.valid || hostVal.bundleProfile !== h) {
       const errors = [...hostVal.errors];
@@ -686,18 +741,6 @@ export function packageRelease({
         };
       }
     }
-  }
-
-  if (host === 'all') {
-    hostsMeta.cursor = {
-      staged: false,
-      dir: null,
-      relDir: null,
-      supportStatus: supportStatuses.cursor || 'unsupported',
-      fileCount: 0,
-      digest: null,
-      note: 'Cursor is unsupported/unverified in this environment (no binary or manifest).',
-    };
   }
 
   const stagedFilesCount =
