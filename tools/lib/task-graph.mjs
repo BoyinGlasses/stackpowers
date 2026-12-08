@@ -53,6 +53,34 @@ function isNonEmptyString(val) {
   return typeof val === 'string' && val.trim().length > 0;
 }
 
+function resolveGitRefSha(repoDir, ref) {
+  if (!repoDir || !isNonEmptyString(ref)) return null;
+  try {
+    const out = execFileSync(
+      'git',
+      ['-C', repoDir, 'rev-parse', '--verify', '--quiet', `${ref.trim()}^{commit}`],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 3000, shell: false },
+    ).trim();
+    return out || null;
+  } catch {
+    return null;
+  }
+}
+
+function isCommitAncestor(repoDir, ancestorSha, descendantRef) {
+  if (!repoDir || !isNonEmptyString(ancestorSha) || !isNonEmptyString(descendantRef)) return false;
+  try {
+    execFileSync(
+      'git',
+      ['-C', repoDir, 'merge-base', '--is-ancestor', `${ancestorSha.trim()}^{commit}`, descendantRef.trim()],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 3000, shell: false },
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function cloneGraph(graph) {
   return JSON.parse(JSON.stringify(graph));
 }
@@ -831,7 +859,7 @@ export function transitionTask({
   receiptPath = null,
   ciData = null,
   ciPath = null,
-  trunk = 'main',
+  trunk = null,
   repoDir = null,
   baseDir = null,
   reason = null,
@@ -1073,7 +1101,14 @@ export function transitionTask({
     return reject(1, `Cannot transition "${id}" to ${to}: worktree "${missingWorktreePath}" does not exist on disk.`);
   }
 
+  const effectiveTrunk = isNonEmptyString(trunk)
+    ? trunk.trim()
+    : isNonEmptyString(workingGraph.integration_branch)
+      ? workingGraph.integration_branch.trim()
+      : 'main';
+
   let branchSha = null;
+  let recoveredDeletedMergedBranch = false;
   if (effectiveRepoDir && isNonEmptyString(nextBranch)) {
     const branchName = nextBranch.trim();
     try {
@@ -1085,6 +1120,13 @@ export function transitionTask({
       if (out) branchSha = out;
     } catch {
       branchSha = null;
+    }
+    if (!branchSha && to === 'MERGED' && isNonEmptyString(resolvedReceipt?.artifact?.identity)) {
+      const receiptIdentity = resolvedReceipt.artifact.identity.trim();
+      if (/^[0-9a-f]{7,64}$/i.test(receiptIdentity) && isCommitAncestor(effectiveRepoDir, receiptIdentity, effectiveTrunk)) {
+        branchSha = resolveGitRefSha(effectiveRepoDir, receiptIdentity) || receiptIdentity;
+        recoveredDeletedMergedBranch = true;
+      }
     }
   }
 
@@ -1189,11 +1231,30 @@ export function transitionTask({
 
   if (to === 'MERGE_READY' || to === 'MERGED') {
     const targetEndpoint = to === 'MERGED' ? 'merged' : 'merge-ready';
+    const requireCiExplicit =
+      typeof resolvedContract?.verification === 'object' && resolvedContract?.verification?.require_ci === true;
+    const trunkSha = effectiveRepoDir ? resolveGitRefSha(effectiveRepoDir, effectiveTrunk) : null;
+    const branchMergedAdvance = Boolean(
+      effectiveRepoDir &&
+        branchSha &&
+        trunkSha &&
+        branchSha !== trunkSha &&
+        isCommitAncestor(effectiveRepoDir, branchSha, trunkSha),
+    );
+    const localDagCiOptional =
+      Boolean(effectiveRepoDir) &&
+      !requireCiExplicit &&
+      (isNonEmptyString(workingGraph.integration_branch) ||
+        workingGraph.nodes.length > 1 ||
+        ['implement-and-verify', 'accepted'].includes(String(resolvedContract?.endpoint || '').trim()) ||
+        (typeof resolvedContract?.verification === 'object' && resolvedContract?.verification?.require_ci === false) ||
+        branchMergedAdvance ||
+        recoveredDeletedMergedBranch);
     const intRes = checkIntegration({
       repoDir: effectiveRepoDir,
       prHead: branchSha,
       expectedHead: branchSha,
-      trunk,
+      trunk: effectiveTrunk,
       endpoint: targetEndpoint,
       ciData,
       ciPath,
@@ -1205,6 +1266,9 @@ export function transitionTask({
         ...(isNonEmptyString(node.owner) ? [node.owner.trim()] : []),
         ...(Array.isArray(node.owner_history) ? node.owner_history : []),
       ],
+      allowMergedAncestry: true,
+      requireMergeParent: to === 'MERGE_READY',
+      requireCi: !localDagCiOptional,
     });
     if (intRes.exitCode !== 0) {
       return reject(
