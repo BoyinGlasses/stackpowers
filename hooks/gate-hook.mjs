@@ -255,6 +255,41 @@ const GIT_VALUE_GLOBAL_FLAGS = new Set([
   '--config-env',
 ]);
 
+const GIT_MERGE_VALUE_FLAGS = new Set([
+  '-m',
+  '--message',
+  '-F',
+  '--file',
+  '-s',
+  '--strategy',
+  '-X',
+  '--strategy-option',
+  '--cleanup',
+  '--into-name',
+]);
+
+function extractGitMergeRefs(subArgs) {
+  const refs = [];
+  for (let j = 0; j < subArgs.length; j++) {
+    const t = subArgs[j];
+    if (t === '--') {
+      for (let k = j + 1; k < subArgs.length; k++) {
+        if (subArgs[k]) refs.push(subArgs[k]);
+      }
+      break;
+    }
+    if (GIT_MERGE_VALUE_FLAGS.has(t)) {
+      j++;
+      continue;
+    }
+    if (/^-(?:m|F|s|X).+/.test(t) || t.startsWith('-')) {
+      continue;
+    }
+    refs.push(t);
+  }
+  return refs;
+}
+
 export function analyzeShellCommands(commandEntries) {
   const actions = [];
   const candidateDirs = new Set();
@@ -344,8 +379,13 @@ export function analyzeShellCommands(commandEntries) {
         } else if (sub === 'push' && !subArgs.includes('--dry-run') && !subArgs.includes('-n')) {
           actions.push({ kind: 'push', dir: gitDir });
           hasShellMutation = true;
-        } else if (sub === 'merge' && !subArgs.includes('--abort') && !subArgs.includes('--quit')) {
-          actions.push({ kind: 'merge', dir: gitDir });
+        } else if (
+          sub === 'merge' &&
+          !subArgs.includes('--abort') &&
+          !subArgs.includes('--quit') &&
+          !subArgs.includes('--continue')
+        ) {
+          actions.push({ kind: 'merge', source: 'git', dir: gitDir, refs: extractGitMergeRefs(subArgs) });
           hasShellMutation = true;
         }
         continue;
@@ -364,7 +404,7 @@ export function analyzeShellCommands(commandEntries) {
           if (nonFlags.length >= 2) break;
         }
         if (nonFlags[0] === 'pr' && nonFlags[1] === 'merge') {
-          actions.push({ kind: 'merge', dir: curDir });
+          actions.push({ kind: 'merge', source: 'gh', dir: curDir, refs: [] });
           hasShellMutation = true;
         }
       }
@@ -462,6 +502,168 @@ function resolveReceiptBaseDir(receiptPath, fallbackRepoDir) {
     return norm.slice(0, idx);
   }
   return fallbackRepoDir;
+}
+
+const DAG_MERGEABLE_STATES = new Set(['ACCEPTED', 'MERGE_READY', 'MERGED']);
+
+function resolveGitCommitSha(repoDir, refExpr) {
+  if (!repoDir || typeof refExpr !== 'string') return null;
+  const trimmed = refExpr.trim();
+  if (!trimmed || trimmed.startsWith('-')) return null;
+  try {
+    const out = execFileSync('git', ['-C', path.resolve(repoDir), 'rev-parse', '--verify', '--quiet', `${trimmed}^{commit}`], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 3000,
+      shell: false,
+    }).trim();
+    return /^[0-9a-f]{40,64}$/i.test(out) ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveDagNodeContext(node, repoRoot, fallbackContract) {
+  let wtDir = null;
+  if (typeof node?.worktree === 'string' && node.worktree.trim()) {
+    const candidate = path.isAbsolute(node.worktree.trim())
+      ? path.resolve(node.worktree.trim())
+      : path.resolve(repoRoot, node.worktree.trim());
+    try {
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+        wtDir = candidate;
+      }
+    } catch {
+      wtDir = null;
+    }
+  }
+
+  let receiptPath = null;
+  let receipt = null;
+  if (typeof node?.evidence_ref === 'string' && node.evidence_ref.trim()) {
+    const evRef = node.evidence_ref.trim();
+    const candidates = path.isAbsolute(evRef)
+      ? [path.resolve(evRef)]
+      : [path.resolve(repoRoot, evRef), ...(wtDir ? [path.resolve(wtDir, evRef)] : [])];
+    for (const c of candidates) {
+      try {
+        if (fs.existsSync(c) && fs.statSync(c).isFile()) {
+          receiptPath = c;
+          receipt = JSON.parse(fs.readFileSync(c, 'utf8'));
+          break;
+        }
+      } catch {
+        receipt = null;
+      }
+    }
+  }
+
+  let receiptBaseDir = resolveReceiptBaseDir(receiptPath, wtDir || repoRoot);
+  const firstArt = Array.isArray(receipt?.artifacts) && typeof receipt.artifacts[0] === 'string' ? receipt.artifacts[0].trim() : '';
+  if (firstArt && !path.isAbsolute(firstArt)) {
+    if (wtDir && !fs.existsSync(path.resolve(receiptBaseDir, firstArt)) && fs.existsSync(path.resolve(wtDir, firstArt))) {
+      receiptBaseDir = wtDir;
+    } else if (!fs.existsSync(path.resolve(receiptBaseDir, firstArt)) && fs.existsSync(path.resolve(repoRoot, firstArt))) {
+      receiptBaseDir = repoRoot;
+    }
+  }
+
+  let nodeContract = fallbackContract;
+  if (typeof node?.contract_ref === 'string' && node.contract_ref.trim()) {
+    const cRef = node.contract_ref.trim();
+    const candidates = path.isAbsolute(cRef)
+      ? [path.resolve(cRef)]
+      : [...(wtDir ? [path.resolve(wtDir, cRef)] : []), path.resolve(repoRoot, cRef)];
+    for (const c of candidates) {
+      try {
+        if (fs.existsSync(c) && fs.statSync(c).isFile()) {
+          const parsed = JSON.parse(fs.readFileSync(c, 'utf8'));
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            nodeContract = parsed;
+            break;
+          }
+        }
+      } catch {
+        // keep fallbackContract
+      }
+    }
+  }
+
+  return { wtDir, receiptPath, receipt, receiptBaseDir, nodeContract };
+}
+
+function evaluateDagWaveMerge({ act, repoRoot, contract, evaluateGate }) {
+  if (act.source !== 'git' || !Array.isArray(act.refs) || act.refs.length === 0) {
+    return { handled: false };
+  }
+  const graph = loadTaskGraphSafe(repoRoot);
+  if (!graph || !Array.isArray(graph.nodes) || graph.nodes.length === 0) {
+    return { handled: false };
+  }
+  if (graph.hold?.active === true) {
+    return {
+      handled: true,
+      ok: false,
+      reason: `ANDON_HOLD_ACTIVE: Task graph "${graph.graph_id || 'current'}" is frozen under Andon hold ("${graph.hold.reason || 'emergency freeze'}"); release hold before merging.`,
+    };
+  }
+
+  for (const ref of act.refs) {
+    const targetSha = resolveGitCommitSha(repoRoot, ref);
+    if (!targetSha) return { handled: false };
+
+    const matchingNodes = [];
+    for (const node of graph.nodes) {
+      if (!node || typeof node !== 'object') continue;
+      const ctx = resolveDagNodeContext(node, repoRoot, contract);
+      const branch = typeof node.branch === 'string' ? node.branch.trim() : '';
+      const branchNameMatch = branch && (branch === ref || `refs/heads/${branch}` === ref);
+      const branchSha = branch ? resolveGitCommitSha(ctx.wtDir || repoRoot, `refs/heads/${branch}`) : null;
+      const receiptShaMatch = Boolean(ctx.receipt?.artifact?.identity === targetSha);
+      if (branchNameMatch || (branchSha && branchSha === targetSha) || receiptShaMatch) {
+        matchingNodes.push({ node, ctx, branchSha });
+      }
+    }
+
+    if (matchingNodes.length === 0) {
+      return { handled: false };
+    }
+
+    const eligible = matchingNodes.find(({ node, ctx, branchSha }) => {
+      if (!DAG_MERGEABLE_STATES.has(node.state)) return false;
+      if (Array.isArray(node.invalidated_by) && node.invalidated_by.length > 0) return false;
+      if (branchSha && branchSha !== targetSha) return false;
+      return Boolean(ctx.receipt && ctx.receipt?.artifact?.identity === targetSha);
+    });
+
+    if (!eligible) {
+      const sample = matchingNodes[0].node;
+      return {
+        handled: true,
+        ok: false,
+        reason: `DAG wave merge blocked for "${ref}" (task "${sample.id}", state=${sample.state}): requires ACCEPTED/MERGE_READY/MERGED state, no invalidations, and valid node.evidence_ref matching commit ${targetSha.slice(0, 12)}.`,
+      };
+    }
+
+    const gateRes = evaluateGate({
+      contract: eligible.ctx.nodeContract,
+      receipt: eligible.ctx.receipt,
+      repoDir: repoRoot,
+      headSha: targetSha,
+      diffBase: `HEAD...${targetSha}`,
+      baseDir: eligible.ctx.receiptBaseDir,
+    });
+    if (gateRes.verdict !== 'PASS') {
+      const codes = (gateRes.violations || []).map((v) => v.code).join(', ') || gateRes.verdict;
+      return {
+        handled: true,
+        ok: false,
+        reason: `Gate evaluation ${gateRes.verdict} (${codes}) on DAG task "${eligible.node.id}" (${ref} @ ${targetSha.slice(0, 12)}).`,
+      };
+    }
+  }
+
+  return { handled: true, ok: true };
 }
 
 export function findLatestReceiptPath(repoDir) {
@@ -807,6 +1009,19 @@ export async function evaluateGateHook({
 
       const requiresGatePass = isPushCmd || isMergeCmd;
       if (!requiresGatePass) continue;
+
+      if (isMergeCmd) {
+        const dagMerge = evaluateDagWaveMerge({ act, repoRoot, contract, evaluateGate });
+        if (dagMerge.handled) {
+          if (dagMerge.ok) continue;
+          return formatHookVerdict({
+            host,
+            eventName,
+            mode,
+            reason: dagMerge.reason,
+          });
+        }
+      }
 
       const receiptPath = findLatestReceiptPath(repoRoot);
       if (!receiptPath) {
