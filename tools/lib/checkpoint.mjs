@@ -33,6 +33,12 @@ function isNonEmptyString(v) {
   return typeof v === 'string' && v.trim().length > 0;
 }
 
+function normalizeStageInput(stage) {
+  if (!isNonEmptyString(stage)) return stage;
+  const lower = stage.trim().toLowerCase();
+  return VALID_CHECKPOINT_STAGES.has(lower) ? lower : stage;
+}
+
 function isPlainObject(v) {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 }
@@ -908,7 +914,7 @@ export function buildCheckpointFromContext({
     implementation_status: {
       implemented: existing.implementation_status?.implemented || [],
       not_implemented: existing.implementation_status?.not_implemented || [],
-      stage: stage || existing.implementation_status?.stage || 'proposed',
+      stage: normalizeStageInput(stage) || normalizeStageInput(existing.implementation_status?.stage) || 'proposed',
     },
     verified_state: {
       items: receiptItems,
@@ -1039,7 +1045,7 @@ export function saveCheckpoint({
       }
     }
     if (stage && isPlainObject(checkpoint.implementation_status)) {
-      checkpoint.implementation_status.stage = stage;
+      checkpoint.implementation_status.stage = normalizeStageInput(stage);
     }
     if (nextStep && isPlainObject(checkpoint.budget_next_step)) {
       checkpoint.budget_next_step.authorized_next_step = nextStep;
