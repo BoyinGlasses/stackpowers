@@ -2,7 +2,7 @@
 
 # Stackpowers
 
-A plugin, skill catalog, and deterministic CLI for coding agents (`Claude Code`, `Antigravity`, `Codex CLI`, and `OpenCode`).
+A plugin, skill catalog, and deterministic CLI for coding agents (`Claude Code`, `Antigravity`, `Codex CLI`, `OpenCode`, and static-packaged `Cursor`).
 
 Describe your goal once in plain language. [using-stackpowers](skills/using-stackpowers/SKILL.md) selects the lightest workflow that fits the task's risk, runs mechanical checks outside the LLM with [bin/sp.mjs](bin/sp.mjs), and blocks completion until fresh proof passes on the real product.
 
@@ -95,7 +95,7 @@ Five rules stay active across skills and CLI gates:
 
 ### Core skills (9)
 
-Stackpowers pairs 9 progressive-disclosure skills with 25 playbooks (`playbooks/`), 12 engineering principles plus `policies.md` (`principles/`), 9 review lenses (`lenses/`), and 7 logical roles (`roles/`), indexed across 137 entries in `registry/capabilities.json`. Every `SKILL.md` keeps YAML frontmatter limited to `name` and `description` for cross-host compatibility.
+Stackpowers pairs 9 progressive-disclosure skills with 27 playbooks (`playbooks/`), 20 engineering principles plus `policies.md` (`principles/`), 9 review lenses (`lenses/`), and 7 logical roles (`roles/`), indexed across 156 entries in `registry/capabilities.json`. Every `SKILL.md` keeps YAML frontmatter limited to `name` and `description` for cross-host compatibility.
 
 | Skill | Responsibility |
 |---|---|
@@ -111,15 +111,15 @@ Stackpowers pairs 9 progressive-disclosure skills with 25 playbooks (`playbooks/
 
 ### Deterministic CLI (`bin/sp.mjs`)
 
-[bin/sp.mjs](bin/sp.mjs) exposes 13 command groups with uniform exit codes (`0` pass/valid, `1` fail/drift/rejected, `2` blocked/inconclusive/usage error) and `--json` output. See [docs/cli-reference.md](docs/cli-reference.md) for all flags and JSON schemas.
+[bin/sp.mjs](bin/sp.mjs) exposes 17 command groups with uniform exit codes (`0` pass/valid, `1` fail/drift/rejected, `2` blocked/inconclusive/usage error), non-mutating `--dry-run`, layered `--help` examples, and `--json` output. See [docs/cli-reference.md](docs/cli-reference.md) for all flags and JSON schemas.
 
 | Group | Commands | What it checks or produces |
 |---|---|---|
-| Validation and routing | `validate`, `route-preflight` | Unified and single-host manifests, 2-key `SKILL.md` frontmatter, all bundle relative links, trusted-root Windows-safe `node` hooks, trigger overlap, English/Vietnamese route/rigor/`plan` classification, host probes. |
-| Verification and gates | `verify`, `evidence`, `gate`, `scope` | Real-product drivers with driver-executed negative controls, 14-field receipt creation and dirty-aware SHA freshness, auto-diff `HEAD~1..HEAD` test-weakening and self-approval gates, contract scope diff audits. |
-| Context and budget | `checkpoint`, `context`, `budget` | 10-field checkpoints reconciled against live git, bounded worker briefs, `T0` to `T4` tier routing, cost-per-PR reporting with `"unavailable"` honesty. |
-| Orchestration and shipping | `task`, `graph`, `integration` | Acyclic 10-state dependency DAGs, single-writer branch locks, wait-vs-stall checks, downstream invalidation, enforced receipt/CI-SHA/trunk/authority gates. |
-| Evaluations | `eval` | `E01` to `E32` deterministic control suite (`list`, `run`) and reproducible guardrail baseline comparison (`baseline`). |
+| Validation, routing, and contracts | `validate`, `route-preflight`, `contract` | Unified and 5-host manifests, 2-key `SKILL.md` frontmatter, bundle link validation, Windows-safe `node` hooks, trigger overlap, English/Vietnamese classification, `<15ms` 12-field `sp contract init`. |
+| Verification, gates, and perf | `verify`, `evidence`, `gate`, `scope`, `perf` | Polyglot 5-phase drivers (`--runtime`, `--doctor`, `--cleanup`), route-aware `fault-probe`, `check-drift`, `statechart-check`, 14-field receipts, `<1,500 LOC` `diff-core` scope/gate checks, 7-gate `sp perf vet`. |
+| Context, budget, and gardening | `checkpoint`, `context`, `budget`, `garden` | 10-field checkpoints, bounded worker briefs, `context recall --git` (`[record]`/`[inference]`/`[unrecorded]`), `T0`–`T4` budget routing, read-only `sp garden audit` contagion & fault-cluster queues. |
+| Orchestration, shipping, and ketchup | `task`, `graph`, `integration`, `ketchup` | Acyclic 10-state DAGs, Andon `sp graph hold`, `decisions.tsv` side-effect liveness, `<100-word` `sp ketchup` One-Way Door briefs, live `gh` PR probing (`--pr`) + Smart Rebase (`--smart-rebase`). |
+| Evaluations and prose ablation | `eval` | `E01` to `E32` deterministic control suite (`list`, `run`), guardrail baseline comparison (`baseline`), and 3-arm `/no-prose` ablation (`ablate-prose`). |
 
 ## Host support
 
@@ -131,7 +131,7 @@ Manifest files alone do not prove runtime compatibility, and `BLOCKED` never cou
 | Antigravity (`agy`) | `live-tested` (`1.5.24`) | `plugin.json`, `hooks.json`, `rules/stackpowers.md`, `hooks/session-start.mjs` | `agy plugin validate --json .` exits `0` (`0` errors). Co-hosted Claude `hooks/hooks.json` produces 1 warning at repo root under `--strict`; the `hosts/agy` release bundle excludes it and passes `--strict` with `0` warnings. | `adapters/agy/README.md` |
 | Codex CLI (`codex`) | `live-tested` (`0.172.0`) | `.codex-plugin/plugin.json`, `.agents/plugins/marketplace.json` | `codex exec` runs live; `"hooks": {}` blocks auto-loading Claude hooks. `multi_agent` is deprecated and `codex plugin list` timed out locally (`>60s`). | `adapters/codex/README.md` |
 | OpenCode (`opencode`) | `unverified-live` | `package.json`, `index.js`, `.opencode/plugins/stackpowers.js` | Dual V1/V2 ESM exports pass local Node unit tests. `opencode-cli.exe` is absent in the test environment; semantic routing returns exit `2` (`BLOCKED`). | `adapters/opencode/README.md` |
-| Cursor (`cursor`) | `unsupported` | None packaged | No manifest packaged; `route-preflight` reports `unsupported` unconditionally and `budget route` exits `2` (`BLOCKED`). | `adapters/cursor/README.md` |
+| Cursor (`cursor`) | `unverified-live` (`static-packaged`; live CLI `unsupported`) | `.cursor-plugin/plugin.json`, `.cursor/rules/stackpowers.mdc` | `hosts/cursor` stages static plugin & `.mdc` rule; `route-preflight` reports `unsupported` and `budget route` exits `2` (`BLOCKED`) until live Cursor transcripts exist. | `adapters/cursor/README.md` |
 
 Full 8-area capability breakdown, verification scope limits (including offline orchestration/forge boundaries and the `481c5a6` live transcript snapshot caveat), and fallback rules: [adapters/MATRIX.md](adapters/MATRIX.md) and [docs/host-compatibility.md](docs/host-compatibility.md).
 
@@ -159,7 +159,7 @@ node bin/sp.mjs eval baseline --json
 
 ### Release packaging
 
-Build a self-validated `unified/` package (bundling `evals/` and `fixtures/` so `sp eval` works standalone) plus lean per-host bundles (`hosts/claude`, `hosts/agy`, `hosts/codex`, `hosts/opencode`, each passing strict `sp validate` with `0` broken links and returning `exit 2` `BLOCKED` for unbundled `sp eval`), `SHA256SUMS.txt`, and `release-manifest.json`:
+Build a self-validated `unified/` package (bundling `evals/` and `fixtures/` so `sp eval` works standalone) plus lean per-host bundles (`hosts/claude`, `hosts/agy`, `hosts/codex`, `hosts/opencode`, `hosts/cursor`, each passing strict `sp validate` with `0` broken links and returning `exit 2` `BLOCKED` for unbundled `sp eval`), `SHA256SUMS.txt`, and `release-manifest.json`:
 
 ```bash
 node tools/package-release.mjs --out dist --verify-hosts --json
