@@ -10,6 +10,9 @@
         "<required input fixture or environment>"
       ],
       "command_or_path": "<actual CLI command, API endpoint, or UI route>",
+      "watched_paths": [
+        "src/**"
+      ],
       "observable_state": [
         "<real output bytes, exit code, or persisted state>"
       ],
