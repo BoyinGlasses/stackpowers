@@ -603,7 +603,7 @@ export function listTasks(graph, { repoDir = null, baseDir = null } = {}) {
   };
 }
 
-export function invalidateDownstream({ graph = null, graphPath = null, id, reason = null } = {}) {
+export function invalidateDownstream({ graph = null, graphPath = null, id, reason = null, dryRun = false } = {}) {
   let workingGraph = graph ? cloneGraph(graph) : null;
   let resolvedGraphPath = graphPath ? path.resolve(graphPath) : null;
 
@@ -680,13 +680,14 @@ export function invalidateDownstream({ graph = null, graphPath = null, id, reaso
 
   workingGraph.updated_at = new Date().toISOString();
 
-  if (resolvedGraphPath) {
+  if (resolvedGraphPath && !dryRun) {
     fs.writeFileSync(resolvedGraphPath, `${JSON.stringify(workingGraph, null, 2)}\n`, 'utf8');
   }
 
   return {
     ok: true,
     exitCode: 0,
+    ...(dryRun ? { dry_run: true, would_write: resolvedGraphPath } : {}),
     graph_id: workingGraph.graph_id,
     target_id: id,
     reason: isNonEmptyString(reason) ? reason.trim() : null,
@@ -718,6 +719,7 @@ export function transitionTask({
   reason = null,
   clearInvalidation = false,
   now = null,
+  dryRun = false,
 } = {}) {
   let workingGraph = graph ? cloneGraph(graph) : null;
   const resolvedGraphPath = graphPath ? path.resolve(graphPath) : null;
@@ -1118,13 +1120,14 @@ export function transitionTask({
   node.updated_at = ts;
   workingGraph.updated_at = ts;
 
-  if (resolvedGraphPath) {
+  if (resolvedGraphPath && !dryRun) {
     fs.writeFileSync(resolvedGraphPath, `${JSON.stringify(workingGraph, null, 2)}\n`, 'utf8');
   }
 
   return {
     ok: true,
     exitCode: 0,
+    ...(dryRun ? { dry_run: true, would_write: resolvedGraphPath } : {}),
     id: node.id,
     previous_state: from,
     state: node.state,
