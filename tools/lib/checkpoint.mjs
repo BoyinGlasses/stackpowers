@@ -963,6 +963,7 @@ export function saveCheckpoint({
   branch = null,
   stage = null,
   nextStep = null,
+  dryRun = false,
 } = {}) {
   const outAbs = filePath
     ? !path.isAbsolute(filePath) && repoDir
@@ -1057,24 +1058,29 @@ export function saveCheckpoint({
     };
   }
 
-  fs.mkdirSync(path.dirname(outAbs), { recursive: true });
-  if (outAbs.toLowerCase().endsWith('.md')) {
-    fs.writeFileSync(outAbs, serializeCheckpointMarkdown(checkpoint), 'utf8');
-  } else {
-    fs.writeFileSync(outAbs, `${JSON.stringify(checkpoint, null, 2)}\n`, 'utf8');
-  }
-
   let resolvedMdOut = null;
   if (mdOutPath) {
     resolvedMdOut = !path.isAbsolute(mdOutPath) && repoDir ? path.resolve(repoDir, mdOutPath) : path.resolve(mdOutPath);
-    fs.mkdirSync(path.dirname(resolvedMdOut), { recursive: true });
-    fs.writeFileSync(resolvedMdOut, serializeCheckpointMarkdown(checkpoint), 'utf8');
+  }
+
+  if (!dryRun) {
+    fs.mkdirSync(path.dirname(outAbs), { recursive: true });
+    if (outAbs.toLowerCase().endsWith('.md')) {
+      fs.writeFileSync(outAbs, serializeCheckpointMarkdown(checkpoint), 'utf8');
+    } else {
+      fs.writeFileSync(outAbs, `${JSON.stringify(checkpoint, null, 2)}\n`, 'utf8');
+    }
+    if (resolvedMdOut) {
+      fs.mkdirSync(path.dirname(resolvedMdOut), { recursive: true });
+      fs.writeFileSync(resolvedMdOut, serializeCheckpointMarkdown(checkpoint), 'utf8');
+    }
   }
 
   return {
     ok: true,
     valid: true,
-    saved: true,
+    saved: !dryRun,
+    ...(dryRun ? { dry_run: true, would_write: [outAbs, ...(resolvedMdOut ? [resolvedMdOut] : [])] } : {}),
     exitCode: 0,
     file: outAbs,
     ...(resolvedMdOut ? { md_file: resolvedMdOut } : {}),
