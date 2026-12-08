@@ -138,6 +138,70 @@ test('Pillar 8a: Live GitHub PR probe enforces E10 BLOCKED when offline, separat
       assert.equal(intWithThread.exitCode, 1);
       assert.ok(intWithThread.blockers.some((b) => /Unresolved GitHub PR review thread/i.test(b)));
       assert.ok(intWithThread.warnings.some((w) => /CI_FLAKE_RERUN_DETECTED/i.test(w)));
+
+      // 4. Real gh CLI shape (no reviewThreads on `pr view`): queries `gh api graphql`, or falls back to "unavailable" (never 0!) + blocks CHANGES_REQUESTED
+      const gqlPayloadPath = path.join(mockDir, 'gql.json');
+      fs.writeFileSync(
+        payloadPath,
+        JSON.stringify({
+          number: 43,
+          url: 'https://github.com/example/repo/pull/43',
+          state: 'OPEN',
+          headRefOid: prHead,
+          baseRefName: 'main',
+          mergeStateStatus: 'CLEAN',
+          reviewDecision: 'CHANGES_REQUESTED',
+          statusCheckRollup: [{ name: 'ci', conclusion: 'SUCCESS', completedAt: '2026-01-01T00:05:00Z' }],
+        }),
+        'utf8',
+      );
+      fs.writeFileSync(
+        gqlPayloadPath,
+        JSON.stringify({
+          data: { repository: { pullRequest: { reviewThreads: { nodes: [{ isResolved: false }, { isResolved: false }] } } } },
+        }),
+        'utf8',
+      );
+      fs.writeFileSync(
+        mockJs,
+        [
+          "import fs from 'node:fs';",
+          "if (process.argv[2] === 'api' && process.argv[3] === 'graphql') {",
+          "  if (process.env.SP_TEST_FAIL_GQL === '1') { process.stderr.write('graphql disabled'); process.exit(1); }",
+          `  process.stdout.write(fs.readFileSync(${JSON.stringify(gqlPayloadPath)}, 'utf8'));`,
+          '} else {',
+          `  process.stdout.write(fs.readFileSync(${JSON.stringify(payloadPath)}, 'utf8'));`,
+          '}',
+        ].join('\n'),
+        'utf8',
+      );
+
+      const gqlProbed = probeGithubPr('43', { repoDir: tmpRepo, ghBin: mockBin });
+      assert.equal(gqlProbed.ok, true);
+      assert.equal(gqlProbed.pr.unresolved_threads, 2);
+
+      const prevFailGql = process.env.SP_TEST_FAIL_GQL;
+      process.env.SP_TEST_FAIL_GQL = '1';
+      try {
+        const unavailProbed = probeGithubPr('43', { repoDir: tmpRepo, ghBin: mockBin });
+        assert.equal(unavailProbed.ok, true);
+        assert.equal(unavailProbed.pr.unresolved_threads, 'unavailable');
+
+        const changesReqInt = checkIntegration({
+          repoDir: tmpRepo,
+          pr: '43',
+          ghBin: mockBin,
+          prHead,
+          smartRebase: true,
+          endpoint: 'accepted',
+        });
+        assert.equal(changesReqInt.exitCode, 1);
+        assert.ok(changesReqInt.blockers.some((b) => /CHANGES_REQUESTED/i.test(b)));
+        assert.ok(changesReqInt.warnings.some((w) => /REVIEW_THREADS_UNAVAILABLE/i.test(w)));
+      } finally {
+        if (prevFailGql === undefined) delete process.env.SP_TEST_FAIL_GQL;
+        else process.env.SP_TEST_FAIL_GQL = prevFailGql;
+      }
     } finally {
       fs.rmSync(mockDir, { recursive: true, force: true });
     }
@@ -363,5 +427,58 @@ test('Pillar 10: sp verify statechart-check returns exit 2 when Mermaid hides in
     assert.ok(leanJson.proof_holes.includes('sorry'));
   } finally {
     fs.rmSync(tmpLean, { force: true });
+  }
+
+  // 4. Partial-hiding attacks: tagging 1 of 2 bad states, disguising state ID `invalid_tx` as "Safe", or hiding custom axiom behind `sorry` MUST exit 2
+  const twoBadModel = {
+    initial: 'Idle',
+    proof_holes: ['sorry', 'axiom:forged_sig'],
+    states: [
+      { id: 'Idle', label: 'Idle' },
+      { id: 'BadOne', label: 'Bad One', invariant_violation: true },
+      { id: 'invalid_tx', label: 'Invalid Tx', invariant_violation: true },
+      { id: 'Done', label: 'Done', terminal: true },
+    ],
+    transitions: [
+      { from: 'Idle', to: 'BadOne', event: 'e1' },
+      { from: 'Idle', to: 'invalid_tx', event: 'e2' },
+      { from: 'Idle', to: 'Done', event: 'ok' },
+    ],
+  };
+  const partialHideMermaid = [
+    'stateDiagram-v2',
+    '  [*] --> Idle',
+    '  state "Bad One [INVARIANT_VIOLATION]" as BadOne',
+    '  state "All Safe" as invalid_tx',
+    '  Idle --> BadOne : e1',
+    '  Idle --> invalid_tx : e2',
+    '  Idle --> Done : ok',
+    '  Done --> [*]',
+    '  note right of Idle',
+    '    UNPROVED_PROOF_HOLES: sorry',
+    '  end note',
+  ].join('\n');
+  const partialRes = checkStatechartPreservation({ model: twoBadModel, mermaidText: partialHideMermaid });
+  assert.equal(partialRes.exitCode, 2);
+  assert.ok(partialRes.violations.some((v) => v.code === 'HIDDEN_INVARIANT_VIOLATION' && v.state === 'invalid_tx'));
+  assert.ok(partialRes.violations.some((v) => v.code === 'HIDDEN_PROOF_HOLE' && v.holes.includes('axiom:forged_sig')));
+
+  // 5. --require-replay blocks until --replay-driver replays shortest counterexample trace on real code
+  const unReplayed = checkStatechartPreservation({ model, requireReplay: true });
+  assert.equal(unReplayed.exitCode, 2);
+  assert.ok(unReplayed.violations.some((v) => v.code === 'COUNTEREXAMPLE_REPLAY_REQUIRED'));
+
+  const replayDriver = path.join(os.tmpdir(), `sp-replay-${process.pid}.mjs`);
+  try {
+    fs.writeFileSync(
+      replayDriver,
+      'const cx = JSON.parse(process.env.SP_COUNTEREXAMPLES_JSON || "[]"); if (cx.length < 2) process.exit(1); process.exit(0);\n',
+      'utf8',
+    );
+    const replayed = checkStatechartPreservation({ model, replayDriverPath: replayDriver, requireReplay: true });
+    assert.equal(replayed.exitCode, 0);
+    assert.equal(replayed.runtime_replayed, true);
+  } finally {
+    fs.rmSync(replayDriver, { force: true });
   }
 });
