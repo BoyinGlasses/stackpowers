@@ -152,6 +152,8 @@ function mutateProductContent(content, filePath = '') {
       [/>=/, '<', 'logic-flip'],
       [/<=/, '>', 'logic-flip'],
       [/\+/, '-', 'logic-flip'],
+      [/\*/, '/', 'logic-flip'],
+      [/\b(\d+\.\d+)\b/, (_, f) => String(Number(f) + 97.5), 'logic-flip'],
       [/\breturn\s+(['"`])([^'"`]+)\1/, (_, q) => `return ${q}__sp_fault_probe__${q}`, 'logic-flip'],
       [/\breturn\s+(\d+)\b/, (_, n) => `return ${Number(n) + 997}`, 'logic-flip'],
       [/\breturn\s+([A-Za-z_$][\w$]*)\s*([;}]|$)/, (_, _id, tail) => (isPy ? 'return None' : `return null${tail}`), 'logic-flip'],
