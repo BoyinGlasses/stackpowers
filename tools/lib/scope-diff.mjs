@@ -114,7 +114,8 @@ function identifierMatchesNonGoalTerm(ident, term) {
 function extractNonGoalTerms(nonGoals = []) {
   const terms = new Set();
   for (const ng of Array.isArray(nonGoals) ? nonGoals : []) {
-    for (const token of String(ng).toLowerCase().split(/[^a-z0-9_-]+/)) {
+    for (const rawToken of String(ng).toLowerCase().split(/[^a-z0-9_-]+/)) {
+      const token = rawToken.replace(/^[-_]+|[-_]+$/g, '');
       if (token.length >= 3 && !NON_GOAL_STOPWORDS.has(token)) {
         terms.add(token);
       }
