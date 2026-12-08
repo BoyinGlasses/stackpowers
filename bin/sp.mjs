@@ -9,6 +9,7 @@ import { evaluateGate } from '../tools/lib/gate.mjs';
 import { reviewScope } from '../tools/lib/scope-diff.mjs';
 import { checkVerifierDrift, runVerifier } from '../tools/lib/verifier-runner.mjs';
 import { runFaultProbe } from '../tools/lib/fault-probe.mjs';
+import { runGardenAudit } from '../tools/lib/garden.mjs';
 import { loadCheckpoint, reconcileCheckpoint, saveCheckpoint } from '../tools/lib/checkpoint.mjs';
 import { compileBrief, recallContext } from '../tools/lib/context-compiler.mjs';
 import { generateBudgetReport, routeBudget } from '../tools/lib/budget.mjs';
@@ -285,9 +286,10 @@ function usageText() {
     '  integration babysit --repo <dir> [--pr-head <sha>] [--trunk <ref>] [--endpoint <ep>] [--authority <auth>] [--ci <path>] [--contract <path>] [--receipt <path>] [--base-dir <dir>] [--json]',
     '  integration ship-stack --graph <path> [--repo <dir>] [--trunk <ref>] [--endpoint <ep>] [--authority <auth>] [--ci <path>] [--base-dir <dir>] [--json]',
     '  integration audit --repo <dir> [--trunk <ref>] [--merge-sha <sha>] [--contract <path>] [--receipt <path>] [--base-dir <dir>] [--json]',
-    '  eval run [--tier <all|structural|M0..M6>] [--filter <id>] [--root <dir>] [--out <path>] [--json]',
+    '  eval run [--tier <all|structural|M0..M6>] [--filter <id>] [--root <dir>] [--out <path>] [--dry-run] [--json]',
     '  eval list [--tier <all|structural|M0..M6>] [--filter <id>] [--root <dir>] [--json]',
-    '  eval baseline [--root <dir>] [--in <path>] [--out <path>] [--json]',
+    '  eval baseline [--root <dir>] [--in <path>] [--out <path>] [--dry-run] [--json]',
+    '  garden audit [--repo <dir>] [--diff-only] [--since <ref>] [--out <path>] [--save] [--dry-run] [--json]',
   ].join('\n');
 }
 
@@ -1444,6 +1446,35 @@ async function main() {
 
       emit({ ok: false, error: `Unknown eval subcommand: ${sub}` }, jsonMode, [`Unknown eval subcommand: ${sub}`]);
       process.exit(2);
+    }
+
+    if (cmd === 'garden') {
+      if (flags.help) emitCommandHelp('garden', jsonMode);
+      if (!sub || sub !== 'audit') {
+        const hint = 'node bin/sp.mjs garden audit --repo . --json';
+        emit(
+          { ok: false, error: `garden requires subcommand "audit" (got "${sub || '(none)'}")`, hint },
+          jsonMode,
+          [`Error: garden requires subcommand "audit"`, `Hint: ${hint}`],
+        );
+        process.exit(2);
+      }
+      const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'garden audit');
+      const sinceRef = requireNonEmptyFlag(flags, 'since', jsonMode, 'garden audit');
+      const outPath = requireNonEmptyFlag(flags, 'out', jsonMode, 'garden audit');
+      const res = runGardenAudit({
+        repoDir,
+        diffOnly: Boolean(flags['diff-only']),
+        sinceRef,
+        outPath,
+        saveQueue: Boolean(flags.save),
+        dryRun,
+      });
+      emit(res, jsonMode, [
+        `garden audit (${res.mode || 'repo'}): contagion=${res.summary?.contagion_total ?? 0} fault_clusters=${res.summary?.fault_cluster_count ?? 0} rule_gaps=${res.summary?.rule_enforcer_gap_count ?? 0}${res.queue_file ? ` queue=${res.queue_file}` : ''}`,
+        ...(res.error ? [`  ERROR: ${res.error}`] : []),
+      ]);
+      process.exit(res.exitCode);
     }
 
     emit({ ok: false, error: `Unknown command: ${cmd}` }, jsonMode, [`Unknown command: ${cmd}`, usageText()]);
