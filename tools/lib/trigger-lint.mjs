@@ -493,13 +493,21 @@ function foldDiacritics(str) {
     .toLowerCase();
 }
 
-export function routePreflight({ prompt = '', repoDir = null, rootDir = null, host = null } = {}) {
+export function routePreflight({ prompt = '', repoDir = null, rootDir = null, host = null, skipHostProbe = false } = {}) {
   const text = String(prompt || '').trim();
   const lower = text.toLowerCase();
   const folded = foldDiacritics(text);
   const repoContext = inspectRepoContext(repoDir);
-  const hostCaps = detectHostCapabilities();
-  const triggerLint = rootDir ? lintSkillTriggers({ rootDir }) : null;
+  const hostCaps = skipHostProbe
+    ? {
+        node: { available: true, version: process.version, path: process.execPath },
+        cursor: { available: false, status: 'unsupported' },
+        opencode: { available: false, status: 'unverified-live' },
+        subagents_via_sp_cli: false,
+        background_wake_daemon: false,
+      }
+    : detectHostCapabilities();
+  const triggerLint = rootDir && !skipHostProbe ? lintSkillTriggers({ rootDir }) : null;
 
   let route = 'feature';
   let rigor = 'verified';
