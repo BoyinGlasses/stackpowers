@@ -31,10 +31,324 @@ function writeAndExit(payloadObj) {
 }
 
 export function detectHost(argv = process.argv, env = process.env) {
+  if (argv.includes('--opencode') || env.OPENCODE_PLUGIN_ROOT) {
+    return 'opencode';
+  }
   if (argv.includes('--agy') || env.AGY_PLUGIN_ROOT || globalThis.__STACKPOWERS_AGY_HOOK__) {
     return 'agy';
   }
   return 'claude';
+}
+
+function extractHookCwd(input, fallbackCwd) {
+  for (const key of ['cwd', 'directory', 'workspacePath']) {
+    const val = input?.[key];
+    if (typeof val === 'string' && val.trim()) return path.resolve(val.trim());
+  }
+  if (Array.isArray(input?.workspacePaths) && typeof input.workspacePaths[0] === 'string' && input.workspacePaths[0].trim()) {
+    return path.resolve(input.workspacePaths[0].trim());
+  }
+  return path.resolve(fallbackCwd || process.cwd());
+}
+
+function unwrapMcpMetaTool(toolName, rawArgs) {
+  const args = rawArgs && typeof rawArgs === 'object' ? rawArgs : {};
+  if (!/^(?:call_mcp_tool|mcp_call_tool)$/i.test(toolName)) {
+    return { toolName, args };
+  }
+  const innerTool = String(args.ToolName ?? args.tool_name ?? args.toolName ?? args.name ?? '').trim();
+  if (!innerTool) return { toolName, args };
+  let innerArgs = args.Arguments ?? args.arguments ?? {};
+  if (typeof innerArgs === 'string' && innerArgs.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(innerArgs);
+      if (parsed && typeof parsed === 'object') innerArgs = parsed;
+    } catch {
+      innerArgs = {};
+    }
+  }
+  const server = String(args.ServerName ?? args.server_name ?? args.serverName ?? 'mcp').trim();
+  const normalized = /^mcp_/i.test(innerTool) ? innerTool : `mcp_${server}_${innerTool}`;
+  return { toolName: normalized, args: innerArgs && typeof innerArgs === 'object' ? innerArgs : {} };
+}
+
+export function extractHookToolAndArgs(input) {
+  if (input?.toolCall && typeof input.toolCall === 'object') {
+    const tName = String(input.toolCall.name || '').trim();
+    const tArgs = input.toolCall.args && typeof input.toolCall.args === 'object' ? input.toolCall.args : {};
+    return unwrapMcpMetaTool(tName, tArgs);
+  }
+  const tName = String(input?.tool_name ?? input?.toolName ?? input?.tool ?? '').trim();
+  const tArgs =
+    (input?.tool_input && typeof input.tool_input === 'object' && input.tool_input) ||
+    (input?.toolInput && typeof input.toolInput === 'object' && input.toolInput) ||
+    (input?.args && typeof input.args === 'object' && input.args) ||
+    (input?.input && typeof input.input === 'object' && input.input) ||
+    (typeof input?.command === 'string' ? { command: input.command } : {});
+  return unwrapMcpMetaTool(tName, tArgs);
+}
+
+function isFileWriteToolName(toolName) {
+  if (!toolName) return false;
+  return (
+    /^(?:Edit|MultiEdit|Write|NotebookEdit|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|delete_file|remove_file|move_file|rename_file|patch|apply_patch)$/i.test(
+      toolName,
+    ) || /apply_edits$/i.test(toolName)
+  );
+}
+
+function extractTargetWritePaths(args, baseDir) {
+  const paths = [];
+  for (const key of ['file_path', 'filePath', 'path', 'Path', 'TargetFile', 'target_file']) {
+    if (typeof args?.[key] === 'string' && args[key].trim()) {
+      paths.push(path.resolve(baseDir, args[key].trim()));
+    }
+  }
+  if (Array.isArray(args?.edits)) {
+    for (const item of args.edits) {
+      if (typeof item?.path === 'string' && item.path.trim()) {
+        paths.push(path.resolve(baseDir, item.path.trim()));
+      }
+    }
+  }
+  return paths;
+}
+
+function isDeferredWorkFile(absPath, repoRoot) {
+  const rel = path.relative(repoRoot, absPath).replace(/\\/g, '/');
+  return rel === '.stackpowers/deferred-work.md' || rel === 'deferred-work.md';
+}
+
+export function findContractRepoRoot(startDir) {
+  if (!startDir) return null;
+  let cur = path.resolve(startDir);
+  while (true) {
+    if (fs.existsSync(path.join(cur, '.stackpowers', 'contract.json'))) {
+      return cur;
+    }
+    if (fs.existsSync(path.join(cur, '.git'))) {
+      return null;
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) return null;
+    cur = parent;
+  }
+}
+
+function splitShellSegments(cmdText) {
+  const segments = [];
+  let cur = '';
+  let quote = null;
+  for (let i = 0; i < cmdText.length; i++) {
+    const ch = cmdText[i];
+    const next = cmdText[i + 1];
+    if (quote) {
+      cur += ch;
+      if (ch === '\\' && quote !== "'" && i + 1 < cmdText.length) {
+        cur += cmdText[++i];
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < cmdText.length) {
+      cur += ch + cmdText[++i];
+      continue;
+    }
+    if ((ch === '&' && next === '&') || (ch === '|' && next === '|')) {
+      if (cur.trim()) segments.push(cur.trim());
+      cur = '';
+      i++;
+      continue;
+    }
+    if (ch === ';' || ch === '|' || ch === '\n' || ch === '\r') {
+      if (cur.trim()) segments.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) segments.push(cur.trim());
+  return segments;
+}
+
+function tokenizeShellWords(segment) {
+  const words = [];
+  let cur = '';
+  let hasToken = false;
+  let quote = null;
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i];
+    if (quote) {
+      hasToken = true;
+      if (ch === '\\' && quote === '"' && i + 1 < segment.length && (segment[i + 1] === '"' || segment[i + 1] === '\\')) {
+        cur += segment[++i];
+        continue;
+      }
+      if (ch === quote) {
+        quote = null;
+      } else {
+        cur += ch;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      hasToken = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (hasToken) {
+        words.push(cur);
+        cur = '';
+        hasToken = false;
+      }
+      continue;
+    }
+    if (ch === '\\' && i + 1 < segment.length && /[\s"'\\]/.test(segment[i + 1])) {
+      cur += segment[++i];
+      hasToken = true;
+      continue;
+    }
+    cur += ch;
+    hasToken = true;
+  }
+  if (hasToken) words.push(cur);
+  return words;
+}
+
+const GIT_VALUE_GLOBAL_FLAGS = new Set([
+  '-C',
+  '-c',
+  '--git-dir',
+  '--work-tree',
+  '--namespace',
+  '--super-prefix',
+  '--config-env',
+]);
+
+export function analyzeShellCommands(commandEntries) {
+  const actions = [];
+  const candidateDirs = new Set();
+  let hasShellMutation = false;
+
+  for (const entry of commandEntries) {
+    let curDir = path.resolve(entry.cwd);
+    candidateDirs.add(curDir);
+
+    for (const seg of splitShellSegments(entry.command)) {
+      if (/(?:^|\s)(?:>>?|2>>?)\s*\S/.test(seg.replace(/(["'])(?:\\.|(?!\1).)*\1/g, '""'))) {
+        hasShellMutation = true;
+      }
+      const rawTokens = tokenizeShellWords(seg);
+      let idx = 0;
+      while (idx < rawTokens.length) {
+        const tok = rawTokens[idx];
+        if (tok === '&' || tok === 'env' || tok === 'command' || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
+          idx++;
+          continue;
+        }
+        break;
+      }
+      if (idx >= rawTokens.length) continue;
+
+      const exe = path.basename(rawTokens[idx]).toLowerCase().replace(/\.exe$/, '');
+      const rest = rawTokens.slice(idx + 1);
+
+      if (exe === 'cd' || exe === 'chdir' || exe === 'set-location' || exe === 'push-location' || exe === 'sl') {
+        let dirArg = null;
+        for (let j = 0; j < rest.length; j++) {
+          const t = rest[j];
+          if (t === '/d' || t === '/D') continue;
+          if (/^-(?:Path|LiteralPath)$/i.test(t) && rest[j + 1]) {
+            dirArg = rest[++j];
+            break;
+          }
+          if (!t.startsWith('-')) {
+            dirArg = t;
+            break;
+          }
+        }
+        if (dirArg) {
+          curDir = path.resolve(curDir, dirArg);
+          candidateDirs.add(curDir);
+        }
+        continue;
+      }
+
+      if (/^(?:rm|del|erase|rmdir|mv|move|cp|copy|tee|set-content|add-content|out-file|remove-item|new-item)$/i.test(exe)) {
+        hasShellMutation = true;
+      }
+
+      if (exe === 'git') {
+        let gitDir = curDir;
+        let sub = null;
+        let subIdx = -1;
+        for (let j = 0; j < rest.length; j++) {
+          const t = rest[j];
+          if (GIT_VALUE_GLOBAL_FLAGS.has(t)) {
+            const val = rest[++j];
+            if ((t === '-C' || t === '--work-tree') && val) {
+              gitDir = path.resolve(gitDir, val);
+              candidateDirs.add(gitDir);
+            }
+            continue;
+          }
+          if (t.startsWith('-C') && t.length > 2) {
+            gitDir = path.resolve(gitDir, t.slice(2));
+            candidateDirs.add(gitDir);
+            continue;
+          }
+          if (t.startsWith('--work-tree=')) {
+            gitDir = path.resolve(gitDir, t.slice('--work-tree='.length));
+            candidateDirs.add(gitDir);
+            continue;
+          }
+          if (t.startsWith('-')) continue;
+          sub = t.toLowerCase();
+          subIdx = j;
+          break;
+        }
+        const subArgs = subIdx >= 0 ? rest.slice(subIdx + 1) : [];
+        if (sub === 'commit' && !subArgs.includes('--dry-run')) {
+          actions.push({ kind: 'commit', dir: gitDir });
+          hasShellMutation = true;
+        } else if (sub === 'push' && !subArgs.includes('--dry-run') && !subArgs.includes('-n')) {
+          actions.push({ kind: 'push', dir: gitDir });
+          hasShellMutation = true;
+        } else if (sub === 'merge' && !subArgs.includes('--abort') && !subArgs.includes('--quit')) {
+          actions.push({ kind: 'merge', dir: gitDir });
+          hasShellMutation = true;
+        }
+        continue;
+      }
+
+      if (exe === 'gh') {
+        const nonFlags = [];
+        for (let j = 0; j < rest.length; j++) {
+          const t = rest[j];
+          if ((t === '-R' || t === '--repo' || t === '--hostname') && rest[j + 1]) {
+            j++;
+            continue;
+          }
+          if (t.startsWith('-')) continue;
+          nonFlags.push(t.toLowerCase());
+          if (nonFlags.length >= 2) break;
+        }
+        if (nonFlags[0] === 'pr' && nonFlags[1] === 'merge') {
+          actions.push({ kind: 'merge', dir: curDir });
+          hasShellMutation = true;
+        }
+      }
+    }
+  }
+
+  return { actions, candidateDirs: [...candidateDirs], hasShellMutation };
 }
 
 function parseEventFlag(argv) {
@@ -127,10 +441,14 @@ function formatHookVerdict({ host, eventName, mode, reason }) {
   if (!reason) return {};
   if (mode === 'warn') {
     const warnMsg = `[Stackpowers Gate Warning] ${reason}`;
+    if (host === 'opencode') {
+      return { allow: true, blocked: false, warning: warnMsg };
+    }
     if (host === 'agy') {
-      return {
-        injectSteps: [{ systemMessage: { systemMessage: warnMsg } }],
-      };
+      if (eventName === 'PreToolUse') {
+        return { decision: 'allow', reason: warnMsg };
+      }
+      return { decision: '', reason: warnMsg };
     }
     if (eventName === 'PreToolUse') {
       return {
@@ -145,6 +463,18 @@ function formatHookVerdict({ host, eventName, mode, reason }) {
   }
 
   // Hard-block mode
+  if (host === 'opencode') {
+    return { allow: false, blocked: true, reason };
+  }
+  if (host === 'agy') {
+    if (eventName === 'PreToolUse') {
+      return { decision: 'deny', reason };
+    }
+    if (eventName === 'Stop') {
+      return { decision: 'continue', reason };
+    }
+    return {};
+  }
   if (host === 'claude' && eventName === 'PreToolUse') {
     return {
       hookSpecificOutput: {
@@ -160,6 +490,19 @@ function formatHookVerdict({ host, eventName, mode, reason }) {
   };
 }
 
+function loadActiveContract(repoRoot) {
+  if (!repoRoot) return null;
+  const contractPath = path.join(repoRoot, '.stackpowers', 'contract.json');
+  if (!fs.existsSync(contractPath)) return null;
+  try {
+    const contract = JSON.parse(fs.readFileSync(contractPath, 'utf8'));
+    if (!contract || typeof contract !== 'object' || contract.active === false) return null;
+    return { contract, repoRoot };
+  } catch {
+    return null;
+  }
+}
+
 export async function evaluateGateHook({
   cwd = process.cwd(),
   eventName = 'Stop',
@@ -167,107 +510,206 @@ export async function evaluateGateHook({
   host = 'claude',
   env = process.env,
 } = {}) {
-  const effectiveCwd = path.resolve(input?.cwd || cwd);
+  const effectiveCwd = extractHookCwd(input, cwd);
   const rawMode = String(env.SP_GATE_HOOK_MODE || '').trim().toLowerCase();
   if (rawMode === 'off' || rawMode === '0' || rawMode === 'disabled') {
     return {};
   }
 
-  // Fast <5ms zero-ceremony exit when no active .stackpowers/contract.json exists
-  const contractPath = path.join(effectiveCwd, '.stackpowers', 'contract.json');
-  if (!fs.existsSync(contractPath)) {
-    return {};
-  }
-
-  let contract;
-  try {
-    contract = JSON.parse(fs.readFileSync(contractPath, 'utf8'));
-  } catch {
-    return {};
-  }
-  if (!contract || typeof contract !== 'object' || contract.active === false) {
-    return {};
-  }
-
-  const contractMode = String(contract.gate_hook_mode || '').trim().toLowerCase();
-  const mode = rawMode === 'warn' || contractMode === 'warn' ? 'warn' : 'block';
-
   if (eventName === 'PreToolUse') {
-    const cmdText = String(
-      input?.tool_input?.command ??
-        input?.tool_input?.CommandLine ??
-        input?.command ??
-        '',
-    ).trim();
-    if (!cmdText) return {};
-
-    const isMergeCmd = /\b(?:gh\s+pr\s+merge|git\s+merge)\b/.test(cmdText);
-    const isPushCmd = /\bgit\s+push\b/.test(cmdText);
-    const isCommitCmd = /\bgit\s+commit\b/.test(cmdText);
-
-    if (!isMergeCmd && !isPushCmd && !isCommitCmd) {
-      return {};
+    const { toolName, args } = extractHookToolAndArgs(input);
+    const commandEntries = [];
+    for (const key of ['command', 'CommandLine', 'commandLine', 'cmd']) {
+      if (typeof args?.[key] === 'string' && args[key].trim()) {
+        const entryCwd = typeof args?.cwd === 'string' && args.cwd.trim() ? path.resolve(effectiveCwd, args.cwd.trim()) : effectiveCwd;
+        commandEntries.push({ command: args[key].trim(), cwd: entryCwd });
+        break;
+      }
+    }
+    if (typeof args?.verify === 'string' && args.verify.trim()) {
+      const entryCwd = typeof args?.cwd === 'string' && args.cwd.trim() ? path.resolve(effectiveCwd, args.cwd.trim()) : effectiveCwd;
+      commandEntries.push({ command: args.verify.trim(), cwd: entryCwd });
+    }
+    if (Array.isArray(args?.commands)) {
+      const topBatchCwd = typeof args?.cwd === 'string' && args.cwd.trim() ? path.resolve(effectiveCwd, args.cwd.trim()) : effectiveCwd;
+      for (const item of args.commands) {
+        if (typeof item === 'string' && item.trim()) {
+          commandEntries.push({ command: item.trim(), cwd: topBatchCwd });
+        } else if (item && typeof item === 'object') {
+          const c = item.command ?? item.cmd;
+          if (typeof c === 'string' && c.trim()) {
+            const icwd = typeof item.cwd === 'string' && item.cwd.trim() ? path.resolve(topBatchCwd, item.cwd.trim()) : topBatchCwd;
+            commandEntries.push({ command: c.trim(), cwd: icwd });
+          }
+        }
+      }
     }
 
-    if (isReadOnlyContract(contract)) {
-      return formatHookVerdict({
-        host,
-        eventName,
-        mode,
-        reason: `E15: Active contract "${contract.id || 'current'}" is read-only (endpoint=${contract.endpoint}); git commit/push/merge is forbidden.`,
-      });
+    const isWriteTool = isFileWriteToolName(toolName);
+    const baseContractHit = loadActiveContract(findContractRepoRoot(effectiveCwd));
+
+    // Fast <5ms zero-ceremony exit when no active contract exists in cwd/ancestors and command does not hop directories
+    const mayHopDirectory = commandEntries.some((e) => /\b(?:cd|chdir|set-location|push-location|sl)\b|-C\b|--work-tree/i.test(e.command));
+    if (!baseContractHit && !mayHopDirectory) {
+      if (!isWriteTool) return {};
+      const writeTargets = extractTargetWritePaths(args, effectiveCwd);
+      const targetHit = writeTargets.map((p) => loadActiveContract(findContractRepoRoot(path.dirname(p)))).find(Boolean);
+      if (!targetHit) return {};
     }
 
-    if (isMergeCmd && !isMergeAuthorized(contract)) {
-      return formatHookVerdict({
-        host,
-        eventName,
-        mode,
-        reason: `E13: Merge command blocked — active contract "${contract.id || 'current'}" does not authorize merge (allow_merge !== true).`,
-      });
+    // 1. E15 Read-only contract check on direct file-mutating tools
+    if (isWriteTool) {
+      const writeTargets = extractTargetWritePaths(args, effectiveCwd);
+      const hit =
+        baseContractHit ||
+        writeTargets.map((p) => loadActiveContract(findContractRepoRoot(path.dirname(p)))).find(Boolean);
+      if (!hit) return {};
+      const { contract, repoRoot } = hit;
+      const contractMode = String(contract.gate_hook_mode || '').trim().toLowerCase();
+      if (contractMode === 'off') return {};
+      const mode = rawMode === 'warn' || contractMode === 'warn' ? 'warn' : 'block';
+
+      if (isReadOnlyContract(contract)) {
+        const allExemptDeferred =
+          writeTargets.length > 0 && writeTargets.every((p) => isDeferredWorkFile(p, repoRoot));
+        if (!allExemptDeferred) {
+          return formatHookVerdict({
+            host,
+            eventName,
+            mode,
+            reason: `E15: Active contract "${contract.id || 'current'}" is read-only (endpoint=${contract.endpoint}); file modification via ${toolName || 'write tool'} is forbidden.`,
+          });
+        }
+      }
+      if (commandEntries.length === 0) return {};
     }
 
-    const requiresGatePass = isPushCmd || isMergeCmd || (isCommitCmd && COMMIT_GATED_ENDPOINTS.has(contract.endpoint));
-    if (!requiresGatePass) return {};
+    if (commandEntries.length === 0) return {};
 
-    const receiptPath = findLatestReceiptPath(effectiveCwd);
-    if (!receiptPath) {
-      return formatHookVerdict({
-        host,
-        eventName,
-        mode,
-        reason: `E07/E31: Missing evidence receipt for active contract "${contract.id}". Run "node bin/sp.mjs verify run --contract .stackpowers/contract.json --out .stackpowers/receipt.json --json" before ${isMergeCmd ? 'merging' : isPushCmd ? 'pushing' : 'committing'}.`,
-      });
+    const shellAnalysis = analyzeShellCommands(commandEntries);
+
+    // Check read-only E15 shell mutations across active repo roots
+    const candidateHits = new Map();
+    if (baseContractHit) candidateHits.set(baseContractHit.repoRoot, baseContractHit);
+    for (const dir of shellAnalysis.candidateDirs) {
+      const root = findContractRepoRoot(dir);
+      if (root && !candidateHits.has(root)) {
+        const loaded = loadActiveContract(root);
+        if (loaded) candidateHits.set(root, loaded);
+      }
     }
+    if (candidateHits.size === 0) return {};
+
+    if (shellAnalysis.hasShellMutation && shellAnalysis.actions.length === 0) {
+      for (const { contract } of candidateHits.values()) {
+        const contractMode = String(contract.gate_hook_mode || '').trim().toLowerCase();
+        if (contractMode === 'off') continue;
+        const mode = rawMode === 'warn' || contractMode === 'warn' ? 'warn' : 'block';
+        if (isReadOnlyContract(contract)) {
+          return formatHookVerdict({
+            host,
+            eventName,
+            mode,
+            reason: `E15: Active contract "${contract.id || 'current'}" is read-only (endpoint=${contract.endpoint}); mutating shell commands are forbidden.`,
+          });
+        }
+      }
+    }
+
+    if (shellAnalysis.actions.length === 0) return {};
 
     const { evaluateGate } = await import('../tools/lib/gate.mjs');
-    const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
-    const gateRes = evaluateGate({
-      contract,
-      receipt,
-      repoDir: effectiveCwd,
-      baseDir: effectiveCwd,
-    });
-    if (gateRes.verdict !== 'PASS') {
-      const codes = (gateRes.violations || []).map((v) => v.code).join(', ') || gateRes.verdict;
-      return formatHookVerdict({
-        host,
-        eventName,
-        mode,
-        reason: `Gate evaluation ${gateRes.verdict} (${codes}) on active contract "${contract.id}". Re-verify current HEAD via "node bin/sp.mjs gate evaluate --contract .stackpowers/contract.json --receipt ${path.relative(effectiveCwd, receiptPath).replace(/\\/g, '/')} --repo . --json".`,
+
+    for (const act of shellAnalysis.actions) {
+      const actRoot = findContractRepoRoot(act.dir);
+      const hit = (actRoot && candidateHits.get(actRoot)) || loadActiveContract(actRoot) || baseContractHit;
+      if (!hit) continue;
+      const { contract, repoRoot } = hit;
+      const contractMode = String(contract.gate_hook_mode || '').trim().toLowerCase();
+      if (contractMode === 'off') continue;
+      const mode = rawMode === 'warn' || contractMode === 'warn' ? 'warn' : 'block';
+
+      if (isReadOnlyContract(contract)) {
+        return formatHookVerdict({
+          host,
+          eventName,
+          mode,
+          reason: `E15: Active contract "${contract.id || 'current'}" is read-only (endpoint=${contract.endpoint}); git commit/push/merge is forbidden.`,
+        });
+      }
+
+      const isMergeCmd = act.kind === 'merge';
+      const isPushCmd = act.kind === 'push';
+      const isCommitCmd = act.kind === 'commit';
+
+      if (isMergeCmd && !isMergeAuthorized(contract)) {
+        return formatHookVerdict({
+          host,
+          eventName,
+          mode,
+          reason: `E13: Merge command blocked — active contract "${contract.id || 'current'}" does not authorize merge (allow_merge !== true).`,
+        });
+      }
+
+      const requiresGatePass = isPushCmd || isMergeCmd || (isCommitCmd && COMMIT_GATED_ENDPOINTS.has(contract.endpoint));
+      if (!requiresGatePass) continue;
+
+      const receiptPath = findLatestReceiptPath(repoRoot);
+      if (!receiptPath) {
+        return formatHookVerdict({
+          host,
+          eventName,
+          mode,
+          reason: `E07/E31: Missing evidence receipt for active contract "${contract.id}". Run "node bin/sp.mjs verify run --contract .stackpowers/contract.json --out .stackpowers/receipt.json --json" before ${isMergeCmd ? 'merging' : isPushCmd ? 'pushing' : 'committing'}.`,
+        });
+      }
+
+      let receipt;
+      try {
+        receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+      } catch {
+        return formatHookVerdict({
+          host,
+          eventName,
+          mode,
+          reason: `Evidence receipt at ${receiptPath} is unreadable JSON.`,
+        });
+      }
+
+      const gateRes = evaluateGate({
+        contract,
+        receipt,
+        repoDir: repoRoot,
+        baseDir: repoRoot,
       });
+      if (gateRes.verdict !== 'PASS') {
+        const codes = (gateRes.violations || []).map((v) => v.code).join(', ') || gateRes.verdict;
+        return formatHookVerdict({
+          host,
+          eventName,
+          mode,
+          reason: `Gate evaluation ${gateRes.verdict} (${codes}) on active contract "${contract.id}". Re-verify current HEAD via "node bin/sp.mjs gate evaluate --contract .stackpowers/contract.json --receipt ${path.relative(repoRoot, receiptPath).replace(/\\/g, '/')} --repo . --json".`,
+        });
+      }
     }
     return {};
   }
 
   if (eventName === 'Stop') {
     if (input?.stop_hook_active === true) return {};
+    const hit = loadActiveContract(findContractRepoRoot(effectiveCwd));
+    if (!hit) return {};
+    const { contract, repoRoot } = hit;
+    const contractMode = String(contract.gate_hook_mode || '').trim().toLowerCase();
+    if (contractMode === 'off') return {};
+    const mode = rawMode === 'warn' || contractMode === 'warn' ? 'warn' : 'block';
+
     if (isReadOnlyContract(contract) || !VERIFIED_ENDPOINTS.has(contract.endpoint)) {
       return {};
     }
 
     // Allow transparent stop when checkpoint explicitly records BLOCKED (E10 honesty)
-    const cpPath = path.join(effectiveCwd, '.stackpowers', 'checkpoint.json');
+    const cpPath = path.join(repoRoot, '.stackpowers', 'checkpoint.json');
     if (fs.existsSync(cpPath)) {
       try {
         const cp = JSON.parse(fs.readFileSync(cpPath, 'utf8'));
@@ -279,7 +721,7 @@ export async function evaluateGateHook({
       }
     }
 
-    const receiptPath = findLatestReceiptPath(effectiveCwd);
+    const receiptPath = findLatestReceiptPath(repoRoot);
     if (!receiptPath) {
       return formatHookVerdict({
         host,
@@ -310,8 +752,8 @@ export async function evaluateGateHook({
     const gateRes = evaluateGate({
       contract,
       receipt,
-      repoDir: effectiveCwd,
-      baseDir: effectiveCwd,
+      repoDir: repoRoot,
+      baseDir: repoRoot,
     });
     if (gateRes.verdict !== 'PASS') {
       const codes = (gateRes.violations || []).map((v) => v.code).join(', ') || gateRes.verdict;
