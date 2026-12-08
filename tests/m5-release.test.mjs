@@ -232,10 +232,12 @@ test('Positive release packaging with spaced --out path and --verify-hosts passe
 
   // 7. release-manifest.json honesty check
   const manifest = JSON.parse(fs.readFileSync(path.join(outDir, 'release-manifest.json'), 'utf8'));
-  assert.equal(manifest.version, '0.1.0');
+  assert.equal(manifest.version, '0.2.0');
   assert.equal(manifest.hosts?.opencode?.supportStatus, 'unverified-live');
-  assert.equal(manifest.hosts?.cursor?.supportStatus, 'unsupported');
-  assert.equal(manifest.hosts?.cursor?.staged, false);
+  assert.equal(manifest.hosts?.cursor?.supportStatus, 'unverified-live');
+  assert.equal(manifest.hosts?.cursor?.staged, true);
+  assert.equal(fs.existsSync(path.join(outDir, 'hosts', 'cursor', '.cursor-plugin', 'plugin.json')), true);
+  assert.equal(fs.existsSync(path.join(outDir, 'hosts', 'cursor', '.cursor', 'rules', 'stackpowers.mdc')), true);
   assert.equal(manifest.hosts?.claude?.liveValidation?.ok, true);
   assert.equal(manifest.hosts?.agy?.liveValidation?.ok, true);
 });
@@ -290,7 +292,7 @@ test('Usage errors exit 2 for unknown flags, invalid --host, missing flag values
   assert.equal(unknownFlag.status, 2);
   assert.equal(unknownFlag.json?.ok, false);
 
-  const badHost = runNode(PACKAGER_CLI, ['--out', outDir, '--host', 'cursor', '--json']);
+  const badHost = runNode(PACKAGER_CLI, ['--out', outDir, '--host', 'bogus-host', '--json']);
   assert.equal(badHost.status, 2);
   assert.equal(badHost.json?.ok, false);
 
@@ -360,7 +362,7 @@ test('Release packager cleans packager targets and scopes SHA256SUMS.txt when re
   assert.equal(allRes.status, 0, `${allRes.stdout}\n${allRes.stderr}`);
   assert.equal(allRes.json?.ok, true);
   assert.ok(allRes.json?.bundleDir && fs.existsSync(path.join(outDir, 'unified', 'plugin.json')));
-  for (const h of ['claude', 'agy', 'codex', 'opencode']) {
+  for (const h of ['claude', 'agy', 'codex', 'opencode', 'cursor']) {
     assert.equal(fs.existsSync(path.join(outDir, 'hosts', h)), true, `Expected restored hosts/${h}`);
   }
   assert.equal(fs.readFileSync(unrelatedPath, 'utf8'), 'keep-me-untouched\n');
