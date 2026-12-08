@@ -27,14 +27,17 @@ const REQUIRED_CONTRACT_FIELDS = ['id', 'revision', 'intent', 'goal', 'acceptanc
 
 const NON_GOAL_STOPWORDS = new Set([
   'about', 'above', 'across', 'add', 'adding', 'after', 'all', 'also', 'always', 'an', 'and',
-  'any', 'are', 'avoid', 'before', 'build', 'change', 'changes', 'code', 'create', 'data',
-  'do', 'does', 'doing', 'dont', 'don', 'else', 'existing', 'export', 'exports', 'extra',
-  'feature', 'features', 'file', 'files', 'for', 'format', 'formats', 'framework', 'from',
-  'function', 'functions', 'have', 'implement', 'implementation', 'into', 'keep', 'layer',
-  'layers', 'logic', 'make', 'minimal', 'module', 'modules', 'more', 'need', 'never', 'new',
-  'none', 'not', 'only', 'other', 'out', 'outside', 'rewrite', 'rewriting', 'scope', 'should',
-  'some', 'support', 'supporting', 'system', 'that', 'the', 'their', 'them', 'then', 'this',
-  'those', 'touch', 'unrelated', 'update', 'use', 'using', 'with', 'without', 'work', 'write',
+  'any', 'are', 'avoid', 'before', 'between', 'build', 'change', 'changes', 'code', 'create',
+  'custom', 'data', 'default', 'do', 'does', 'doing', 'dont', 'don', 'during', 'else',
+  'existing', 'export', 'exports', 'external', 'extra', 'feature', 'features', 'file', 'files',
+  'for', 'format', 'formats', 'framework', 'from', 'function', 'functions', 'have', 'implement',
+  'implementation', 'internal', 'into', 'keep', 'layer', 'layers', 'layout', 'libraries',
+  'library', 'logic', 'make', 'minimal', 'module', 'modules', 'more', 'need', 'never', 'new',
+  'none', 'normal', 'not', 'only', 'other', 'out', 'outside', 'over', 'package', 'packages',
+  'per', 'post', 'pre', 'regular', 'rewrite', 'rewriting', 'runtime', 'scope', 'should', 'some',
+  'standard', 'support', 'supporting', 'system', 'that', 'the', 'their', 'them', 'then', 'this',
+  'those', 'through', 'touch', 'under', 'unrelated', 'update', 'use', 'using', 'via', 'with',
+  'within', 'without', 'work', 'write',
 ]);
 
 const INTENT_EXPANSION_NOUNS = [
