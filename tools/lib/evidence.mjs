@@ -26,11 +26,29 @@ export const VALID_ARTIFACT_KINDS = new Set(['git-commit', 'working-tree', 'buil
 
 export function resolveGitHead(repoDir) {
   if (!repoDir) return null;
+  const absRepo = path.resolve(repoDir);
   try {
-    const out = execFileSync('git', ['-C', path.resolve(repoDir), 'rev-parse', 'HEAD'], {
+    const dotGit = path.join(absRepo, '.git');
+    if (fs.existsSync(dotGit) && fs.statSync(dotGit).isDirectory()) {
+      const headRaw = fs.readFileSync(path.join(dotGit, 'HEAD'), 'utf8').trim();
+      if (/^[0-9a-f]{40,64}$/i.test(headRaw)) return headRaw;
+      if (headRaw.startsWith('ref:')) {
+        const refRel = headRaw.slice(4).trim();
+        const refPath = path.join(dotGit, refRel);
+        if (fs.existsSync(refPath)) {
+          const refSha = fs.readFileSync(refPath, 'utf8').trim();
+          if (/^[0-9a-f]{40,64}$/i.test(refSha)) return refSha;
+        }
+      }
+    }
+  } catch {
+    // fall back to git rev-parse
+  }
+  try {
+    const out = execFileSync('git', ['-C', absRepo, 'rev-parse', 'HEAD'], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 3000,
+      timeout: 15000,
     });
     const sha = out.trim();
     return sha || null;
