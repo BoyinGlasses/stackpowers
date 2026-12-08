@@ -444,40 +444,61 @@ function inspectRepoContext(repoDir) {
     hasTests: false,
     signals: [],
   };
-  if (!repoDir || !fs.existsSync(repoDir)) return context;
+  if (!repoDir) return context;
+  let rootEntries;
+  try {
+    rootEntries = fs.readdirSync(repoDir, { withFileTypes: true });
+  } catch {
+    return context;
+  }
 
   context.exists = true;
-  context.hasGit = fs.existsSync(path.join(repoDir, '.git'));
-  const pkgPath = path.join(repoDir, 'package.json');
-  if (fs.existsSync(pkgPath)) {
-    context.hasPackageJson = true;
+  let hasSrcDir = false;
+  const scanName = (n) => {
+    if (/auth|acl|perm|tenant/.test(n) && !context.signals.includes('access-control')) {
+      context.signals.push('access-control');
+    }
+    if (/db|sql|store|query|indexer|search[-_.]?index|db[-_.]?index/.test(n) && !context.signals.includes('database')) {
+      context.signals.push('database');
+    }
+    if (/api|client|route|server/.test(n) && !context.signals.includes('api-or-ui')) {
+      context.signals.push('api-or-ui');
+    }
+  };
+
+  for (const entry of rootEntries) {
+    const n = entry.name.toLowerCase();
+    if (entry.name === '.git') context.hasGit = true;
+    else if (n === 'package.json') context.hasPackageJson = true;
+    else if (n === 'tests' || n === 'test') context.hasTests = true;
+    else if (n === 'src' && entry.isDirectory()) hasSrcDir = true;
+    scanName(n);
+  }
+
+  if (context.hasPackageJson) {
     try {
-      const pkgText = fs.readFileSync(pkgPath, 'utf8').toLowerCase();
-      if (/postgres|pg|mysql|sqlite|prisma|drizzle|mongoose/.test(pkgText)) context.signals.push('database');
-      if (/express|fastify|hono|koa|next|react|vue|fetch/.test(pkgText)) context.signals.push('api-or-ui');
-      if (/auth|jwt|oauth|session|rbac|acl|permission/.test(pkgText)) context.signals.push('access-control');
+      const pkgText = fs.readFileSync(path.join(repoDir, 'package.json'), 'utf8').toLowerCase();
+      if (/postgres|pg|mysql|sqlite|prisma|drizzle|mongoose/.test(pkgText) && !context.signals.includes('database')) {
+        context.signals.push('database');
+      }
+      if (/express|fastify|hono|koa|next|react|vue|fetch/.test(pkgText) && !context.signals.includes('api-or-ui')) {
+        context.signals.push('api-or-ui');
+      }
+      if (/auth|jwt|oauth|session|rbac|acl|permission/.test(pkgText) && !context.signals.includes('access-control')) {
+        context.signals.push('access-control');
+      }
     } catch {
       // ignore malformed package.json during preflight
     }
   }
-  context.hasTests =
-    fs.existsSync(path.join(repoDir, 'tests')) || fs.existsSync(path.join(repoDir, 'test'));
 
-  // Shallow scan of top-level & src filenames for context signals
-  for (const sub of ['.', 'src']) {
-    const dir = path.join(repoDir, sub);
-    if (!fs.existsSync(dir)) continue;
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const n = entry.name.toLowerCase();
-      if (/auth|acl|perm|tenant/.test(n) && !context.signals.includes('access-control')) {
-        context.signals.push('access-control');
+  if (hasSrcDir) {
+    try {
+      for (const entry of fs.readdirSync(path.join(repoDir, 'src'), { withFileTypes: true })) {
+        scanName(entry.name.toLowerCase());
       }
-      if (/db|sql|store|query|indexer|search[-_.]?index|db[-_.]?index/.test(n) && !context.signals.includes('database')) {
-        context.signals.push('database');
-      }
-      if (/api|client|route|server/.test(n) && !context.signals.includes('api-or-ui')) {
-        context.signals.push('api-or-ui');
-      }
+    } catch {
+      // ignore unreadable src directory
     }
   }
 
@@ -532,6 +553,8 @@ function getFastRouteRegexes() {
   };
   return cachedFastRouteRegexes;
 }
+
+getFastRouteRegexes();
 
 function getHeavyRouteRegexes() {
   if (cachedHeavyRouteRegexes) return cachedHeavyRouteRegexes;
