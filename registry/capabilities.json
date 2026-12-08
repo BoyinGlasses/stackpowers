@@ -1593,6 +1593,150 @@
         "SHA256SUMS.txt",
         "release-manifest.json"
       ]
+    },
+    {
+      "id": "diff-core",
+      "kind": "tool",
+      "path": "tools/lib/diff-core.mjs",
+      "routes": ["*"],
+      "rigor_min": "verified",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["sp gate evaluate", "sp scope review"]
+    },
+    {
+      "id": "fault-probe",
+      "kind": "tool",
+      "path": "tools/lib/fault-probe.mjs",
+      "routes": ["bug-fix", "feature", "refactor", "performance"],
+      "rigor_min": "verified",
+      "executor": "T0",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve",
+      "activation_cues": ["sp verify fault-probe", "base-red", "hunk-revert"]
+    },
+    {
+      "id": "gate-hook",
+      "kind": "hook",
+      "path": "hooks/gate-hook.mjs",
+      "routes": ["*"],
+      "rigor_min": "verified",
+      "executor": "host",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["PreToolUse", "Stop"]
+    },
+    {
+      "id": "garden-auditor",
+      "kind": "tool",
+      "path": "tools/lib/garden.mjs",
+      "routes": ["review-only", "refactor", "pr-finishing", "workflow-eval"],
+      "rigor_min": "verified",
+      "executor": "T0",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve",
+      "activation_cues": ["sp garden audit", "gardening-queue.json"]
+    },
+    {
+      "id": "redesign-from-first-principles",
+      "kind": "principle",
+      "path": "principles/redesign-from-first-principles.md",
+      "routes": ["feature", "refactor", "performance"],
+      "rigor_min": "engineered",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "boundary-discipline",
+      "kind": "principle",
+      "path": "principles/boundary-discipline.md",
+      "routes": ["*"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "type-system-discipline",
+      "kind": "principle",
+      "path": "principles/type-system-discipline.md",
+      "routes": ["*"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "separate-before-serializing",
+      "kind": "principle",
+      "path": "principles/separate-before-serializing.md",
+      "routes": ["feature", "refactor"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "idempotent-operations",
+      "kind": "principle",
+      "path": "principles/idempotent-operations.md",
+      "routes": ["*"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "migrate-and-delete",
+      "kind": "principle",
+      "path": "principles/migrate-and-delete.md",
+      "routes": ["refactor", "feature"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "minimize-reader-load",
+      "kind": "principle",
+      "path": "principles/minimize-reader-load.md",
+      "routes": ["*"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "reversible-autonomy",
+      "kind": "principle",
+      "path": "principles/reversible-autonomy.md",
+      "routes": ["*"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "figure-it-out",
+      "kind": "playbook",
+      "path": "playbooks/figure-it-out.md",
+      "routes": ["feature", "refactor", "program-orchestration"],
+      "rigor_min": "engineered",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
+    },
+    {
+      "id": "bot-review-triage",
+      "kind": "playbook",
+      "path": "playbooks/bot-review-triage.md",
+      "routes": ["review-only", "pr-finishing", "bug-fix", "feature", "refactor"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve"
     }
   ]
 }
