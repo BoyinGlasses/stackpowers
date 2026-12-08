@@ -1202,7 +1202,7 @@ async function main() {
         const receiptArg = requireNonEmptyFlag(flags, 'receipt', jsonMode, 'task transition');
         const contractArg = requireNonEmptyFlag(flags, 'contract', jsonMode, 'task transition');
         const ciArg = requireNonEmptyFlag(flags, 'ci', jsonMode, 'task transition');
-        const trunk = requireNonEmptyFlag(flags, 'trunk', jsonMode, 'task transition') || 'main';
+        const trunk = requireNonEmptyFlag(flags, 'trunk', jsonMode, 'task transition');
         const baseDirArg = requireNonEmptyFlag(flags, 'base-dir', jsonMode, 'task transition');
         const reason = requireNonEmptyFlag(flags, 'reason', jsonMode, 'task transition');
         const clearInvalidation = parseBooleanFlag(flags['clear-invalidation'], false);
@@ -1430,7 +1430,7 @@ async function main() {
 
       if (sub === 'ship-stack') {
         const { graph } = resolveGraphArgAndLoad(flags, repoDir, jsonMode, 'integration ship-stack');
-        const trunk = requireNonEmptyFlag(flags, 'trunk', jsonMode, 'integration ship-stack') || 'main';
+        const trunk = requireNonEmptyFlag(flags, 'trunk', jsonMode, 'integration ship-stack');
         const endpoint = requireNonEmptyFlag(flags, 'endpoint', jsonMode, 'integration ship-stack') || 'merge-ready';
         const authority = requireNonEmptyFlag(flags, 'authority', jsonMode, 'integration ship-stack');
         const ciArg = requireNonEmptyFlag(flags, 'ci', jsonMode, 'integration ship-stack');
