@@ -54,7 +54,7 @@ export function isIgnorableUntrackedStateLine(porcelainLine) {
   const rel = parsePorcelainStatusPath(raw);
   const lower = rel.toLowerCase();
   // Stackpowers control-plane data/log files under .stackpowers/ (never executable scripts)
-  if (lower.startsWith('.stackpowers/') && /\.(?:json|diff|patch|log|txt|md|ya?ml)$/.test(lower)) {
+  if (lower.startsWith('.stackpowers/') && /\.(?:json|diff|patch|log|txt|md|ya?ml|tsv)$/.test(lower)) {
     return true;
   }
   // Outside .stackpowers/, tracked modifications are ALWAYS dirty; only untracked CLI I/O artifacts are ignored.
