@@ -396,12 +396,10 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
   const cwd = repoDir && fs.existsSync(repoDir) ? path.resolve(repoDir) : process.cwd();
   const target = String(prRef).trim();
 
-  const tryView = (fields) => {
-    const isWinCmd = process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin);
+  const isWinCmd = process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin);
+  const execGh = (ghArgs) => {
     const exe = isWinCmd ? 'cmd.exe' : bin;
-    const args = isWinCmd
-      ? ['/d', '/c', bin, 'pr', 'view', target, '--json', fields]
-      : ['pr', 'view', target, '--json', fields];
+    const args = isWinCmd ? ['/d', '/c', bin, ...ghArgs] : ghArgs;
     try {
       const stdout = execFileSync(exe, args, {
         cwd,
@@ -420,7 +418,13 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
     }
   };
 
-  let rawRes = tryView('number,url,state,headRefOid,baseRefName,mergeStateStatus,reviewDecision,statusCheckRollup');
+  const rawRes = execGh([
+    'pr',
+    'view',
+    target,
+    '--json',
+    'number,url,state,headRefOid,baseRefName,mergeStateStatus,reviewDecision,statusCheckRollup',
+  ]);
   if (!rawRes.ok) {
     return {
       ok: false,
@@ -474,12 +478,42 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
     });
   }
 
-  const rawThreads = Array.isArray(prData?.reviewThreads?.nodes)
-    ? prData.reviewThreads.nodes
-    : Array.isArray(prData?.reviewThreads)
-      ? prData.reviewThreads
-      : [];
-  const unresolvedThreads = rawThreads.filter((t) => t && t.isResolved === false).length;
+  let unresolvedThreads = 'unavailable';
+  if (Array.isArray(prData?.reviewThreads?.nodes)) {
+    unresolvedThreads = prData.reviewThreads.nodes.filter((t) => t && t.isResolved === false).length;
+  } else if (Array.isArray(prData?.reviewThreads)) {
+    unresolvedThreads = prData.reviewThreads.filter((t) => t && t.isResolved === false).length;
+  } else {
+    const urlMatch = String(prData?.url || target).match(/https?:\/\/[^/]+\/([^/]+)\/([^/]+)\/pull\/(\d+)/i);
+    if (urlMatch) {
+      const [, ownerName, repoName, prNum] = urlMatch;
+      const gqlQuery =
+        'query($owner:String!,$repo:String!,$num:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$num){reviewThreads(first:100){nodes{isResolved}}}}}';
+      const gqlRes = execGh([
+        'api',
+        'graphql',
+        '-f',
+        `query=${gqlQuery}`,
+        '-f',
+        `owner=${ownerName}`,
+        '-f',
+        `repo=${repoName}`,
+        '-F',
+        `num=${prNum}`,
+      ]);
+      if (gqlRes.ok) {
+        try {
+          const gqlParsed = JSON.parse(gqlRes.stdout);
+          const nodes = gqlParsed?.data?.repository?.pullRequest?.reviewThreads?.nodes;
+          if (Array.isArray(nodes)) {
+            unresolvedThreads = nodes.filter((t) => t && t.isResolved === false).length;
+          }
+        } catch {
+          unresolvedThreads = 'unavailable';
+        }
+      }
+    }
+  }
 
   const overallStatus =
     synthesizedChecks.length > 0
@@ -962,9 +996,17 @@ export function checkIntegration({
         `Stale remote PR head (E07): GitHub PR #${livePrReport.number || pr} headRefOid (${livePrReport.head_ref_oid.slice(0, 8)}) does not match local target (${resolvedPrSha.slice(0, 8)}).`,
       );
     }
-    if (livePrReport.unresolved_threads > 0) {
+    if (typeof livePrReport.unresolved_threads === 'number' && livePrReport.unresolved_threads > 0) {
       hasHardFailure = true;
       blockers.push(`Unresolved GitHub PR review thread(s): ${livePrReport.unresolved_threads} open thread(s) must be resolved or rebutted.`);
+    } else if (livePrReport.unresolved_threads === 'unavailable') {
+      warnings.push(
+        'REVIEW_THREADS_UNAVAILABLE: GitHub reviewThreads count could not be queried via GraphQL; verify review threads manually (E10).',
+      );
+    }
+    if (String(livePrReport.review_decision || '').toUpperCase() === 'CHANGES_REQUESTED') {
+      hasHardFailure = true;
+      blockers.push('GitHub PR reviewDecision is CHANGES_REQUESTED; address requested changes before shipping.');
     }
     if (livePrReport.flaky_reruns.length > 0) {
       warnings.push(`CI_FLAKE_RERUN_DETECTED: checks [${livePrReport.flaky_reruns.join(', ')}] failed earlier and passed on rerun.`);
