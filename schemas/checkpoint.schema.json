@@ -54,7 +54,7 @@
         "not_implemented": { "type": "array", "items": { "type": "string" } },
         "stage": {
           "type": "string",
-          "enum": ["proposed", "implemented", "verified", "accepted", "merge-ready", "merged"]
+          "enum": ["proposed", "implemented", "verified", "accepted", "merge-ready", "merged", "blocked"]
         }
       }
     },
