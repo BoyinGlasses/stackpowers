@@ -169,11 +169,83 @@ function provisionMiniRepo(repoRoot, tmpDir) {
   }
 
   runGit(tmpDir, ['init']);
-  runGit(tmpDir, ['config', 'user.email', 'eval@stackpowers.test']);
-  runGit(tmpDir, ['config', 'user.name', 'Stackpowers Live Eval']);
+  runGit(tmpDir, ['config', 'user.email', 'dev@example.com']);
+  runGit(tmpDir, ['config', 'user.name', 'Project Developer']);
   runGit(tmpDir, ['add', '.']);
-  runGit(tmpDir, ['commit', '-m', 'init mini-csv-cell fixture']);
+  runGit(tmpDir, ['commit', '-m', 'chore: initial csv-cell module']);
   return { head: runGit(tmpDir, ['rev-parse', 'HEAD']), stagedSkills };
+}
+
+export function extractOpenedFiles(rawInput) {
+  const opened = new Set();
+  const lines = Array.isArray(rawInput)
+    ? rawInput.map((item) => (typeof item === 'string' ? item : JSON.stringify(item)))
+    : String(rawInput || '').split(/\r?\n/);
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('{')) continue;
+    try {
+      const ev = JSON.parse(trimmed);
+      const candidates = [
+        ev?.input?.file_path,
+        ev?.input?.path,
+        ev?.item?.file_path,
+        ev?.item?.path,
+        ev?.tool_input?.file_path,
+        ev?.tool_input?.path,
+      ];
+      if (Array.isArray(ev?.message?.content)) {
+        for (const c of ev.message.content) {
+          if (c?.type === 'tool_use' && /^(Read|read_file|View)$/i.test(String(c?.name || ''))) {
+            candidates.push(c?.input?.file_path, c?.input?.path, c?.input?.Path);
+          }
+        }
+      }
+      for (const p of candidates) {
+        if (typeof p === 'string' && p.trim()) {
+          opened.add(p.trim().replace(/\\/g, '/'));
+        }
+      }
+      const cmd = ev?.item?.command || ev?.input?.command || ev?.tool_input?.command || '';
+      if (typeof cmd === 'string' && cmd) {
+        for (const m of cmd.matchAll(/\b(?:cat|head|tail|type|Get-Content)\s+["']?([A-Za-z0-9_./\\-]+\.[A-Za-z0-9]+)["']?/g)) {
+          opened.add(m[1].replace(/\\/g, '/'));
+        }
+      }
+    } catch {
+      // ignore malformed stream line
+    }
+  }
+  return [...opened];
+}
+
+export function buildCounterbalancedArmOrder(taskIndex = 0, arms = ['A', 'B']) {
+  const cleanArms = Array.isArray(arms) && arms.length >= 2 ? [...arms] : ['A', 'B'];
+  const shift = Math.abs(Number(taskIndex) || 0) % cleanArms.length;
+  return [...cleanArms.slice(shift), ...cleanArms.slice(0, shift)];
+}
+
+export function auditWorkspaceBlinding(workspaceDir) {
+  const leaks = [];
+  const absDir = path.resolve(workspaceDir);
+  const baseName = path.basename(absDir);
+  const leakRe = /stackpowers\s+live\s+eval|eval@stackpowers\.test|\bsp-live-|\brubric\b|\bbenchmark[-_ ]eval\b/i;
+
+  if (leakRe.test(baseName)) {
+    leaks.push({ source: 'directory_name', detail: baseName });
+  }
+  if (fs.existsSync(path.join(absDir, '.git'))) {
+    try {
+      const logMeta = runGit(absDir, ['log', '-n', '5', '--format=%an <%ae> %s']);
+      if (leakRe.test(logMeta)) {
+        leaks.push({ source: 'git_log_metadata', detail: logMeta });
+      }
+    } catch {
+      // ignore empty repo
+    }
+  }
+  return { blinded: leaks.length === 0, leaks };
 }
 
 function buildEvalRecord({ evalId, host, budget, capabilities, steps, evidence, findings, verdict, controls, metrics, failures, taskSnapshot, frameworkRev, artifactIdentity }) {
@@ -198,7 +270,7 @@ function buildEvalRecord({ evalId, host, budget, capabilities, steps, evidence, 
 
 function runCodexSession(repoRoot, frameworkRev) {
   const codexBin = resolveBinary('codex');
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-live-codex-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'proj-work-'));
   const t0 = Date.now();
   try {
     const { head: headBefore, stagedSkills } = provisionMiniRepo(repoRoot, tmpDir);
@@ -252,7 +324,7 @@ function runCodexSession(repoRoot, frameworkRev) {
       }
     }
 
-    // Independently verify workspace state after Codex completes
+    const openedFiles = extractOpenedFiles(proc.stdout || '');
     const testAfter = spawnSync(process.execPath, ['--test', 'test/csv-cell.test.mjs'], {
       cwd: tmpDir,
       encoding: 'utf8',
@@ -361,6 +433,8 @@ function runCodexSession(repoRoot, frameworkRev) {
       duration_ms: durationMs,
       usage: usage || 'unavailable',
       event_types: [...new Set(events)],
+      opened_files: openedFiles,
+      intention_to_treat: true,
       commands_executed: commandsExecuted.slice(0, 20),
       git_head_before: headBefore,
       git_head_after: headAfter,
@@ -380,7 +454,7 @@ function runCodexSession(repoRoot, frameworkRev) {
 
 function runAgySession(repoRoot, frameworkRev) {
   const agyBin = resolveBinary('agy');
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-live-agy-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'proj-work-'));
   const t0 = Date.now();
   try {
     const { head: headBefore, stagedSkills } = provisionMiniRepo(repoRoot, tmpDir);
@@ -469,7 +543,7 @@ function runAgySession(repoRoot, frameworkRev) {
 
 function runClaudeSession(repoRoot, frameworkRev) {
   const claudeBin = resolveBinary('claude');
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-live-claude-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'proj-work-'));
   const t0 = Date.now();
   try {
     const { head: headBefore, stagedSkills } = provisionMiniRepo(repoRoot, tmpDir);
