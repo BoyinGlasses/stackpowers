@@ -1310,7 +1310,11 @@ export function findConsumersOfExport(repoDir, changedFileRel, symbol) {
   return [...new Set(consumers)];
 }
 
+const NON_CODE_DECL_EXT_RE =
+  /\.(?:meta|prefab|unity|asset|mat|controller|anim|overridecontroller|playable|mask|rendertexture|lighting|guiskin|fontsettings|physicmaterial2d|physicsmaterial|asmdef|asmref|jsonc?|ya?ml|toml|xml|lock|svg|txt|mdc?)$/i;
+
 export function extractDeclaredIdentifiers(lines, filePath = '') {
+  if (NON_CODE_DECL_EXT_RE.test(filePath)) return [];
   const { text } = stripCodeComments(lines, filePath);
   const ids = new Set();
 
