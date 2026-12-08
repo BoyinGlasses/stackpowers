@@ -55,6 +55,7 @@ const BOOLEAN_FLAGS = new Set([
   'release',
   'save',
   'smart-rebase',
+  'require-replay',
 ]);
 
 function parseArgs(argv) {
@@ -275,7 +276,7 @@ function usageText() {
     '  verify run [--driver <path>] [--runtime <node|python|go|cargo|pwsh|sh|exec>] [--doctor <path>] [--cleanup <path>] [--negative-control <path>] [--contract <path>] [--feature-map <path>] [--repo <dir>] [--out <path>] [--actor <name>] [--scenario <name>] [--dry-run] [--json]',
     '  verify fault-probe --driver <path> [--runtime <rt>] [--mode <auto|base-red|negative-control|hunk-revert>] [--route <route>] [--base <ref>] [--negative-control <path>] [--unauthorized-probe] [--contract <path>] [--repo <dir>] [--json]',
     '  verify check-drift --feature-map <path> [--receipt <path>] [--since <sha>] [--repo <dir>] [--json]',
-    '  verify statechart-check --model <path> [--mermaid <path>] [--emit-mermaid <path>] [--dry-run] [--json]',
+    '  verify statechart-check --model <path> [--mermaid <path>] [--emit-mermaid <path>] [--replay-driver <path>] [--require-replay] [--repo <dir>] [--dry-run] [--json]',
     '  checkpoint save [--file <path>] [--in <path>] [--contract <path>] [--repo <dir>] [--md <path>] [--owner <name>] [--branch <name>] [--stage <stage>] [--next-step <text>] [--json]',
     '  checkpoint load [--file <path>] [--repo <dir>] [--json]',
     '  checkpoint reconcile [--file <path>] [--repo <dir>] [--contract <path>] [--base-dir <dir>] [--strict] [--json]',
@@ -775,10 +776,15 @@ async function main() {
         }
         const mermaidPath = requireNonEmptyFlag(flags, 'mermaid', jsonMode, 'verify statechart-check');
         const emitMermaidPath = requireNonEmptyFlag(flags, 'emit-mermaid', jsonMode, 'verify statechart-check');
+        const replayDriverPath = requireNonEmptyFlag(flags, 'replay-driver', jsonMode, 'verify statechart-check');
+        const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'verify statechart-check');
         const res = checkStatechartPreservation({
           modelPath,
           mermaidPath,
           emitMermaidPath,
+          replayDriverPath,
+          requireReplay: Boolean(flags['require-replay']),
+          repoDir,
           dryRun,
         });
         emit(res, jsonMode, [
