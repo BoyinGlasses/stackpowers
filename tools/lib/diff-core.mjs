@@ -386,38 +386,18 @@ export function buildUntrackedDiffs(repoRoot, existingDiff = '') {
     const absFile = path.join(repoRoot, norm);
     if (!fs.existsSync(absFile) || !fs.statSync(absFile).isFile()) continue;
     const buf = fs.readFileSync(absFile);
+    const hdr = [`diff --git a/${norm} b/${norm}`, 'new file mode 100644', '--- /dev/null', `+++ b/${norm}`];
     if (buf.includes(0)) {
-      chunks.push(
-        [
-          `diff --git a/${norm} b/${norm}`,
-          'new file mode 100644',
-          '--- /dev/null',
-          `+++ b/${norm}`,
-          `Binary files /dev/null and b/${norm} differ`,
-          '',
-        ].join('\n'),
-      );
+      chunks.push([...hdr, `Binary files /dev/null and b/${norm} differ`, ''].join('\n'));
       continue;
     }
     const text = buf.toString('utf8');
     if (text.length === 0) {
-      chunks.push(
-        [`diff --git a/${norm} b/${norm}`, 'new file mode 100644', '--- /dev/null', `+++ b/${norm}`, ''].join('\n'),
-      );
+      chunks.push([...hdr, ''].join('\n'));
       continue;
     }
     const lines = text.replace(/\r?\n$/, '').split(/\r?\n/);
-    chunks.push(
-      [
-        `diff --git a/${norm} b/${norm}`,
-        'new file mode 100644',
-        '--- /dev/null',
-        `+++ b/${norm}`,
-        `@@ -0,0 +1,${lines.length} @@`,
-        ...lines.map((l) => `+${l}`),
-        '',
-      ].join('\n'),
-    );
+    chunks.push([...hdr, `@@ -0,0 +1,${lines.length} @@`, ...lines.map((l) => `+${l}`), ''].join('\n'));
   }
   return chunks.join('');
 }
@@ -931,74 +911,59 @@ export function detectSurfaceWeakening(diffText = '', { repoDir = null, headRef 
   return { weakened: findings.length > 0, findings };
 }
 
+function stepDepthState(state, ch) {
+  if (ch === "'" || ch === '"' || ch === '`') {
+    state.quote = ch;
+    return true;
+  }
+  if (ch === '(') state.p++;
+  else if (ch === ')') state.p = Math.max(0, state.p - 1);
+  else if (ch === '[') state.b++;
+  else if (ch === ']') state.b = Math.max(0, state.b - 1);
+  else if (ch === '{') state.c++;
+  else if (ch === '}') state.c = Math.max(0, state.c - 1);
+  else return false;
+  return true;
+}
+
 function readBalancedParens(text, openIdx) {
   if (!text || text[openIdx] !== '(') return null;
-  let parenDepth = 1;
-  let bracketDepth = 0;
-  let braceDepth = 0;
+  let depth = 1;
   let quote = null;
   for (let i = openIdx + 1; i < text.length; i++) {
     const ch = text[i];
     if (quote) {
-      if (ch === '\\') {
-        i++;
-        continue;
-      }
-      if (ch === quote) quote = null;
+      if (ch === '\\') i++;
+      else if (ch === quote) quote = null;
       continue;
     }
-    if (ch === "'" || ch === '"' || ch === '`') {
-      quote = ch;
-      continue;
-    }
-    if (ch === '(') parenDepth++;
-    else if (ch === ')') {
-      parenDepth--;
-      if (parenDepth === 0) return { content: text.slice(openIdx + 1, i), endIdx: i };
-    } else if (ch === '[') bracketDepth++;
-    else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
-    else if (ch === '{') braceDepth++;
-    else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
+    if (ch === "'" || ch === '"' || ch === '`') quote = ch;
+    else if (ch === '(') depth++;
+    else if (ch === ')' && --depth === 0) return { content: text.slice(openIdx + 1, i), endIdx: i };
   }
   return null;
 }
 
 function hasDepthZeroEquals(param) {
-  let parenDepth = 0;
-  let bracketDepth = 0;
-  let braceDepth = 0;
-  let quote = null;
+  const st = { p: 0, b: 0, c: 0, quote: null };
   for (let i = 0; i < param.length; i++) {
     const ch = param[i];
-    if (quote) {
-      if (ch === '\\') {
-        i++;
-        continue;
-      }
-      if (ch === quote) quote = null;
+    if (st.quote) {
+      if (ch === '\\') i++;
+      else if (ch === st.quote) st.quote = null;
       continue;
     }
-    if (ch === "'" || ch === '"' || ch === '`') {
-      quote = ch;
-      continue;
-    }
-    if (ch === '(') parenDepth++;
-    else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
-    else if (ch === '[') bracketDepth++;
-    else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
-    else if (ch === '{') braceDepth++;
-    else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
-    else if (ch === '=' && parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
-      if (
-        param[i + 1] !== '>' &&
-        param[i + 1] !== '=' &&
-        param[i - 1] !== '!' &&
-        param[i - 1] !== '=' &&
-        param[i - 1] !== '<' &&
-        param[i - 1] !== '>'
-      ) {
-        return true;
-      }
+    if (stepDepthState(st, ch)) continue;
+    if (
+      ch === '=' &&
+      st.p === 0 &&
+      st.b === 0 &&
+      st.c === 0 &&
+      param[i + 1] !== '>' &&
+      param[i + 1] !== '=' &&
+      !'!=<>'.includes(param[i - 1] || '')
+    ) {
+      return true;
     }
   }
   return false;
@@ -1008,33 +973,18 @@ function parseParamList(paramStr) {
   const raw = String(paramStr || '').trim();
   if (!raw) return { requiredArity: 0, maxArity: 0 };
   const params = [];
-  let parenDepth = 0;
-  let bracketDepth = 0;
-  let braceDepth = 0;
-  let quote = null;
+  const st = { p: 0, b: 0, c: 0, quote: null };
   let start = 0;
 
   for (let i = 0; i < raw.length; i++) {
     const ch = raw[i];
-    if (quote) {
-      if (ch === '\\') {
-        i++;
-        continue;
-      }
-      if (ch === quote) quote = null;
+    if (st.quote) {
+      if (ch === '\\') i++;
+      else if (ch === st.quote) st.quote = null;
       continue;
     }
-    if (ch === "'" || ch === '"' || ch === '`') {
-      quote = ch;
-      continue;
-    }
-    if (ch === '(') parenDepth++;
-    else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
-    else if (ch === '[') bracketDepth++;
-    else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
-    else if (ch === '{') braceDepth++;
-    else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
-    else if (ch === ',' && parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
+    if (stepDepthState(st, ch)) continue;
+    if (ch === ',' && st.p === 0 && st.b === 0 && st.c === 0) {
       const token = raw.slice(start, i).trim();
       if (token) params.push(token);
       start = i + 1;
@@ -1046,69 +996,56 @@ function parseParamList(paramStr) {
   let hasRest = false;
   let lastRequiredIdx = -1;
   params.forEach((p, idx) => {
-    if (p.startsWith('...')) {
-      hasRest = true;
-      return;
-    }
-    if (hasDepthZeroEquals(p) || /^[A-Za-z_$][\w$]*\s*\?:/.test(p)) return;
-    lastRequiredIdx = idx;
+    if (p.startsWith('...')) hasRest = true;
+    else if (!hasDepthZeroEquals(p) && !/^[A-Za-z_$][\w$]*\s*\?:/.test(p)) lastRequiredIdx = idx;
   });
 
-  return {
-    requiredArity: lastRequiredIdx + 1,
-    maxArity: hasRest ? Infinity : params.length,
-  };
+  return { requiredArity: lastRequiredIdx + 1, maxArity: hasRest ? Infinity : params.length };
+}
+
+function advancePastDeclaratorExpr(text, startIdx, initialLast = '') {
+  const st = { p: 0, b: 0, c: 0, quote: null };
+  let i = startIdx;
+  let lastNonWs = initialLast;
+  let prevNonWs = '';
+  while (i < text.length) {
+    const ch = text[i];
+    if (st.quote) {
+      if (ch === '\\') i += 2;
+      else {
+        if (ch === st.quote) st.quote = null;
+        i++;
+      }
+      continue;
+    }
+    if (st.p === 0 && st.b === 0 && st.c === 0) {
+      if (ch === ';' || ch === ',') break;
+      if (ch === '\n' && lastNonWs !== ',' && lastNonWs !== '=' && !(prevNonWs === '=' && lastNonWs === '>')) break;
+    }
+    stepDepthState(st, ch);
+    if (!/[ \t\r\n]/.test(ch)) {
+      prevNonWs = lastNonWs;
+      lastNonWs = ch;
+    }
+    i++;
+  }
+  return i;
 }
 
 function parseVarDeclarators(text, startIdx) {
   const results = [];
   let i = startIdx;
-  const len = text.length;
   const skipWs = () => {
-    while (i < len && /[ \t\r\n]/.test(text[i])) i++;
+    while (i < text.length && /[ \t\r\n]/.test(text[i])) i++;
   };
 
-  while (i < len) {
+  while (i < text.length) {
     skipWs();
-    if (i >= len || text[i] === ';') break;
+    if (i >= text.length || text[i] === ';') break;
     const idMatch = text.slice(i).match(/^([A-Za-z_$][\w$]*)/);
     if (!idMatch) {
-      let parenDepth = 0;
-      let bracketDepth = 0;
-      let braceDepth = 0;
-      let quote = null;
-      let lastNonWs = '';
-      while (i < len) {
-        const ch = text[i];
-        if (quote) {
-          if (ch === '\\') {
-            i += 2;
-            continue;
-          }
-          if (ch === quote) quote = null;
-          i++;
-          continue;
-        }
-        if (ch === "'" || ch === '"' || ch === '`') {
-          quote = ch;
-          lastNonWs = ch;
-          i++;
-          continue;
-        }
-        if (ch === '(') parenDepth++;
-        else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
-        else if (ch === '[') bracketDepth++;
-        else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
-        else if (ch === '{') braceDepth++;
-        else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
-        else if (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
-          if (ch === ';' || ch === ',') break;
-          if (ch === '\n' && lastNonWs !== ',' && lastNonWs !== '=') break;
-        }
-        if (!/[ \t\r\n]/.test(ch)) lastNonWs = ch;
-        i++;
-      }
-      if (i < len && text[i] === ',') {
+      i = advancePastDeclaratorExpr(text, i, '');
+      if (text[i] === ',') {
         i++;
         continue;
       }
@@ -1120,7 +1057,7 @@ function parseVarDeclarators(text, startIdx) {
     skipWs();
 
     let info = { name, kind: 'binding', requiredArity: null, maxArity: null };
-    if (i < len && text[i] === '=' && text[i + 1] !== '=') {
+    if (i < text.length && text[i] === '=' && text[i + 1] !== '=') {
       i++;
       skipWs();
       const asyncMatch = text.slice(i).match(/^async\s+/);
@@ -1140,50 +1077,10 @@ function parseVarDeclarators(text, startIdx) {
       } else if (/^[A-Za-z_$][\w$]*\s*=>/.test(fnSlice)) {
         info = { name, kind: 'function', requiredArity: 1, maxArity: 1 };
       }
-
-      let parenDepth = 0;
-      let bracketDepth = 0;
-      let braceDepth = 0;
-      let quote = null;
-      let lastNonWs = '=';
-      let prevNonWs = '';
-      while (i < len) {
-        const ch = text[i];
-        if (quote) {
-          if (ch === '\\') {
-            i += 2;
-            continue;
-          }
-          if (ch === quote) quote = null;
-          i++;
-          continue;
-        }
-        if (ch === "'" || ch === '"' || ch === '`') {
-          quote = ch;
-          prevNonWs = lastNonWs;
-          lastNonWs = ch;
-          i++;
-          continue;
-        }
-        if (ch === '(') parenDepth++;
-        else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
-        else if (ch === '[') bracketDepth++;
-        else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
-        else if (ch === '{') braceDepth++;
-        else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
-        else if (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
-          if (ch === ';' || ch === ',') break;
-          if (ch === '\n' && lastNonWs !== ',' && lastNonWs !== '=' && !(prevNonWs === '=' && lastNonWs === '>')) break;
-        }
-        if (!/[ \t\r\n]/.test(ch)) {
-          prevNonWs = lastNonWs;
-          lastNonWs = ch;
-        }
-        i++;
-      }
+      i = advancePastDeclaratorExpr(text, i, '=');
     }
     results.push(info);
-    if (i < len && text[i] === ',') {
+    if (text[i] === ',') {
       i++;
       continue;
     }
