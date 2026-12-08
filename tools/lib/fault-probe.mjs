@@ -106,7 +106,15 @@ export function resolveRuntimeInvocation(driverPath, { runtime = null, extraArgs
 function copyWorkspaceTree(srcDir, dstDir) {
   fs.mkdirSync(dstDir, { recursive: true });
   for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
-    if (entry.name === '.git' || entry.name === 'node_modules' || entry.name === 'dist') continue;
+    if (
+      entry.name === '.git' ||
+      entry.name === 'node_modules' ||
+      entry.name === 'dist' ||
+      entry.name === '__pycache__' ||
+      entry.name === '.pytest_cache'
+    ) {
+      continue;
+    }
     const srcAbs = path.join(srcDir, entry.name);
     const dstAbs = path.join(dstDir, entry.name);
     if (entry.isDirectory()) {
@@ -142,11 +150,6 @@ export function mutateProductContent(content, filePath = '', hunks = []) {
     if (Array.isArray(h?.modifiedNewLines)) {
       for (const ln of h.modifiedNewLines) {
         if (Number.isInteger(ln) && ln >= 1 && ln <= lines.length) hunkLines.add(ln - 1);
-      }
-    }
-    if (Number.isInteger(h?.newStart) && Number.isInteger(h?.newEnd)) {
-      for (let ln = h.newStart; ln <= Math.min(h.newEnd, lines.length); ln++) {
-        if (ln >= 1) hunkLines.add(ln - 1);
       }
     }
   }
@@ -515,6 +518,7 @@ export function runFaultProbe({
       const baseInv = resolveRuntimeInvocation(probeDriver, { runtime });
       const baseProc = spawnSync(baseInv.command, baseInv.args, {
         cwd: tmpWorkspace,
+        env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
         encoding: 'utf8',
         shell: false,
         timeout: timeoutMs,
@@ -589,6 +593,7 @@ export function runFaultProbe({
         const inv = resolveRuntimeInvocation(probeDriver, { runtime });
         const proc = spawnSync(inv.command, inv.args, {
           cwd: tmpWorkspace,
+          env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
           encoding: 'utf8',
           shell: false,
           timeout: timeoutMs,
