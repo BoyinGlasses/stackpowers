@@ -397,8 +397,13 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
   const target = String(prRef).trim();
 
   const tryView = (fields) => {
+    const isWinCmd = process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin);
+    const exe = isWinCmd ? 'cmd.exe' : bin;
+    const args = isWinCmd
+      ? ['/d', '/c', bin, 'pr', 'view', target, '--json', fields]
+      : ['pr', 'view', target, '--json', fields];
     try {
-      const stdout = execFileSync(bin, ['pr', 'view', target, '--json', fields], {
+      const stdout = execFileSync(exe, args, {
         cwd,
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
