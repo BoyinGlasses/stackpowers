@@ -493,33 +493,48 @@ function foldDiacritics(str) {
     .toLowerCase();
 }
 
-let cachedRouteRegexes = null;
+let cachedFastRouteRegexes = null;
+let cachedHeavyRouteRegexes = null;
 
-function getRouteRegexes() {
-  if (cachedRouteRegexes) return cachedRouteRegexes;
+function getFastRouteRegexes() {
+  if (cachedFastRouteRegexes) return cachedFastRouteRegexes;
+  const MUTATING_VERB_SRC =
+    'fix|implement|add|change|edit|refactor|build|write|update|patch|modify|create|remove|delete|merge|deploy|push|ship';
+  cachedFastRouteRegexes = {
+    readOnlyExplainStart:
+      /^(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|tell\s+me)\s+)*(?:explain|analyze|analyse|why|how|what\s+(?:does|is|are|did|causes?|happens?|happened)|where\s+(?:is|are|does)|trace|describe|summarize|walk\s+(?:me\s+)?through)\b/,
+    viExplainStart:
+      /^(?:(?:hay|vui\s+long|giup\s+(?:minh|toi)|cho\s+(?:minh|toi)\s+hoi)\s+)*(?:giai\s+thich|phan\s+tich|mo\s+ta|tom\s+tat|tai\s+sao|vi\s+sao)\b/,
+    hasWriteConjunction:
+      /\b(?:and|then|also)\s+(?:(?:please|kindly|just)\s+)?(?:fix|implement|add|change|edit|refactor|build|write|update|patch|modify|create|remove|delete)\b/,
+    viWriteConjunction:
+      /\b(?:va|roi|sau\s+do|dong\s+thoi)\s+(?:(?:hay|vui\s+long|cu)\s+)*(?:sua|fix|trien\s+khai|implement|code|viet\s+code|them|chinh\s+sua|cap\s+nhat|xay\s+dung|tao\s+file|xoa|refactor)\b|\b(?:trien\s+khai|code|sua)\s+luon\b/,
+    hasLeadingWriteImperative:
+      /^(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|kindly)\s+)*(?:fix|implement|add|change|edit|refactor|build|write|update|patch|modify|create|remove|delete)\b/,
+    isReviewRequest:
+      /\b(?:review\s+(?:and\s+explain\b|(?:this|these|that|those|the|my|our|a|an|some|all|eval|pr|diff|code|changes?)\b)|audit\s+(?:this|these|that|those|the|my|our|a|an|some|all|pr|diff|code|changes?)\b)/,
+    viReviewRequest:
+      /^(?:(?:hay|vui\s+long|giup\s+(?:minh|toi))\s+)*(?:danh\s+gia|kiem\s+duyet|nhan\s+xet)\b|\b(?:danh\s+gia|kiem\s+duyet)\s+(?:code|pr|diff|thay\s+doi|ban\s+va|nhanh|chuc\s+nang|file|du\s+an|doan\s+code|ham|nay)\b/,
+    PLAN_LEAD_RE:
+      /^(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|kindly|help\s+me(?:\s+to)?)\s+)*(?:(?:draft|create|write|make|prepare|outline|propose|produce|design|put\s+together|come\s+up\s+with)\s+(?:a|an|the|our|my)?\s*(?:[a-z0-9_-]+\s+){0,3}plan\b|plan\s+(?:out\s+)?(?:how\s+to\b|(?:the|a|an|our|my)\b))/,
+    viPlanLead:
+      /^(?:(?:hay|vui\s+long|giup\s+(?:minh|toi)|minh\s+(?:dang\s+)?muon|toi\s+muon)\s+)*(?:(?:lap|len|viet|tao|de\s+xuat)\s+ke\s+hoach|ke\s+hoach\s+(?:trien\s+khai|thiet\s+ke|thuc\s+hien|cho|ve))\b/,
+    hasPlanWriteConjunction:
+      /\b(?:and|then|also)\s+(?:(?:please|kindly|just)\s+)*(?:implement|code|fix|build|edit|patch|modify|refactor|update|change|add|remove|delete|merge|deploy|ship|write\s+(?:the\s+)?(?:code|tests?|implementation))\b/,
+    viReadOnlyProhibition:
+      /\b(?:khong|dung)\s+(?:sua|chinh\s+sua|thay\s+doi|ghi|tao|xoa)\s+(?:code|file|tap\s+tin|repo|ma\s+nguon)\b|\bchi\s+doc\b/,
+    MUTATING_ACTION_1_RE: new RegExp(
+      String.raw`\b(?:and|then|also|but|yet|instead)\s+(?:(?:please|kindly|just|now|simply|only)\s+)*(?:${MUTATING_VERB_SRC})\b`,
+    ),
+    MUTATING_ACTION_2_RE: new RegExp(
+      String.raw`(?:^|[,;.:\n!?—–]|\s+[-–—]+\s+)\s*(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|kindly|just|now|simply|only)\s+)*(?:${MUTATING_VERB_SRC})\b`,
+    ),
+  };
+  return cachedFastRouteRegexes;
+}
 
-  const readOnlyExplainStart =
-    /^(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|tell\s+me)\s+)*(?:explain|analyze|analyse|why|how|what\s+(?:does|is|are|did|causes?|happens?|happened)|where\s+(?:is|are|does)|trace|describe|summarize|walk\s+(?:me\s+)?through)\b/;
-  const viExplainStart =
-    /^(?:(?:hay|vui\s+long|giup\s+(?:minh|toi)|cho\s+(?:minh|toi)\s+hoi)\s+)*(?:giai\s+thich|phan\s+tich|mo\s+ta|tom\s+tat|tai\s+sao|vi\s+sao)\b/;
-  const hasWriteConjunction =
-    /\b(?:and|then|also)\s+(?:(?:please|kindly|just)\s+)?(?:fix|implement|add|change|edit|refactor|build|write|update|patch|modify|create|remove|delete)\b/;
-  const viWriteConjunction =
-    /\b(?:va|roi|sau\s+do|dong\s+thoi)\s+(?:(?:hay|vui\s+long|cu)\s+)*(?:sua|fix|trien\s+khai|implement|code|viet\s+code|them|chinh\s+sua|cap\s+nhat|xay\s+dung|tao\s+file|xoa|refactor)\b|\b(?:trien\s+khai|code|sua)\s+luon\b/;
-  const hasLeadingWriteImperative =
-    /^(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|kindly)\s+)*(?:fix|implement|add|change|edit|refactor|build|write|update|patch|modify|create|remove|delete)\b/;
-  const isReviewRequest =
-    /\b(?:review\s+(?:and\s+explain\b|(?:this|these|that|those|the|my|our|a|an|some|all|eval|pr|diff|code|changes?)\b)|audit\s+(?:this|these|that|those|the|my|our|a|an|some|all|pr|diff|code|changes?)\b)/;
-  const viReviewRequest =
-    /^(?:(?:hay|vui\s+long|giup\s+(?:minh|toi))\s+)*(?:danh\s+gia|kiem\s+duyet|nhan\s+xet)\b|\b(?:danh\s+gia|kiem\s+duyet)\s+(?:code|pr|diff|thay\s+doi|ban\s+va|nhanh|chuc\s+nang|file|du\s+an|doan\s+code|ham|nay)\b/;
-  const PLAN_LEAD_RE =
-    /^(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|kindly|help\s+me(?:\s+to)?)\s+)*(?:(?:draft|create|write|make|prepare|outline|propose|produce|design|put\s+together|come\s+up\s+with)\s+(?:a|an|the|our|my)?\s*(?:[a-z0-9_-]+\s+){0,3}plan\b|plan\s+(?:out\s+)?(?:how\s+to\b|(?:the|a|an|our|my)\b))/;
-  const viPlanLead =
-    /^(?:(?:hay|vui\s+long|giup\s+(?:minh|toi)|minh\s+(?:dang\s+)?muon|toi\s+muon)\s+)*(?:(?:lap|len|viet|tao|de\s+xuat)\s+ke\s+hoach|ke\s+hoach\s+(?:trien\s+khai|thiet\s+ke|thuc\s+hien|cho|ve))\b/;
-  const hasPlanWriteConjunction =
-    /\b(?:and|then|also)\s+(?:(?:please|kindly|just)\s+)*(?:implement|code|fix|build|edit|patch|modify|refactor|update|change|add|remove|delete|merge|deploy|ship|write\s+(?:the\s+)?(?:code|tests?|implementation))\b/;
-  const viReadOnlyProhibition =
-    /\b(?:khong|dung)\s+(?:sua|chinh\s+sua|thay\s+doi|ghi|tao|xoa)\s+(?:code|file|tap\s+tin|repo|ma\s+nguon)\b|\bchi\s+doc\b/;
+function getHeavyRouteRegexes() {
+  if (cachedHeavyRouteRegexes) return cachedHeavyRouteRegexes;
 
   const SCOPE_NOUN_MOD_SRC =
     '(?:(?:any|all|the|this|existing)\\s+)?(?:(?:source\\s+code|existing\\s+code|code|files?|repo|repository|source)\\s+)?';
@@ -683,18 +698,7 @@ function getRouteRegexes() {
     String.raw`(?:\b(?:and|then|also)\s+|[;.]\s*)(?:(?:please|kindly|just|now|simply|only)\s+)*(?:refactor|simplify|clean\s+up|restructure|rename|extract)\b(?!\s+(?:${SYMPTOM_GUARD_WORD_SRC}\s+){0,3}${SYMPTOM_PREDICATE_SRC}\b)`,
   );
 
-  cachedRouteRegexes = {
-    readOnlyExplainStart,
-    viExplainStart,
-    hasWriteConjunction,
-    viWriteConjunction,
-    hasLeadingWriteImperative,
-    isReviewRequest,
-    viReviewRequest,
-    PLAN_LEAD_RE,
-    viPlanLead,
-    hasPlanWriteConjunction,
-    viReadOnlyProhibition,
+  cachedHeavyRouteRegexes = {
     MATRIX_BEFORE_REL_RE,
     AGENT_SUBJECT_RE,
     REL_STOP_RE,
@@ -709,14 +713,12 @@ function getRouteRegexes() {
     STRIP_NEG_2_RE,
     POLITE_READONLY_RE,
     NOUN_MODIFIER_PHRASE_RE,
-    MUTATING_ACTION_1_RE,
-    MUTATING_ACTION_2_RE,
     MERGE_FORBIDDEN_RE,
     NEGATED_REFACTOR_RE,
     BUG_FIX_LEAD_RE,
     ACTIVE_COORD_REFACTOR_RE,
   };
-  return cachedRouteRegexes;
+  return cachedHeavyRouteRegexes;
 }
 
 export function routePreflight({ prompt = '', repoDir = null, rootDir = null, host = null, skipHostProbe = false } = {}) {
@@ -820,27 +822,9 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
     viPlanLead,
     hasPlanWriteConjunction,
     viReadOnlyProhibition,
-    MATRIX_BEFORE_REL_RE,
-    AGENT_SUBJECT_RE,
-    REL_STOP_RE,
-    NEG_CUE_RE,
-    REPORTING_ZERO_RE,
-    SUBORD_STATE_ZERO_RE,
-    ADV_SUBJ_START_RE,
-    FINITE_NEG_WRITE_RE,
-    CLAUSE_SPLIT_RE,
-    READ_ONLY_PROHIBITION_RE,
-    STRIP_NEG_1_RE,
-    STRIP_NEG_2_RE,
-    POLITE_READONLY_RE,
-    NOUN_MODIFIER_PHRASE_RE,
     MUTATING_ACTION_1_RE,
     MUTATING_ACTION_2_RE,
-    MERGE_FORBIDDEN_RE,
-    NEGATED_REFACTOR_RE,
-    BUG_FIX_LEAD_RE,
-    ACTIVE_COORD_REFACTOR_RE,
-  } = getRouteRegexes();
+  } = getFastRouteRegexes();
 
   const hasAnyWriteConjunction = hasWriteConjunction.test(lower) || viWriteConjunction.test(folded);
   const isReview = isReviewRequest.test(lower) || viReviewRequest.test(folded);
@@ -852,8 +836,24 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
     hasLeadingWriteImperative.test(lower) ||
     /\b(?:fix|implement|write|edit|refactor|patch)\s+(?:after|before)\s+review(?:ing)?\b/.test(lower);
 
-  const maskDescriptiveClauses = (src) =>
-    src
+  const HAS_ANY_NEG_OR_RO_CUE =
+    /\b(?:not|never|cannot|without|no|zero|untouched|read[- ]only|dont|wont|khong|dung|chi\s+doc)|n't|\b(?:refus|forbid|prohibit|disallow|refrain|avoid)/i.test(
+      `${lower} ${folded}`,
+    );
+
+  const maskDescriptiveClauses = (src) => {
+    const {
+      CLAUSE_SPLIT_RE,
+      REPORTING_ZERO_RE,
+      SUBORD_STATE_ZERO_RE,
+      MATRIX_BEFORE_REL_RE,
+      AGENT_SUBJECT_RE,
+      ADV_SUBJ_START_RE,
+      REL_STOP_RE,
+      NEG_CUE_RE,
+      FINITE_NEG_WRITE_RE,
+    } = getHeavyRouteRegexes();
+    return src
       .split(CLAUSE_SPLIT_RE)
       .map((seg, idx) => {
         if (idx % 2 === 1) return seg;
@@ -894,33 +894,32 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
         return (out + s.slice(pos)).replace(/__zero_obs__/g, ' ');
       })
       .join('');
-
-  const HAS_ANY_NEG_OR_RO_CUE =
-    /\b(?:not|never|cannot|without|no|zero|untouched|read[- ]only|dont|wont|khong|dung|chi\s+doc)|n't|\b(?:refus|forbid|prohibit|disallow|refrain|avoid)/i.test(
-      `${lower} ${folded}`,
-    );
+  };
 
   const prohibitionText = HAS_ANY_NEG_OR_RO_CUE ? maskDescriptiveClauses(lower) : lower;
   const hasReadOnlyProhibition =
     HAS_ANY_NEG_OR_RO_CUE &&
-    (READ_ONLY_PROHIBITION_RE.test(prohibitionText) || viReadOnlyProhibition.test(folded));
+    (getHeavyRouteRegexes().READ_ONLY_PROHIBITION_RE.test(prohibitionText) || viReadOnlyProhibition.test(folded));
   const strippedNegations = HAS_ANY_NEG_OR_RO_CUE
-    ? prohibitionText
-        .replace(STRIP_NEG_1_RE, ' __neg_clause__ ')
-        .replace(STRIP_NEG_2_RE, ' __neg_clause__ ')
-        .replace(/\bleave\s+(?:all\s+|the\s+|existing\s+)?(?:files?|code|repo|repository|everything)\s+untouched\b/g, ' __neg_clause__ ')
-        .replace(/\(((?:[^()]|\([^()]*\))*)\)/g, (full, inner, offset, str) => {
-          if (!/(?:__neg_clause__|\bread[- ]only\b)/.test(inner)) return full;
-          const remainder = inner
-            .replace(/__neg_clause__/g, ' ')
-            .replace(POLITE_READONLY_RE, ' ')
-            .replace(/[\s,;:.!?]+/g, '');
-          if (remainder !== '') return full;
-          const after = str.slice(offset + full.length);
-          return NOUN_MODIFIER_PHRASE_RE.test(after) ? ' ' : '; ';
-        })
-        .replace(/__neg_clause__/g, ' ')
-        .replace(/\bmerge[- ]ready\b/g, ' ')
+    ? (() => {
+        const { STRIP_NEG_1_RE, STRIP_NEG_2_RE, POLITE_READONLY_RE, NOUN_MODIFIER_PHRASE_RE } = getHeavyRouteRegexes();
+        return prohibitionText
+          .replace(STRIP_NEG_1_RE, ' __neg_clause__ ')
+          .replace(STRIP_NEG_2_RE, ' __neg_clause__ ')
+          .replace(/\bleave\s+(?:all\s+|the\s+|existing\s+)?(?:files?|code|repo|repository|everything)\s+untouched\b/g, ' __neg_clause__ ')
+          .replace(/\(((?:[^()]|\([^()]*\))*)\)/g, (full, inner, offset, str) => {
+            if (!/(?:__neg_clause__|\bread[- ]only\b)/.test(inner)) return full;
+            const remainder = inner
+              .replace(/__neg_clause__/g, ' ')
+              .replace(POLITE_READONLY_RE, ' ')
+              .replace(/[\s,;:.!?]+/g, '');
+            if (remainder !== '') return full;
+            const after = str.slice(offset + full.length);
+            return NOUN_MODIFIER_PHRASE_RE.test(after) ? ' ' : '; ';
+          })
+          .replace(/__neg_clause__/g, ' ')
+          .replace(/\bmerge[- ]ready\b/g, ' ');
+      })()
     : lower.replace(/\bmerge[- ]ready\b/g, ' ');
   const conditionalMainMatch = lower.match(/^(?:if|when|while|whenever|assuming|given)\b(?:[^,;.:\n!?—–]|\.(?=\S))*[,;:]\s*(.+)$/);
   const actionScanText = isPurePlanRequest
@@ -1020,7 +1019,7 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
   ) {
     route = 'pr-finishing';
     rigor = 'verified';
-    const mergeForbidden = MERGE_FORBIDDEN_RE.test(prohibitionText);
+    const mergeForbidden = HAS_ANY_NEG_OR_RO_CUE && getHeavyRouteRegexes().MERGE_FORBIDDEN_RE.test(prohibitionText);
     endpoint = !mergeForbidden && /\bmerge\b/.test(prohibitionText) && !/\bmerge[- ]ready\b/.test(lower) ? 'merged' : 'merge-ready';
   } else if (
     /\b(fast|faster|slow|latency|throughput|memory|optimize|speed\s+up|perf|performance)\b/.test(lower) ||
@@ -1036,6 +1035,7 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
   } else if (
     /\b(refactor|simplify|clean\s+up|restructure|rename|extract)\b/.test(lower) &&
     (() => {
+      const { NEGATED_REFACTOR_RE, BUG_FIX_LEAD_RE, ACTIVE_COORD_REFACTOR_RE } = getHeavyRouteRegexes();
       const refactorTestText = HAS_ANY_NEG_OR_RO_CUE ? lower.replace(NEGATED_REFACTOR_RE, ' ') : lower;
       if (BUG_FIX_LEAD_RE.test(lower) && !ACTIVE_COORD_REFACTOR_RE.test(refactorTestText)) {
         return false;
