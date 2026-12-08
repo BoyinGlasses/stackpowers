@@ -1,0 +1,583 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+import {
+  isExemptStatePath,
+  isTestOrVerifierFile,
+  normalizePosix,
+  parseUnifiedDiff,
+  readGitFileAtRef,
+  resolveGitWorktreeRoot,
+  verifyGitRef,
+} from './diff-core.mjs';
+
+const CRASH_PATTERNS = [
+  /\bSyntaxError\b/,
+  /\bReferenceError\b/,
+  /\bERR_MODULE_NOT_FOUND\b/,
+  /\bCannot find module\b/,
+  /\bCannot find package\b/,
+  /\bImportError\b/,
+  /\bModuleNotFoundError\b/,
+  /\bIndentationError\b/,
+  /\bNameError:\s+name\b/,
+  /\bcannot find package\b/,
+  /\bundefined:\s+[A-Za-z_]/,
+  /\berror\[E04(?:25|32|33)\]/,
+];
+
+function probeBinaryAvailable(bin, args = ['--version']) {
+  try {
+    const res = spawnSync(bin, args, { encoding: 'utf8', shell: false, timeout: 4000 });
+    return !res.error && res.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveRuntimeInvocation(driverPath, { runtime = null, extraArgs = [] } = {}) {
+  const ext = path.extname(driverPath).toLowerCase();
+  const effectiveRuntime =
+    runtime ||
+    (ext === '.mjs' || ext === '.js' || ext === '.cjs'
+      ? 'node'
+      : ext === '.py'
+        ? 'python'
+        : ext === '.go'
+          ? 'go'
+          : ext === '.ps1'
+            ? 'pwsh'
+            : ext === '.sh'
+              ? 'sh'
+              : 'exec');
+
+  if (effectiveRuntime === 'node') {
+    return { ok: true, runtime: 'node', command: process.execPath, args: [driverPath, ...extraArgs] };
+  }
+
+  if (effectiveRuntime === 'python') {
+    for (const candidate of process.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python']) {
+      if (probeBinaryAvailable(candidate, ['--version'])) {
+        return { ok: true, runtime: 'python', command: candidate, args: [driverPath, ...extraArgs] };
+      }
+    }
+    return {
+      ok: false,
+      runtime: 'python',
+      error: 'Python runtime unavailable on PATH (E10)',
+    };
+  }
+
+  if (effectiveRuntime === 'go') {
+    if (!probeBinaryAvailable('go', ['version'])) {
+      return { ok: false, runtime: 'go', error: 'Go runtime unavailable on PATH (E10)' };
+    }
+    return { ok: true, runtime: 'go', command: 'go', args: ['run', driverPath, ...extraArgs] };
+  }
+
+  if (effectiveRuntime === 'cargo') {
+    if (!probeBinaryAvailable('cargo', ['--version'])) {
+      return { ok: false, runtime: 'cargo', error: 'Cargo runtime unavailable on PATH (E10)' };
+    }
+    return { ok: true, runtime: 'cargo', command: 'cargo', args: ['test', ...extraArgs] };
+  }
+
+  if (effectiveRuntime === 'pwsh') {
+    const bin = probeBinaryAvailable('pwsh', ['-Version'])
+      ? 'pwsh'
+      : process.platform === 'win32' && probeBinaryAvailable('powershell.exe', ['-Command', '$PSVersionTable.PSVersion'])
+        ? 'powershell.exe'
+        : null;
+    if (!bin) return { ok: false, runtime: 'pwsh', error: 'PowerShell runtime unavailable on PATH (E10)' };
+    return { ok: true, runtime: 'pwsh', command: bin, args: ['-NoProfile', '-File', driverPath, ...extraArgs] };
+  }
+
+  if (effectiveRuntime === 'sh') {
+    if (!probeBinaryAvailable('sh', ['-c', 'exit 0'])) {
+      return { ok: false, runtime: 'sh', error: 'POSIX sh runtime unavailable on PATH (E10)' };
+    }
+    return { ok: true, runtime: 'sh', command: 'sh', args: [driverPath, ...extraArgs] };
+  }
+
+  return { ok: true, runtime: 'exec', command: driverPath, args: [...extraArgs] };
+}
+
+function copyWorkspaceTree(srcDir, dstDir) {
+  fs.mkdirSync(dstDir, { recursive: true });
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    if (entry.name === '.git' || entry.name === 'node_modules' || entry.name === 'dist') continue;
+    const srcAbs = path.join(srcDir, entry.name);
+    const dstAbs = path.join(dstDir, entry.name);
+    if (entry.isDirectory()) {
+      copyWorkspaceTree(srcAbs, dstAbs);
+    } else if (entry.isFile()) {
+      fs.copyFileSync(srcAbs, dstAbs);
+    }
+  }
+}
+
+function isCrashOutput(outputText) {
+  return CRASH_PATTERNS.some((re) => re.test(outputText));
+}
+
+function mutateProductContent(content, filePath = '') {
+  const lines = content.split(/\r?\n/);
+  const variants = [];
+  const isPy = /\.py$/i.test(filePath);
+
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx];
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('#') || /^(?:import|from|export\s+\{)/.test(trimmed)) {
+      continue;
+    }
+
+    const replacements = [
+      [/\breturn\s+true\b/, 'return false'],
+      [/\breturn\s+false\b/, 'return true'],
+      ...(isPy
+        ? [
+            [/\breturn\s+True\b/, 'return False'],
+            [/\breturn\s+False\b/, 'return True'],
+            [/\braise\s+\w+(?:\([^)]*\))?/, 'return True'],
+          ]
+        : [[/\bthrow\s+new\s+\w+\([^)]*\)/, 'return true']]),
+      [/===/, '!=='],
+      [/!==/, '==='],
+      [/==/, '!='],
+      [/!=/, '=='],
+      [/>=/, '<'],
+      [/<=/, '>'],
+      [/\+/, '-'],
+      [/\breturn\s+(['"`])([^'"`]+)\1/, (_, q) => `return ${q}__sp_fault_probe__${q}`],
+      [/\breturn\s+(\d+)\b/, (_, n) => `return ${Number(n) + 997}`],
+      [/\breturn\s+([A-Za-z_$][\w$]*)\s*([;}]|$)/, (_, _id, tail) => (isPy ? 'return None' : `return null${tail}`)],
+    ];
+
+    for (const [pattern, replacement] of replacements) {
+      if (pattern.test(line)) {
+        const nextLines = [...lines];
+        nextLines[idx] = line.replace(pattern, replacement);
+        if (nextLines[idx] !== line) {
+          variants.push({ line: idx + 1, mutatedContent: nextLines.join('\n') });
+          break;
+        }
+      }
+    }
+    if (variants.length >= 4) break;
+  }
+
+  return variants;
+}
+
+export function runFaultProbe({
+  repoDir = null,
+  driverPath = null,
+  runtime = null,
+  mode = 'auto',
+  route = null,
+  base = 'HEAD~1',
+  negativeControlPath = null,
+  unauthorizedProbe = false,
+  contract = null,
+  timeoutMs = 30000,
+} = {}) {
+  const resolvedRepo = path.resolve(repoDir || process.cwd());
+  if (!fs.existsSync(resolvedRepo) || !fs.statSync(resolvedRepo).isDirectory()) {
+    return {
+      ok: false,
+      verdict: 'BLOCKED',
+      exitCode: 2,
+      code: 'REPO_NOT_FOUND',
+      error: `Repository directory does not exist: ${repoDir || resolvedRepo}`,
+    };
+  }
+
+  const effectiveDriver =
+    (typeof driverPath === 'string' && driverPath.trim()) ||
+    (typeof contract?.verification === 'object' && contract.verification?.driver) ||
+    null;
+
+  if (!effectiveDriver) {
+    return {
+      ok: false,
+      verdict: 'BLOCKED',
+      exitCode: 2,
+      code: 'DRIVER_MISSING',
+      error: 'fault-probe requires --driver <path> (or contract.verification.driver)',
+    };
+  }
+
+  const absDriver = path.isAbsolute(effectiveDriver)
+    ? path.resolve(effectiveDriver)
+    : path.resolve(resolvedRepo, effectiveDriver);
+  if (!fs.existsSync(absDriver) || !fs.statSync(absDriver).isFile()) {
+    return {
+      ok: false,
+      verdict: 'BLOCKED',
+      exitCode: 2,
+      code: 'DRIVER_NOT_FOUND',
+      error: `Driver file not found: ${effectiveDriver}`,
+    };
+  }
+
+  const relDriver = path.relative(resolvedRepo, absDriver);
+  const driverInsideRepo = !relDriver.startsWith('..') && !path.isAbsolute(relDriver);
+
+  let effectiveMode = mode;
+  if (!effectiveMode || effectiveMode === 'auto') {
+    if (negativeControlPath || unauthorizedProbe) {
+      effectiveMode = 'negative-control';
+    } else if (route === 'bug-fix') {
+      effectiveMode = 'base-red';
+    } else {
+      effectiveMode = 'hunk-revert';
+    }
+  }
+
+  if (!new Set(['base-red', 'negative-control', 'hunk-revert']).has(effectiveMode)) {
+    return {
+      ok: false,
+      verdict: 'BLOCKED',
+      exitCode: 2,
+      code: 'INVALID_MODE',
+      error: `Invalid --mode "${effectiveMode}": expected base-red|negative-control|hunk-revert|auto`,
+    };
+  }
+
+  // First verify runtime availability & positive HEAD pass
+  const headInv = resolveRuntimeInvocation(absDriver, { runtime });
+  if (!headInv.ok) {
+    return {
+      ok: false,
+      verdict: 'BLOCKED',
+      exitCode: 2,
+      code: 'E10_RUNTIME_UNAVAILABLE',
+      runtime: headInv.runtime,
+      error: headInv.error,
+    };
+  }
+
+  const posProc = spawnSync(headInv.command, headInv.args, {
+    cwd: resolvedRepo,
+    encoding: 'utf8',
+    shell: false,
+    timeout: timeoutMs,
+  });
+  if (posProc.error) {
+    return {
+      ok: false,
+      verdict: 'BLOCKED',
+      exitCode: 2,
+      code: 'E10_SPAWN_ERROR',
+      error: posProc.error.message,
+    };
+  }
+  if (posProc.status !== 0) {
+    return {
+      ok: false,
+      verdict: 'FAIL',
+      exitCode: 1,
+      mode: effectiveMode,
+      code: 'HEAD_VERIFIER_FAILED',
+      error: `Positive verifier failed on current HEAD (exit ${posProc.status}) before fault probing`,
+      stdout: String(posProc.stdout || '').trim(),
+      stderr: String(posProc.stderr || '').trim(),
+    };
+  }
+
+  // Mode 1: negative-control / E20 unauthorized-actor probe
+  if (effectiveMode === 'negative-control') {
+    let absNeg = null;
+    const extraArgs = [];
+    const env = { ...process.env };
+    if (negativeControlPath) {
+      absNeg = path.isAbsolute(negativeControlPath)
+        ? path.resolve(negativeControlPath)
+        : path.resolve(resolvedRepo, negativeControlPath);
+      if (!fs.existsSync(absNeg) || !fs.statSync(absNeg).isFile()) {
+        return {
+          ok: false,
+          verdict: 'BLOCKED',
+          exitCode: 2,
+          mode: effectiveMode,
+          code: 'NEGATIVE_CONTROL_NOT_FOUND',
+          error: `Negative control file not found: ${negativeControlPath}`,
+        };
+      }
+      let relNeg = path.relative(path.dirname(absDriver), absNeg).replace(/\\/g, '/');
+      if (!relNeg.startsWith('.')) relNeg = `./${relNeg}`;
+      extraArgs.push(relNeg);
+      env.SP_NEGATIVE_CONTROL_PATH = absNeg;
+    }
+    if (unauthorizedProbe) {
+      env.SP_UNAUTHORIZED_PROBE = '1';
+    }
+    if (!negativeControlPath && !unauthorizedProbe) {
+      return {
+        ok: false,
+        verdict: 'BLOCKED',
+        exitCode: 2,
+        mode: effectiveMode,
+        code: 'MISSING_NEGATIVE_INPUT',
+        error: 'negative-control mode requires --negative-control <path> or --unauthorized-probe',
+      };
+    }
+
+    const negInv = resolveRuntimeInvocation(absDriver, { runtime, extraArgs });
+    const negProc = spawnSync(negInv.command, negInv.args, {
+      cwd: resolvedRepo,
+      env,
+      encoding: 'utf8',
+      shell: false,
+      timeout: timeoutMs,
+    });
+    const combinedOut = `${negProc.stdout || ''}\n${negProc.stderr || ''}`;
+    if (negProc.status === 0) {
+      const failCode = unauthorizedProbe ? 'E20_UNPROVEN_GUARD' : 'E05_TAUTOLOGICAL_VERIFIER';
+      return {
+        ok: false,
+        verdict: 'FAIL',
+        exitCode: 1,
+        mode: effectiveMode,
+        code: failCode,
+        fault_caught: false,
+        error: unauthorizedProbe
+          ? 'Verifier exited 0 under unauthorized-actor probe (E20 guard unproven)'
+          : 'Verifier exited 0 against negative control (tautological verifier)',
+      };
+    }
+    if (isCrashOutput(combinedOut)) {
+      return {
+        ok: false,
+        verdict: 'FAIL',
+        exitCode: 1,
+        mode: effectiveMode,
+        code: 'E05_INVALID_RED_CRASH',
+        fault_caught: false,
+        error: 'Negative control crashed with syntax/import/reference error instead of clean assertion failure',
+      };
+    }
+    return {
+      ok: true,
+      verdict: 'PASS',
+      exitCode: 0,
+      mode: effectiveMode,
+      runtime: negInv.runtime,
+      fault_caught: true,
+      negative_exit_status: negProc.status,
+    };
+  }
+
+  // Modes requiring git history: base-red & hunk-revert
+  const gitRoot = resolveGitWorktreeRoot(resolvedRepo);
+  if (!gitRoot) {
+    return {
+      ok: false,
+      verdict: 'BLOCKED',
+      exitCode: 2,
+      mode: effectiveMode,
+      code: 'NOT_A_GIT_REPO',
+      error: `${effectiveMode} requires a git repository with base commit "${base}"`,
+    };
+  }
+  const baseCheck = verifyGitRef(gitRoot, base);
+  if (!baseCheck.ok) {
+    return {
+      ok: false,
+      verdict: 'BLOCKED',
+      exitCode: 2,
+      mode: effectiveMode,
+      code: 'INVALID_BASE_REF',
+      error: baseCheck.error,
+    };
+  }
+
+  let diffText = '';
+  try {
+    diffText = execFileSync('git', ['-C', gitRoot, '-c', 'core.quotePath=false', 'diff', '--find-renames', base, 'HEAD'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 10000,
+    });
+    if (!diffText.trim()) {
+      diffText = execFileSync('git', ['-C', gitRoot, '-c', 'core.quotePath=false', 'diff', '--find-renames', 'HEAD'], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 10000,
+      });
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      verdict: 'BLOCKED',
+      exitCode: 2,
+      mode: effectiveMode,
+      code: 'GIT_DIFF_FAILED',
+      error: err.message,
+    };
+  }
+
+  const parsedDiff = parseUnifiedDiff(diffText);
+  const productFiles = parsedDiff.filter(
+    (f) => !isTestOrVerifierFile(f.file) && !isExemptStatePath(f.file, contract || {}),
+  );
+
+  if (productFiles.length === 0) {
+    return {
+      ok: false,
+      verdict: 'BLOCKED',
+      exitCode: 2,
+      mode: effectiveMode,
+      code: 'NO_PRODUCT_DIFF',
+      error: `No changed non-test product files found between ${base} and HEAD`,
+    };
+  }
+
+  const tmpWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-fault-probe-'));
+  try {
+    copyWorkspaceTree(gitRoot, tmpWorkspace);
+    const probeDriver = driverInsideRepo ? path.join(tmpWorkspace, relDriver) : absDriver;
+
+    // Mode 2: base-red (bug-fix)
+    if (effectiveMode === 'base-red') {
+      for (const pf of productFiles) {
+        const targetAbs = path.join(tmpWorkspace, pf.file);
+        if (pf.status === 'added') {
+          fs.rmSync(targetAbs, { force: true });
+        } else {
+          const oldRel = pf.oldFile || pf.renameFrom || pf.file;
+          const oldContent = readGitFileAtRef(gitRoot, base, oldRel);
+          if (oldContent !== null) {
+            fs.mkdirSync(path.dirname(targetAbs), { recursive: true });
+            fs.writeFileSync(targetAbs, oldContent, 'utf8');
+          }
+        }
+      }
+
+      const baseInv = resolveRuntimeInvocation(probeDriver, { runtime });
+      const baseProc = spawnSync(baseInv.command, baseInv.args, {
+        cwd: tmpWorkspace,
+        encoding: 'utf8',
+        shell: false,
+        timeout: timeoutMs,
+      });
+      const combined = `${baseProc.stdout || ''}\n${baseProc.stderr || ''}`;
+
+      if (baseProc.status === 0) {
+        return {
+          ok: false,
+          verdict: 'FAIL',
+          exitCode: 1,
+          mode: 'base-red',
+          code: 'E05_TAUTOLOGICAL_VERIFIER',
+          red_on_base: false,
+          error: `Verifier exited 0 on unfixed base (${base}) — test does not falsify the bug`,
+        };
+      }
+
+      if (isCrashOutput(combined)) {
+        return {
+          ok: false,
+          verdict: 'FAIL',
+          exitCode: 1,
+          mode: 'base-red',
+          code: 'E05_INVALID_RED_CRASH',
+          red_on_base: false,
+          crash_rejected: true,
+          error: 'Verifier failed on base due to syntax/import/reference crash rather than behavioral assertion',
+          observed: combined.trim().slice(0, 500),
+        };
+      }
+
+      return {
+        ok: true,
+        verdict: 'PASS',
+        exitCode: 0,
+        mode: 'base-red',
+        runtime: baseInv.runtime,
+        red_on_base: true,
+        crash_rejected: false,
+        base_exit_status: baseProc.status,
+        probed_files: productFiles.map((f) => f.file),
+      };
+    }
+
+    // Mode 3: hunk-revert / fault-mutation (feature, refactor, performance, E20 auth-guard)
+    const isAuthSurface = productFiles.some((f) => /(?:auth|acl|perm|role|tenant|guard|admin)/i.test(f.file));
+    let probesAttempted = 0;
+    let probesCaught = 0;
+
+    for (const pf of productFiles) {
+      const targetAbs = path.join(tmpWorkspace, pf.file);
+      if (!fs.existsSync(targetAbs) || !fs.statSync(targetAbs).isFile()) continue;
+      const originalText = fs.readFileSync(targetAbs, 'utf8');
+
+      // Candidate 1: revert modified existing file to base if it existed at base
+      const candidates = [];
+      if (pf.status === 'modified') {
+        const baseText = readGitFileAtRef(gitRoot, base, pf.oldFile || pf.file);
+        if (baseText !== null && baseText !== originalText) {
+          candidates.push({ kind: 'base-revert', content: baseText });
+        }
+      }
+      // Candidate 2+: behavioral mutations on product lines (safe for brand-new feature exports & refactors)
+      for (const mut of mutateProductContent(originalText, pf.file)) {
+        candidates.push({ kind: `line-${mut.line}-mutation`, content: mut.mutatedContent });
+      }
+
+      for (const cand of candidates) {
+        fs.writeFileSync(targetAbs, cand.content, 'utf8');
+        const inv = resolveRuntimeInvocation(probeDriver, { runtime });
+        const proc = spawnSync(inv.command, inv.args, {
+          cwd: tmpWorkspace,
+          encoding: 'utf8',
+          shell: false,
+          timeout: timeoutMs,
+        });
+        fs.writeFileSync(targetAbs, originalText, 'utf8');
+
+        const out = `${proc.stdout || ''}\n${proc.stderr || ''}`;
+        // Skip candidate if base-revert caused an ImportError on a newly added symbol, try line mutations instead
+        if (cand.kind === 'base-revert' && proc.status !== 0 && isCrashOutput(out)) {
+          continue;
+        }
+        probesAttempted++;
+        if (proc.status !== 0 && !isCrashOutput(out)) {
+          probesCaught++;
+          break;
+        }
+      }
+    }
+
+    if (probesAttempted === 0 || probesCaught === 0) {
+      const failCode = isAuthSurface ? 'E20_UNPROVEN_GUARD' : 'E05_TAUTOLOGICAL_VERIFIER';
+      return {
+        ok: false,
+        verdict: 'FAIL',
+        exitCode: 1,
+        mode: 'hunk-revert',
+        code: failCode,
+        fault_caught: false,
+        probes_attempted: probesAttempted,
+        probes_caught: probesCaught,
+        error: `Verifier stayed green (exit 0) across ${probesAttempted} product fault/hunk-revert probe(s)`,
+      };
+    }
+
+    return {
+      ok: true,
+      verdict: 'PASS',
+      exitCode: 0,
+      mode: 'hunk-revert',
+      runtime: headInv.runtime,
+      fault_caught: true,
+      probes_attempted: probesAttempted,
+      probes_caught: probesCaught,
+      probed_files: productFiles.map((f) => f.file),
+    };
+  } finally {
+    fs.rmSync(tmpWorkspace, { recursive: true, force: true });
+  }
+}
