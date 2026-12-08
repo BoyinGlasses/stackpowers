@@ -57,6 +57,39 @@ function cloneGraph(graph) {
   return JSON.parse(JSON.stringify(graph));
 }
 
+function resolveStackpowersDir(repoDir = null, graphPath = null) {
+  if (repoDir && fs.existsSync(repoDir)) {
+    return path.join(path.resolve(repoDir), '.stackpowers');
+  }
+  if (graphPath) {
+    const dir = path.dirname(path.resolve(graphPath));
+    if (path.basename(dir) === '.stackpowers') return dir;
+    return path.join(dir, '.stackpowers');
+  }
+  return null;
+}
+
+export function appendDecisionLog({ repoDir = null, graphPath = null, graphId = '-', taskId = '-', action, actor = 'orchestrator', detail = '' }) {
+  const spDir = resolveStackpowersDir(repoDir, graphPath);
+  if (!spDir) return null;
+  const runsDir = path.join(spDir, 'runs');
+  const tsvPath = path.join(runsDir, 'decisions.tsv');
+  const sanitize = (v) => String(v ?? '-').replace(/[\t\r\n]+/g, ' ').trim() || '-';
+  const header = 'timestamp\tgraph_id\ttask_id\taction\tactor\tdetail\n';
+  const row = `${new Date().toISOString()}\t${sanitize(graphId)}\t${sanitize(taskId)}\t${sanitize(action)}\t${sanitize(actor)}\t${sanitize(detail)}\n`;
+  try {
+    fs.mkdirSync(runsDir, { recursive: true });
+    if (!fs.existsSync(tsvPath)) {
+      fs.writeFileSync(tsvPath, header + row, 'utf8');
+    } else {
+      fs.appendFileSync(tsvPath, row, 'utf8');
+    }
+    return tsvPath;
+  } catch {
+    return null;
+  }
+}
+
 function readJsonSafe(filePath) {
   const abs = path.resolve(filePath);
   if (!fs.existsSync(abs)) {
@@ -368,6 +401,26 @@ export function computeReadyQueue(graph, { repoDir = null, baseDir = null } = {}
   }
 
   const wtBase = baseDir ? path.resolve(baseDir) : repoDir ? path.resolve(repoDir) : null;
+  if (graph.hold && graph.hold.active === true) {
+    const holdBlocked = graph.nodes
+      .filter((n) => n.state === 'PENDING' || n.state === 'READY')
+      .map((n) => ({
+        id: n.id,
+        state: n.state,
+        reasons: [`Andon hold active: ${graph.hold.reason || 'graph frozen'}`],
+      }));
+    return {
+      ok: true,
+      exitCode: 0,
+      graph_id: graph.graph_id,
+      hold: graph.hold,
+      ready: [],
+      ready_ids: [],
+      ready_nodes: [],
+      blocked: holdBlocked,
+    };
+  }
+
   const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
   const lockedBranches = new Set();
   const lockedWorktrees = new Set();
@@ -432,7 +485,49 @@ export function computeReadyQueue(graph, { repoDir = null, baseDir = null } = {}
 
 export const getReadyQueue = computeReadyQueue;
 
-export function detectWaitVsStall(graph, { ciData = null, stallThresholdMs = 300000, now = null } = {}) {
+function probePhysicalSideEffectMs(node, repoDir) {
+  if (!repoDir || !fs.existsSync(repoDir)) return NaN;
+  const absRepo = path.resolve(repoDir);
+  let latestMs = NaN;
+  const consider = (ms) => {
+    if (Number.isFinite(ms) && (!Number.isFinite(latestMs) || ms > latestMs)) {
+      latestMs = ms;
+    }
+  };
+
+  if (isNonEmptyString(node.evidence_ref)) {
+    const evPath = path.isAbsolute(node.evidence_ref) ? node.evidence_ref : path.join(absRepo, node.evidence_ref);
+    if (fs.existsSync(evPath)) {
+      try {
+        consider(fs.statSync(evPath).mtimeMs);
+      } catch {
+        // ignore stat race
+      }
+    }
+  }
+
+  const targetDir =
+    isNonEmptyString(node.worktree) && fs.existsSync(path.resolve(absRepo, node.worktree))
+      ? path.resolve(absRepo, node.worktree)
+      : absRepo;
+  if (isNonEmptyString(node.branch)) {
+    try {
+      const iso = execFileSync('git', ['-C', targetDir, 'log', '-1', '--format=%cI', node.branch.trim()], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 2000,
+        shell: false,
+      }).trim();
+      if (iso) consider(new Date(iso).getTime());
+    } catch {
+      // ignore missing branch during stall probe
+    }
+  }
+
+  return latestMs;
+}
+
+export function detectWaitVsStall(graph, { ciData = null, stallThresholdMs = 300000, now = null, repoDir = null } = {}) {
   if (!graph || !Array.isArray(graph.nodes)) {
     return { ok: false, exitCode: 2, error: 'Invalid graph object', waiting: [], stalled: [], active: [] };
   }
@@ -504,8 +599,10 @@ export function detectWaitVsStall(graph, { ciData = null, stallThresholdMs = 300
       }
 
       const ageMs = Math.max(0, nowMs - hbMs);
+      const sideEffectMs = ageMs > threshold && repoDir ? probePhysicalSideEffectMs(node, repoDir) : NaN;
+      const sideEffectAgeMs = Number.isFinite(sideEffectMs) ? Math.max(0, nowMs - sideEffectMs) : null;
 
-      if (ageMs > threshold) {
+      if (ageMs > threshold && (sideEffectAgeMs === null || sideEffectAgeMs > threshold)) {
         stalled.push({
           id: node.id,
           state: node.state,
@@ -513,6 +610,7 @@ export function detectWaitVsStall(graph, { ciData = null, stallThresholdMs = 300
           classification: 'STALLED',
           stalled: true,
           heartbeat_age_ms: ageMs,
+          ...(sideEffectAgeMs !== null ? { side_effect_age_ms: sideEffectAgeMs } : {}),
           stall_threshold_ms: threshold,
           action_required: 'recover-worker',
         });
@@ -524,6 +622,7 @@ export function detectWaitVsStall(graph, { ciData = null, stallThresholdMs = 300
           classification: 'ACTIVE',
           stalled: false,
           heartbeat_age_ms: ageMs,
+          ...(sideEffectAgeMs !== null ? { side_effect_age_ms: sideEffectAgeMs, liveness_source: 'physical-side-effect' } : {}),
         });
       }
     }
@@ -553,7 +652,7 @@ export function getGraphStatus(graph, { ciData = null, stallThresholdMs = 300000
   }
 
   const readyRes = validation.valid ? computeReadyQueue(graph, { repoDir, baseDir }) : { ready: [], blocked: [] };
-  const stallRes = detectWaitVsStall(graph, { ciData, stallThresholdMs, now });
+  const stallRes = detectWaitVsStall(graph, { ciData, stallThresholdMs, now, repoDir });
   const invalidatedNodes = (graph?.nodes || []).filter((n) => Array.isArray(n.invalidated_by) && n.invalidated_by.length > 0).map((n) => n.id);
   const ok = validation.valid && stallRes.exitCode !== 2;
   const exitCode = stallRes.exitCode === 2 ? 2 : validation.valid ? 0 : 1;
@@ -563,6 +662,7 @@ export function getGraphStatus(graph, { ciData = null, stallThresholdMs = 300000
     exitCode,
     ...(stallRes.error ? { error: stallRes.error } : {}),
     graph_id: graph?.graph_id ?? null,
+    ...(graph?.hold?.active ? { hold: graph.hold } : {}),
     contract_ref: graph?.contract_ref ?? null,
     updated_at: graph?.updated_at ?? null,
     valid: validation.valid,
@@ -682,6 +782,13 @@ export function invalidateDownstream({ graph = null, graphPath = null, id, reaso
 
   if (resolvedGraphPath && !dryRun) {
     fs.writeFileSync(resolvedGraphPath, `${JSON.stringify(workingGraph, null, 2)}\n`, 'utf8');
+    appendDecisionLog({
+      graphPath: resolvedGraphPath,
+      graphId: workingGraph.graph_id,
+      taskId: id,
+      action: 'INVALIDATE_DOWNSTREAM',
+      detail: `invalidated=[${invalidatedIds.join(',')}] reason=${reason || '-'}`,
+    });
   }
 
   return {
@@ -762,6 +869,15 @@ export function transitionTask({
     error: errorMsg,
     ...extra,
   });
+
+  // Andon hold cord enforcement: freeze write/advance transitions while hold is active
+  if (workingGraph.hold && workingGraph.hold.active === true && to !== 'BLOCKED' && to !== 'NEEDS_DECISION') {
+    return reject(
+      2,
+      `ANDON_HOLD_ACTIVE: Task graph "${workingGraph.graph_id || 'unknown'}" is frozen under Andon hold ("${workingGraph.hold.reason || 'emergency freeze'}"); release via "sp graph hold --release" before transitioning "${id}" to ${to}.`,
+      { hold: workingGraph.hold },
+    );
+  }
 
   // Validate graph structural health first
   const wtValidationBase = baseDir ? path.resolve(baseDir) : repoDir ? path.resolve(repoDir) : (resolvedGraphPath ? path.dirname(resolvedGraphPath) : null);
@@ -1122,6 +1238,15 @@ export function transitionTask({
 
   if (resolvedGraphPath && !dryRun) {
     fs.writeFileSync(resolvedGraphPath, `${JSON.stringify(workingGraph, null, 2)}\n`, 'utf8');
+    appendDecisionLog({
+      repoDir,
+      graphPath: resolvedGraphPath,
+      graphId: workingGraph.graph_id,
+      taskId: node.id,
+      action: `TRANSITION_${from}_TO_${to}`,
+      actor: nextOwner || 'orchestrator',
+      detail: reason || `branch=${nextBranch || '-'}`,
+    });
   }
 
   return {
@@ -1309,5 +1434,75 @@ export function reconcileGraph(graph, { repoDir = null, baseDir = null } = {}) {
     graph_id: graph.graph_id ?? null,
     drifts,
     nodes: nodeReports,
+  };
+}
+
+export function holdGraph({
+  graph = null,
+  graphPath = null,
+  reason = null,
+  release = false,
+  actor = 'orchestrator',
+  repoDir = null,
+  dryRun = false,
+} = {}) {
+  let workingGraph = graph ? cloneGraph(graph) : null;
+  const resolvedGraphPath = graphPath ? path.resolve(graphPath) : null;
+
+  if (!workingGraph && resolvedGraphPath) {
+    const loaded = readJsonSafe(resolvedGraphPath);
+    if (!loaded.ok) {
+      return { ok: false, exitCode: 2, error: loaded.error };
+    }
+    workingGraph = loaded.data;
+  }
+
+  if (!workingGraph || !Array.isArray(workingGraph.nodes)) {
+    return { ok: false, exitCode: 2, error: 'Missing or invalid task graph' };
+  }
+
+  const ts = new Date().toISOString();
+  if (release) {
+    workingGraph.hold = {
+      active: false,
+      released_at: ts,
+      released_by: actor || 'orchestrator',
+      reason: isNonEmptyString(reason) ? reason.trim() : 'Andon hold released',
+    };
+  } else {
+    workingGraph.hold = {
+      active: true,
+      held_at: ts,
+      actor: actor || 'orchestrator',
+      reason: isNonEmptyString(reason) ? reason.trim() : 'Andon cord pulled: emergency DAG freeze',
+    };
+  }
+  workingGraph.updated_at = ts;
+
+  let decisionLogPath = null;
+  if (resolvedGraphPath && !dryRun) {
+    fs.writeFileSync(resolvedGraphPath, `${JSON.stringify(workingGraph, null, 2)}\n`, 'utf8');
+    decisionLogPath = appendDecisionLog({
+      repoDir,
+      graphPath: resolvedGraphPath,
+      graphId: workingGraph.graph_id,
+      taskId: '*',
+      action: release ? 'ANDON_RELEASE' : 'ANDON_HOLD',
+      actor: actor || 'orchestrator',
+      detail: workingGraph.hold.reason,
+    });
+  }
+
+  return {
+    ok: true,
+    exitCode: 0,
+    ...(dryRun ? { dry_run: true, would_write: resolvedGraphPath } : {}),
+    graph_id: workingGraph.graph_id ?? null,
+    held: !release,
+    hold: workingGraph.hold,
+    ready: release ? computeReadyQueue(workingGraph, { repoDir }).ready : [],
+    ...(decisionLogPath ? { decisions_log: decisionLogPath } : {}),
+    graph_file: resolvedGraphPath,
+    graph: workingGraph,
   };
 }
