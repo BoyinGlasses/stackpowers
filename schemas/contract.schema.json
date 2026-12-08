@@ -59,7 +59,8 @@
           "properties": {
             "strategy": { "type": "string", "minLength": 1 },
             "driver": { "type": "string" },
-            "independent_required": { "type": "boolean" }
+            "independent_required": { "type": "boolean" },
+            "require_ci": { "type": "boolean" }
           }
         }
       ]
