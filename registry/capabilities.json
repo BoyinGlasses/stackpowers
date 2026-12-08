@@ -1,5 +1,5 @@
 {
-  "version": "0.1.0",
+  "version": "0.2.0",
   "capabilities": [
     {
       "id": "using-stackpowers",
@@ -1737,6 +1737,61 @@
       "executor": "adaptive",
       "upstream_source": "pstack",
       "upstream_decision": "improve"
+    },
+    {
+      "id": "contract-init",
+      "kind": "tool",
+      "path": "tools/lib/contract-init.mjs",
+      "routes": ["*"],
+      "rigor_min": "verified",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["sp contract init", "zero-boilerplate contract"]
+    },
+    {
+      "id": "perf-vet",
+      "kind": "tool",
+      "path": "tools/lib/perf-vet.mjs",
+      "routes": ["performance", "workflow-eval"],
+      "rigor_min": "engineered",
+      "executor": "T0",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve",
+      "activation_cues": ["sp perf vet", "benchmark-checklist", "hillclimb"]
+    },
+    {
+      "id": "ketchup",
+      "kind": "tool",
+      "path": "tools/lib/ketchup.mjs",
+      "routes": ["program-orchestration", "autonomous-run", "pr-finishing"],
+      "rigor_min": "verified",
+      "executor": "T0",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve",
+      "activation_cues": ["sp ketchup", "one-way doors", "morning brief"]
+    },
+    {
+      "id": "statechart-check",
+      "kind": "tool",
+      "path": "tools/lib/statechart-check.mjs",
+      "routes": ["feature", "bug-fix", "refactor"],
+      "rigor_min": "engineered",
+      "executor": "T0",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve",
+      "activation_cues": ["sp verify statechart-check", "Mermaid preservation"]
+    },
+    {
+      "id": "prose-ablation",
+      "kind": "tool",
+      "path": "tools/lib/prose-ablation.mjs",
+      "routes": ["workflow-eval"],
+      "rigor_min": "engineered",
+      "executor": "T0",
+      "upstream_source": "pstack",
+      "upstream_decision": "improve",
+      "activation_cues": ["sp eval ablate-prose", "/no-prose"]
     }
   ]
 }
