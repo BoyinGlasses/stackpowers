@@ -8,6 +8,7 @@
   "properties": {
     "graph_id": { "type": "string", "minLength": 1 },
     "contract_ref": { "type": "string", "minLength": 1 },
+    "integration_branch": { "type": "string", "minLength": 1 },
     "updated_at": { "type": "string" },
     "hold": {
       "type": "object",
