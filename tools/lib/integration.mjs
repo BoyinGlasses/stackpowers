@@ -750,6 +750,9 @@ export function checkIntegration({
   verifierRevision = null,
   owner = null,
   ownerHistory = [],
+  allowMergedAncestry = false,
+  requireMergeParent = false,
+  requireCi = true,
 } = {}) {
   const absRepo = repoDir ? path.resolve(repoDir) : null;
   if (absRepo && (!fs.existsSync(absRepo) || !fs.statSync(absRepo).isDirectory())) {
@@ -1010,6 +1013,7 @@ export function checkIntegration({
   const effectiveSmartRebase = Boolean(smartRebase || resolvedContract?.integration?.smart_rebase === true);
   const effectiveRebaseCount = Number(rebaseCount || resolvedContract?.integration?.rebase_count || 0);
   let trunkDrift = false;
+  let mergedIntoTrunk = false;
   let trunkCommitsAhead = 0;
   let rebaseImpact = 'none';
   let overlappingFiles = [];
@@ -1018,8 +1022,11 @@ export function checkIntegration({
     const driftRes = checkTrunkDrift(absRepo, resolvedPrSha || repoHead, trunk, {
       smartRebase: effectiveSmartRebase,
       rebaseCount: effectiveRebaseCount,
+      allowMergedAncestry,
+      requireMergeParent,
     });
     trunkDrift = driftRes.trunk_drift;
+    mergedIntoTrunk = Boolean(driftRes.merged_into_trunk);
     trunkCommitsAhead = driftRes.trunk_commits_ahead;
     rebaseImpact = driftRes.rebase_impact || 'none';
     overlappingFiles = driftRes.overlapping_files || [];
@@ -1063,10 +1070,16 @@ export function checkIntegration({
   }
 
   // CI check & Forge availability honesty (E10, E26, E07/E32 SHA freshness)
+  const effectiveRequireCi =
+    Boolean(requireCi) ||
+    ciLoaded.ciData !== null ||
+    isNonEmptyString(ciPath) ||
+    Boolean(pr !== null && pr !== undefined && String(pr).trim() !== '') ||
+    (typeof resolvedContract?.verification === 'object' && resolvedContract?.verification?.require_ci === true);
   const ciEval = ciLoaded.ciData !== null
     ? evaluateCiStatus(ciLoaded.ciData, { expectedSha: resolvedPrSha })
     : ciLoaded.evaluation;
-  const ciStatus = ciEval.ci_status;
+  let ciStatus = ciEval.ci_status;
   const ciPassed = ciEval.ci_passed;
   if (ciStatus === 'fail') {
     hasHardFailure = true;
@@ -1075,12 +1088,20 @@ export function checkIntegration({
     hasWaitOrBlock = true;
     blockers.push(...ciEval.blockers);
   } else if (ciStatus === 'unavailable') {
-    hasWaitOrBlock = true;
-    blockers.push(
-      hasRemote
-        ? 'Blocked (E10): no --ci report provided and live forge CI polling is unavailable in offline mode.'
-        : 'Blocked (E10): no git remote/forge configured and no --ci report provided; CI status is unavailable.',
-    );
+    if (effectiveRequireCi) {
+      hasWaitOrBlock = true;
+      blockers.push(
+        ...(ciEval.blockers.length > 0
+          ? ciEval.blockers
+          : [
+              hasRemote
+                ? 'Blocked (E10): no --ci report provided and live forge CI polling is unavailable in offline mode.'
+                : 'Blocked (E10): no git remote/forge configured and no --ci report provided; CI status is unavailable.',
+            ]),
+      );
+    } else {
+      ciStatus = 'skipped-local';
+    }
   }
 
   let exitCode = 0;
@@ -1112,6 +1133,7 @@ export function checkIntegration({
     authority_ok: authorityOk,
     head_fresh: headFresh,
     trunk_drift: trunkDrift,
+    ...(mergedIntoTrunk ? { merged_into_trunk: true } : {}),
     trunk_commits_ahead: trunkCommitsAhead,
     rebase_impact: rebaseImpact,
     overlapping_files: overlappingFiles,
