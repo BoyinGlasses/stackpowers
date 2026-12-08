@@ -11,7 +11,8 @@ import { checkVerifierDrift, runVerifier } from '../tools/lib/verifier-runner.mj
 import { runFaultProbe } from '../tools/lib/fault-probe.mjs';
 import { runGardenAudit } from '../tools/lib/garden.mjs';
 import { loadCheckpoint, reconcileCheckpoint, saveCheckpoint } from '../tools/lib/checkpoint.mjs';
-import { compileBrief, recallContext } from '../tools/lib/context-compiler.mjs';
+import { compileBrief, recallContext, recallGitHistory } from '../tools/lib/context-compiler.mjs';
+import { initContract } from '../tools/lib/contract-init.mjs';
 import { generateBudgetReport, routeBudget } from '../tools/lib/budget.mjs';
 import {
   computeReadyQueue,
@@ -257,6 +258,7 @@ function usageText() {
     'Implemented commands:',
     '  validate [--root <dir>] [--strict] [--json]',
     '  route-preflight --prompt <text> [--repo <dir>] [--root <dir>] [--host <name>] [--json]',
+    '  contract init --prompt <text> [--repo <dir>] [--id <id>] [--owner <name>] [--host <name>] [--out <path>] [--dry-run] [--json]',
     '  evidence create [options] [--out <path>] [--json]',
     '  evidence validate --receipt <path> [--base-dir <dir>] [--json]',
     '  evidence check-freshness --receipt <path> [--contract <path>] [--repo <dir>] [--head <sha>] [--verifier-path <p>] [--verifier-rev <rev>] [--json]',
@@ -269,7 +271,7 @@ function usageText() {
     '  checkpoint load [--file <path>] [--repo <dir>] [--json]',
     '  checkpoint reconcile [--file <path>] [--repo <dir>] [--contract <path>] [--base-dir <dir>] [--strict] [--json]',
     '  context compile --task <id> [--checkpoint <path>] [--contract <path>] [--graph <path>] [--repo <dir>] [--max-bytes <n>] [--max-tokens <n>] [--out <path>] [--json]',
-    '  context recall [--checkpoint <path>] [--contract <path>] [--repo <dir>] [--query <text>] [--section <name>] [--max-bytes <n>] [--json]',
+    '  context recall [--checkpoint <path>] [--contract <path>] [--repo <dir>] [--query <text>] [--section <name>] [--max-bytes <n>] [--git] [--symbol <fn>] [--path <file>] [--max-commits <n>] [--json]',
     '  budget route --step-type <tool|semantic> [--risk <low|med|high>] [--host <name>] [--metrics <path>] [--receipt <path>] [--contract <path>] [--repo <dir>] [--head <sha>] [--verifier-path <p>] [--verifier-rev <rev>] [--escalate] [--json]',
     '  budget report [--metrics <path>] [--repo <dir>] [--json]',
     '  task validate --graph <path> [--repo <dir>] [--json]',
@@ -379,6 +381,48 @@ async function main() {
         ...res.notes.map((n) => `  NOTE: ${n}`),
       ]);
       process.exit(flags.prompt.trim() ? 0 : 2);
+    }
+
+    if (cmd === 'contract') {
+      if (flags.help) emitCommandHelp('contract', jsonMode);
+      if (!sub || sub !== 'init') {
+        const hint = 'node bin/sp.mjs contract init --prompt "<task description>" --repo . --json';
+        emit(
+          { ok: false, error: `contract requires subcommand "init" (got "${sub || '(none)'}")`, hint },
+          jsonMode,
+          ['Error: contract requires subcommand "init"', `Hint: ${hint}`],
+        );
+        process.exit(2);
+      }
+      if (typeof flags.prompt !== 'string') {
+        const hint = 'node bin/sp.mjs contract init --prompt "<task description>" --repo . --json';
+        emit({ ok: false, error: 'contract init requires --prompt <text>', hint }, jsonMode, [
+          'Error: --prompt <text> is required',
+          `Hint: ${hint}`,
+        ]);
+        process.exit(2);
+      }
+      const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'contract init');
+      const host = requireNonEmptyFlag(flags, 'host', jsonMode, 'contract init');
+      const id = requireNonEmptyFlag(flags, 'id', jsonMode, 'contract init');
+      const owner = requireNonEmptyFlag(flags, 'owner', jsonMode, 'contract init') || 'worker-1';
+      const outPath = requireNonEmptyFlag(flags, 'out', jsonMode, 'contract init');
+      const res = initContract({
+        prompt: flags.prompt,
+        repoDir,
+        host,
+        id,
+        owner,
+        outPath,
+        dryRun,
+      });
+      emit(res, jsonMode, [
+        res.ok
+          ? `contract init: id=${res.contract.id} route=${res.route} rigor=${res.rigor} saved=${res.saved} duration=${res.duration_ms}ms${res.contract_file ? ` file=${res.contract_file}` : ''}`
+          : `Error: ${res.error}`,
+        ...(res.hint ? [`Hint: ${res.hint}`] : []),
+      ]);
+      process.exit(res.exitCode);
     }
 
     if (cmd === 'evidence') {
@@ -890,11 +934,33 @@ async function main() {
       }
 
       if (sub === 'recall') {
+        const query = requireNonEmptyFlag(flags, 'query', jsonMode, 'context recall');
+        const maxBytesArg = requireNonEmptyFlag(flags, 'max-bytes', jsonMode, 'context recall');
+
+        if (flags.git) {
+          const symbol = requireNonEmptyFlag(flags, 'symbol', jsonMode, 'context recall --git');
+          const filePath = requireNonEmptyFlag(flags, 'path', jsonMode, 'context recall --git');
+          const maxCommitsArg = requireNonEmptyFlag(flags, 'max-commits', jsonMode, 'context recall --git');
+          const res = recallGitHistory({
+            repoDir,
+            symbol,
+            filePath,
+            query,
+            maxCommits: maxCommitsArg ? Number(maxCommitsArg) : 5,
+            maxBytes: maxBytesArg ?? undefined,
+          });
+          emit(res, jsonMode, [
+            res.ok
+              ? `context recall --git: records=${res.record.length} inferences=${res.inference.length} unrecorded=${res.unrecorded.length} bytes=${res.byte_count}/${res.max_bytes}`
+              : `Error: ${res.error}`,
+            ...(res.ok ? [res.brief] : []),
+          ]);
+          process.exit(res.exitCode);
+        }
+
         const cpArg = requireNonEmptyFlag(flags, 'checkpoint', jsonMode, 'context recall');
         const contractArg = requireNonEmptyFlag(flags, 'contract', jsonMode, 'context recall');
-        const query = requireNonEmptyFlag(flags, 'query', jsonMode, 'context recall');
         const section = requireNonEmptyFlag(flags, 'section', jsonMode, 'context recall') || 'all';
-        const maxBytesArg = requireNonEmptyFlag(flags, 'max-bytes', jsonMode, 'context recall');
 
         let checkpoint = null;
         if (cpArg) {
