@@ -13,6 +13,7 @@ import { runGardenAudit } from '../tools/lib/garden.mjs';
 import { loadCheckpoint, reconcileCheckpoint, saveCheckpoint } from '../tools/lib/checkpoint.mjs';
 import { compileBrief, recallContext, recallGitHistory } from '../tools/lib/context-compiler.mjs';
 import { initContract } from '../tools/lib/contract-init.mjs';
+import { vetPerfBenchmark } from '../tools/lib/perf-vet.mjs';
 import { generateBudgetReport, routeBudget } from '../tools/lib/budget.mjs';
 import {
   computeReadyQueue,
@@ -292,6 +293,7 @@ function usageText() {
     '  eval list [--tier <all|structural|M0..M6>] [--filter <id>] [--root <dir>] [--json]',
     '  eval baseline [--root <dir>] [--in <path>] [--out <path>] [--dry-run] [--json]',
     '  garden audit [--repo <dir>] [--diff-only] [--since <ref>] [--out <path>] [--save] [--dry-run] [--json]',
+    '  perf vet --report <path> [--json]',
   ].join('\n');
 }
 
@@ -1539,6 +1541,36 @@ async function main() {
       emit(res, jsonMode, [
         `garden audit (${res.mode || 'repo'}): contagion=${res.summary?.contagion_total ?? 0} fault_clusters=${res.summary?.fault_cluster_count ?? 0} rule_gaps=${res.summary?.rule_enforcer_gap_count ?? 0}${res.queue_file ? ` queue=${res.queue_file}` : ''}`,
         ...(res.error ? [`  ERROR: ${res.error}`] : []),
+      ]);
+      process.exit(res.exitCode);
+    }
+
+    if (cmd === 'perf') {
+      if (flags.help) emitCommandHelp('perf', jsonMode);
+      if (!sub || sub !== 'vet') {
+        const hint = 'node bin/sp.mjs perf vet --report .stackpowers/perf-report.json --json';
+        emit(
+          { ok: false, error: `perf requires subcommand "vet" (got "${sub || '(none)'}")`, hint },
+          jsonMode,
+          ['Error: perf requires subcommand "vet"', `Hint: ${hint}`],
+        );
+        process.exit(2);
+      }
+      const reportPath = requireNonEmptyFlag(flags, 'report', jsonMode, 'perf vet');
+      if (!reportPath) {
+        const hint = 'node bin/sp.mjs perf vet --report .stackpowers/perf-report.json --json';
+        emit({ ok: false, error: 'perf vet requires --report <path>', hint }, jsonMode, [
+          'Error: --report <path> is required',
+          `Hint: ${hint}`,
+        ]);
+        process.exit(2);
+      }
+      const res = vetPerfBenchmark({ reportPath });
+      emit(res, jsonMode, [
+        `perf vet: verdict=${res.verdict} exit=${res.exitCode}${res.stats ? ` medianA=${res.stats.median_a} medianB=${res.stats.median_b} speedup=${res.stats.speedup_ratio}x` : ''}`,
+        ...(res.error ? [`  ERROR: ${res.error}`] : []),
+        ...(res.reason ? [`  REASON: ${res.reason}`] : []),
+        ...(res.violations || []).map((v) => `  VIOLATION [${v.code}] (${v.gate}) ${v.message}`),
       ]);
       process.exit(res.exitCode);
     }
