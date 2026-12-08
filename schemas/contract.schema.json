@@ -118,6 +118,23 @@
       ]
     },
     "owner": { "type": "string", "minLength": 1 },
+    "active": { "type": "boolean" },
+    "gate_hook_mode": {
+      "type": "string",
+      "enum": ["block", "warn", "off"]
+    },
+    "route": { "type": "string", "minLength": 1 },
+    "rigor": {
+      "type": "string",
+      "enum": ["direct", "verified", "engineered", "orchestrated", "product-engineering"]
+    },
+    "integration": {
+      "type": "object",
+      "properties": {
+        "smart_rebase": { "type": "boolean" },
+        "rebase_count": { "type": "integer", "minimum": 0 }
+      }
+    },
     "requirements": {
       "type": "array",
       "items": { "type": "string", "minLength": 1 }
