@@ -215,6 +215,7 @@ function filterHostCapabilitiesRegistry(dstRoot, host) {
   );
   if (!HOSTS_WITH_SESSION_HOOK.has(host)) {
     excludedPaths.add('hooks/session-start.mjs');
+    excludedPaths.add('hooks/gate-hook.mjs');
   }
   reg.capabilities = reg.capabilities.filter((cap) => {
     const norm = String(cap?.path || '').replace(/^\.\//, '').replace(/\\/g, '/');
@@ -252,6 +253,7 @@ function stageClaudeBundle(srcRoot, dstRoot, outDirAbs) {
   copyFileIfPresent(srcRoot, dstRoot, '.claude-plugin/plugin.json');
   copyFileIfPresent(srcRoot, dstRoot, 'hooks/hooks.json');
   copyFileIfPresent(srcRoot, dstRoot, 'hooks/session-start.mjs');
+  copyFileIfPresent(srcRoot, dstRoot, 'hooks/gate-hook.mjs');
   finalizeHostBundle(dstRoot, 'claude');
 }
 
@@ -262,6 +264,7 @@ function stageAgyBundle(srcRoot, dstRoot, outDirAbs) {
   copyFileIfPresent(srcRoot, dstRoot, 'plugin.json');
   copyFileIfPresent(srcRoot, dstRoot, 'hooks.json');
   copyFileIfPresent(srcRoot, dstRoot, 'hooks/session-start.mjs');
+  copyFileIfPresent(srcRoot, dstRoot, 'hooks/gate-hook.mjs');
   copyDirRecursive(path.join(srcRoot, 'rules'), path.join(dstRoot, 'rules'), {
     srcRoot,
     outDirAbs,
