@@ -1,12 +1,12 @@
 # Cursor (`cursor`) Host Adapter Notice
 
-- **Support Status:** `unsupported` / `unverified`
-- **Observed Local CLI Probe:** No Cursor binary, plugin manifest, or runtime hooks installed in this environment (`available: false`, `status: "unsupported"`)
+- **Support Status:** `unverified-live` (`static-packaged`; live CLI runtime `unsupported`)
+- **Observed Local CLI Probe:** No live Cursor CLI runtime verified in this environment (`available: false`, `status: "unsupported"` in CLI probes)
 - **Cross-Host Overview:** [Cross-Host Adapter Capability Matrix](../MATRIX.md)
 
 ## Packaging Status
-- No `.cursor-plugin/` manifest or Cursor hook package is shipped or tested in Stackpowers.
-- Per `05-catalog-and-packaging.md`, Stackpowers does not fabricate manifest claims or runtime adapter support for unverified hosts (`E10`, Gate 8).
+- `node tools/package-release.mjs` stages a static `hosts/cursor` bundle containing `.cursor-plugin/plugin.json` and `.cursor/rules/stackpowers.mdc` (`alwaysApply: true`).
+- Per `05-catalog-and-packaging.md` and `E10` (Gate 8), static packaging does **not** constitute live runtime proof: live Cursor execution remains `unverified-live` / `unsupported` until authenticated live Cursor transcripts are recorded.
 
 ## 8-Area Capability Mapping (`05-catalog-and-packaging.md`)
 
