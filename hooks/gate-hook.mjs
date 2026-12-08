@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -406,38 +407,162 @@ function readStdinJsonSync() {
   }
 }
 
-function findLatestReceiptPath(repoDir) {
-  const candidates = [
-    path.join(repoDir, '.stackpowers', 'receipt.json'),
-    path.join(repoDir, '.stackpowers', 'evidence-receipt.json'),
-  ];
-  for (const cand of candidates) {
-    if (fs.existsSync(cand)) return cand;
-  }
-  const runsDir = path.join(repoDir, '.stackpowers', 'runs');
-  if (!fs.existsSync(runsDir)) return null;
-  let newestPath = null;
-  let newestMtime = -1;
-  const walk = (dir, depth = 0) => {
-    if (depth > 3) return;
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) walk(full, depth + 1);
-      else if (entry.isFile() && /receipt.*\.json$/i.test(entry.name)) {
-        const mtime = fs.statSync(full).mtimeMs;
-        if (mtime > newestMtime) {
-          newestMtime = mtime;
-          newestPath = full;
+const RECEIPT_FILE_RE = /(?:receipt|evidence).*\.json$/i;
+
+function resolveRepoGitHead(repoDir) {
+  if (!repoDir) return null;
+  const absRepo = path.resolve(repoDir);
+  try {
+    const dotGit = path.join(absRepo, '.git');
+    if (fs.existsSync(dotGit) && fs.statSync(dotGit).isDirectory()) {
+      const headRaw = fs.readFileSync(path.join(dotGit, 'HEAD'), 'utf8').trim();
+      if (/^[0-9a-f]{40,64}$/i.test(headRaw)) return headRaw;
+      if (headRaw.startsWith('ref:')) {
+        const refPath = path.join(dotGit, headRaw.slice(4).trim());
+        if (fs.existsSync(refPath)) {
+          const sha = fs.readFileSync(refPath, 'utf8').trim();
+          if (/^[0-9a-f]{40,64}$/i.test(sha)) return sha;
         }
       }
     }
-  };
+  } catch {
+    // fall through to git rev-parse
+  }
   try {
-    walk(runsDir);
+    const out = execFileSync('git', ['-C', absRepo, 'rev-parse', '--verify', '--quiet', 'HEAD'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 3000,
+      shell: false,
+    }).trim();
+    return out || null;
   } catch {
     return null;
   }
-  return newestPath;
+}
+
+function loadTaskGraphSafe(repoDir) {
+  if (!repoDir) return null;
+  const graphPath = path.join(repoDir, '.stackpowers', 'task-graph.json');
+  if (!fs.existsSync(graphPath)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(graphPath, 'utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveReceiptBaseDir(receiptPath, fallbackRepoDir) {
+  if (!receiptPath) return fallbackRepoDir;
+  const norm = path.resolve(receiptPath);
+  const marker = `${path.sep}.stackpowers${path.sep}`;
+  const idx = norm.lastIndexOf(marker);
+  if (idx > 0) {
+    return norm.slice(0, idx);
+  }
+  return fallbackRepoDir;
+}
+
+export function findLatestReceiptPath(repoDir) {
+  if (!repoDir) return null;
+  const absRepo = path.resolve(repoDir);
+  const spDir = path.join(absRepo, '.stackpowers');
+  const candidateMap = new Map();
+
+  const addCandidate = (filePath, orderHint = 0) => {
+    if (!filePath || typeof filePath !== 'string') return;
+    const resolved = path.resolve(filePath);
+    if (candidateMap.has(resolved)) return;
+    try {
+      const st = fs.statSync(resolved);
+      if (st.isFile()) {
+        candidateMap.set(resolved, { filePath: resolved, mtimeMs: st.mtimeMs, orderHint });
+      }
+    } catch {
+      // ignore missing or inaccessible path
+    }
+  };
+
+  let seq = 0;
+  if (fs.existsSync(spDir)) {
+    try {
+      for (const entry of fs.readdirSync(spDir, { withFileTypes: true })) {
+        if (entry.isFile() && RECEIPT_FILE_RE.test(entry.name) && !/\.schema\.json$/i.test(entry.name)) {
+          addCandidate(path.join(spDir, entry.name), ++seq);
+        }
+      }
+    } catch {
+      // ignore unreadable .stackpowers dir
+    }
+  }
+
+  const runsDir = path.join(spDir, 'runs');
+  if (fs.existsSync(runsDir)) {
+    const walk = (dir, depth = 0) => {
+      if (depth > 3) return;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(full, depth + 1);
+        } else if (entry.isFile() && RECEIPT_FILE_RE.test(entry.name) && !/\.schema\.json$/i.test(entry.name)) {
+          addCandidate(full, ++seq);
+        }
+      }
+    };
+    try {
+      walk(runsDir);
+    } catch {
+      // ignore partial runs directory scan
+    }
+  }
+
+  const graph = loadTaskGraphSafe(absRepo);
+  if (Array.isArray(graph?.nodes)) {
+    for (const node of graph.nodes) {
+      if (typeof node?.evidence_ref !== 'string' || !node.evidence_ref.trim()) continue;
+      const evRef = node.evidence_ref.trim();
+      const primary = path.isAbsolute(evRef) ? path.resolve(evRef) : path.resolve(absRepo, evRef);
+      addCandidate(primary, ++seq);
+      if (!candidateMap.has(primary) && typeof node?.worktree === 'string' && node.worktree.trim()) {
+        const wtDir = path.isAbsolute(node.worktree.trim())
+          ? path.resolve(node.worktree.trim())
+          : path.resolve(absRepo, node.worktree.trim());
+        addCandidate(path.resolve(wtDir, evRef), ++seq);
+      }
+    }
+  }
+
+  if (candidateMap.size === 0) return null;
+
+  const currentHead = resolveRepoGitHead(absRepo);
+  const scored = [];
+  for (const item of candidateMap.values()) {
+    let readable = false;
+    let headMatch = false;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(item.filePath, 'utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        readable = true;
+        const id = parsed?.artifact?.identity;
+        headMatch = Boolean(
+          currentHead && (id === currentHead || id === `working-tree@${currentHead}`),
+        );
+      }
+    } catch {
+      readable = false;
+    }
+    scored.push({ ...item, readable, headMatch });
+  }
+
+  scored.sort((a, b) => {
+    if (a.readable !== b.readable) return a.readable ? -1 : 1;
+    if (a.headMatch !== b.headMatch) return a.headMatch ? -1 : 1;
+    if (b.mtimeMs !== a.mtimeMs) return b.mtimeMs - a.mtimeMs;
+    return b.orderHint - a.orderHint;
+  });
+
+  return scored[0]?.filePath ?? null;
 }
 
 function isReadOnlyContract(contract) {
@@ -709,7 +834,7 @@ export async function evaluateGateHook({
         contract,
         receipt,
         repoDir: repoRoot,
-        baseDir: repoRoot,
+        baseDir: resolveReceiptBaseDir(receiptPath, repoRoot),
       });
       if (gateRes.verdict !== 'PASS') {
         const codes = (gateRes.violations || []).map((v) => v.code).join(', ') || gateRes.verdict;
@@ -782,7 +907,7 @@ export async function evaluateGateHook({
       contract,
       receipt,
       repoDir: repoRoot,
-      baseDir: repoRoot,
+      baseDir: resolveReceiptBaseDir(receiptPath, repoRoot),
     });
     if (gateRes.verdict !== 'PASS') {
       const codes = (gateRes.violations || []).map((v) => v.code).join(', ') || gateRes.verdict;
