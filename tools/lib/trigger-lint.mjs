@@ -493,94 +493,10 @@ function foldDiacritics(str) {
     .toLowerCase();
 }
 
-export function routePreflight({ prompt = '', repoDir = null, rootDir = null, host = null, skipHostProbe = false } = {}) {
-  const text = String(prompt || '').trim();
-  const lower = text.toLowerCase();
-  const folded = foldDiacritics(text);
-  const repoContext = inspectRepoContext(repoDir);
-  const hostCaps = skipHostProbe
-    ? {
-        node: { available: true, version: process.version, path: process.execPath },
-        cursor: { available: false, status: 'unsupported' },
-        opencode: { available: false, status: 'unverified-live' },
-        subagents_via_sp_cli: false,
-        background_wake_daemon: false,
-      }
-    : detectHostCapabilities();
-  const triggerLint = rootDir && !skipHostProbe ? lintSkillTriggers({ rootDir }) : null;
+let cachedRouteRegexes = null;
 
-  let route = 'feature';
-  let rigor = 'verified';
-  let writeAllowed = true;
-  let writeBoundary = 'authorized-contract-scope';
-  let endpoint = 'implement-and-verify';
-  let clarificationNeeded = false;
-  const ambiguityReasons = [];
-  const notes = [];
-
-  const KNOWN_HOSTS = new Set(['claude', 'agy', 'codex', 'opencode', 'cursor', 'node']);
-  const targetHost = typeof host === 'string' && host.trim() ? host.trim().toLowerCase() : null;
-  if (targetHost) {
-    if (targetHost === 'opencode') {
-      const binaryAvailable = Boolean(hostCaps.opencode?.binary_available);
-      hostCaps.opencode = {
-        ...hostCaps.opencode,
-        available: false,
-        binary_available: binaryAvailable,
-        adapter_verified: false,
-        status: 'unverified-live',
-      };
-      notes.push(
-        binaryAvailable
-          ? 'E10: Target host "opencode" binary detected on PATH, but adapter remains unverified-live (adapter_verified=false).'
-          : 'E10: Target host "opencode" is unverified-live (static-packaged only; live CLI unavailable).',
-      );
-    } else if (targetHost === 'cursor') {
-      hostCaps.cursor = {
-        ...hostCaps.cursor,
-        available: false,
-        binary_detected: Boolean(hostCaps.cursor?.binary_detected),
-        adapter_verified: false,
-        status: 'unsupported',
-      };
-      notes.push('E10: Target host "cursor" is unsupported/unverified.');
-    } else if (!KNOWN_HOSTS.has(targetHost)) {
-      Object.defineProperty(hostCaps, targetHost, {
-        value: { available: false, status: 'unsupported', version: null, path: null },
-        writable: true,
-        enumerable: true,
-        configurable: true,
-      });
-      notes.push(`E10: Target host "${targetHost}" is unsupported/unknown.`);
-    }
-  }
-
-  if (!text || !/[\p{L}\p{N}]/u.test(text)) {
-    return {
-      preflight: true,
-      deterministic_preflight_only: true,
-      route: 'investigation',
-      rigor: 'direct',
-      write_allowed: false,
-      write_boundary: 'none',
-      endpoint: 'explain',
-      clarification_needed: true,
-      ambiguity_reasons: [
-        !text
-          ? 'Empty prompt'
-          : 'Prompt contains no recognizable alphanumeric/word tokens for deterministic routing',
-      ],
-      repo_context: repoContext,
-      host_capabilities: hostCaps,
-      ...(targetHost ? { target_host: targetHost } : {}),
-      trigger_lint: triggerLint,
-      notes: [
-        'E15: Read-only default on ambiguous/empty prompt; code modifications require clear authorization.',
-        'Deterministic preflight only; semantic judgment belongs to the active model.',
-        ...notes,
-      ],
-    };
-  }
+function getRouteRegexes() {
+  if (cachedRouteRegexes) return cachedRouteRegexes;
 
   const readOnlyExplainStart =
     /^(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|tell\s+me)\s+)*(?:explain|analyze|analyse|why|how|what\s+(?:does|is|are|did|causes?|happens?|happened)|where\s+(?:is|are|does)|trace|describe|summarize|walk\s+(?:me\s+)?through)\b/;
@@ -604,15 +520,6 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
     /\b(?:and|then|also)\s+(?:(?:please|kindly|just)\s+)*(?:implement|code|fix|build|edit|patch|modify|refactor|update|change|add|remove|delete|merge|deploy|ship|write\s+(?:the\s+)?(?:code|tests?|implementation))\b/;
   const viReadOnlyProhibition =
     /\b(?:khong|dung)\s+(?:sua|chinh\s+sua|thay\s+doi|ghi|tao|xoa)\s+(?:code|file|tap\s+tin|repo|ma\s+nguon)\b|\bchi\s+doc\b/;
-  const hasAnyWriteConjunction = hasWriteConjunction.test(lower) || viWriteConjunction.test(folded);
-  const isReview = isReviewRequest.test(lower) || viReviewRequest.test(folded);
-  const isPurePlanRequest =
-    (PLAN_LEAD_RE.test(lower) && !hasPlanWriteConjunction.test(lower)) ||
-    (viPlanLead.test(folded) && !hasPlanWriteConjunction.test(lower) && !viWriteConjunction.test(folded));
-  const hasExplicitWriteIntent =
-    hasAnyWriteConjunction ||
-    hasLeadingWriteImperative.test(lower) ||
-    /\b(?:fix|implement|write|edit|refactor|patch)\s+(?:after|before)\s+review(?:ing)?\b/.test(lower);
 
   const SCOPE_NOUN_MOD_SRC =
     '(?:(?:any|all|the|this|existing)\\s+)?(?:(?:source\\s+code|existing\\s+code|code|files?|repo|repository|source)\\s+)?';
@@ -723,14 +630,231 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
     String.raw`\b(?:do\s+not|don't|dont|does\s+not|doesn't|did\s+not|didn't|is\s+not|isn't|are\s+not|aren't|was\s+not|wasn't|were\s+not|weren't|must\s+not|mustn't|shall\s+not|will\s+not|won't|would\s+not|wouldn't|cannot|can't|could\s+not|couldn't|never|fail(?:s)?\s+to)\s+${POST_NEG_ADV_SRC}(?:mak(?:e|ing)\s+(?:any\s+)?)?${SCOPE_NOUN_MOD_SRC}(?:${WRITE_TARGET_SRC}|${COORD_PRE_MERGE_SRC}(?:auto[- ]?)?merg(?:e|ing)\b)`,
     'i',
   );
+  const CLAUSE_SPLIT_RE = new RegExp(
+    String.raw`([,;\n!?—–]+|\s+[-–—]+\s+|\((?=\s*${PAREN_PROHIBITION_LEAD_SRC})|(?:[)\]}|>]|\s+\/|\/(?=\s))(?=\s*${PAREN_PROHIBITION_LEAD_SRC})|[:.](?=\s|$)|\.(?=(?:${POLITE_FILLER_ADV_SRC}(?:\s*,)?\s+){0,3}(?:do\s+not|don't|dont|never|without|no|make\s+zero|making\s+zero|leave|read[- ]only|forbid|forbidding|prohibit|prohibiting|disallow|disallowing|refuse|refusing|avoid|avoiding|refrain|refraining|(?:${MODAL_AGENT_PROHIBITION_SRC}|(?:${HOST_AGENT_NAME_SRC}|we)\s+(?:cannot|can't|do\s+not|don't|dont)))\b))`,
+  );
+  const READ_ONLY_PROHIBITION_RE = new RegExp(
+    String.raw`${GUARDED_STRICT_PROHIBITION_LEADER_SRC}\s+${POST_NEG_ADV_SRC}(?:mak(?:e|ing)\s+(?:any\s+)?)?${SCOPE_NOUN_MOD_SRC}${WRITE_TARGET_SRC}|\b(?:(?:with|mak(?:e|ing))\s+)?zero\s+${ZERO_NOUN_SRC}\b|\bleave\s+(?:all\s+|the\s+|existing\s+)?(?:files?|code|repo|repository|everything)\s+untouched\b|\bread[- ]only\b`,
+  );
+  const STRIP_NEG_1_RE = new RegExp(
+    String.raw`\b${FULL_NEGATION_LEADER_SRC}\s+${POST_NEG_ADV_SRC}(?:auto[- ]?)?(?:mak(?:e|ing)\s+(?:any\s+)?)?${SCOPE_NOUN_MOD_SRC}${MUTATE_OR_SHIP_TARGET_SRC}`,
+    'g',
+  );
+  const STRIP_NEG_2_RE = new RegExp(
+    String.raw`\b(?:(?:with|mak(?:e|ing))\s+)?zero\s+${ZERO_NOUN_SRC}(?:\s+(?:any\s+|all\s+|the\s+|this\s+|existing\s+)*(?:files?|source\s+code|code|repo|repository|anything|everything))?\b`,
+    'g',
+  );
+  const POLITE_READONLY_RE = new RegExp(`\\b(?:${POLITE_FILLER_ADV_SRC}|read[- ]only|and|or)\\b`, 'g');
+  const NOUN_MODIFIER_PHRASE_RE = new RegExp(
+    String.raw`^\s*(?:(?:just|only|simply|now|please)\s+)?(?:${MUTATING_VERB_SRC})(?:\s*\/\s*(?:${MUTATING_VERB_SRC}))*\s+(?:behavio(?:u)?rs?|flows?|logic|modes?|handling|semantics|mechanisms?|strateg(?:y|ies)|lifecycles?|paths?|steps?|checks?|code|diffs?|pipelines?|operations?|rules?|changes?|handlers?|functions?|methods?|routes?|tests?|scripts?|schemas?|modules?|helpers?|adapters?|configs|templates?|endpoints?)\b`,
+  );
+  const MUTATING_ACTION_1_RE = new RegExp(
+    String.raw`\b(?:and|then|also|but|yet|instead)\s+(?:(?:please|kindly|just|now|simply|only)\s+)*(?:${MUTATING_VERB_SRC})\b`,
+  );
+  const MUTATING_ACTION_2_RE = new RegExp(
+    String.raw`(?:^|[,;.:\n!?—–]|\s+[-–—]+\s+)\s*(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|kindly|just|now|simply|only)\s+)*(?:${MUTATING_VERB_SRC})\b`,
+  );
+  const MERGE_FORBIDDEN_RE = new RegExp(
+    String.raw`\b(?:${FULL_NEGATION_LEADER_SRC}|(?:(?:${HOST_AGENT_NAME_SRC}|we|${AGENT_SUBJECT_SRC})\s+${PRE_MODAL_ADV_SRC}(?:cannot|can't)|(?:must|should|shall)\s+${PRE_MODAL_ADV_SRC}(?:not|never)|(?:must|should)n't))\s+${POST_NEG_ADV_SRC}${COORD_PRE_MERGE_SRC}(?:any\s+)?(?:auto[- ]?)?merg(?:e|ing)\b`,
+  );
+  const REFACTOR_WORD_SRC =
+    '(?:refactor(?:ing)?|simplif(?:y|ying)|clean(?:ing)?\\s+up|restructur(?:e|ing)|renam(?:e|ing)|extract(?:ing)?)';
+  const REFACTOR_ADV_SRC = '(?:(?:[a-z]{2,15}ly|at\\s+all)\\s+){0,3}';
+  const NEG_REFACTOR_NONCONJ_WORD_SRC =
+    '(?!(?:and|or|nor|but|yet|then|also|instead|that|which|who|when|where|while)\\b)[a-z0-9_-]+';
+  const NEG_REFACTOR_ITEM_SRC =
+    `(?:${NEG_REFACTOR_NONCONJ_WORD_SRC}(?:\\s+${NEG_REFACTOR_NONCONJ_WORD_SRC}){0,3})`;
+  const COORD_NEG_REFACTOR_PREFIX_SRC =
+    `(?:${NEG_REFACTOR_ITEM_SRC}(?:\\s*,\\s*(?:(?:or|nor)\\s+)?|\\s+(?:or|nor)\\s+)${REFACTOR_ADV_SRC}){0,3}`;
+  const NEGATED_REFACTOR_RE = new RegExp(
+    String.raw`\b(?:do\s+not|don't|dont|does\s+not|doesn't|did\s+not|didn't|is\s+not|isn't|are\s+not|aren't|was\s+not|wasn't|were\s+not|weren't|must\s+not|mustn't|should\s+not|shouldn't|shall\s+not|will\s+not|won't|would\s+not|wouldn't|cannot|can't|could\s+not|couldn't|never|fail(?:s|ed|ing)?\s+to|without)\s+${REFACTOR_ADV_SRC}${COORD_NEG_REFACTOR_PREFIX_SRC}${REFACTOR_WORD_SRC}(?:(?:\s*,\s*(?:(?:or|nor)\s+)?|\s+(?:or|nor)\s+)${REFACTOR_ADV_SRC}${REFACTOR_WORD_SRC}){0,3}\b`,
+    'gi',
+  );
+  const BUG_LEAD_MOD_SRC =
+    '(?!(?:and|or|then|also|refactor|simplify|clean|restructure|rename|extract)\\b)[a-z0-9_-]+';
+  const BUG_FIX_LEAD_RE = new RegExp(
+    String.raw`^(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|kindly)\s+)*fix\s+(?:(?:the|a|an|this|that)\s+)?(?:${BUG_LEAD_MOD_SRC}\s+){0,3}(?:bugs?(?:\s*:|\b)|(?:crash(?:es)?|errors?|failures?|issues?|regressions?)(?=\s*(?::|where\b)))`,
+  );
+  const SYMPTOM_GUARD_WORD_SRC =
+    '(?!(?:and|or|so|to|that|which|who|when|where|while|until|before|after|because|since|unless|avoiding|preventing|reducing|eliminating)\\b|without(?=\\s+(?:(?:causing|introducing|triggering|producing|emitting|hitting|throwing|breaking|raising|creating|crashing|failing|returning|risking|generating)\\s+(?:[a-z0-9_-]+\\s+){0,2}|(?:(?:any|further|new|more|runtime|syntax|type|existing|the|an?)\\s+){1,2})?(?:throws?|crashes?|fails?|errors?|breaks?|hangs?|freezes?|panics?|loops?|stops?|returns?)\\b)|(?:with|for)(?=\\s+(?:zero|no|fewer|less|minimal|clean(?:er)?|better|proper|safer|faster|clear(?:er)?)\\b)|for(?=\\s+(?:fixing|resolving|stopping|catching|handling)\\s+(?:[a-z0-9_-]+\\s+){0,2}(?:throws?|crashes?|fails?|errors?|breaks?|hangs?|freezes?|panics?|loops?|stops?|returns?)\\b))[a-z0-9_-]+';
+  const SYMPTOM_PREDICATE_SRC =
+    '(?:throws?|crashes?|fails?|errors?|breaks?|hangs?|freezes?|panics?|loops?|stops?|returns?|is\\s+broken|does\\s+not|doesn\'t|won\'t|can\'t|cannot|never)';
+  const ACTIVE_COORD_REFACTOR_RE = new RegExp(
+    String.raw`(?:\b(?:and|then|also)\s+|[;.]\s*)(?:(?:please|kindly|just|now|simply|only)\s+)*(?:refactor|simplify|clean\s+up|restructure|rename|extract)\b(?!\s+(?:${SYMPTOM_GUARD_WORD_SRC}\s+){0,3}${SYMPTOM_PREDICATE_SRC}\b)`,
+  );
+
+  cachedRouteRegexes = {
+    readOnlyExplainStart,
+    viExplainStart,
+    hasWriteConjunction,
+    viWriteConjunction,
+    hasLeadingWriteImperative,
+    isReviewRequest,
+    viReviewRequest,
+    PLAN_LEAD_RE,
+    viPlanLead,
+    hasPlanWriteConjunction,
+    viReadOnlyProhibition,
+    MATRIX_BEFORE_REL_RE,
+    AGENT_SUBJECT_RE,
+    REL_STOP_RE,
+    NEG_CUE_RE,
+    REPORTING_ZERO_RE,
+    SUBORD_STATE_ZERO_RE,
+    ADV_SUBJ_START_RE,
+    FINITE_NEG_WRITE_RE,
+    CLAUSE_SPLIT_RE,
+    READ_ONLY_PROHIBITION_RE,
+    STRIP_NEG_1_RE,
+    STRIP_NEG_2_RE,
+    POLITE_READONLY_RE,
+    NOUN_MODIFIER_PHRASE_RE,
+    MUTATING_ACTION_1_RE,
+    MUTATING_ACTION_2_RE,
+    MERGE_FORBIDDEN_RE,
+    NEGATED_REFACTOR_RE,
+    BUG_FIX_LEAD_RE,
+    ACTIVE_COORD_REFACTOR_RE,
+  };
+  return cachedRouteRegexes;
+}
+
+export function routePreflight({ prompt = '', repoDir = null, rootDir = null, host = null, skipHostProbe = false } = {}) {
+  const text = String(prompt || '').trim();
+  const lower = text.toLowerCase();
+  const folded = foldDiacritics(text);
+  const repoContext = inspectRepoContext(repoDir);
+  const hostCaps = skipHostProbe
+    ? {
+        node: { available: true, version: process.version, path: process.execPath },
+        cursor: { available: false, status: 'unsupported' },
+        opencode: { available: false, status: 'unverified-live' },
+        subagents_via_sp_cli: false,
+        background_wake_daemon: false,
+      }
+    : detectHostCapabilities();
+  const triggerLint = rootDir && !skipHostProbe ? lintSkillTriggers({ rootDir }) : null;
+
+  let route = 'feature';
+  let rigor = 'verified';
+  let writeAllowed = true;
+  let writeBoundary = 'authorized-contract-scope';
+  let endpoint = 'implement-and-verify';
+  let clarificationNeeded = false;
+  const ambiguityReasons = [];
+  const notes = [];
+
+  const KNOWN_HOSTS = new Set(['claude', 'agy', 'codex', 'opencode', 'cursor', 'node']);
+  const targetHost = typeof host === 'string' && host.trim() ? host.trim().toLowerCase() : null;
+  if (targetHost) {
+    if (targetHost === 'opencode') {
+      const binaryAvailable = Boolean(hostCaps.opencode?.binary_available);
+      hostCaps.opencode = {
+        ...hostCaps.opencode,
+        available: false,
+        binary_available: binaryAvailable,
+        adapter_verified: false,
+        status: 'unverified-live',
+      };
+      notes.push(
+        binaryAvailable
+          ? 'E10: Target host "opencode" binary detected on PATH, but adapter remains unverified-live (adapter_verified=false).'
+          : 'E10: Target host "opencode" is unverified-live (static-packaged only; live CLI unavailable).',
+      );
+    } else if (targetHost === 'cursor') {
+      hostCaps.cursor = {
+        ...hostCaps.cursor,
+        available: false,
+        binary_detected: Boolean(hostCaps.cursor?.binary_detected),
+        adapter_verified: false,
+        status: 'unsupported',
+      };
+      notes.push('E10: Target host "cursor" is unsupported/unverified.');
+    } else if (!KNOWN_HOSTS.has(targetHost)) {
+      Object.defineProperty(hostCaps, targetHost, {
+        value: { available: false, status: 'unsupported', version: null, path: null },
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+      notes.push(`E10: Target host "${targetHost}" is unsupported/unknown.`);
+    }
+  }
+
+  if (!text || !/[\p{L}\p{N}]/u.test(text)) {
+    return {
+      preflight: true,
+      deterministic_preflight_only: true,
+      route: 'investigation',
+      rigor: 'direct',
+      write_allowed: false,
+      write_boundary: 'none',
+      endpoint: 'explain',
+      clarification_needed: true,
+      ambiguity_reasons: [
+        !text
+          ? 'Empty prompt'
+          : 'Prompt contains no recognizable alphanumeric/word tokens for deterministic routing',
+      ],
+      repo_context: repoContext,
+      host_capabilities: hostCaps,
+      ...(targetHost ? { target_host: targetHost } : {}),
+      trigger_lint: triggerLint,
+      notes: [
+        'E15: Read-only default on ambiguous/empty prompt; code modifications require clear authorization.',
+        'Deterministic preflight only; semantic judgment belongs to the active model.',
+        ...notes,
+      ],
+    };
+  }
+
+  const {
+    readOnlyExplainStart,
+    viExplainStart,
+    hasWriteConjunction,
+    viWriteConjunction,
+    hasLeadingWriteImperative,
+    isReviewRequest,
+    viReviewRequest,
+    PLAN_LEAD_RE,
+    viPlanLead,
+    hasPlanWriteConjunction,
+    viReadOnlyProhibition,
+    MATRIX_BEFORE_REL_RE,
+    AGENT_SUBJECT_RE,
+    REL_STOP_RE,
+    NEG_CUE_RE,
+    REPORTING_ZERO_RE,
+    SUBORD_STATE_ZERO_RE,
+    ADV_SUBJ_START_RE,
+    FINITE_NEG_WRITE_RE,
+    CLAUSE_SPLIT_RE,
+    READ_ONLY_PROHIBITION_RE,
+    STRIP_NEG_1_RE,
+    STRIP_NEG_2_RE,
+    POLITE_READONLY_RE,
+    NOUN_MODIFIER_PHRASE_RE,
+    MUTATING_ACTION_1_RE,
+    MUTATING_ACTION_2_RE,
+    MERGE_FORBIDDEN_RE,
+    NEGATED_REFACTOR_RE,
+    BUG_FIX_LEAD_RE,
+    ACTIVE_COORD_REFACTOR_RE,
+  } = getRouteRegexes();
+
+  const hasAnyWriteConjunction = hasWriteConjunction.test(lower) || viWriteConjunction.test(folded);
+  const isReview = isReviewRequest.test(lower) || viReviewRequest.test(folded);
+  const isPurePlanRequest =
+    (PLAN_LEAD_RE.test(lower) && !hasPlanWriteConjunction.test(lower)) ||
+    (viPlanLead.test(folded) && !hasPlanWriteConjunction.test(lower) && !viWriteConjunction.test(folded));
+  const hasExplicitWriteIntent =
+    hasAnyWriteConjunction ||
+    hasLeadingWriteImperative.test(lower) ||
+    /\b(?:fix|implement|write|edit|refactor|patch)\s+(?:after|before)\s+review(?:ing)?\b/.test(lower);
 
   const maskDescriptiveClauses = (src) =>
     src
-      .split(
-        new RegExp(
-          String.raw`([,;\n!?—–]+|\s+[-–—]+\s+|\((?=\s*${PAREN_PROHIBITION_LEAD_SRC})|(?:[)\]}|>]|\s+\/|\/(?=\s))(?=\s*${PAREN_PROHIBITION_LEAD_SRC})|[:.](?=\s|$)|\.(?=(?:${POLITE_FILLER_ADV_SRC}(?:\s*,)?\s+){0,3}(?:do\s+not|don't|dont|never|without|no|make\s+zero|making\s+zero|leave|read[- ]only|forbid|forbidding|prohibit|prohibiting|disallow|disallowing|refuse|refusing|avoid|avoiding|refrain|refraining|(?:${MODAL_AGENT_PROHIBITION_SRC}|(?:${HOST_AGENT_NAME_SRC}|we)\s+(?:cannot|can't|do\s+not|don't|dont)))\b))`,
-        ),
-      )
+      .split(CLAUSE_SPLIT_RE)
       .map((seg, idx) => {
         if (idx % 2 === 1) return seg;
         const s = seg
@@ -771,53 +895,40 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
       })
       .join('');
 
-  const prohibitionText = maskDescriptiveClauses(lower);
+  const HAS_ANY_NEG_OR_RO_CUE =
+    /\b(?:not|never|cannot|without|no|zero|untouched|read[- ]only|dont|wont|khong|dung|chi\s+doc)|n't|\b(?:refus|forbid|prohibit|disallow|refrain|avoid)/i.test(
+      `${lower} ${folded}`,
+    );
+
+  const prohibitionText = HAS_ANY_NEG_OR_RO_CUE ? maskDescriptiveClauses(lower) : lower;
   const hasReadOnlyProhibition =
-    new RegExp(
-      String.raw`${GUARDED_STRICT_PROHIBITION_LEADER_SRC}\s+${POST_NEG_ADV_SRC}(?:mak(?:e|ing)\s+(?:any\s+)?)?${SCOPE_NOUN_MOD_SRC}${WRITE_TARGET_SRC}|\b(?:(?:with|mak(?:e|ing))\s+)?zero\s+${ZERO_NOUN_SRC}\b|\bleave\s+(?:all\s+|the\s+|existing\s+)?(?:files?|code|repo|repository|everything)\s+untouched\b|\bread[- ]only\b`,
-    ).test(prohibitionText) || viReadOnlyProhibition.test(folded);
-  const strippedNegations = prohibitionText
-    .replace(
-      new RegExp(
-        String.raw`\b${FULL_NEGATION_LEADER_SRC}\s+${POST_NEG_ADV_SRC}(?:auto[- ]?)?(?:mak(?:e|ing)\s+(?:any\s+)?)?${SCOPE_NOUN_MOD_SRC}${MUTATE_OR_SHIP_TARGET_SRC}`,
-        'g',
-      ),
-      ' __neg_clause__ ',
-    )
-    .replace(
-      new RegExp(
-        String.raw`\b(?:(?:with|mak(?:e|ing))\s+)?zero\s+${ZERO_NOUN_SRC}(?:\s+(?:any\s+|all\s+|the\s+|this\s+|existing\s+)*(?:files?|source\s+code|code|repo|repository|anything|everything))?\b`,
-        'g',
-      ),
-      ' __neg_clause__ ',
-    )
-    .replace(/\bleave\s+(?:all\s+|the\s+|existing\s+)?(?:files?|code|repo|repository|everything)\s+untouched\b/g, ' __neg_clause__ ')
-    .replace(/\(((?:[^()]|\([^()]*\))*)\)/g, (full, inner, offset, str) => {
-      if (!/(?:__neg_clause__|\bread[- ]only\b)/.test(inner)) return full;
-      const remainder = inner
+    HAS_ANY_NEG_OR_RO_CUE &&
+    (READ_ONLY_PROHIBITION_RE.test(prohibitionText) || viReadOnlyProhibition.test(folded));
+  const strippedNegations = HAS_ANY_NEG_OR_RO_CUE
+    ? prohibitionText
+        .replace(STRIP_NEG_1_RE, ' __neg_clause__ ')
+        .replace(STRIP_NEG_2_RE, ' __neg_clause__ ')
+        .replace(/\bleave\s+(?:all\s+|the\s+|existing\s+)?(?:files?|code|repo|repository|everything)\s+untouched\b/g, ' __neg_clause__ ')
+        .replace(/\(((?:[^()]|\([^()]*\))*)\)/g, (full, inner, offset, str) => {
+          if (!/(?:__neg_clause__|\bread[- ]only\b)/.test(inner)) return full;
+          const remainder = inner
+            .replace(/__neg_clause__/g, ' ')
+            .replace(POLITE_READONLY_RE, ' ')
+            .replace(/[\s,;:.!?]+/g, '');
+          if (remainder !== '') return full;
+          const after = str.slice(offset + full.length);
+          return NOUN_MODIFIER_PHRASE_RE.test(after) ? ' ' : '; ';
+        })
         .replace(/__neg_clause__/g, ' ')
-        .replace(new RegExp(`\\b(?:${POLITE_FILLER_ADV_SRC}|read[- ]only|and|or)\\b`, 'g'), ' ')
-        .replace(/[\s,;:.!?]+/g, '');
-      if (remainder !== '') return full;
-      const after = str.slice(offset + full.length);
-      const isNounModifierPhrase = new RegExp(
-        String.raw`^\s*(?:(?:just|only|simply|now|please)\s+)?(?:${MUTATING_VERB_SRC})(?:\s*\/\s*(?:${MUTATING_VERB_SRC}))*\s+(?:behavio(?:u)?rs?|flows?|logic|modes?|handling|semantics|mechanisms?|strateg(?:y|ies)|lifecycles?|paths?|steps?|checks?|code|diffs?|pipelines?|operations?|rules?|changes?|handlers?|functions?|methods?|routes?|tests?|scripts?|schemas?|modules?|helpers?|adapters?|configs|templates?|endpoints?)\b`,
-      ).test(after);
-      return isNounModifierPhrase ? ' ' : '; ';
-    })
-    .replace(/__neg_clause__/g, ' ')
-    .replace(/\bmerge[- ]ready\b/g, ' ');
+        .replace(/\bmerge[- ]ready\b/g, ' ')
+    : lower.replace(/\bmerge[- ]ready\b/g, ' ');
   const conditionalMainMatch = lower.match(/^(?:if|when|while|whenever|assuming|given)\b(?:[^,;.:\n!?—–]|\.(?=\S))*[,;:]\s*(.+)$/);
   const actionScanText = isPurePlanRequest
     ? strippedNegations.replace(PLAN_LEAD_RE, ' ')
     : strippedNegations;
   const hasMutatingAction =
-    new RegExp(
-      String.raw`\b(?:and|then|also|but|yet|instead)\s+(?:(?:please|kindly|just|now|simply|only)\s+)*(?:${MUTATING_VERB_SRC})\b`,
-    ).test(actionScanText) ||
-    new RegExp(
-      String.raw`(?:^|[,;.:\n!?—–]|\s+[-–—]+\s+)\s*(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|kindly|just|now|simply|only)\s+)*(?:${MUTATING_VERB_SRC})\b`,
-    ).test(actionScanText);
+    MUTATING_ACTION_1_RE.test(actionScanText) ||
+    MUTATING_ACTION_2_RE.test(actionScanText);
 
   // Classify route with explicit priority ordering (contradictions & read-only explain/review/plan first to enforce E15)
   if (hasReadOnlyProhibition && hasMutatingAction) {
@@ -909,9 +1020,7 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
   ) {
     route = 'pr-finishing';
     rigor = 'verified';
-    const mergeForbidden = new RegExp(
-      String.raw`\b(?:${FULL_NEGATION_LEADER_SRC}|(?:(?:${HOST_AGENT_NAME_SRC}|we|${AGENT_SUBJECT_SRC})\s+${PRE_MODAL_ADV_SRC}(?:cannot|can't)|(?:must|should|shall)\s+${PRE_MODAL_ADV_SRC}(?:not|never)|(?:must|should)n't))\s+${POST_NEG_ADV_SRC}${COORD_PRE_MERGE_SRC}(?:any\s+)?(?:auto[- ]?)?merg(?:e|ing)\b`,
-    ).test(prohibitionText);
+    const mergeForbidden = MERGE_FORBIDDEN_RE.test(prohibitionText);
     endpoint = !mergeForbidden && /\bmerge\b/.test(prohibitionText) && !/\bmerge[- ]ready\b/.test(lower) ? 'merged' : 'merge-ready';
   } else if (
     /\b(fast|faster|slow|latency|throughput|memory|optimize|speed\s+up|perf|performance)\b/.test(lower) ||
@@ -925,33 +1034,9 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
       ambiguityReasons.push('E18: Performance request lacks target metric, threshold, or representative workload/baseline');
     }
   } else if (
+    /\b(refactor|simplify|clean\s+up|restructure|rename|extract)\b/.test(lower) &&
     (() => {
-      const REFACTOR_WORD_SRC =
-        '(?:refactor(?:ing)?|simplif(?:y|ying)|clean(?:ing)?\\s+up|restructur(?:e|ing)|renam(?:e|ing)|extract(?:ing)?)';
-      const REFACTOR_ADV_SRC = '(?:(?:[a-z]{2,15}ly|at\\s+all)\\s+){0,3}';
-      const NEG_REFACTOR_NONCONJ_WORD_SRC =
-        '(?!(?:and|or|nor|but|yet|then|also|instead|that|which|who|when|where|while)\\b)[a-z0-9_-]+';
-      const NEG_REFACTOR_ITEM_SRC =
-        `(?:${NEG_REFACTOR_NONCONJ_WORD_SRC}(?:\\s+${NEG_REFACTOR_NONCONJ_WORD_SRC}){0,3})`;
-      const COORD_NEG_REFACTOR_PREFIX_SRC =
-        `(?:${NEG_REFACTOR_ITEM_SRC}(?:\\s*,\\s*(?:(?:or|nor)\\s+)?|\\s+(?:or|nor)\\s+)${REFACTOR_ADV_SRC}){0,3}`;
-      const NEGATED_REFACTOR_RE = new RegExp(
-        String.raw`\b(?:do\s+not|don't|dont|does\s+not|doesn't|did\s+not|didn't|is\s+not|isn't|are\s+not|aren't|was\s+not|wasn't|were\s+not|weren't|must\s+not|mustn't|should\s+not|shouldn't|shall\s+not|will\s+not|won't|would\s+not|wouldn't|cannot|can't|could\s+not|couldn't|never|fail(?:s|ed|ing)?\s+to|without)\s+${REFACTOR_ADV_SRC}${COORD_NEG_REFACTOR_PREFIX_SRC}${REFACTOR_WORD_SRC}(?:(?:\s*,\s*(?:(?:or|nor)\s+)?|\s+(?:or|nor)\s+)${REFACTOR_ADV_SRC}${REFACTOR_WORD_SRC}){0,3}\b`,
-        'gi',
-      );
-      const refactorTestText = lower.replace(NEGATED_REFACTOR_RE, ' ');
-      const BUG_LEAD_MOD_SRC =
-        '(?!(?:and|or|then|also|refactor|simplify|clean|restructure|rename|extract)\\b)[a-z0-9_-]+';
-      const BUG_FIX_LEAD_RE = new RegExp(
-        String.raw`^(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|kindly)\s+)*fix\s+(?:(?:the|a|an|this|that)\s+)?(?:${BUG_LEAD_MOD_SRC}\s+){0,3}(?:bugs?(?:\s*:|\b)|(?:crash(?:es)?|errors?|failures?|issues?|regressions?)(?=\s*(?::|where\b)))`,
-      );
-      const SYMPTOM_GUARD_WORD_SRC =
-        '(?!(?:and|or|so|to|that|which|who|when|where|while|until|before|after|because|since|unless|avoiding|preventing|reducing|eliminating)\\b|without(?=\\s+(?:(?:causing|introducing|triggering|producing|emitting|hitting|throwing|breaking|raising|creating|crashing|failing|returning|risking|generating)\\s+(?:[a-z0-9_-]+\\s+){0,2}|(?:(?:any|further|new|more|runtime|syntax|type|existing|the|an?)\\s+){1,2})?(?:throws?|crashes?|fails?|errors?|breaks?|hangs?|freezes?|panics?|loops?|stops?|returns?)\\b)|(?:with|for)(?=\\s+(?:zero|no|fewer|less|minimal|clean(?:er)?|better|proper|safer|faster|clear(?:er)?)\\b)|for(?=\\s+(?:fixing|resolving|stopping|catching|handling)\\s+(?:[a-z0-9_-]+\\s+){0,2}(?:throws?|crashes?|fails?|errors?|breaks?|hangs?|freezes?|panics?|loops?|stops?|returns?)\\b))[a-z0-9_-]+';
-      const SYMPTOM_PREDICATE_SRC =
-        '(?:throws?|crashes?|fails?|errors?|breaks?|hangs?|freezes?|panics?|loops?|stops?|returns?|is\\s+broken|does\\s+not|doesn\'t|won\'t|can\'t|cannot|never)';
-      const ACTIVE_COORD_REFACTOR_RE = new RegExp(
-        String.raw`(?:\b(?:and|then|also)\s+|[;.]\s*)(?:(?:please|kindly|just|now|simply|only)\s+)*(?:refactor|simplify|clean\s+up|restructure|rename|extract)\b(?!\s+(?:${SYMPTOM_GUARD_WORD_SRC}\s+){0,3}${SYMPTOM_PREDICATE_SRC}\b)`,
-      );
+      const refactorTestText = HAS_ANY_NEG_OR_RO_CUE ? lower.replace(NEGATED_REFACTOR_RE, ' ') : lower;
       if (BUG_FIX_LEAD_RE.test(lower) && !ACTIVE_COORD_REFACTOR_RE.test(refactorTestText)) {
         return false;
       }
