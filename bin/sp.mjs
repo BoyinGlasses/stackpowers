@@ -7,7 +7,8 @@ import { routePreflight } from '../tools/lib/trigger-lint.mjs';
 import { checkFreshness, createReceipt, validateReceipt } from '../tools/lib/evidence.mjs';
 import { evaluateGate } from '../tools/lib/gate.mjs';
 import { reviewScope } from '../tools/lib/scope-diff.mjs';
-import { runVerifier } from '../tools/lib/verifier-runner.mjs';
+import { checkVerifierDrift, runVerifier } from '../tools/lib/verifier-runner.mjs';
+import { runFaultProbe } from '../tools/lib/fault-probe.mjs';
 import { loadCheckpoint, reconcileCheckpoint, saveCheckpoint } from '../tools/lib/checkpoint.mjs';
 import { compileBrief, recallContext } from '../tools/lib/context-compiler.mjs';
 import { generateBudgetReport, routeBudget } from '../tools/lib/budget.mjs';
@@ -41,6 +42,11 @@ const BOOLEAN_FLAGS = new Set([
   'help',
   'dry-run',
   'all',
+  'unauthorized-probe',
+  'diff-only',
+  'git',
+  'release',
+  'save',
 ]);
 
 function parseArgs(argv) {
@@ -134,11 +140,102 @@ function parseBooleanFlag(value, defaultValue = false) {
   return Boolean(value);
 }
 
+const COMMAND_EXAMPLES = {
+  validate: [
+    'node bin/sp.mjs validate --strict --json',
+    'node bin/sp.mjs validate --root ./dist/unified --strict --json',
+  ],
+  'route-preflight': [
+    'node bin/sp.mjs route-preflight --prompt "Fix CSV quote escaping bug" --repo . --json',
+    'node bin/sp.mjs route-preflight --prompt "Explain how gate.mjs works" --json',
+  ],
+  evidence: [
+    'node bin/sp.mjs evidence validate --receipt .stackpowers/receipt.json --json',
+    'node bin/sp.mjs evidence check-freshness --receipt .stackpowers/receipt.json --contract .stackpowers/contract.json --repo . --json',
+  ],
+  gate: [
+    'node bin/sp.mjs gate evaluate --contract .stackpowers/contract.json --receipt .stackpowers/receipt.json --repo . --json',
+    'node bin/sp.mjs gate evaluate --contract .stackpowers/contract.json --receipt .stackpowers/receipt.json --diff-base HEAD~1 --json',
+  ],
+  scope: [
+    'node bin/sp.mjs scope review --contract .stackpowers/contract.json --repo . --json',
+    'node bin/sp.mjs scope review --contract .stackpowers/contract.json --base HEAD~1 --head HEAD --repo . --json',
+  ],
+  verify: [
+    'node bin/sp.mjs verify run --driver verify/run.mjs --negative-control verify/bad.mjs --out .stackpowers/receipt.json --json',
+    'node bin/sp.mjs verify fault-probe --driver verify/test_app.py --runtime python --mode base-red --repo . --json',
+    'node bin/sp.mjs verify check-drift --feature-map .stackpowers/feature-map.json --repo . --json',
+  ],
+  checkpoint: [
+    'node bin/sp.mjs checkpoint save --contract .stackpowers/contract.json --repo . --json',
+    'node bin/sp.mjs checkpoint save --contract .stackpowers/contract.json --dry-run --json',
+    'node bin/sp.mjs checkpoint reconcile --repo . --strict --json',
+  ],
+  context: [
+    'node bin/sp.mjs context compile --task task-1 --repo . --json',
+    'node bin/sp.mjs context recall --git --symbol evaluateGate --repo . --json',
+  ],
+  budget: [
+    'node bin/sp.mjs budget route --step-type tool --risk low --json',
+    'node bin/sp.mjs budget report --metrics .stackpowers/metrics.json --json',
+  ],
+  task: [
+    'node bin/sp.mjs task ready --graph .stackpowers/task-graph.json --json',
+    'node bin/sp.mjs task transition --graph .stackpowers/task-graph.json --id t1 --to RUNNING --owner w1 --dry-run --json',
+  ],
+  graph: [
+    'node bin/sp.mjs graph status --graph .stackpowers/task-graph.json --json',
+    'node bin/sp.mjs graph hold --graph .stackpowers/task-graph.json --reason "Andon freeze" --json',
+  ],
+  integration: [
+    'node bin/sp.mjs integration check --repo . --trunk main --endpoint merge-ready --json',
+    'node bin/sp.mjs integration check --repo . --pr 42 --trunk main --json',
+  ],
+  eval: [
+    'node bin/sp.mjs eval run --tier all --json',
+    'node bin/sp.mjs eval baseline --json',
+  ],
+  garden: [
+    'node bin/sp.mjs garden audit --repo . --json',
+    'node bin/sp.mjs garden audit --repo . --diff-only --json',
+  ],
+  contract: [
+    'node bin/sp.mjs contract init --prompt "Fix CSV escaping bug" --repo . --json',
+    'node bin/sp.mjs contract init --prompt "Add search endpoint" --dry-run --json',
+  ],
+  perf: [
+    'node bin/sp.mjs perf vet --report .stackpowers/perf-report.json --json',
+  ],
+  ketchup: [
+    'node bin/sp.mjs ketchup --repo . --json',
+  ],
+};
+
 function emitCommandHelp(cmd, jsonMode) {
-  const lines = usageText()
+  const synopsisLines = usageText()
     .split('\n')
-    .filter((l) => l.startsWith('Usage:') || l.includes(`  ${cmd} `));
-  emit({ ok: true, command: cmd, usage: lines.join('\n') }, jsonMode, lines);
+    .filter((l) => l.startsWith('Usage:') || l.includes(`  ${cmd} `) || l.startsWith(`  ${cmd}`));
+  const examples = COMMAND_EXAMPLES[cmd] || [`node bin/sp.mjs ${cmd} --json`];
+  const exitCodes = '0 = PASS / OK, 1 = FAIL (gate or validation failed), 2 = BLOCKED / invalid CLI usage';
+  const lines = [
+    ...synopsisLines,
+    '',
+    `Exit codes: ${exitCodes}`,
+    '',
+    'Examples:',
+    ...examples.map((ex) => `  ${ex}`),
+  ];
+  emit(
+    {
+      ok: true,
+      command: cmd,
+      usage: lines.join('\n'),
+      exit_codes: { 0: 'PASS', 1: 'FAIL', 2: 'BLOCKED_OR_USAGE' },
+      examples,
+    },
+    jsonMode,
+    lines,
+  );
   process.exit(0);
 }
 
@@ -164,7 +261,9 @@ function usageText() {
     '  evidence check-freshness --receipt <path> [--contract <path>] [--repo <dir>] [--head <sha>] [--verifier-path <p>] [--verifier-rev <rev>] [--json]',
     '  gate evaluate --contract <path> --receipt <path> [--repo <dir>] [--head <sha>] [--diff <path>] [--diff-base <ref>] [--history <path>] [--base-dir <dir>] [--json]',
     '  scope review --contract <path> [--base <ref>] [--head <ref>] [--repo <dir>] [--diff <path>] [--json]',
-    '  verify run [--driver <path>] [--negative-control <path>] [--contract <path>] [--feature-map <path>] [--repo <dir>] [--out <path>] [--actor <name>] [--scenario <name>] [--json]',
+    '  verify run [--driver <path>] [--runtime <node|python|go|cargo|pwsh|sh|exec>] [--doctor <path>] [--cleanup <path>] [--negative-control <path>] [--contract <path>] [--feature-map <path>] [--repo <dir>] [--out <path>] [--actor <name>] [--scenario <name>] [--dry-run] [--json]',
+    '  verify fault-probe --driver <path> [--runtime <rt>] [--mode <auto|base-red|negative-control|hunk-revert>] [--route <route>] [--base <ref>] [--negative-control <path>] [--unauthorized-probe] [--contract <path>] [--repo <dir>] [--json]',
+    '  verify check-drift --feature-map <path> [--receipt <path>] [--since <sha>] [--repo <dir>] [--json]',
     '  checkpoint save [--file <path>] [--in <path>] [--contract <path>] [--repo <dir>] [--md <path>] [--owner <name>] [--branch <name>] [--stage <stage>] [--next-step <text>] [--json]',
     '  checkpoint load [--file <path>] [--repo <dir>] [--json]',
     '  checkpoint reconcile [--file <path>] [--repo <dir>] [--contract <path>] [--base-dir <dir>] [--strict] [--json]',
@@ -218,12 +317,16 @@ function resolveGraphArgAndLoad(flags, repoDir, jsonMode, cmdLabel) {
 async function main() {
   const { positionals, flags } = parseArgs(process.argv.slice(2));
   const jsonMode = Boolean(flags.json);
+  const dryRun = Boolean(flags['dry-run']);
   const cmd = positionals[0];
   const sub = positionals[1];
 
   if (flags.help && !cmd) {
     process.stdout.write(`${usageText()}\n`);
     process.exit(0);
+  }
+  if (flags.help && cmd && COMMAND_EXAMPLES[cmd]) {
+    emitCommandHelp(cmd, jsonMode);
   }
 
   if (!cmd) {
@@ -257,7 +360,11 @@ async function main() {
 
     if (cmd === 'route-preflight') {
       if (typeof flags.prompt !== 'string') {
-        emit({ ok: false, error: 'route-preflight requires --prompt <text>' }, jsonMode, ['Error: --prompt <text> is required']);
+        const hint = 'node bin/sp.mjs route-preflight --prompt "<task description>" --json';
+        emit({ ok: false, error: 'route-preflight requires --prompt <text>', hint }, jsonMode, [
+          'Error: --prompt <text> is required',
+          `Hint: ${hint}`,
+        ]);
         process.exit(2);
       }
       const rootDir = requireNonEmptyFlag(flags, 'root', jsonMode, 'route-preflight') || DEFAULT_ROOT;
@@ -306,13 +413,21 @@ async function main() {
         const baseDir = typeof flags['base-dir'] === 'string' ? path.resolve(flags['base-dir']) : (typeof flags.repo === 'string' ? path.resolve(flags.repo) : process.cwd());
         const validation = validateReceipt(receipt, { baseDir });
 
+        let outAbs = null;
         if (typeof flags.out === 'string') {
-          const outAbs = path.resolve(flags.out);
-          fs.mkdirSync(path.dirname(outAbs), { recursive: true });
-          fs.writeFileSync(outAbs, `${JSON.stringify(receipt, null, 2)}\n`, 'utf8');
+          outAbs = path.resolve(flags.out);
+          if (!dryRun) {
+            fs.mkdirSync(path.dirname(outAbs), { recursive: true });
+            fs.writeFileSync(outAbs, `${JSON.stringify(receipt, null, 2)}\n`, 'utf8');
+          }
         }
 
-        const outPayload = { valid: validation.valid, receipt, errors: validation.errors };
+        const outPayload = {
+          valid: validation.valid,
+          ...(dryRun ? { dry_run: true, would_write: outAbs } : {}),
+          receipt,
+          errors: validation.errors,
+        };
         emit(outPayload, jsonMode, [
           `evidence create: valid=${validation.valid} verdict=${receipt.verdict}${typeof flags.out === 'string' ? ` out=${flags.out}` : ''}`,
           ...validation.errors.map((e) => `  ERROR [${e.code}] ${e.message}`),
@@ -368,8 +483,10 @@ async function main() {
         process.exit(2);
       }
       if (typeof flags.contract !== 'string' || typeof flags.receipt !== 'string') {
-        emit({ ok: false, error: 'gate evaluate requires --contract <path> and --receipt <path>' }, jsonMode, [
+        const hint = 'node bin/sp.mjs gate evaluate --contract .stackpowers/contract.json --receipt .stackpowers/receipt.json --repo . --json';
+        emit({ ok: false, error: 'gate evaluate requires --contract <path> and --receipt <path>', hint }, jsonMode, [
           'Error: --contract <path> and --receipt <path> are required',
+          `Hint: ${hint}`,
         ]);
         process.exit(2);
       }
@@ -490,42 +607,105 @@ async function main() {
           ok: false,
           status: 'UNIMPLEMENTED',
           command: 'verify',
-          message: 'Bare "sp verify" requires a subcommand; use "sp verify run --driver <path>".',
+          message: 'Bare "sp verify" requires a subcommand; use run|fault-probe|check-drift|statechart-check.',
+          hint: 'node bin/sp.mjs verify run --driver verify/run.mjs --json',
         };
         emit(payload, jsonMode, [payload.message]);
         process.exit(2);
       }
-      if (sub !== 'run') {
-        emit({ ok: false, error: `Unknown verify subcommand: ${sub}` }, jsonMode, [`Unknown verify subcommand: ${sub}`]);
-        process.exit(2);
+
+      if (sub === 'run') {
+        const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'verify run');
+        const driverPath = requireNonEmptyFlag(flags, 'driver', jsonMode, 'verify run');
+        const runtime = requireNonEmptyFlag(flags, 'runtime', jsonMode, 'verify run');
+        const doctorPath = requireNonEmptyFlag(flags, 'doctor', jsonMode, 'verify run');
+        const cleanupPath = requireNonEmptyFlag(flags, 'cleanup', jsonMode, 'verify run');
+        const negativeControlPath = requireNonEmptyFlag(flags, 'negative-control', jsonMode, 'verify run');
+        const contractArg = requireNonEmptyFlag(flags, 'contract', jsonMode, 'verify run');
+        const featureMapArg = requireNonEmptyFlag(flags, 'feature-map', jsonMode, 'verify run');
+        const outPath = requireNonEmptyFlag(flags, 'out', jsonMode, 'verify run');
+        const actor = requireNonEmptyFlag(flags, 'actor', jsonMode, 'verify run') || 'verifier-runner';
+        const scenario = requireNonEmptyFlag(flags, 'scenario', jsonMode, 'verify run');
+
+        const contract = contractArg ? readJsonFile(contractArg, repoDir) : null;
+        const featureMap = featureMapArg ? readJsonFile(featureMapArg, repoDir) : null;
+
+        const res = runVerifier({
+          driverPath,
+          runtime,
+          doctorPath,
+          cleanupPath,
+          negativeControlPath,
+          contract,
+          featureMap,
+          repoDir,
+          outPath,
+          actor,
+          scenario,
+          dryRun,
+        });
+        emit(res, jsonMode, [
+          `verify run: verdict=${res.verdict}${res.runtime ? ` runtime=${res.runtime}` : ''}${res.dry_run ? ' dry_run=true' : ''}${res.negative_control ? ` negative_control_caught=${res.negative_control_caught}` : ''}${res.log_path ? ` log=${res.log_path}` : ''}${res.receipt_path ? ` receipt=${res.receipt_path}` : ''}`,
+          ...(res.error ? [`  ERROR: ${res.error}`] : []),
+        ]);
+        process.exit(res.exitCode);
       }
-      const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'verify run');
-      const driverPath = requireNonEmptyFlag(flags, 'driver', jsonMode, 'verify run');
-      const negativeControlPath = requireNonEmptyFlag(flags, 'negative-control', jsonMode, 'verify run');
-      const contractArg = requireNonEmptyFlag(flags, 'contract', jsonMode, 'verify run');
-      const featureMapArg = requireNonEmptyFlag(flags, 'feature-map', jsonMode, 'verify run');
-      const outPath = requireNonEmptyFlag(flags, 'out', jsonMode, 'verify run');
-      const actor = requireNonEmptyFlag(flags, 'actor', jsonMode, 'verify run') || 'verifier-runner';
-      const scenario = requireNonEmptyFlag(flags, 'scenario', jsonMode, 'verify run');
 
-      const contract = contractArg ? readJsonFile(contractArg, repoDir) : null;
-      const featureMap = featureMapArg ? readJsonFile(featureMapArg, repoDir) : null;
+      if (sub === 'fault-probe') {
+        const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'verify fault-probe');
+        const driverPath = requireNonEmptyFlag(flags, 'driver', jsonMode, 'verify fault-probe');
+        const runtime = requireNonEmptyFlag(flags, 'runtime', jsonMode, 'verify fault-probe');
+        const mode = requireNonEmptyFlag(flags, 'mode', jsonMode, 'verify fault-probe') || 'auto';
+        const route = requireNonEmptyFlag(flags, 'route', jsonMode, 'verify fault-probe');
+        const base = requireNonEmptyFlag(flags, 'base', jsonMode, 'verify fault-probe') || 'HEAD~1';
+        const negativeControlPath = requireNonEmptyFlag(flags, 'negative-control', jsonMode, 'verify fault-probe');
+        const contractArg = requireNonEmptyFlag(flags, 'contract', jsonMode, 'verify fault-probe');
+        const contract = contractArg ? readJsonFile(contractArg, repoDir) : null;
 
-      const res = runVerifier({
-        driverPath,
-        negativeControlPath,
-        contract,
-        featureMap,
-        repoDir,
-        outPath,
-        actor,
-        scenario,
-      });
-      emit(res, jsonMode, [
-        `verify run: verdict=${res.verdict}${res.negative_control ? ` negative_control_caught=${res.negative_control_caught}` : ''}${res.log_path ? ` log=${res.log_path}` : ''}${res.receipt_path ? ` receipt=${res.receipt_path}` : ''}`,
-        ...(res.error ? [`  ERROR: ${res.error}`] : []),
-      ]);
-      process.exit(res.exitCode);
+        const res = runFaultProbe({
+          repoDir,
+          driverPath,
+          runtime,
+          mode,
+          route,
+          base,
+          negativeControlPath,
+          unauthorizedProbe: Boolean(flags['unauthorized-probe']),
+          contract,
+        });
+        emit(res, jsonMode, [
+          `verify fault-probe: verdict=${res.verdict} mode=${res.mode || mode}${res.code ? ` code=${res.code}` : ''}`,
+          ...(res.error ? [`  ERROR: ${res.error}`] : []),
+        ]);
+        process.exit(res.exitCode);
+      }
+
+      if (sub === 'check-drift') {
+        const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'verify check-drift');
+        const featureMapArg = requireNonEmptyFlag(flags, 'feature-map', jsonMode, 'verify check-drift');
+        if (!featureMapArg) {
+          const hint = 'node bin/sp.mjs verify check-drift --feature-map .stackpowers/feature-map.json --repo . --json';
+          emit({ ok: false, error: 'verify check-drift requires --feature-map <path>', hint }, jsonMode, [
+            'Error: --feature-map <path> is required',
+            `Hint: ${hint}`,
+          ]);
+          process.exit(2);
+        }
+        const receiptArg = requireNonEmptyFlag(flags, 'receipt', jsonMode, 'verify check-drift');
+        const sinceSha = requireNonEmptyFlag(flags, 'since', jsonMode, 'verify check-drift');
+        const featureMap = readJsonFile(featureMapArg, repoDir);
+        const receipt = receiptArg ? readJsonFile(receiptArg, repoDir) : null;
+
+        const res = checkVerifierDrift({ featureMap, receipt, sinceSha, repoDir });
+        emit(res, jsonMode, [
+          `verify check-drift: status=${res.status || res.verdict} reusable=${res.receipt_reusable ?? false} impacted=${res.impacted_features?.length ?? 0}`,
+          ...(res.error ? [`  ERROR: ${res.error}`] : []),
+        ]);
+        process.exit(res.exitCode);
+      }
+
+      emit({ ok: false, error: `Unknown verify subcommand: ${sub}` }, jsonMode, [`Unknown verify subcommand: ${sub}`]);
+      process.exit(2);
     }
 
     if (cmd === 'checkpoint') {
@@ -564,6 +744,7 @@ async function main() {
           branch,
           stage,
           nextStep,
+          dryRun,
         });
         emit(res, jsonMode, [
           `checkpoint save: ok=${res.ok} valid=${res.valid} file=${res.file}${res.md_file ? ` md=${res.md_file}` : ''}`,
@@ -689,9 +870,14 @@ async function main() {
 
         if (outArg) {
           const outAbs = path.resolve(outArg);
-          fs.mkdirSync(path.dirname(outAbs), { recursive: true });
-          fs.writeFileSync(outAbs, `${res.brief}\n`, 'utf8');
-          res.out_file = outAbs;
+          if (dryRun) {
+            res.dry_run = true;
+            res.would_write = outAbs;
+          } else {
+            fs.mkdirSync(path.dirname(outAbs), { recursive: true });
+            fs.writeFileSync(outAbs, `${res.brief}\n`, 'utf8');
+            res.out_file = outAbs;
+          }
         }
 
         emit(res, jsonMode, [
@@ -925,6 +1111,7 @@ async function main() {
           baseDir: baseDirArg,
           reason,
           clearInvalidation: Boolean(clearInvalidation),
+          dryRun,
         });
         emit(res, jsonMode, [
           res.ok
@@ -1025,7 +1212,7 @@ async function main() {
           process.exit(2);
         }
         const reason = requireNonEmptyFlag(flags, 'reason', jsonMode, 'graph invalidate');
-        const res = invalidateDownstream({ graph, graphPath, id, reason });
+        const res = invalidateDownstream({ graph, graphPath, id, reason, dryRun });
         emit(res, jsonMode, [
           res.ok
             ? `graph invalidate: root=${res.target_id} invalidated=[${res.invalidated.join(', ')}] saved=${res.graph_file}`
@@ -1188,7 +1375,11 @@ async function main() {
 
       if (sub === 'run') {
         const outPath = flags.out !== undefined ? requireNonEmptyFlag(flags, 'out', jsonMode, 'eval run') : null;
-        const res = await runEvals({ rootDir, tier, filter, outPath });
+        const res = await runEvals({ rootDir, tier, filter, outPath: dryRun ? null : outPath });
+        if (dryRun && outPath) {
+          res.dry_run = true;
+          res.would_write = path.resolve(outPath);
+        }
         if (!res.ok && res.exitCode === 2) {
           emit(res, jsonMode, [`Error: ${res.error}`]);
           process.exit(2);
@@ -1230,7 +1421,11 @@ async function main() {
           process.exit(2);
         }
         const { runBaselineComparison } = await import(pathToFileURL(modulePath).href);
-        const res = runBaselineComparison({ rootDir, inPath, outPath });
+        const res = runBaselineComparison({ rootDir, inPath, outPath: dryRun ? null : outPath });
+        if (dryRun && outPath) {
+          res.dry_run = true;
+          res.would_write = path.resolve(outPath);
+        }
         if (!res.ok && res.exitCode === 2) {
           emit(res, jsonMode, [`Error: ${res.error}`]);
           process.exit(2);
