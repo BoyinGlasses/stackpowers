@@ -19,12 +19,14 @@ import {
   computeReadyQueue,
   detectWaitVsStall,
   getGraphStatus,
+  holdGraph,
   invalidateDownstream,
   listTasks,
   reconcileGraph,
   transitionTask,
   validateTaskGraph,
 } from '../tools/lib/task-graph.mjs';
+import { generateKetchupBrief } from '../tools/lib/ketchup.mjs';
 import {
   babysitPR,
   checkIntegration,
@@ -50,6 +52,7 @@ const BOOLEAN_FLAGS = new Set([
   'git',
   'release',
   'save',
+  'smart-rebase',
 ]);
 
 function parseArgs(argv) {
@@ -283,12 +286,14 @@ function usageText() {
     '  graph validate --graph <path> [--repo <dir>] [--json]',
     '  graph ready --graph <path> [--repo <dir>] [--json]',
     '  graph status [--graph <path>] [--repo <dir>] [--stale-ms <n>] [--ci <path>] [--now <iso>] [--json]',
-    '  graph invalidate --graph <path> --id <id> [--reason <text>] [--json]',
-    '  graph reconcile --graph <path> [--repo <dir>] [--base-dir <dir>] [--json]',
-    '  integration check --repo <dir> [--pr-head <sha>] [--trunk <ref>] [--endpoint <ep>] [--authority <auth>] [--ci <path>] [--contract <path>] [--receipt <path>] [--base-dir <dir>] [--json]',
-    '  integration babysit --repo <dir> [--pr-head <sha>] [--trunk <ref>] [--endpoint <ep>] [--authority <auth>] [--ci <path>] [--contract <path>] [--receipt <path>] [--base-dir <dir>] [--json]',
-    '  integration ship-stack --graph <path> [--repo <dir>] [--trunk <ref>] [--endpoint <ep>] [--authority <auth>] [--ci <path>] [--base-dir <dir>] [--json]',
+    '  graph invalidate --graph <path> --id <id> [--reason <text>] [--dry-run] [--json]',
+    '  graph hold --graph <path> [--reason <text>] [--release] [--actor <name>] [--repo <dir>] [--dry-run] [--json]',
+    '  graph reconcile --graph <path> [--repo <dir>] [--base-dir <dir>] [--dry-run] [--json]',
+    '  integration check --repo <dir> [--pr <num|url>] [--pr-head <sha>] [--trunk <ref>] [--smart-rebase] [--rebase-count <n>] [--endpoint <ep>] [--authority <auth>] [--ci <path>] [--contract <path>] [--receipt <path>] [--base-dir <dir>] [--json]',
+    '  integration babysit --repo <dir> [--pr <num|url>] [--pr-head <sha>] [--trunk <ref>] [--smart-rebase] [--rebase-count <n>] [--endpoint <ep>] [--authority <auth>] [--ci <path>] [--contract <path>] [--receipt <path>] [--base-dir <dir>] [--json]',
+    '  integration ship-stack --graph <path> [--repo <dir>] [--trunk <ref>] [--endpoint <ep>] [--authority <auth>] [--ci <path>] [--base-dir <dir>] [--dry-run] [--json]',
     '  integration audit --repo <dir> [--trunk <ref>] [--merge-sha <sha>] [--contract <path>] [--receipt <path>] [--base-dir <dir>] [--json]',
+    '  ketchup [--repo <dir>] [--contract <path>] [--checkpoint <path>] [--graph <path>] [--receipt <path>] [--out <path>] [--dry-run] [--json]',
     '  eval run [--tier <all|structural|M0..M6>] [--filter <id>] [--root <dir>] [--out <path>] [--dry-run] [--json]',
     '  eval list [--tier <all|structural|M0..M6>] [--filter <id>] [--root <dir>] [--json]',
     '  eval baseline [--root <dir>] [--in <path>] [--out <path>] [--dry-run] [--json]',
@@ -1202,6 +1207,7 @@ async function main() {
           ciData,
           stallThresholdMs: staleMsArg !== null ? Number(staleMsArg) : 300000,
           now: nowArg,
+          repoDir,
         });
         emit(res, jsonMode, [
           res.error
@@ -1224,7 +1230,7 @@ async function main() {
           ok: false,
           status: 'UNIMPLEMENTED',
           command: 'graph',
-          message: 'Bare "sp graph" requires a subcommand; use validate|ready|status|invalidate|reconcile.',
+          message: 'Bare "sp graph" requires a subcommand; use validate|ready|status|invalidate|hold|reconcile.',
         };
         emit(payload, jsonMode, [payload.message]);
         process.exit(2);
@@ -1291,10 +1297,32 @@ async function main() {
         process.exit(res.exitCode);
       }
 
+      if (sub === 'hold') {
+        const { graph, graphPath } = resolveGraphArgAndLoad(flags, repoDir, jsonMode, 'graph hold');
+        const reason = requireNonEmptyFlag(flags, 'reason', jsonMode, 'graph hold');
+        const actor = requireNonEmptyFlag(flags, 'actor', jsonMode, 'graph hold') || 'orchestrator';
+        const res = holdGraph({
+          graph,
+          graphPath,
+          reason,
+          release: Boolean(flags.release),
+          actor,
+          repoDir,
+          dryRun,
+        });
+        emit(res, jsonMode, [
+          res.ok
+            ? `graph hold: held=${res.held} graph=${res.graph_id || 'unknown'} reason="${res.hold?.reason || ''}"`
+            : `graph hold error: ${res.error}`,
+        ]);
+        process.exit(res.exitCode);
+      }
+
       if (sub === 'reconcile') {
         const { graph } = resolveGraphArgAndLoad(flags, repoDir, jsonMode, 'graph reconcile');
         const baseDirArg = requireNonEmptyFlag(flags, 'base-dir', jsonMode, 'graph reconcile');
         const res = reconcileGraph(graph, { repoDir, baseDir: baseDirArg });
+        if (dryRun) res.dry_run = true;
         emit(res, jsonMode, [
           `graph reconcile: reconciled=${res.reconciled} drifts=${res.drifts.length}`,
           ...res.drifts.map((d) => `  DRIFT [${d.code}] ${d.id}: ${d.message}`),
@@ -1322,6 +1350,9 @@ async function main() {
       const repoDir = resolveOptionalRepoDir(flags, jsonMode, `integration ${sub}`);
 
       if (sub === 'check' || sub === 'babysit') {
+        const pr = requireNonEmptyFlag(flags, 'pr', jsonMode, `integration ${sub}`);
+        const ghBin = requireNonEmptyFlag(flags, 'gh-bin', jsonMode, `integration ${sub}`);
+        const rebaseCountArg = requireNonEmptyFlag(flags, 'rebase-count', jsonMode, `integration ${sub}`);
         const prHead = requireNonEmptyFlag(flags, 'pr-head', jsonMode, `integration ${sub}`);
         const trunk = requireNonEmptyFlag(flags, 'trunk', jsonMode, `integration ${sub}`) || 'main';
         const endpoint = requireNonEmptyFlag(flags, 'endpoint', jsonMode, `integration ${sub}`);
@@ -1335,6 +1366,10 @@ async function main() {
 
         const opts = {
           repoDir,
+          pr,
+          ghBin,
+          smartRebase: Boolean(flags['smart-rebase']),
+          rebaseCount: rebaseCountArg ? Number(rebaseCountArg) : 0,
           prHead,
           trunk,
           endpoint,
@@ -1371,6 +1406,7 @@ async function main() {
           ciPath: ciArg,
           baseDir: baseDirArg,
         });
+        if (dryRun) res.dry_run = true;
         emit(res, jsonMode, [
           `integration ship-stack: ready=${res.ready} order=[${(res.order || []).join(', ')}]${res.blocked_at ? ` blocked_at=${res.blocked_at}` : ''}`,
           ...(res.results || []).flatMap((r) => (r.blockers || []).map((b) => `  BLOCKER [${r.id}]: ${b}`)),
@@ -1571,6 +1607,29 @@ async function main() {
         ...(res.error ? [`  ERROR: ${res.error}`] : []),
         ...(res.reason ? [`  REASON: ${res.reason}`] : []),
         ...(res.violations || []).map((v) => `  VIOLATION [${v.code}] (${v.gate}) ${v.message}`),
+      ]);
+      process.exit(res.exitCode);
+    }
+
+    if (cmd === 'ketchup') {
+      if (flags.help) emitCommandHelp('ketchup', jsonMode);
+      const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'ketchup');
+      const contractPath = requireNonEmptyFlag(flags, 'contract', jsonMode, 'ketchup');
+      const checkpointPath = requireNonEmptyFlag(flags, 'checkpoint', jsonMode, 'ketchup');
+      const graphPath = requireNonEmptyFlag(flags, 'graph', jsonMode, 'ketchup');
+      const receiptPath = requireNonEmptyFlag(flags, 'receipt', jsonMode, 'ketchup');
+      const outPath = requireNonEmptyFlag(flags, 'out', jsonMode, 'ketchup');
+      const res = generateKetchupBrief({
+        repoDir,
+        contractPath,
+        checkpointPath,
+        graphPath,
+        receiptPath,
+        outPath,
+        dryRun,
+      });
+      emit(res, jsonMode, [
+        res.ok ? res.brief : `Error: ${res.error}`,
       ]);
       process.exit(res.exitCode);
     }
