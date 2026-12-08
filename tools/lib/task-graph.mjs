@@ -1466,15 +1466,12 @@ export function reconcileGraph(graph, { repoDir = null, baseDir = null } = {}) {
                   ? rLoaded.data.artifact.identity.trim()
                   : '';
                 if (/^[0-9a-f]{7,64}$/i.test(receiptIdentity)) {
-                  try {
-                    execFileSync(
-                      'git',
-                      ['-C', nodeRepoDir, 'merge-base', '--is-ancestor', `${receiptIdentity}^{commit}`, 'HEAD'],
-                      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 3000, shell: false },
-                    );
+                  const targetTrunk = isNonEmptyString(graph.integration_branch)
+                    ? graph.integration_branch.trim()
+                    : null;
+                  const mergedRef = targetTrunk && resolveGitRefSha(nodeRepoDir, targetTrunk) ? targetTrunk : 'HEAD';
+                  if (isCommitAncestor(nodeRepoDir, receiptIdentity, mergedRef)) {
                     effectiveHeadSha = receiptIdentity;
-                  } catch {
-                    effectiveHeadSha = null;
                   }
                 }
               }
