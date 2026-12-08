@@ -1310,8 +1310,8 @@ export function findConsumersOfExport(repoDir, changedFileRel, symbol) {
   return [...new Set(consumers)];
 }
 
-const NON_CODE_DECL_EXT_RE =
-  /\.(?:meta|prefab|unity|asset|mat|controller|anim|overridecontroller|playable|mask|rendertexture|lighting|guiskin|fontsettings|physicmaterial2d|physicsmaterial|asmdef|asmref|jsonc?|ya?ml|toml|xml|lock|svg|txt|mdc?)$/i;
+const NON_CODE_DECL_EXT_RE = /\.(?:meta|prefab|unity|asset|mat|controller|anim|overridecontroller|playable|mask|rendertexture|lighting|guiskin|fontsettings|physicmaterial2d|physicsmaterial|asmdef|asmref|jsonc?|ya?ml|toml|xml|lock|svg|txt|mdc?)$/i;
+const OBJ_KEYWORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'with', 'function', 'return', 'throw', 'new', 'typeof', 'delete', 'void', 'case', 'default']);
 
 export function extractDeclaredIdentifiers(lines, filePath = '') {
   if (NON_CODE_DECL_EXT_RE.test(filePath)) return [];
@@ -1319,7 +1319,7 @@ export function extractDeclaredIdentifiers(lines, filePath = '') {
   const ids = new Set();
 
   for (const m of text.matchAll(
-    /(?:^|\n)[ \t]*(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function\*?\s+|class\s+|def\s+|func\s+|fn\s+)([A-Za-z_$][\w$]*)\b/g,
+    /(?:^|\n)[ \t]*(?:export\s+(?:default\s+)?)?(?:(?:public|private|protected|internal|static|sealed|abstract|partial|pub|async)\s+)*(?:function\*?|class|struct|interface|enum|def|func|fn)\s+([A-Za-z_$][\w$]*)\b/g,
   )) {
     ids.add(m[1]);
   }
@@ -1328,10 +1328,6 @@ export function extractDeclaredIdentifiers(lines, filePath = '') {
       ids.add(decl.name);
     }
   }
-  const OBJ_KEYWORDS = new Set([
-    'if', 'for', 'while', 'switch', 'catch', 'with', 'function',
-    'return', 'throw', 'new', 'typeof', 'delete', 'void', 'case', 'default',
-  ]);
   for (const m of text.matchAll(/(?:^|[,{\n])[ \t]*(?:async\s+)?([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*\{/g)) {
     if (!OBJ_KEYWORDS.has(m[1])) ids.add(m[1]);
   }
