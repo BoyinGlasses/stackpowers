@@ -7,7 +7,7 @@ Stackpowers packages both a self-validated cross-host unified bundle and clean p
 Invoke the release packager via:
 
 ```bash
-node tools/package-release.mjs --out <dir> [--root <dir>] [--version <ver>] [--host <all|unified|claude|agy|codex|opencode>] [--verify-hosts] [--json] [--help]
+node tools/package-release.mjs --out <dir> [--root <dir>] [--version <ver>] [--host <all|unified|claude|agy|codex|opencode|cursor>] [--verify-hosts] [--json] [--help]
 ```
 
 ### Generated Artifacts
@@ -16,15 +16,16 @@ node tools/package-release.mjs --out <dir> [--root <dir>] [--version <ver>] [--h
    - Contains the complete distributable plugin (`LICENSE`, `UPSTREAM.md`, `README.md`, `CHANGELOG.md`, `package.json`, `plugin.json`, `hooks.json`, `.claude-plugin/`, `.codex-plugin/`, `.agents/`, `.opencode/`, `index.js`, `hooks/`, `rules/`, `skills/`, `playbooks/`, `principles/`, `lenses/`, `roles/`, `adapters/`, `integrations/`, `docs/`, `registry/`, `schemas/`, `templates/`, `bin/`, `tools/`, `assets/`, `evals/`, and `fixtures/`), excluding `.git/`, `.stackpowers/`, `dist/`, `node_modules/`, and `tests/`.
    - Because `evals/` and `fixtures/` are bundled, `node <unified>/bin/sp.mjs eval list|run|baseline --json` works standalone.
    - Self-validated via `node bin/sp.mjs validate --root <bundleDir> --strict --json` (`0` errors, `0` warnings).
-2. **Clean Per-Host Bundles (`<out>/hosts/{claude,agy,codex,opencode}/`):**
+2. **Clean Per-Host Bundles (`<out>/hosts/{claude,agy,codex,opencode,cursor}/`):**
    - Lean host-specific bundles omitting `evals/`, `fixtures/`, foreign-host manifests/hooks, and foreign `adapters/<other>/` guides (retaining `adapters/MATRIX.md` + the matching `adapters/<host>/` directory and filtering staged `registry/capabilities.json` accordingly). Invoking `sp eval` inside a lean `hosts/*` bundle returns `exit 2` (`BLOCKED`).
-   - **Claude (`hosts/claude/`):** Retains `package.json` (`"type": "module"` without OpenCode's `"main"` field) while excluding `.claude-plugin/marketplace.json` and Antigravity, Codex, and OpenCode files (`plugin.json`, `hooks.json`, `rules/`, `.codex-plugin/`, `.agents/`, `.opencode/`, `index.js`), passing both `sp validate --strict` and `claude plugin validate --profile directory --strict --json` with `0` errors and `0` warnings.
-   - **Antigravity (`hosts/agy/`):** Excludes co-hosted Claude `hooks/hooks.json` (while preserving `hooks/session-start.mjs` invoked by root `hooks.json`), `.claude-plugin/`, `.codex-plugin/`, `.agents/`, `.opencode/`, `index.js`, and OpenCode's `"main"` field in `package.json`, passing both `sp validate --strict` and `agy plugin validate --strict --json` with `0` errors and `0` warnings.
-   - **Codex (`hosts/codex/`):** Preserves `.codex-plugin/plugin.json` (`"hooks": {}`, `"skills": "./skills/"`) and `.agents/plugins/marketplace.json` without Claude/Antigravity/OpenCode manifests or OpenCode's `"main"` field in `package.json`, passing `sp validate --strict` with `0` errors and `0` warnings.
-   - **OpenCode (`hosts/opencode/`):** Preserves `package.json` (including `"main"`), `index.js`, and `.opencode/plugins/stackpowers.js` (`unverified-live` status explicitly noted because `opencode-cli.exe` is absent locally), passing `sp validate --strict` with `0` errors and `0` warnings.
+   - **Claude (`hosts/claude/`):** Retains `package.json` (`"type": "module"` without OpenCode's `"main"` field) plus `hooks/session-start.mjs` and `hooks/gate-hook.mjs` while excluding `.claude-plugin/marketplace.json` and foreign-host files, passing both `sp validate --strict` and `claude plugin validate --profile directory --strict --json` with `0` errors and `0` warnings.
+   - **Antigravity (`hosts/agy/`):** Excludes co-hosted Claude `hooks/hooks.json` (while preserving `hooks/session-start.mjs` and `hooks/gate-hook.mjs` invoked by root `hooks.json`), passing both `sp validate --strict` and `agy plugin validate --strict --json` with `0` errors and `0` warnings.
+   - **Codex (`hosts/codex/`):** Preserves `.codex-plugin/plugin.json` (`"hooks": {}`, `"skills": "./skills/"`) and `.agents/plugins/marketplace.json`, passing `sp validate --strict` with `0` errors and `0` warnings.
+   - **OpenCode (`hosts/opencode/`):** Preserves `package.json` (including `"main"`), `index.js`, and `.opencode/plugins/stackpowers.js` (`unverified-live`), passing `sp validate --strict` with `0` errors and `0` warnings.
+   - **Cursor (`hosts/cursor/`):** Generates `.cursor-plugin/plugin.json` and `.cursor/rules/stackpowers.mdc` (`alwaysApply: true`), marked `unverified-live` (`static-packaged`; live CLI runtime `unsupported` per `E10`), passing `sp validate --strict` with `0` errors and `0` warnings.
 3. **Integrity & Metadata Outputs:**
    - `SHA256SUMS.txt`: Deterministic SHA-256 checksums for generated bundle files.
-   - `release-manifest.json`: Version (`0.1.0`), git revision, artifact paths, and honest per-host validation statuses (`claude` `manifest-and-hook-validated`, `agy`/`codex` `live-tested`, `opencode` `unverified-live`, `cursor` `unsupported`).
+   - `release-manifest.json`: Version (`0.2.0`), git revision, artifact paths, and honest per-host validation statuses (`claude` `manifest-and-hook-validated`, `agy`/`codex` `live-tested`, `opencode`/`cursor` `unverified-live`).
 
 ## Strict Validation & Pre-Release Gates
 
