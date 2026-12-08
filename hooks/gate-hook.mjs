@@ -437,15 +437,22 @@ function isMergeAuthorized(contract) {
   return false;
 }
 
+export function formatAllowVerdict(host, eventName) {
+  if (host === 'agy' && (eventName === 'PreToolUse' || eventName === 'Stop')) {
+    return { decision: 'allow' };
+  }
+  return {};
+}
+
 function formatHookVerdict({ host, eventName, mode, reason }) {
-  if (!reason) return {};
+  if (!reason) return formatAllowVerdict(host, eventName);
   if (mode === 'warn') {
     const warnMsg = `[Stackpowers Gate Warning] ${reason}`;
     if (host === 'opencode') {
       return { allow: true, blocked: false, warning: warnMsg };
     }
     if (host === 'agy') {
-      if (eventName === 'PreToolUse') {
+      if (eventName === 'PreToolUse' || eventName === 'Stop') {
         return { decision: 'allow', reason: warnMsg };
       }
       return { decision: '', reason: warnMsg };
@@ -473,7 +480,7 @@ function formatHookVerdict({ host, eventName, mode, reason }) {
     if (eventName === 'Stop') {
       return { decision: 'continue', reason };
     }
-    return {};
+    return formatAllowVerdict(host, eventName);
   }
   if (host === 'claude' && eventName === 'PreToolUse') {
     return {
@@ -510,10 +517,11 @@ export async function evaluateGateHook({
   host = 'claude',
   env = process.env,
 } = {}) {
+  const allowPayload = formatAllowVerdict(host, eventName);
   const effectiveCwd = extractHookCwd(input, cwd);
   const rawMode = String(env.SP_GATE_HOOK_MODE || '').trim().toLowerCase();
   if (rawMode === 'off' || rawMode === '0' || rawMode === 'disabled') {
-    return {};
+    return allowPayload;
   }
 
   if (eventName === 'PreToolUse') {
@@ -551,10 +559,10 @@ export async function evaluateGateHook({
     // Fast <5ms zero-ceremony exit when no active contract exists in cwd/ancestors and command does not hop directories
     const mayHopDirectory = commandEntries.some((e) => /\b(?:cd|chdir|set-location|push-location|sl)\b|-C\b|--work-tree/i.test(e.command));
     if (!baseContractHit && !mayHopDirectory) {
-      if (!isWriteTool) return {};
+      if (!isWriteTool) return allowPayload;
       const writeTargets = extractTargetWritePaths(args, effectiveCwd);
       const targetHit = writeTargets.map((p) => loadActiveContract(findContractRepoRoot(path.dirname(p)))).find(Boolean);
-      if (!targetHit) return {};
+      if (!targetHit) return allowPayload;
     }
 
     // 1. E15 Read-only contract check on direct file-mutating tools
@@ -563,10 +571,10 @@ export async function evaluateGateHook({
       const hit =
         baseContractHit ||
         writeTargets.map((p) => loadActiveContract(findContractRepoRoot(path.dirname(p)))).find(Boolean);
-      if (!hit) return {};
+      if (!hit) return allowPayload;
       const { contract, repoRoot } = hit;
       const contractMode = String(contract.gate_hook_mode || '').trim().toLowerCase();
-      if (contractMode === 'off') return {};
+      if (contractMode === 'off') return allowPayload;
       const mode = rawMode === 'warn' || contractMode === 'warn' ? 'warn' : 'block';
 
       if (isReadOnlyContract(contract)) {
@@ -581,10 +589,10 @@ export async function evaluateGateHook({
           });
         }
       }
-      if (commandEntries.length === 0) return {};
+      if (commandEntries.length === 0) return allowPayload;
     }
 
-    if (commandEntries.length === 0) return {};
+    if (commandEntries.length === 0) return allowPayload;
 
     const shellAnalysis = analyzeShellCommands(commandEntries);
 
@@ -598,7 +606,7 @@ export async function evaluateGateHook({
         if (loaded) candidateHits.set(root, loaded);
       }
     }
-    if (candidateHits.size === 0) return {};
+    if (candidateHits.size === 0) return allowPayload;
 
     if (shellAnalysis.hasShellMutation && shellAnalysis.actions.length === 0) {
       for (const { contract } of candidateHits.values()) {
@@ -616,7 +624,7 @@ export async function evaluateGateHook({
       }
     }
 
-    if (shellAnalysis.actions.length === 0) return {};
+    if (shellAnalysis.actions.length === 0) return allowPayload;
 
     const { evaluateGate } = await import('../tools/lib/gate.mjs');
 
@@ -692,20 +700,20 @@ export async function evaluateGateHook({
         });
       }
     }
-    return {};
+    return allowPayload;
   }
 
   if (eventName === 'Stop') {
-    if (input?.stop_hook_active === true) return {};
+    if (input?.stop_hook_active === true) return allowPayload;
     const hit = loadActiveContract(findContractRepoRoot(effectiveCwd));
-    if (!hit) return {};
+    if (!hit) return allowPayload;
     const { contract, repoRoot } = hit;
     const contractMode = String(contract.gate_hook_mode || '').trim().toLowerCase();
-    if (contractMode === 'off') return {};
+    if (contractMode === 'off') return allowPayload;
     const mode = rawMode === 'warn' || contractMode === 'warn' ? 'warn' : 'block';
 
     if (isReadOnlyContract(contract) || !VERIFIED_ENDPOINTS.has(contract.endpoint)) {
-      return {};
+      return allowPayload;
     }
 
     // Allow transparent stop when checkpoint explicitly records BLOCKED (E10 honesty)
@@ -714,7 +722,7 @@ export async function evaluateGateHook({
       try {
         const cp = JSON.parse(fs.readFileSync(cpPath, 'utf8'));
         if (String(cp?.implementation_status?.stage || '').toUpperCase() === 'BLOCKED') {
-          return {};
+          return allowPayload;
         }
       } catch {
         // ignore invalid checkpoint and check receipt
@@ -745,7 +753,7 @@ export async function evaluateGateHook({
 
     // Honest BLOCKED receipt is allowed to stop cleanly (E10)
     if (receipt?.verdict === 'BLOCKED') {
-      return {};
+      return allowPayload;
     }
 
     const { evaluateGate } = await import('../tools/lib/gate.mjs');
@@ -764,10 +772,10 @@ export async function evaluateGateHook({
         reason: `Cannot close active contract "${contract.id}" with ${gateRes.verdict} gate (${codes}). Re-run verification on fresh HEAD or emit an honest BLOCKED receipt.`,
       });
     }
-    return {};
+    return allowPayload;
   }
 
-  return {};
+  return allowPayload;
 }
 
 export async function main(argv = process.argv, env = process.env) {
@@ -790,7 +798,7 @@ export async function main(argv = process.argv, env = process.env) {
     });
     writeAndExit(payload);
   } catch {
-    writeAndExit({});
+    writeAndExit(formatAllowVerdict(host, eventName));
   }
 }
 
