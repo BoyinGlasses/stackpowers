@@ -7,6 +7,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { evaluateGateHook } from '../hooks/gate-hook.mjs';
 import { createReceipt } from '../tools/lib/evidence.mjs';
+import openCodePlugin, { StackpowersPlugin } from '../.opencode/plugins/stackpowers.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -101,14 +102,14 @@ test('M2: gate-hook fast-exits in <10ms without contract.json and hard-blocks/wa
   assert.equal(pushWarn.hookSpecificOutput?.permissionDecision, 'allow');
   assert.match(pushWarn.hookSpecificOutput?.additionalContext || '', /Gate Warning/);
 
-  // Unauthorized gh pr merge blocked by E13
+  // Unauthorized gh pr merge blocked by E13 on Antigravity real toolCall protojson
   const mergeBlocked = await evaluateGateHook({
     cwd: activeRepo,
     eventName: 'PreToolUse',
-    input: { tool_input: { CommandLine: 'gh pr merge 12 --squash' } },
+    input: { toolCall: { name: 'run_command', args: { CommandLine: 'gh pr merge 12 --squash' } } },
     host: 'agy',
   });
-  assert.equal(mergeBlocked.decision, 'block');
+  assert.equal(mergeBlocked.decision, 'deny');
   assert.match(mergeBlocked.reason || '', /E13/);
 
   // Unverified Stop blocked
@@ -187,6 +188,169 @@ test('M2: gate-hook fast-exits in <10ms without contract.json and hard-blocks/wa
   });
   assert.equal(subProc.status, 0);
   assert.deepEqual(JSON.parse(subProc.stdout), {});
+});
+
+test('M2: gate-hook enforces E15 write-tool blocks, quoted-arg safety, subdirectory/cd/-C discovery, agy Stop continue, and OpenCode V1/V2 hooks', async (t) => {
+  const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-m6-hook-ws-'));
+  t.after(() => fs.rmSync(workspaceDir, { recursive: true, force: true }));
+
+  const subRepo = path.join(workspaceDir, 'subrepo');
+  fs.mkdirSync(path.join(subRepo, '.stackpowers'), { recursive: true });
+  fs.mkdirSync(path.join(subRepo, 'src', 'nested'), { recursive: true });
+  execFileSync('git', ['init', '-b', 'main'], { cwd: subRepo, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.email', 'dev@example.com'], { cwd: subRepo, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.name', 'Dev User'], { cwd: subRepo, stdio: 'ignore' });
+  fs.writeFileSync(path.join(subRepo, 'src', 'nested', 'mod.mjs'), 'export const a = 1;\n', 'utf8');
+  execFileSync('git', ['add', '-A'], { cwd: subRepo, stdio: 'ignore' });
+  execFileSync('git', ['commit', '-m', 'chore: init subrepo'], { cwd: subRepo, stdio: 'ignore' });
+
+  // 1. Read-only review contract blocks Edit/write_file/MCP apply_edits (E15), but allows .stackpowers/deferred-work.md (E25)
+  fs.writeFileSync(
+    path.join(subRepo, '.stackpowers', 'contract.json'),
+    JSON.stringify(
+      sampleContract({
+        id: 'ro-review',
+        endpoint: 'review',
+        authority: { allow_write: false, allow_merge: false, owner: 'r1' },
+        scope: { rule: 'read-only', allowed_paths: [], forbidden_writes: true },
+      }),
+      null,
+      2,
+    ),
+    'utf8',
+  );
+
+  const claudeWriteDenied = await evaluateGateHook({
+    cwd: subRepo,
+    eventName: 'PreToolUse',
+    input: { tool_name: 'Write', tool_input: { file_path: 'src/nested/mod.mjs', content: 'x' } },
+    host: 'claude',
+  });
+  assert.equal(claudeWriteDenied.hookSpecificOutput?.permissionDecision, 'deny');
+  assert.match(claudeWriteDenied.hookSpecificOutput?.permissionDecisionReason || '', /E15/);
+
+  const agyMcpWriteDenied = await evaluateGateHook({
+    cwd: workspaceDir,
+    eventName: 'PreToolUse',
+    input: {
+      workspacePath: subRepo,
+      toolCall: {
+        name: 'call_mcp_tool',
+        args: {
+          ServerName: 'agy-fast_fast',
+          ToolName: 'apply_edits',
+          Arguments: JSON.stringify({ edits: [{ path: path.join(subRepo, 'src', 'nested', 'mod.mjs') }] }),
+        },
+      },
+    },
+    host: 'agy',
+  });
+  assert.equal(agyMcpWriteDenied.decision, 'deny');
+  assert.match(agyMcpWriteDenied.reason || '', /E15/);
+
+  const deferredAllowed = await evaluateGateHook({
+    cwd: subRepo,
+    eventName: 'PreToolUse',
+    input: { tool_name: 'Write', tool_input: { file_path: '.stackpowers/deferred-work.md', content: '- DW-1' } },
+    host: 'claude',
+  });
+  assert.deepEqual(deferredAllowed, {});
+
+  // 2. Writable implement-and-verify contract:
+  //    - allows `git commit -m "fix gh pr merge and git push"` and `rg "git push"` (no quoted-string false positives!)
+  //    - blocks `cd subrepo && git push`, `Set-Location subrepo; gh -R o/r pr merge 1`, `git -C subrepo --no-pager push`, and nested cwd Stop
+  fs.writeFileSync(
+    path.join(subRepo, '.stackpowers', 'contract.json'),
+    JSON.stringify(sampleContract({ id: 'impl-verify', endpoint: 'implement-and-verify' }), null, 2),
+    'utf8',
+  );
+
+  const commitWithQuotedPushMerge = await evaluateGateHook({
+    cwd: subRepo,
+    eventName: 'PreToolUse',
+    input: { tool_name: 'Bash', tool_input: { command: 'git commit -m "fix: guard gh pr merge and git push"' } },
+    host: 'claude',
+  });
+  assert.deepEqual(commitWithQuotedPushMerge, {});
+
+  const grepGitPush = await evaluateGateHook({
+    cwd: subRepo,
+    eventName: 'PreToolUse',
+    input: { tool_name: 'Bash', tool_input: { command: 'rg "git push" src/' } },
+    host: 'claude',
+  });
+  assert.deepEqual(grepGitPush, {});
+
+  const cdAndPushBlocked = await evaluateGateHook({
+    cwd: workspaceDir,
+    eventName: 'PreToolUse',
+    input: { tool_name: 'Bash', tool_input: { command: 'cd subrepo && git --no-pager push origin main' } },
+    host: 'claude',
+  });
+  assert.equal(cdAndPushBlocked.hookSpecificOutput?.permissionDecision, 'deny');
+  assert.match(cdAndPushBlocked.hookSpecificOutput?.permissionDecisionReason || '', /Missing evidence receipt/);
+
+  const pwshSetLocMergeBlocked = await evaluateGateHook({
+    cwd: workspaceDir,
+    eventName: 'PreToolUse',
+    input: { toolCall: { name: 'run_command', args: { CommandLine: 'Set-Location subrepo; gh -R org/repo pr merge 9' } } },
+    host: 'agy',
+  });
+  assert.equal(pwshSetLocMergeBlocked.decision, 'deny');
+  assert.match(pwshSetLocMergeBlocked.reason || '', /E13/);
+
+  const gitDashCPushBlocked = await evaluateGateHook({
+    cwd: workspaceDir,
+    eventName: 'PreToolUse',
+    input: { toolCall: { name: 'run_command', args: { CommandLine: `git -C "${subRepo}" push origin main` } } },
+    host: 'agy',
+  });
+  assert.equal(gitDashCPushBlocked.decision, 'deny');
+  assert.match(gitDashCPushBlocked.reason || '', /Missing evidence receipt/);
+
+  // Antigravity Stop from nested subdirectory returns protojson { decision: "continue", reason } (and warn returns { decision: "", reason })
+  const agyNestedStop = await evaluateGateHook({
+    cwd: path.join(subRepo, 'src', 'nested'),
+    eventName: 'Stop',
+    input: {},
+    host: 'agy',
+  });
+  assert.equal(agyNestedStop.decision, 'continue');
+  assert.match(agyNestedStop.reason || '', /no evidence receipt/i);
+
+  const agyWarnPre = await evaluateGateHook({
+    cwd: subRepo,
+    eventName: 'PreToolUse',
+    input: { toolCall: { name: 'run_command', args: { CommandLine: 'git push origin main' } } },
+    host: 'agy',
+    env: { SP_GATE_HOOK_MODE: 'warn' },
+  });
+  assert.equal(agyWarnPre.decision, 'allow');
+  assert.match(agyWarnPre.reason || '', /Gate Warning/);
+
+  // 3. OpenCode V1 and V2 tool.execute.before enforcement
+  const v1Hooks = await StackpowersPlugin({ directory: subRepo });
+  await assert.rejects(
+    () => v1Hooks['tool.execute.before']({ tool: 'bash' }, { args: { command: 'gh pr merge 5' } }),
+    /E13/,
+  );
+
+  let registeredV2Before = null;
+  await openCodePlugin.setup({
+    directory: subRepo,
+    skill: { transform: async () => {} },
+    session: { hook: async () => {} },
+    tool: {
+      hook: async (name, fn) => {
+        if (name === 'execute.before') registeredV2Before = fn;
+      },
+    },
+  });
+  assert.equal(typeof registeredV2Before, 'function');
+  await assert.rejects(
+    () => registeredV2Before({ tool: 'shell', input: { command: 'git push origin main' } }),
+    /Missing evidence receipt/,
+  );
 });
 
 test('M2: sp garden audit detects contagion, sicko vs 5 exceptions, git fault clusters, and rule-enforcer gaps with zero product edits (E29)', (t) => {
