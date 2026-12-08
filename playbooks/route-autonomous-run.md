@@ -25,9 +25,10 @@ Execute a single-goal bounded autonomous loop with calibrated real-product verif
    - Implement one bounded slice via [execute-work](../skills/execute-work/SKILL.md).
    - Run deterministic verification (`sp verify run`, `sp evidence create`, `sp gate evaluate`) and persist/reconcile the 10-field checkpoint per [Checkpoint & Resume](checkpoint-resume.md) (`sp checkpoint save` / `sp checkpoint reconcile --strict`).
    - If tracked in a task graph during external CI waits, inspect `sp task check-stall` (`E26`) rather than polling LLMs in a tight loop.
-5. **Enforce 2-fail premise trap & strict stop predicates (`E03`, `E05`, `E31`):**
-   - If two consecutive attempts sharing the same causal premise fail the same gate, **STOP patching**, run [Attack the Premise](../principles/attack-the-premise.md), and discard false-premise edits.
-   - Halt immediately on budget exhaustion, external dependency block, or missing authorization (`E10`, `E13`); never weaken assertions (`E05`) or promote `INCONCLUSIVE`/`BLOCKED` to `PASS` (`E31`).
+5. **Enforce 2-fail premise trap, reversible autonomy & Andon stop predicates (`E03`, `E05`, `E31`):**
+   - Decide reversible two-way implementation details autonomously ([Reversible Autonomy](../principles/reversible-autonomy.md)), pausing only at irreversible **One-Way Doors** and surfacing a `<100-word` brief via `node bin/sp.mjs ketchup --repo <dir> --json`.
+   - If two consecutive attempts sharing the same causal premise fail the same gate, **STOP patching**, run [Attack the Premise](../principles/attack-the-premise.md), and spawn a fresh subagent/context brief rather than looping in polluted context.
+   - Halt immediately on budget exhaustion, Andon `sp graph hold`, external dependency block, or missing authorization (`E10`, `E13`); never weaken assertions (`E05`) or promote `INCONCLUSIVE`/`BLOCKED` to `PASS` (`E31`).
 6. **Finish at authorized endpoint (`finish-work`):** Validate final `HEAD`-bound evidence via [finish-work](../skills/finish-work/SKILL.md) and stop at `accepted` or `merge-ready` (`E13`).
 
 ## Scope & Non-Duplication Boundaries

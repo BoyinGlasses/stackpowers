@@ -26,10 +26,10 @@ Coordinate multi-task, dependent-PR, or multi-owner programs using an acyclic de
    - **Check `E30`:** Replace repetitive `N`-file mechanical fan-out with 1 tested `T0` codemod task.
 3. **Prove one root slice end-to-end first:** Before fanning out across downstream tasks, complete 1 root slice through [execute-work](../skills/execute-work/SKILL.md), [design-verification](../skills/design-verification/SKILL.md), and [review-work](../skills/review-work/SKILL.md) to validate contracts and real-product verifiers (`E06`).
 4. **Dispatch ready queue with compiled briefs (`orchestrate-program`):** Follow [orchestrate-program](../skills/orchestrate-program/SKILL.md) to pull ready nodes (`sp task ready`), compile minimal bounded briefs (`sp context compile`, keeping transcripts out of worker context), assign isolated branches/worktrees (`E09`), and balance coding throughput against verifier/integration capacity.
-5. **Monitor wait-vs-stall, recovery & invalidation (`E08`, `E26`, `E27`):**
-   - Run `node bin/sp.mjs task check-stall --graph .stackpowers/task-graph.json --ci <path> --json` and `sp graph status` to separate external `waiting` CI from `stalled` workers without LLM polling loops.
-   - On worker crash/replacement, reconcile live state via `sp graph reconcile` and [Checkpoint & Resume](checkpoint-resume.md) (`sp checkpoint reconcile --strict`) before choosing Fresh vs. Resume.
-   - When an upstream node's contract or interface changes, run `sp graph invalidate --id <id> --reason "<text>"` (`E27`), update affected briefs, and require fresh receipts before `--clear-invalidation`.
+5. **Monitor side-effect liveness, Andon `hold`, Fresh Subagents & `ketchup` (`E08`, `E26`, `E27`):**
+   - Run `node bin/sp.mjs task check-stall --graph .stackpowers/task-graph.json --repo <dir> --ci <path> --json` (cross-checking physical git/receipt side-effects and `.stackpowers/runs/decisions.tsv`).
+   - Prefer **Fresh Subagent by Default** (`sp context compile`) for fix/retry rounds instead of resuming noisy failed transcripts; require root-orchestrator countersign before widening contracts.
+   - Pull Andon cord `node bin/sp.mjs graph hold --graph .stackpowers/task-graph.json --reason "<text>" --json` on systemic breakage (`--release` to resume); propagate upstream changes via `sp graph invalidate --id <id>`; summarize status and **One-Way Doors** in `<100` words via `node bin/sp.mjs ketchup --repo <dir> --json`.
 6. **Integrate & finish at authorized endpoint (`finish-work` + `ship-pr-stack.md`):** Hand ready tasks or PR stacks to [finish-work](../skills/finish-work/SKILL.md) and [Ship PR Stack](ship-pr-stack.md), stopping strictly at `contract.endpoint` (`E13`).
 
 ## Scope & Non-Duplication Boundaries
