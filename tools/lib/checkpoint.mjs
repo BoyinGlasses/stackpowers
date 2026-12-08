@@ -46,7 +46,7 @@ function runGit(repoDir, args) {
     const out = execFileSync('git', ['-C', path.resolve(repoDir), ...args], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 5000,
+      timeout: 15000,
     });
     return { ok: true, stdout: out };
   } catch (err) {
