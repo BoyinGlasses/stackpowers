@@ -264,17 +264,13 @@ export function isReadOnlyContract(contract) {
   );
 }
 
+const EXEMPT_STATE_DATA_RE = /^\.stackpowers\/.+\.(?:json|diff|patch|log|txt|md|ya?ml|tsv)$/i;
+
 export function isExemptStatePath(filePath, contract) {
   if (isReadOnlyContract(contract)) return false;
   if (isDeferredWorkPath(filePath)) return true;
   const norm = normalizePosix(filePath);
-  return (
-    norm === '.stackpowers/contract.json' ||
-    norm === '.stackpowers/feature-map.json' ||
-    norm === '.stackpowers/checkpoint.json' ||
-    norm === '.stackpowers/gardening-queue.json' ||
-    norm.startsWith('.stackpowers/runs/')
-  );
+  return norm.startsWith('.stackpowers/runs/') || EXEMPT_STATE_DATA_RE.test(norm);
 }
 
 export function globToRegex(pattern) {
