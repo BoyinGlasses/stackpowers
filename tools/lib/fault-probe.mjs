@@ -134,33 +134,35 @@ function mutateProductContent(content, filePath = '') {
     }
 
     const replacements = [
-      [/\breturn\s+true\b/, 'return false'],
-      [/\breturn\s+false\b/, 'return true'],
+      ...(isPy
+        ? [[/\braise\s+\w+(?:\([^)]*\))?/, 'pass', 'deny-neutralize']]
+        : [[/\bthrow\s+new\s+\w+\([^)]*\)/, 'void 0', 'deny-neutralize']]),
+      [/\breturn\s+true\b/, 'return false', 'logic-flip'],
+      [/\breturn\s+false\b/, 'return true', 'deny-neutralize'],
       ...(isPy
         ? [
-            [/\breturn\s+True\b/, 'return False'],
-            [/\breturn\s+False\b/, 'return True'],
-            [/\braise\s+\w+(?:\([^)]*\))?/, 'return True'],
+            [/\breturn\s+True\b/, 'return False', 'logic-flip'],
+            [/\breturn\s+False\b/, 'return True', 'deny-neutralize'],
           ]
-        : [[/\bthrow\s+new\s+\w+\([^)]*\)/, 'return true']]),
-      [/===/, '!=='],
-      [/!==/, '==='],
-      [/==/, '!='],
-      [/!=/, '=='],
-      [/>=/, '<'],
-      [/<=/, '>'],
-      [/\+/, '-'],
-      [/\breturn\s+(['"`])([^'"`]+)\1/, (_, q) => `return ${q}__sp_fault_probe__${q}`],
-      [/\breturn\s+(\d+)\b/, (_, n) => `return ${Number(n) + 997}`],
-      [/\breturn\s+([A-Za-z_$][\w$]*)\s*([;}]|$)/, (_, _id, tail) => (isPy ? 'return None' : `return null${tail}`)],
+        : []),
+      [/===/, '!==', 'logic-flip'],
+      [/!==/, '===', 'logic-flip'],
+      [/==/, '!=', 'logic-flip'],
+      [/!=/, '==', 'logic-flip'],
+      [/>=/, '<', 'logic-flip'],
+      [/<=/, '>', 'logic-flip'],
+      [/\+/, '-', 'logic-flip'],
+      [/\breturn\s+(['"`])([^'"`]+)\1/, (_, q) => `return ${q}__sp_fault_probe__${q}`, 'logic-flip'],
+      [/\breturn\s+(\d+)\b/, (_, n) => `return ${Number(n) + 997}`, 'logic-flip'],
+      [/\breturn\s+([A-Za-z_$][\w$]*)\s*([;}]|$)/, (_, _id, tail) => (isPy ? 'return None' : `return null${tail}`), 'logic-flip'],
     ];
 
-    for (const [pattern, replacement] of replacements) {
+    for (const [pattern, replacement, tag] of replacements) {
       if (pattern.test(line)) {
         const nextLines = [...lines];
         nextLines[idx] = line.replace(pattern, replacement);
         if (nextLines[idx] !== line) {
-          variants.push({ line: idx + 1, mutatedContent: nextLines.join('\n') });
+          variants.push({ line: idx + 1, tag, mutatedContent: nextLines.join('\n') });
           break;
         }
       }
@@ -508,23 +510,24 @@ export function runFaultProbe({
     const isAuthSurface = productFiles.some((f) => /(?:auth|acl|perm|role|tenant|guard|admin)/i.test(f.file));
     let probesAttempted = 0;
     let probesCaught = 0;
+    let denyProbesAttempted = 0;
+    let denyProbesCaught = 0;
 
     for (const pf of productFiles) {
       const targetAbs = path.join(tmpWorkspace, pf.file);
       if (!fs.existsSync(targetAbs) || !fs.statSync(targetAbs).isFile()) continue;
       const originalText = fs.readFileSync(targetAbs, 'utf8');
+      const fileIsAuth = /(?:auth|acl|perm|role|tenant|guard|admin)/i.test(pf.file);
 
-      // Candidate 1: revert modified existing file to base if it existed at base
       const candidates = [];
+      for (const mut of mutateProductContent(originalText, pf.file)) {
+        candidates.push({ kind: `line-${mut.line}-mutation`, tag: mut.tag, content: mut.mutatedContent });
+      }
       if (pf.status === 'modified') {
         const baseText = readGitFileAtRef(gitRoot, base, pf.oldFile || pf.file);
         if (baseText !== null && baseText !== originalText) {
-          candidates.push({ kind: 'base-revert', content: baseText });
+          candidates.push({ kind: 'base-revert', tag: 'base-revert', content: baseText });
         }
-      }
-      // Candidate 2+: behavioral mutations on product lines (safe for brand-new feature exports & refactors)
-      for (const mut of mutateProductContent(originalText, pf.file)) {
-        candidates.push({ kind: `line-${mut.line}-mutation`, content: mut.mutatedContent });
       }
 
       for (const cand of candidates) {
@@ -539,16 +542,34 @@ export function runFaultProbe({
         fs.writeFileSync(targetAbs, originalText, 'utf8');
 
         const out = `${proc.stdout || ''}\n${proc.stderr || ''}`;
-        // Skip candidate if base-revert caused an ImportError on a newly added symbol, try line mutations instead
         if (cand.kind === 'base-revert' && proc.status !== 0 && isCrashOutput(out)) {
           continue;
         }
         probesAttempted++;
-        if (proc.status !== 0 && !isCrashOutput(out)) {
+        const caught = proc.status !== 0 && !isCrashOutput(out);
+        if (fileIsAuth && cand.tag === 'deny-neutralize') {
+          denyProbesAttempted++;
+          if (caught) denyProbesCaught++;
+        }
+        if (caught) {
           probesCaught++;
-          break;
+          if (!fileIsAuth || denyProbesCaught > 0) break;
         }
       }
+    }
+
+    if (isAuthSurface && denyProbesAttempted > 0 && denyProbesCaught === 0) {
+      return {
+        ok: false,
+        verdict: 'FAIL',
+        exitCode: 1,
+        mode: 'hunk-revert',
+        code: 'E20_UNPROVEN_GUARD',
+        fault_caught: false,
+        probes_attempted: probesAttempted,
+        probes_caught: probesCaught,
+        error: 'Auth deny-guard neutralization stayed green (exit 0) — verifier never exercises unauthorized denial (E20)',
+      };
     }
 
     if (probesAttempted === 0 || probesCaught === 0) {
