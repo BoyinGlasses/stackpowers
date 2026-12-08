@@ -15,9 +15,9 @@ Construct and calibrate bounded state, invariant, or access-control proofs for h
 1. **Confirm formal proof justification:** Verify the risk justifies modeling (`E01`) and fix explicit `contract.invariants[]` ([contract.schema.json](../schemas/contract.schema.json)).
 2. **Extract states, transitions, and bounds:** Model legal states, failure transitions, and explicit scope assumptions ([Model the Domain](../principles/model-the-domain.md), `design-verification` at `skills/design-verification/SKILL.md`).
 3. **Establish model-to-code traceability (`E19`):** Map every model symbol/transition to real implementation `file:line` locations so future refactors surface model drift immediately.
-4. **Run deterministic checker (`T0`, `E21`):** Execute the prover/model-checker and archive exact command, bounds, assumptions, and output artifact.
+4. **Run deterministic checker & Mermaid preservation gate (`T0`, `sp verify statechart-check`, `E21`):** Execute the prover/model-checker and run `node bin/sp.mjs verify statechart-check --model <path> [--mermaid <path>] [--emit-mermaid <out>] --json` to compile/verify a domain-language Mermaid `stateDiagram-v2`. Any diagram that hides an invariant violation, reachable deadlock, transition edge, or unproved `sorry`/`admit`/custom `axiom` fails with `exit 2` (`PRESERVATION_VIOLATION`).
 5. **Run negative-property / mutation check (`E19`):** Prove an intentionally broken transition or weakened access guard violates the checked invariant (catching vacuous models, `E04`).
-6. **Pair with real-product runtime checks (`E06`):** Unless the contract is purely abstract specification, pair formal proof with [Create Verifier](create-verifier.md) so runtime integration/serialization bugs cannot hide behind a clean model.
+6. **Replay shortest counterexamples on real runtime code (`E06`):** Replay every shortest counterexample trace emitted by `statechart-check` (`counterexamples[].shortest_trace`) against the real runtime driver ([Create Verifier](create-verifier.md)) so runtime serialization/concurrency bugs cannot hide behind an abstract model.
 7. **Bind 14-field receipt (`E07`):** Emit [evidence-receipt.json](../templates/evidence-receipt.json) recording model bounds, prover artifact, and current `HEAD` SHA.
 
 ## Scope & Non-Duplication Boundaries
