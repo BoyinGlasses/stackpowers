@@ -370,18 +370,20 @@ function computeBundleDigest(bundleDir) {
   const files = collectFilesWithSha256(bundleDir);
   const canonical = files.map((f) => `${f.sha256}  ${f.relPath}\n`).join('');
   const digest = crypto.createHash('sha256').update(canonical).digest('hex');
-  return { fileCount: files.length, digest };
+  return { fileCount: files.length, digest, files };
 }
 
-function collectActiveOutputHashes(resolvedOut, { includeUnified, targetHosts, manifestFile }) {
+function collectActiveOutputHashes(resolvedOut, { includeUnified, targetHosts, manifestFile, precomputed = null }) {
   const entries = [];
   if (includeUnified) {
-    for (const f of collectFilesWithSha256(path.join(resolvedOut, 'unified'))) {
+    const uFiles = precomputed?.unified || collectFilesWithSha256(path.join(resolvedOut, 'unified'));
+    for (const f of uFiles) {
       entries.push({ relPath: `unified/${f.relPath}`, sha256: f.sha256 });
     }
   }
   for (const h of targetHosts) {
-    for (const f of collectFilesWithSha256(path.join(resolvedOut, 'hosts', h))) {
+    const hFiles = precomputed?.hosts?.[h] || collectFilesWithSha256(path.join(resolvedOut, 'hosts', h));
+    for (const f of hFiles) {
       entries.push({ relPath: `hosts/${h}/${f.relPath}`, sha256: f.sha256 });
     }
   }
@@ -652,6 +654,7 @@ export function packageRelease({
   fs.rmSync(manifestFile, { force: true });
   fs.rmSync(checksumsFile, { force: true });
 
+  const precomputedHashes = { unified: null, hosts: {} };
   let bundleDir = null;
   let unifiedInfo = null;
   if (includeUnified) {
@@ -671,6 +674,7 @@ export function packageRelease({
       };
     }
     const stats = computeBundleDigest(bundleDir);
+    precomputedHashes.unified = stats.files;
     unifiedInfo = {
       staged: true,
       dir: bundleDir,
@@ -716,6 +720,7 @@ export function packageRelease({
       };
     }
     const stats = computeBundleDigest(hostDir);
+    precomputedHashes.hosts[h] = stats.files;
     hostsMeta[h] = {
       staged: true,
       dir: hostDir,
@@ -763,14 +768,14 @@ export function packageRelease({
 
   fs.writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
 
-  const allHashed = collectActiveOutputHashes(resolvedOut, { includeUnified, targetHosts, manifestFile });
+  const allHashed = collectActiveOutputHashes(resolvedOut, { includeUnified, targetHosts, manifestFile, precomputed: precomputedHashes });
   const checksumLines = allHashed.map((entry) => `${entry.sha256}  ${entry.relPath}`);
   fs.writeFileSync(checksumsFile, `${checksumLines.join('\n')}\n`, 'utf8');
 
   if (allHashed.length !== manifest.fileCount) {
     manifest.fileCount = allHashed.length;
     fs.writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
-    const updatedHashed = collectActiveOutputHashes(resolvedOut, { includeUnified, targetHosts, manifestFile });
+    const updatedHashed = collectActiveOutputHashes(resolvedOut, { includeUnified, targetHosts, manifestFile, precomputed: precomputedHashes });
     fs.writeFileSync(
       checksumsFile,
       `${updatedHashed.map((entry) => `${entry.sha256}  ${entry.relPath}`).join('\n')}\n`,
