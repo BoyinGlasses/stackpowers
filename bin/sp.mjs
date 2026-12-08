@@ -9,6 +9,7 @@ import { evaluateGate } from '../tools/lib/gate.mjs';
 import { reviewScope } from '../tools/lib/scope-diff.mjs';
 import { checkVerifierDrift, runVerifier } from '../tools/lib/verifier-runner.mjs';
 import { runFaultProbe } from '../tools/lib/fault-probe.mjs';
+import { checkStatechartPreservation } from '../tools/lib/statechart-check.mjs';
 import { runGardenAudit } from '../tools/lib/garden.mjs';
 import { loadCheckpoint, reconcileCheckpoint, saveCheckpoint } from '../tools/lib/checkpoint.mjs';
 import { compileBrief, recallContext, recallGitHistory } from '../tools/lib/context-compiler.mjs';
@@ -171,6 +172,7 @@ const COMMAND_EXAMPLES = {
     'node bin/sp.mjs verify run --driver verify/run.mjs --negative-control verify/bad.mjs --out .stackpowers/receipt.json --json',
     'node bin/sp.mjs verify fault-probe --driver verify/test_app.py --runtime python --mode base-red --repo . --json',
     'node bin/sp.mjs verify check-drift --feature-map .stackpowers/feature-map.json --repo . --json',
+    'node bin/sp.mjs verify statechart-check --model verify/model.json --mermaid docs/state.mmd --json',
   ],
   checkpoint: [
     'node bin/sp.mjs checkpoint save --contract .stackpowers/contract.json --repo . --json',
@@ -271,6 +273,7 @@ function usageText() {
     '  verify run [--driver <path>] [--runtime <node|python|go|cargo|pwsh|sh|exec>] [--doctor <path>] [--cleanup <path>] [--negative-control <path>] [--contract <path>] [--feature-map <path>] [--repo <dir>] [--out <path>] [--actor <name>] [--scenario <name>] [--dry-run] [--json]',
     '  verify fault-probe --driver <path> [--runtime <rt>] [--mode <auto|base-red|negative-control|hunk-revert>] [--route <route>] [--base <ref>] [--negative-control <path>] [--unauthorized-probe] [--contract <path>] [--repo <dir>] [--json]',
     '  verify check-drift --feature-map <path> [--receipt <path>] [--since <sha>] [--repo <dir>] [--json]',
+    '  verify statechart-check --model <path> [--mermaid <path>] [--emit-mermaid <path>] [--dry-run] [--json]',
     '  checkpoint save [--file <path>] [--in <path>] [--contract <path>] [--repo <dir>] [--md <path>] [--owner <name>] [--branch <name>] [--stage <stage>] [--next-step <text>] [--json]',
     '  checkpoint load [--file <path>] [--repo <dir>] [--json]',
     '  checkpoint reconcile [--file <path>] [--repo <dir>] [--contract <path>] [--base-dir <dir>] [--strict] [--json]',
@@ -753,6 +756,32 @@ async function main() {
         emit(res, jsonMode, [
           `verify check-drift: status=${res.status || res.verdict} reusable=${res.receipt_reusable ?? false} impacted=${res.impacted_features?.length ?? 0}`,
           ...(res.error ? [`  ERROR: ${res.error}`] : []),
+        ]);
+        process.exit(res.exitCode);
+      }
+
+      if (sub === 'statechart-check') {
+        const modelPath = requireNonEmptyFlag(flags, 'model', jsonMode, 'verify statechart-check');
+        if (!modelPath) {
+          const hint = 'node bin/sp.mjs verify statechart-check --model verify/model.json --json';
+          emit({ ok: false, error: 'verify statechart-check requires --model <path>', hint }, jsonMode, [
+            'Error: --model <path> is required',
+            `Hint: ${hint}`,
+          ]);
+          process.exit(2);
+        }
+        const mermaidPath = requireNonEmptyFlag(flags, 'mermaid', jsonMode, 'verify statechart-check');
+        const emitMermaidPath = requireNonEmptyFlag(flags, 'emit-mermaid', jsonMode, 'verify statechart-check');
+        const res = checkStatechartPreservation({
+          modelPath,
+          mermaidPath,
+          emitMermaidPath,
+          dryRun,
+        });
+        emit(res, jsonMode, [
+          `verify statechart-check: verdict=${res.verdict} exit=${res.exitCode}${res.format ? ` format=${res.format}` : ''}`,
+          ...(res.error ? [`  ERROR: ${res.error}`] : []),
+          ...(res.violations || []).map((v) => `  VIOLATION [${v.code}] ${v.message}`),
         ]);
         process.exit(res.exitCode);
       }
