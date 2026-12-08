@@ -12,6 +12,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { evaluateGateHook } from '../../hooks/gate-hook.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const stackpowersSkillsDir = path.resolve(__dirname, '../../skills');
@@ -134,7 +135,8 @@ export const isChildSession = async (fetchSession, sessionID) => {
   return isChild;
 };
 
-export const StackpowersPlugin = async ({ client } = {}) => {
+export const StackpowersPlugin = async ({ client, directory } = {}) => {
+  const effectiveDir = directory || process.cwd();
   return {
     config: async (config) => {
       if (!config || Array.isArray(config.skills)) return;
@@ -142,6 +144,21 @@ export const StackpowersPlugin = async ({ client } = {}) => {
       config.skills.paths = config.skills.paths || [];
       if (!config.skills.paths.includes(stackpowersSkillsDir)) {
         config.skills.paths.push(stackpowersSkillsDir);
+      }
+    },
+
+    'tool.execute.before': async (input, output) => {
+      const res = await evaluateGateHook({
+        cwd: effectiveDir,
+        eventName: 'PreToolUse',
+        input: {
+          tool: input?.tool,
+          args: output?.args ?? input?.args ?? input,
+        },
+        host: 'opencode',
+      });
+      if (res?.blocked) {
+        throw new Error(res.reason || 'Blocked by Stackpowers PreToolUse gate hook');
       }
     },
 
@@ -245,6 +262,28 @@ async function setup(ctx) {
       await ctx.session.hook(hookName, injectBootstrap);
     } catch (err) {
       console.error(`[stackpowers] session hook registration failed (${hookName}):`, err);
+    }
+  }
+
+  if (typeof ctx?.tool?.hook === 'function') {
+    const effectiveDir = ctx?.location?.directory ?? ctx?.directory ?? process.cwd();
+    try {
+      await ctx.tool.hook('execute.before', async (event) => {
+        const res = await evaluateGateHook({
+          cwd: effectiveDir,
+          eventName: 'PreToolUse',
+          input: {
+            tool: event?.tool,
+            args: event?.input ?? event?.args ?? event,
+          },
+          host: 'opencode',
+        });
+        if (res?.blocked) {
+          throw new Error(res.reason || 'Blocked by Stackpowers PreToolUse gate hook');
+        }
+      });
+    } catch (err) {
+      console.error('[stackpowers] tool.hook(execute.before) registration failed:', err);
     }
   }
 }
