@@ -181,15 +181,25 @@ function isEscapingRelative(rel) {
   return rel === '..' || rel.startsWith(`..${path.sep}`) || rel.startsWith('../') || path.isAbsolute(rel);
 }
 
-function isPathInsideRoot(rootDir, rootReal, candidateAbs) {
+function realpathCached(targetAbs, cache = null) {
+  if (!cache) return fs.realpathSync(targetAbs);
+  let val = cache.get(targetAbs);
+  if (val === undefined) {
+    val = fs.realpathSync(targetAbs);
+    cache.set(targetAbs, val);
+  }
+  return val;
+}
+
+function isPathInsideRoot(rootDir, rootReal, candidateAbs, realpathCache = null) {
   const relLex = path.relative(rootDir, candidateAbs);
   if (isEscapingRelative(relLex)) return false;
   if (!fs.existsSync(candidateAbs)) return true;
-  const relReal = path.relative(rootReal, fs.realpathSync(candidateAbs));
+  const relReal = path.relative(rootReal, realpathCached(candidateAbs, realpathCache));
   return !isEscapingRelative(relReal);
 }
 
-function checkMarkdownLinks(mdFile, root, checkedPaths, errors, rootReal = fs.existsSync(root) ? fs.realpathSync(root) : root) {
+function checkMarkdownLinks(mdFile, root, checkedPaths, errors, rootReal = fs.existsSync(root) ? fs.realpathSync(root) : root, realpathCache = null) {
   const mdText = fs.readFileSync(mdFile, 'utf8');
   const relSource = path.relative(root, mdFile).replace(/\\/g, '/');
   for (const target of extractMarkdownLinks(mdText)) {
@@ -204,7 +214,10 @@ function checkMarkdownLinks(mdFile, root, checkedPaths, errors, rootReal = fs.ex
     const resolved = fs.existsSync(resolvedDecoded) ? resolvedDecoded : resolvedRaw;
     checkedPaths.push(`${relSource} -> ${target}`);
 
-    if (!isPathInsideRoot(root, rootReal, resolvedRaw) || !isPathInsideRoot(root, rootReal, resolved)) {
+    if (
+      !isPathInsideRoot(root, rootReal, resolvedRaw, realpathCache) ||
+      !isPathInsideRoot(root, rootReal, resolved, realpathCache)
+    ) {
       errors.push({
         code: 'E23_BROKEN_MD_LINK',
         file: relSource,
@@ -284,11 +297,12 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
   const warnings = [];
   const checkedPaths = [];
   const checkedMdFiles = new Set();
+  const realpathCache = new Map();
   const checkMdOnce = (mdFile) => {
     const key = path.resolve(mdFile);
     if (checkedMdFiles.has(key) || !fs.existsSync(key)) return;
     checkedMdFiles.add(key);
-    checkMarkdownLinks(key, root, checkedPaths, errors, rootReal);
+    checkMarkdownLinks(key, root, checkedPaths, errors, rootReal, realpathCache);
   };
 
   const bundleProfile = detectBundleProfile(root);
