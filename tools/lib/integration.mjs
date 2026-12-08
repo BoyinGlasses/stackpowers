@@ -554,7 +554,26 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
   };
 }
 
-export function checkTrunkDrift(repoDir, prHead = null, trunk = 'main', { smartRebase = false, rebaseCount = 0 } = {}) {
+function isMergedViaNonFirstParent(absRepo, targetSha, trunkSha) {
+  const mergesRes = runGit(absRepo, ['rev-list', '--merges', '--parents', `${targetSha}..${trunkSha}`]);
+  if (!mergesRes.ok || !mergesRes.stdout) return false;
+  for (const line of mergesRes.stdout.split(/\r?\n/)) {
+    const parts = line.trim().split(/\s+/);
+    for (let i = 2; i < parts.length; i++) {
+      if (parts[i] === targetSha || runGit(absRepo, ['merge-base', '--is-ancestor', targetSha, parts[i]]).ok) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function checkTrunkDrift(
+  repoDir,
+  prHead = null,
+  trunk = 'main',
+  { smartRebase = false, rebaseCount = 0, allowMergedAncestry = false, requireMergeParent = false } = {},
+) {
   if (!repoDir) {
     return {
       ok: false,
@@ -611,6 +630,29 @@ export function checkTrunkDrift(repoDir, prHead = null, trunk = 'main', { smartR
       ...(escalationWarning ? { warning: escalationWarning } : {}),
       blockers: [],
     };
+  }
+
+  if (allowMergedAncestry) {
+    const mergedIntoTrunk = runGit(absRepo, ['merge-base', '--is-ancestor', targetVerify.stdout, trunkVerify.stdout]);
+    if (
+      mergedIntoTrunk.ok &&
+      (!requireMergeParent || isMergedViaNonFirstParent(absRepo, targetVerify.stdout, trunkVerify.stdout))
+    ) {
+      return {
+        ok: true,
+        trunk,
+        trunk_exists: true,
+        trunk_drift: false,
+        merged_into_trunk: true,
+        trunk_commits_ahead: 0,
+        rebase_impact: 'none',
+        disjoint_trunk_changes: true,
+        overlapping_files: [],
+        rebase_escalation: Number(rebaseCount) >= 3,
+        ...(escalationWarning ? { warning: escalationWarning } : {}),
+        blockers: [],
+      };
+    }
   }
 
   const aheadRes = runGit(absRepo, ['rev-list', '--count', `${targetVerify.stdout}..${trunkVerify.stdout}`]);
