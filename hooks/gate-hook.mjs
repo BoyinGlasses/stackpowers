@@ -7,6 +7,29 @@ const __filename = fileURLToPath(import.meta.url);
 const READ_ONLY_ENDPOINTS = new Set(['explain', 'plan', 'review']);
 const VERIFIED_ENDPOINTS = new Set(['implement-and-verify', 'accepted', 'merge-ready', 'merged', 'deployed']);
 const COMMIT_GATED_ENDPOINTS = new Set(['accepted', 'merge-ready', 'merged', 'deployed']);
+const NON_CONTINUABLE_STOP_REASONS = new Set([
+  'ERROR',
+  'USER_CANCELED',
+  'USER_CANCELLED',
+  'MAX_INVOCATIONS',
+  'MAX_FORCED_INVOCATIONS',
+  'MAX_TOKEN_BUDGET_EXCEEDED',
+  'TERMINAL_STEP_TYPE',
+  'TERMINAL_CUSTOM_HOOK',
+]);
+
+function shouldBypassStopGate(host, input) {
+  if (input?.stop_hook_active === true || input?.continuationActive === true) return true;
+  if (host === 'agy') {
+    if (input?.fullyIdle === false) return true;
+    if (typeof input?.error === 'string' && input.error.trim().length > 0) return true;
+  }
+  if (typeof input?.terminationReason === 'string' && input.terminationReason.trim()) {
+    const normReason = input.terminationReason.trim().toUpperCase().replace(/^EXECUTOR_TERMINATION_REASON_/, '');
+    if (NON_CONTINUABLE_STOP_REASONS.has(normReason)) return true;
+  }
+  return false;
+}
 
 function writeAndExit(payloadObj) {
   const text = `${JSON.stringify(payloadObj)}\n`;
@@ -704,7 +727,7 @@ export async function evaluateGateHook({
   }
 
   if (eventName === 'Stop') {
-    if (input?.stop_hook_active === true) return allowPayload;
+    if (shouldBypassStopGate(host, input)) return allowPayload;
     const hit = loadActiveContract(findContractRepoRoot(effectiveCwd));
     if (!hit) return allowPayload;
     const { contract, repoRoot } = hit;
