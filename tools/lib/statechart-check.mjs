@@ -1,5 +1,63 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { resolveRuntimeInvocation } from './fault-probe.mjs';
+
+function escapeRe(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function stateHasAnnotationTag(mermaidText, stateId, tagRe) {
+  const esc = escapeRe(stateId);
+  const idTokenRe = new RegExp(`\\b${esc}\\b`);
+  if (!idTokenRe.test(mermaidText)) return { idPresent: false, tagged: false };
+
+  const lines = String(mermaidText).split(/\r?\n/);
+  let inMatchingNote = false;
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (/^note\s+(?:right|left|over)\s+of\b/i.test(trimmed)) {
+      inMatchingNote = idTokenRe.test(trimmed);
+      continue;
+    }
+    if (/^end\s+note\b/i.test(trimmed)) {
+      inMatchingNote = false;
+      continue;
+    }
+    if (inMatchingNote) {
+      const stripped = trimmed.replace(new RegExp(`\\b${esc}\\b`, 'g'), ' ');
+      if (tagRe.test(stripped)) return { idPresent: true, tagged: true };
+      continue;
+    }
+    if (!idTokenRe.test(trimmed)) continue;
+    // Pure transition edge lines (`A --> B : evt`) do not carry state-level safety tags unless no state declaration exists
+    if (/-->/.test(trimmed) && !/^state\b/i.test(trimmed)) continue;
+    const withoutStateId = trimmed.replace(new RegExp(`\\b${esc}\\b`, 'g'), ' ');
+    if (tagRe.test(withoutStateId)) return { idPresent: true, tagged: true };
+  }
+  return { idPresent: true, tagged: false };
+}
+
+function findUndisclosedProofHoles(mermaidText, proofHoles) {
+  const undisclosed = [];
+  for (const hole of proofHoles) {
+    if (hole.startsWith('axiom:')) {
+      const axName = hole.slice('axiom:'.length);
+      const hasName = new RegExp(`\\b${escapeRe(axName)}\\b`).test(mermaidText);
+      const hasMarker = /\b(?:UNPROVED|axiom)\b/i.test(mermaidText);
+      if (!hasName || !hasMarker) undisclosed.push(hole);
+    } else if (hole.startsWith('state:')) {
+      const [, stId] = hole.split(':');
+      const { tagged } = stateHasAnnotationTag(mermaidText, stId, /\b(?:UNPROVED|UNPROVED_SORRY|sorry|admit)\b/i);
+      const inNote = new RegExp(`UNPROVED_PROOF_HOLES[\\s\\S]*?\\b${escapeRe(stId)}\\b`, 'i').test(mermaidText);
+      if (!tagged && !inNote) undisclosed.push(hole);
+    } else {
+      const re = new RegExp(`\\b(?:UNPROVED_PROOF_HOLES|${escapeRe(hole)})\\b`, 'i');
+      if (!re.test(mermaidText)) undisclosed.push(hole);
+    }
+  }
+  return undisclosed;
+}
 
 function stripLeanComments(src) {
   return String(src || '')
@@ -234,6 +292,9 @@ export function checkStatechartPreservation({
   mermaidText = null,
   mermaidPath = null,
   emitMermaidPath = null,
+  replayDriverPath = null,
+  requireReplay = false,
+  repoDir = null,
   dryRun = false,
 } = {}) {
   let rawModel = model;
@@ -292,11 +353,14 @@ export function checkStatechartPreservation({
 
   if (diagramToVerify !== null && diagramToVerify !== undefined) {
     const text = String(diagramToVerify);
-    // 1. Check every invariant-violating state is visible and marked as a violation
+    // 1. Check every invariant-violating state is individually visible and annotated as a violation
     for (const badId of analysis.invariantViolations) {
-      const idPresent = new RegExp(`\\b${badId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(text);
-      const taggedBad = /INVARIANT_VIOLATION|VIOLATION|UNSAFE|ERROR|INVALID/i.test(text);
-      if (!idPresent || !taggedBad) {
+      const { idPresent, tagged } = stateHasAnnotationTag(
+        text,
+        badId,
+        /\b(?:INVARIANT_VIOLATION|VIOLATION|UNSAFE|ERROR|INVALID)\b/i,
+      );
+      if (!idPresent || !tagged) {
         preservationViolations.push({
           code: 'HIDDEN_INVARIANT_VIOLATION',
           state: badId,
@@ -305,11 +369,10 @@ export function checkStatechartPreservation({
       }
     }
 
-    // 2. Check every deadlock state is visible and marked as DEADLOCK
+    // 2. Check every deadlock state is individually visible and annotated as DEADLOCK
     for (const dlId of analysis.deadlocks) {
-      const idPresent = new RegExp(`\\b${dlId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(text);
-      const taggedDl = /DEADLOCK/i.test(text);
-      if (!idPresent || !taggedDl) {
+      const { idPresent, tagged } = stateHasAnnotationTag(text, dlId, /\bDEADLOCK\b/i);
+      if (!idPresent || !tagged) {
         preservationViolations.push({
           code: 'HIDDEN_DEADLOCK_STATE',
           state: dlId,
@@ -318,23 +381,21 @@ export function checkStatechartPreservation({
       }
     }
 
-    // 3. Check unproved Lean 4 / proof holes (sorry / admit / custom axiom) are not concealed
+    // 3. Check every unproved Lean 4 / proof hole (sorry / admit / custom axiom) is individually disclosed
     if (parsedModel.proof_holes.length > 0) {
-      const disclosesHole = /UNPROVED|sorry|admit|axiom/i.test(text);
-      if (!disclosesHole) {
+      const hiddenHoles = findUndisclosedProofHoles(text, parsedModel.proof_holes);
+      if (hiddenHoles.length > 0) {
         preservationViolations.push({
           code: 'HIDDEN_PROOF_HOLE',
-          holes: parsedModel.proof_holes,
-          message: `Mermaid diagram conceals unproved proof holes [${parsedModel.proof_holes.join(', ')}]`,
+          holes: hiddenHoles,
+          message: `Mermaid diagram conceals unproved proof holes [${hiddenHoles.join(', ')}]`,
         });
       }
     }
 
     // 4. Check all transitions exist in diagram
     for (const t of parsedModel.transitions) {
-      const edgeRe = new RegExp(
-        `\\b${t.from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*-->\\s*${t.to.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`,
-      );
+      const edgeRe = new RegExp(`\\b${escapeRe(t.from)}\\s*-->\\s*${escapeRe(t.to)}\\b`);
       if (!edgeRe.test(text)) {
         preservationViolations.push({
           code: 'MISSING_TRANSITION_EDGE',
@@ -349,6 +410,65 @@ export function checkStatechartPreservation({
       code: 'UNPROVED_PROOF_HOLE',
       holes: parsedModel.proof_holes,
       message: `Model contains unproved proof holes [${parsedModel.proof_holes.join(', ')}]`,
+    });
+  }
+
+  let runtimeReplayed = Boolean(parsedModel.runtime_replayed);
+  if (replayDriverPath) {
+    const baseCwd = repoDir ? path.resolve(repoDir) : process.cwd();
+    const absReplay = path.isAbsolute(replayDriverPath)
+      ? path.resolve(replayDriverPath)
+      : path.resolve(baseCwd, replayDriverPath);
+    if (!fs.existsSync(absReplay) || !fs.statSync(absReplay).isFile()) {
+      return {
+        ok: false,
+        verdict: 'BLOCKED',
+        exitCode: 2,
+        error: `Replay driver file not found: ${replayDriverPath}`,
+      };
+    }
+    const inv = resolveRuntimeInvocation(absReplay);
+    if (!inv.ok) {
+      return {
+        ok: false,
+        verdict: 'BLOCKED',
+        exitCode: 2,
+        code: 'E10_RUNTIME_UNAVAILABLE',
+        error: inv.error,
+      };
+    }
+    if (!dryRun && analysis.counterexamples.length > 0) {
+      const proc = spawnSync(inv.command, inv.args, {
+        cwd: baseCwd,
+        env: {
+          ...process.env,
+          PYTHONDONTWRITEBYTECODE: '1',
+          SP_COUNTEREXAMPLES_JSON: JSON.stringify(analysis.counterexamples),
+        },
+        encoding: 'utf8',
+        shell: false,
+        timeout: 30000,
+      });
+      if (proc.error || proc.status !== 0) {
+        preservationViolations.push({
+          code: 'COUNTEREXAMPLE_REPLAY_FAILED',
+          driver: replayDriverPath,
+          exit_status: proc.status ?? 2,
+          message: `Shortest counterexample trace replay failed on real code (${replayDriverPath} exited ${proc.status ?? 'error'})`,
+        });
+      } else {
+        runtimeReplayed = true;
+      }
+    } else if (analysis.counterexamples.length === 0) {
+      runtimeReplayed = true;
+    }
+  }
+
+  if (requireReplay && analysis.counterexamples.length > 0 && !runtimeReplayed && !dryRun) {
+    preservationViolations.push({
+      code: 'COUNTEREXAMPLE_REPLAY_REQUIRED',
+      counterexample_count: analysis.counterexamples.length,
+      message: `Model has ${analysis.counterexamples.length} reachable counterexample trace(s) requiring real-code replay (pass --replay-driver <path>)`,
     });
   }
 
@@ -392,7 +512,7 @@ export function checkStatechartPreservation({
     invariant_violations: analysis.invariantViolations,
     counterexamples: analysis.counterexamples,
     runtime_replay_required: analysis.counterexamples.length > 0,
-    runtime_replayed: parsedModel.runtime_replayed,
+    runtime_replayed: runtimeReplayed,
     violations: [],
     mermaid: generatedMermaid,
   };
