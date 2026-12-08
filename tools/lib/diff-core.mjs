@@ -491,16 +491,18 @@ function parseNumericExpr(raw) {
     const n = Number(cleaned);
     return Number.isFinite(n) ? n : null;
   }
-  const prodMatch = cleaned.match(/^([+-]?\d+(?:\.\d+)?)\s*\*\s*([+-]?\d+(?:\.\d+)?)$/);
-  if (prodMatch) {
-    const n = Number(prodMatch[1]) * Number(prodMatch[2]);
-    return Number.isFinite(n) ? n : null;
+  if (cleaned.includes('*')) {
+    const parts = cleaned.split(/\s*\*\s*/).map((tok) => parseNumericExpr(tok));
+    if (parts.length >= 2 && parts.every((v) => v !== null && Number.isFinite(v))) {
+      const prod = parts.reduce((acc, v) => acc * v, 1);
+      return Number.isFinite(prod) ? prod : null;
+    }
   }
   return null;
 }
 
 const THRESHOLD_LINE_RE =
-  /\b(timeout(?:_ms|Ms)?|max_(?:ms|latency|time|duration|retries|errors)|min_(?:score|pass|coverage|rate)|threshold|sla_ms|budget_ms)\b\s*(?:=|:)\s*([^;,\n/]+)/i;
+  /\b(timeout(?:_ms|Ms)?|tolerance|budget(?:_ms)?|max_?(?:ms|latency|time|duration|retries|errors)|min_?(?:score|pass|coverage|rate)|threshold|sla_ms)\b\s*(?:=|:)\s*([^;,\n/]+)/i;
 
 function extractThresholds(lines) {
   const byKey = new Map();
@@ -882,7 +884,7 @@ export function detectSurfaceWeakening(diffText = '', { repoDir = null, headRef 
     if (
       !emptyLoopRe.test(strippedAdded.text) &&
       (/\bfor\s*\(\s*(?:const|let|var)\b.+\bof\s*\[/.test(strippedAdded.text) ||
-        /\[[^\]]+,[^\]]+\]\s*\.\s*forEach\s*\(/.test(strippedAdded.text))
+        /\[[\s\S]+,[\s\S]+\]\s*\.\s*forEach\s*\(/.test(strippedAdded.text))
     ) {
       loopMultiplier = Math.max(removedAssertCount, 2);
     }
