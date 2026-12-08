@@ -2,6 +2,37 @@
 
 All notable changes to Stackpowers are documented in this file.
 
+## [0.2.0] - 2026-12-08
+
+Control-hierarchy, polyglot verification, and zero-ceremony operational hardening release inspired by `poteto/pstack` and Lauren Tan's engineering leverage hierarchy (`Architecture & Harness > Deterministic Tools > Prose`), cutting >20,000 lines of brittle static JS pseudo-parsers while expanding polyglot runtime enforcement across all 10 v0.2 pillars.
+
+### Added & Improved
+
+- **Pillar 1 — Opt-in `PreToolUse` & `Stop` Lifecycle Gate Hooks (`hooks/gate-hook.mjs`):**
+  - Exits in `<10ms` (`{}`) with zero friction when no `.stackpowers/contract.json` is active (`direct` mode).
+  - Hard-blocks (`SP_GATE_HOOK_MODE=warn` / `contract.gate_hook_mode: "warn"` to downgrade) unauthorized writes on read-only endpoints (`E15`), unauthorized merges (`E13`), stale/dirty `git commit`/`git push`/`gh pr merge` (`E07`), and unverified task stops while allowing transparent `BLOCKED` stops (`E10`).
+- **Pillar 2 — `<1,500 LOC` `diff-core.mjs` & Route-Aware Polyglot `sp verify fault-probe`:**
+  - Replaced 22,362 lines of duplicated JS constant-folding pseudo-parsers in [tools/lib/gate.mjs](tools/lib/gate.mjs) and [tools/lib/scope-diff.mjs](tools/lib/scope-diff.mjs) with [tools/lib/diff-core.mjs](tools/lib/diff-core.mjs) (`<1,500 LOC`, 0-dep) covering unified diffs, path containment, consumer arity blast radius, and polyglot (JS/TS, Python, Go, Rust) test/guard weakening signals.
+  - Added [tools/lib/fault-probe.mjs](tools/lib/fault-probe.mjs) (`sp verify fault-probe`) supporting `--mode base-red` (rejecting syntax/import crashes via `E05_INVALID_RED_CRASH`), `--mode negative-control` (`--unauthorized-probe`), and `--mode hunk-revert` (`E20_UNPROVEN_GUARD`).
+- **Pillar 3 — Universal Polyglot 5-Phase `verifier-runner` & `cli-for-agents` (`bin/sp.mjs`):**
+  - [tools/lib/verifier-runner.mjs](tools/lib/verifier-runner.mjs) now executes `node`, `python`, `go`, `cargo`, `pwsh`, `sh`, and `exec` drivers (`shell: false`) across `--doctor` (`E10` `BLOCKED`), positive run, negative control, `--cleanup`, and Post-Cleanup Artifact Survival checks (`E31`), plus `sp verify check-drift`.
+  - Implemented genuine non-mutating `--dry-run`, layered `--help` (`Exit codes` + `Examples:`), and actionable flag hints across [bin/sp.mjs](bin/sp.mjs).
+- **Pillar 4 — Repository Gardening (`sp garden audit`), `Comment Sicko` & `/unslop`:**
+  - Added [tools/lib/garden.mjs](tools/lib/garden.mjs) (`sp garden audit`) for read-only contagion scanning, git fault clustering, and `AGENTS.md`/`CLAUDE.md` rule-to-enforcer gap analysis (`E29`).
+- **Pillar 5 — 8 Crisp Leaf Principles, `Caller-First 2-Shape`, `Arena Base + Graft` & `figure-it-out`:**
+  - Added 8 concise leaf principles in `principles/` (`redesign-from-first-principles.md`, `boundary-discipline.md`, `type-system-discipline.md`, `separate-before-serializing.md`, `idempotent-operations.md`, `migrate-and-delete.md`, `minimize-reader-load.md`, `reversible-autonomy.md`) with Decision-Delta Citation, plus [playbooks/figure-it-out.md](playbooks/figure-it-out.md) and [playbooks/bot-review-triage.md](playbooks/bot-review-triage.md).
+- **Pillar 6 — `<15ms` `sp contract init`, `reframe`/`sharpen` & Honest Git Archaeology (`recall --git`):**
+  - Added [tools/lib/contract-init.mjs](tools/lib/contract-init.mjs) (`sp contract init`) and hoisted `routePreflight` regex caches with `O(1)` negation pre-guards.
+  - Added `sp context recall --git` in [tools/lib/context-compiler.mjs](tools/lib/context-compiler.mjs) separating `[record]`, `[inference]`, and `[unrecorded]`.
+- **Pillar 7 — `Double-Repro`, Execution-Backed Review, 5-Rung `blast-radius` & 7-Gate `sp perf vet`:**
+  - Added [tools/lib/perf-vet.mjs](tools/lib/perf-vet.mjs) (`sp perf vet`) enforcing `/benchmark-checklist` (`>=5` interleaved `A-B-A-B` rounds, `work_counter > 0`, Amdahl ceiling, `INCONCLUSIVE` exit `2` variance check) and `hillclimb` `kept`+`reverted` ledgers.
+- **Pillar 8 — Live `gh` PR Probe, Smart Rebase, Andon `sp graph hold`, `sp ketchup` & Static `hosts/cursor`:**
+  - Extended [tools/lib/integration.mjs](tools/lib/integration.mjs) (`--pr`, `--smart-rebase`, `--rebase-count`), [tools/lib/task-graph.mjs](tools/lib/task-graph.mjs) (`sp graph hold`, `.stackpowers/runs/decisions.tsv`, physical side-effect liveness), [tools/lib/ketchup.mjs](tools/lib/ketchup.mjs) (`<100-word` brief with **One-Way Doors**), and [tools/package-release.mjs](tools/package-release.mjs) (`hosts/cursor` staged as `unverified-live` per `E10`).
+- **Pillar 9 — Blinded `live-host-runner` & `/no-prose` Ablation (`sp eval ablate-prose`):**
+  - Removed observer-effect cues from `evals/live-host-runner.mjs`, added raw-stream `extractOpenedFiles` Intention-to-Treat auditing, and added [tools/lib/prose-ablation.mjs](tools/lib/prose-ablation.mjs).
+- **Pillar 10 — `sp verify statechart-check` Proof-to-Mermaid Preservation:**
+  - Added [tools/lib/statechart-check.mjs](tools/lib/statechart-check.mjs) compiling JSON/TLA+/Lean 4 state models to domain Mermaid diagrams and returning `exit 2` (`PRESERVATION_VIOLATION`) if invariant violations, deadlocks, or `sorry`/`admit`/`axiom` holes are hidden.
+
 ## [0.1.0] - 2026-12-05
 
 Initial public release of **Stackpowers**, an adaptive, verification-first agentic engineering plugin framework built on Node.js (`>=20`) ESM with zero external runtime dependencies (`package.json` `0.1.0`, MIT [LICENSE](LICENSE)).
