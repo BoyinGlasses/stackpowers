@@ -1,4 +1,7 @@
 import { Buffer } from 'node:buffer';
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 
 export const DEFAULT_MAX_BYTES = 4096;
 
@@ -409,5 +412,111 @@ export function recallContext({
     verified_state: matches.verified_state ?? allData.verified_state,
     open_blockers: matches.open_blockers ?? allData.open_blockers,
     files_to_read: matches.files_to_read ?? allData.files_to_read,
+  };
+}
+
+export function recallGitHistory({
+  repoDir = null,
+  symbol = null,
+  filePath = null,
+  query = null,
+  maxCommits = 5,
+  maxBytes = DEFAULT_MAX_BYTES,
+} = {}) {
+  const resolvedRepo = path.resolve(repoDir || process.cwd());
+  if (!fs.existsSync(resolvedRepo) || !fs.statSync(resolvedRepo).isDirectory()) {
+    return { ok: false, exitCode: 2, error: `Repository directory does not exist: ${repoDir || resolvedRepo}` };
+  }
+
+  const budgetRes = resolveByteBudget(maxBytes, null);
+  if (!budgetRes.ok) return { ok: false, exitCode: 2, error: budgetRes.error };
+
+  const args = ['-C', resolvedRepo, 'log', `-n`, String(Math.max(1, Math.min(20, Number(maxCommits) || 5))), '--stat', '--format=COMMIT_START%n%H%n%ad%n%an%n%s%nBODY_START%n%b%nBODY_END', '--date=short'];
+  if (isNonEmptyString(symbol)) {
+    args.push('-S', symbol.trim());
+  } else if (isNonEmptyString(query)) {
+    args.push(`--grep=${query.trim()}`, '-i');
+  }
+  if (isNonEmptyString(filePath)) {
+    args.push('--', filePath.trim());
+  }
+
+  let raw = '';
+  try {
+    raw = execFileSync('git', args, {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 8000,
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      verdict: 'BLOCKED',
+      exitCode: 2,
+      error: `git log archaeology failed: ${(err.stderr ? String(err.stderr).trim() : '') || err.message}`,
+    };
+  }
+
+  const records = [];
+  const inferences = [];
+  const unrecorded = [];
+
+  const blocks = raw.split('COMMIT_START\n').map((b) => b.trim()).filter(Boolean);
+  if (blocks.length === 0) {
+    unrecorded.push(
+      `No git commits matched ${symbol ? `symbol "${symbol}"` : filePath ? `path "${filePath}"` : `query "${query || '*'}"`}; design rationale is unrecorded in git history (do not fabricate intent).`,
+    );
+  } else {
+    for (const block of blocks) {
+      const [headerAndBody, statPart = ''] = block.split('BODY_END');
+      const lines = headerAndBody.split(/\r?\n/);
+      const sha = (lines[0] || '').slice(0, 12);
+      const date = lines[1] || '';
+      const author = lines[2] || '';
+      const subject = lines[3] || '';
+      const bodyIdx = lines.indexOf('BODY_START');
+      const body = bodyIdx >= 0 ? lines.slice(bodyIdx + 1).join(' ').trim() : '';
+
+      records.push(`${sha} (${date}, ${author}): ${subject}${body ? ` — ${body.slice(0, 160)}` : ''}`);
+
+      const statLines = statPart
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter((s) => s.includes('|') || /files? changed/.test(s));
+      if (statLines.length > 0) {
+        inferences.push(`${sha} structurally modified: ${statLines.slice(0, 4).join('; ')}`);
+      }
+      if (!body) {
+        unrecorded.push(`${sha} has no commit body/PR rationale beyond subject "${subject}" — deeper why is unrecorded.`);
+      }
+    }
+  }
+
+  const summaryLines = [
+    '## [record]',
+    ...(records.length > 0 ? records.map((r) => `- [record] ${r}`) : ['- [record] (none)']),
+    '## [inference]',
+    ...(inferences.length > 0 ? inferences.map((i) => `- [inference] ${i}`) : ['- [inference] (none)']),
+    '## [unrecorded]',
+    ...(unrecorded.length > 0 ? unrecorded.map((u) => `- [unrecorded] ${u}`) : ['- [unrecorded] (none)']),
+  ];
+  const rawBrief = summaryLines.join('\n');
+  const truncated = Buffer.byteLength(rawBrief, 'utf8') > budgetRes.effectiveMaxBytes;
+  const brief = truncated ? truncateUtf8(rawBrief, budgetRes.effectiveMaxBytes) : rawBrief;
+
+  return {
+    ok: true,
+    exitCode: 0,
+    mode: 'git-archaeology',
+    symbol: isNonEmptyString(symbol) ? symbol.trim() : null,
+    path: isNonEmptyString(filePath) ? filePath.trim() : null,
+    query: isNonEmptyString(query) ? query.trim() : null,
+    record: records,
+    inference: inferences,
+    unrecorded,
+    brief,
+    byte_count: Buffer.byteLength(brief, 'utf8'),
+    max_bytes: budgetRes.effectiveMaxBytes,
+    truncated,
   };
 }
