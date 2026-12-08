@@ -384,7 +384,128 @@ export function parseCiReport(ciInput, baseDir = process.cwd()) {
   }
 }
 
-export function checkTrunkDrift(repoDir, prHead = null, trunk = 'main') {
+export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
+  if (!isNonEmptyString(String(prRef ?? ''))) {
+    return { ok: false, blocked: true, error: 'Missing --pr <number|url> reference' };
+  }
+  const bin = isNonEmptyString(ghBin)
+    ? ghBin.trim()
+    : isNonEmptyString(process.env.SP_GH_BIN)
+      ? process.env.SP_GH_BIN.trim()
+      : 'gh';
+  const cwd = repoDir && fs.existsSync(repoDir) ? path.resolve(repoDir) : process.cwd();
+  const target = String(prRef).trim();
+
+  const tryView = (fields) => {
+    try {
+      const stdout = execFileSync(bin, ['pr', 'view', target, '--json', fields], {
+        cwd,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 10000,
+        shell: false,
+      });
+      return { ok: true, stdout };
+    } catch (err) {
+      return {
+        ok: false,
+        code: err.code || null,
+        stderr: String(err.stderr || '').trim() || err.message,
+      };
+    }
+  };
+
+  let rawRes = tryView('number,url,state,headRefOid,baseRefName,mergeStateStatus,reviewDecision,statusCheckRollup');
+  if (!rawRes.ok) {
+    return {
+      ok: false,
+      blocked: true,
+      error: `Blocked (E10): live GitHub PR probe unavailable (${rawRes.code === 'ENOENT' ? `gh binary "${bin}" not found` : rawRes.stderr})`,
+    };
+  }
+
+  let prData = null;
+  try {
+    prData = JSON.parse(rawRes.stdout);
+  } catch (err) {
+    return {
+      ok: false,
+      blocked: true,
+      error: `Blocked (E10): invalid JSON from gh pr view: ${err.message}`,
+    };
+  }
+
+  const headRefOid = isNonEmptyString(prData?.headRefOid) ? prData.headRefOid.trim() : null;
+  const rollup = Array.isArray(prData?.statusCheckRollup) ? prData.statusCheckRollup : [];
+
+  // Group rollup runs by check name to distinguish flaky reruns (failed earlier, passed on latest) from real failures
+  const byName = new Map();
+  for (const item of rollup) {
+    if (!item || typeof item !== 'object') continue;
+    const name = String(item.name || item.context || 'unnamed-check');
+    const rawState = item.conclusion || item.status || item.state || 'unknown';
+    const norm = String(item.status || '').toUpperCase() === 'IN_PROGRESS' || String(item.status || '').toUpperCase() === 'QUEUED'
+      ? 'pending'
+      : normalizeCheckStatus(rawState) || 'unknown';
+    const ts = item.completedAt || item.startedAt || '';
+    const commitOid = item.commit?.oid || headRefOid;
+    if (!byName.has(name)) byName.set(name, []);
+    byName.get(name).push({ name, status: norm, ts, head_sha: commitOid });
+  }
+
+  const synthesizedChecks = [];
+  const flakyReruns = [];
+  for (const [name, runs] of byName.entries()) {
+    runs.sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
+    const latest = runs[runs.length - 1];
+    const hadEarlierFail = runs.slice(0, -1).some((r) => r.status === 'fail');
+    if (hadEarlierFail && latest.status === 'pass') {
+      flakyReruns.push(name);
+    }
+    synthesizedChecks.push({
+      name,
+      status: latest.status,
+      ...(latest.head_sha ? { head_sha: latest.head_sha } : {}),
+    });
+  }
+
+  const rawThreads = Array.isArray(prData?.reviewThreads?.nodes)
+    ? prData.reviewThreads.nodes
+    : Array.isArray(prData?.reviewThreads)
+      ? prData.reviewThreads
+      : [];
+  const unresolvedThreads = rawThreads.filter((t) => t && t.isResolved === false).length;
+
+  const overallStatus =
+    synthesizedChecks.length > 0
+      ? undefined
+      : String(prData?.mergeStateStatus || '').toUpperCase() === 'CLEAN'
+        ? 'pass'
+        : 'unavailable';
+
+  return {
+    ok: true,
+    blocked: false,
+    pr: {
+      number: prData?.number ?? null,
+      url: prData?.url ?? null,
+      state: prData?.state ?? null,
+      head_ref_oid: headRefOid,
+      base_ref_name: prData?.baseRefName ?? null,
+      merge_state_status: prData?.mergeStateStatus ?? null,
+      review_decision: prData?.reviewDecision ?? null,
+      unresolved_threads: unresolvedThreads,
+      flaky_reruns: flakyReruns,
+    },
+    ciData: {
+      ...(headRefOid ? { head_sha: headRefOid } : {}),
+      ...(overallStatus ? { status: overallStatus } : {}),
+      checks: synthesizedChecks,
+    },
+  };
+}
+
+export function checkTrunkDrift(repoDir, prHead = null, trunk = 'main', { smartRebase = false, rebaseCount = 0 } = {}) {
   if (!repoDir) {
     return {
       ok: false,
@@ -422,6 +543,11 @@ export function checkTrunkDrift(repoDir, prHead = null, trunk = 'main') {
   }
 
   const ancestorCheck = runGit(absRepo, ['merge-base', '--is-ancestor', trunkVerify.stdout, targetVerify.stdout]);
+  const escalationWarning =
+    Number(rebaseCount) >= 3
+      ? `FORCE_REBASE_ESCALATION: branch has already undergone ${rebaseCount} forced rebases; freeze mechanical rebase loop and escalate to merge-queue or human review.`
+      : null;
+
   if (ancestorCheck.ok) {
     return {
       ok: true,
@@ -429,20 +555,65 @@ export function checkTrunkDrift(repoDir, prHead = null, trunk = 'main') {
       trunk_exists: true,
       trunk_drift: false,
       trunk_commits_ahead: 0,
+      rebase_impact: 'none',
+      disjoint_trunk_changes: true,
+      overlapping_files: [],
+      rebase_escalation: Number(rebaseCount) >= 3,
+      ...(escalationWarning ? { warning: escalationWarning } : {}),
       blockers: [],
     };
   }
 
   const aheadRes = runGit(absRepo, ['rev-list', '--count', `${targetVerify.stdout}..${trunkVerify.stdout}`]);
   const aheadCount = aheadRes.ok ? Number.parseInt(aheadRes.stdout, 10) || 1 : 1;
+
+  // Compute Smart Rebase Impact: compare files changed on trunk vs PR branch since merge-base
+  const mbRes = runGit(absRepo, ['merge-base', trunkVerify.stdout, targetVerify.stdout]);
+  let overlappingFiles = [];
+  let disjointChanges = false;
+  if (mbRes.ok && mbRes.stdout) {
+    const trunkFilesRes = runGit(absRepo, ['diff', '--name-only', `${mbRes.stdout}..${trunkVerify.stdout}`]);
+    const prFilesRes = runGit(absRepo, ['diff', '--name-only', `${mbRes.stdout}..${targetVerify.stdout}`]);
+    if (trunkFilesRes.ok && prFilesRes.ok) {
+      const trunkSet = new Set(trunkFilesRes.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean));
+      const prFiles = prFilesRes.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      overlappingFiles = prFiles.filter((f) => trunkSet.has(f));
+      disjointChanges = overlappingFiles.length === 0;
+    }
+  }
+
+  const rebaseImpact = disjointChanges ? 'disjoint-safe' : 'overlapping-conflict-risk';
+  if (smartRebase && disjointChanges) {
+    const skipNote = `SMART_REBASE_SKIPPED: "${trunk}" advanced ${aheadCount} commit(s) on disjoint files (0 overlapping paths); skipping unnecessary forced rebase.`;
+    return {
+      ok: true,
+      trunk,
+      trunk_exists: true,
+      trunk_drift: false,
+      trunk_drift_waived: true,
+      trunk_commits_ahead: aheadCount,
+      rebase_impact: rebaseImpact,
+      disjoint_trunk_changes: true,
+      overlapping_files: [],
+      rebase_escalation: Number(rebaseCount) >= 3,
+      warning: escalationWarning ? `${skipNote} ${escalationWarning}` : skipNote,
+      blockers: [],
+    };
+  }
+
   return {
     ok: true,
     trunk,
     trunk_exists: true,
     trunk_drift: true,
     trunk_commits_ahead: aheadCount,
+    rebase_impact: rebaseImpact,
+    disjoint_trunk_changes: disjointChanges,
+    overlapping_files: overlappingFiles,
+    rebase_escalation: Number(rebaseCount) >= 3,
+    ...(escalationWarning ? { warning: escalationWarning } : {}),
     blockers: [
-      `Trunk drift detected: "${trunk}" is ${aheadCount} commit(s) ahead of ${targetVerify.stdout.slice(0, 8)}; rebase or merge "${trunk}" and re-verify.`,
+      `Trunk drift detected: "${trunk}" is ${aheadCount} commit(s) ahead of ${targetVerify.stdout.slice(0, 8)}${overlappingFiles.length > 0 ? ` (overlapping files: ${overlappingFiles.slice(0, 5).join(', ')})` : ''}; rebase or merge "${trunk}" and re-verify.`,
     ],
   };
 }
@@ -471,6 +642,10 @@ function loadOptionalJson(input, pathArg, baseDir, label) {
 
 export function checkIntegration({
   repoDir = null,
+  pr = null,
+  ghBin = null,
+  smartRebase = false,
+  rebaseCount = 0,
   prHead = null,
   expectedHead = null,
   trunk = 'main',
@@ -531,8 +706,31 @@ export function checkIntegration({
   }
   const resolvedReceipt = receiptLoaded.data;
 
-  const ciLoaded = ciData !== null && ciData !== undefined
-    ? parseCiReport(ciData, effectiveBaseDir)
+  let livePrReport = null;
+  let effectiveCiInput = ciData;
+  if (pr !== null && pr !== undefined && String(pr).trim() !== '') {
+    const probed = probeGithubPr(pr, { repoDir: absRepo, ghBin });
+    if (!probed.ok) {
+      return {
+        ok: false,
+        status: 'BLOCKED',
+        ready: false,
+        blocked: true,
+        exitCode: 2,
+        error: probed.error,
+        blockers: [probed.error],
+      };
+    }
+    livePrReport = probed.pr;
+    if (effectiveCiInput === null || effectiveCiInput === undefined) {
+      if (!isNonEmptyString(ciPath)) {
+        effectiveCiInput = probed.ciData;
+      }
+    }
+  }
+
+  const ciLoaded = effectiveCiInput !== null && effectiveCiInput !== undefined
+    ? parseCiReport(effectiveCiInput, effectiveBaseDir)
     : parseCiReport(ciPath, effectiveBaseDir);
   if (!ciLoaded.ok) {
     return {
@@ -720,13 +918,24 @@ export function checkIntegration({
     );
   }
 
-  // Trunk drift check (E32)
+  // Trunk drift check (E32) + Smart Rebase Impact
+  const effectiveSmartRebase = Boolean(smartRebase || resolvedContract?.integration?.smart_rebase === true);
+  const effectiveRebaseCount = Number(rebaseCount || resolvedContract?.integration?.rebase_count || 0);
   let trunkDrift = false;
   let trunkCommitsAhead = 0;
+  let rebaseImpact = 'none';
+  let overlappingFiles = [];
+  let rebaseEscalation = false;
   if (absRepo && repoHead) {
-    const driftRes = checkTrunkDrift(absRepo, resolvedPrSha || repoHead, trunk);
+    const driftRes = checkTrunkDrift(absRepo, resolvedPrSha || repoHead, trunk, {
+      smartRebase: effectiveSmartRebase,
+      rebaseCount: effectiveRebaseCount,
+    });
     trunkDrift = driftRes.trunk_drift;
     trunkCommitsAhead = driftRes.trunk_commits_ahead;
+    rebaseImpact = driftRes.rebase_impact || 'none';
+    overlappingFiles = driftRes.overlapping_files || [];
+    rebaseEscalation = Boolean(driftRes.rebase_escalation);
     if (driftRes.warning) {
       warnings.push(driftRes.warning);
     }
@@ -736,6 +945,24 @@ export function checkIntegration({
     } else if (trunkDrift) {
       hasHardFailure = true;
       blockers.push(...driftRes.blockers);
+    }
+  }
+
+  // Live PR head SHA & review thread enforcement
+  if (livePrReport) {
+    if (livePrReport.head_ref_oid && resolvedPrSha && !shasMatch(livePrReport.head_ref_oid, resolvedPrSha)) {
+      headFresh = false;
+      hasHardFailure = true;
+      blockers.push(
+        `Stale remote PR head (E07): GitHub PR #${livePrReport.number || pr} headRefOid (${livePrReport.head_ref_oid.slice(0, 8)}) does not match local target (${resolvedPrSha.slice(0, 8)}).`,
+      );
+    }
+    if (livePrReport.unresolved_threads > 0) {
+      hasHardFailure = true;
+      blockers.push(`Unresolved GitHub PR review thread(s): ${livePrReport.unresolved_threads} open thread(s) must be resolved or rebutted.`);
+    }
+    if (livePrReport.flaky_reruns.length > 0) {
+      warnings.push(`CI_FLAKE_RERUN_DETECTED: checks [${livePrReport.flaky_reruns.join(', ')}] failed earlier and passed on rerun.`);
     }
   }
 
@@ -790,6 +1017,10 @@ export function checkIntegration({
     head_fresh: headFresh,
     trunk_drift: trunkDrift,
     trunk_commits_ahead: trunkCommitsAhead,
+    rebase_impact: rebaseImpact,
+    overlapping_files: overlappingFiles,
+    rebase_escalation: rebaseEscalation,
+    ...(livePrReport ? { live_pr: livePrReport } : {}),
     trunk,
     pr_head: resolvedPrSha,
     repo_head: repoHead,
