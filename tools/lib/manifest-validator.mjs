@@ -20,6 +20,7 @@ const HOST_REQUIRED_FILES = {
   agy: ['plugin.json', 'hooks.json', 'rules/stackpowers.md', 'hooks/session-start.mjs', 'hooks/gate-hook.mjs'],
   codex: ['.codex-plugin/plugin.json', '.agents/plugins/marketplace.json'],
   opencode: ['index.js', '.opencode/plugins/stackpowers.js'],
+  cursor: ['.cursor-plugin/plugin.json', '.cursor/rules/stackpowers.mdc'],
 };
 
 const HOST_PRESENCE_MARKERS = {
@@ -27,6 +28,7 @@ const HOST_PRESENCE_MARKERS = {
   agy: ['plugin.json', 'hooks.json', 'rules/stackpowers.md'],
   codex: ['.codex-plugin/plugin.json', '.agents/plugins/marketplace.json'],
   opencode: ['index.js', '.opencode/plugins/stackpowers.js'],
+  cursor: ['.cursor-plugin/plugin.json', '.cursor/rules/stackpowers.mdc'],
 };
 
 const REQUIRED_FILES = [
@@ -521,6 +523,37 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
     if (xm) {
       validateMarketplaceSources(xm, root, rootReal, '.agents/plugins/marketplace.json', checkedPaths, errors);
     }
+  }
+
+  // Validate Cursor static bundle manifests when present
+  const cursorPluginPath = path.join(root, '.cursor-plugin/plugin.json');
+  if (fs.existsSync(cursorPluginPath)) {
+    const curp = readJsonSafe(cursorPluginPath, errors, '.cursor-plugin/plugin.json');
+    if (curp) {
+      for (const ref of [curp.skills, curp.rules, curp.icon].filter(Boolean)) {
+        checkedPaths.push(ref);
+        const refAbs = resolveInsideRoot(root, ref);
+        if (!isPathInsideRoot(root, rootReal, refAbs) || !fs.existsSync(refAbs)) {
+          errors.push({
+            code: 'E23_CURSOR_PATH',
+            file: '.cursor-plugin/plugin.json',
+            message: `Cursor manifest path missing on disk: ${ref}`,
+          });
+        }
+      }
+    }
+  }
+  const cursorRulePath = path.join(root, '.cursor/rules/stackpowers.mdc');
+  if (fs.existsSync(cursorRulePath)) {
+    const mdc = fs.readFileSync(cursorRulePath, 'utf8');
+    if (!/^---\r?\n[\s\S]*?\balwaysApply:\s*true\b[\s\S]*?\r?\n---/.test(mdc)) {
+      errors.push({
+        code: 'CURSOR_MDC_FRONTMATTER',
+        file: '.cursor/rules/stackpowers.mdc',
+        message: '.cursor/rules/stackpowers.mdc requires YAML frontmatter with alwaysApply: true',
+      });
+    }
+    checkMdOnce(cursorRulePath);
   }
 
   // Validate package.json & OpenCode main
