@@ -13,16 +13,16 @@ Assess downstream callers, shared contracts, concurrency/ordering assumptions, a
 - **Boundary Note:** Role labels do not grant write or merge authority; in read-only routes (`E15`), emit findings without editing product files.
 
 ## Conditional Steps
-1. **Run `T0` diff and boundary scan:** Inspect `git diff --stat` and symbol callers (or `sp scope review` via `tools/lib/scope-diff.mjs` once implemented) to list modified exports, schemas, and shared state.
-2. **Map impact dimensions (`E20`, `E27`, `E32`):** Enumerate affected:
+1. **Name 1–2 Core Safety Invariants & Run `T0` Boundary Scan:** State the 1–2 non-negotiable safety invariants at stake, then run `sp scope review` and symbol/caller search to list modified exports, schemas, and shared state.
+2. **Audit All Boundary Dimensions (`E20`, `E27`, `E32`):** Enumerate affected:
    - Direct and transitive **consumers/callers**
-   - **Data, API, and schema contracts** ([contract.schema.json](../schemas/contract.schema.json))
-   - **Ordering, concurrency, and shared-state invariants**
-   - **Access-control and trust boundaries** (apply [Security Lens](../lenses/security.md) when auth, permissions, or tenant isolation is touched)
+   - **Wire formats, serialization payloads, and DB/config schemas** ([contract.schema.json](../schemas/contract.schema.json))
+   - **Lifecycle timing, ordering, concurrency, and third-party version pins**
+   - **Access-control and trust boundaries** (apply [Security Lens](../lenses/security.md) + `sp verify fault-probe` unauthorized-actor check when auth, permissions, or tenant isolation is touched)
    - **Downstream tasks or trunk drift** on rebased/updated heads
-3. **Select targeted regression checks:**
-   - **Reuse when:** An independent upstream receipt still matches unchanged proof scope and current `HEAD` SHA ([evidence-receipt.schema.json](../schemas/evidence-receipt.schema.json)).
-   - **Re-run when:** Caller assumptions, shared state, or `HEAD` changed (`E07`). Include negative unauthorized-actor checks when access control is affected (`E20`).
+3. **Climb the 5-Rung Evidence Ladder (Require `>= Rung 4`):**
+   - *Rung 1 (Prose guess)* -> *Rung 2 (Static grep/read)* -> *Rung 3 (Type/schema check)* -> ***Rung 4 (Executed `T0` consumer/negative-control test — minimum required gate)*** -> *Rung 5 (End-to-end real-product replay + fault-probe)*.
+   - Reuse an upstream receipt only when proof scope and `HEAD` SHA remain unchanged (`sp verify check-drift`, `E07`).
 4. **Emit isolated verdict (`E12`, `E25`):** Record findings under `## Regression & Blast Radius` per [Regression & Blast Radius Lens](../lenses/regression-blast-radius.md) (and `## Security` if applicable), separating `blocker`, `suggestion`, and `deferred`.
 
 ## Scope & Non-Duplication Boundaries

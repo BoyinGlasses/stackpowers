@@ -14,7 +14,7 @@ Strip speculative abstractions, redundant pass-through layers, dead branches, an
 
 ## Conditional Steps
 1. **Inspect diff against `contract.goal` and `non_goals[]`:** Run `T0` diff review against [contract.schema.json](../schemas/contract.schema.json) (`review-work` at `skills/review-work/SKILL.md`, [Scope Integrity Lens](../lenses/scope-integrity.md), [Simplicity Lens](../lenses/simplicity.md)).
-2. **Identify slop candidates:** Flag unrequested extension hooks, speculative registries/queues/caches/output formats (`E02`), shallow pass-through wrappers, dead code, and defensive fallbacks that mask failures ([Subtract Before Add](../principles/subtract-before-add.md), [Laziness Protocol](../principles/laziness-protocol.md)).
+2. **Identify Code, Comment & Prose Slop (`sp garden audit --diff-only`):** Flag unrequested extension hooks, speculative registries/queues/caches (`E02`), shallow pass-through wrappers, dead code, symptom-masking `if (!x) return` guards ([boundary-discipline.md](../principles/boundary-discipline.md)), self-narrating comments outside the 5 external-constraint exceptions ([minimize-reader-load.md](../principles/minimize-reader-load.md)), and AI rhetorical filler (`/unslop`) in docs or PR summaries ([Subtract Before Add](../principles/subtract-before-add.md), [Laziness Protocol](../principles/laziness-protocol.md)).
 3. **Apply `E17` Fairness Gate:** Exempt added files, LOC, or helpers genuinely needed for contract invariants (such as RFC escaping or column ordering) or clean behavior-preserving refactors (`E17`).
 4. **Act by route write boundary (`E15`):**
    - **If `review-only`:** Emit isolated `## Simplicity` and `## Scope Integrity` findings (`blocker | suggestion | deferred`, `E12`); make zero edits.

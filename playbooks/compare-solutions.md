@@ -14,10 +14,10 @@ Evaluate 2–3 plausible candidate architectures or optimization strategies agai
 ## Conditional Steps
 1. **Confirm comparison value (`E01`):** Verify material uncertainty exists; include "reuse existing code / minimal change" as the baseline candidate.
 2. **Freeze comparison controls (`E18`):** Hold repository snapshot, `contract.acceptance[]`, `invariants[]` ([contract.schema.json](../schemas/contract.schema.json)), representative workload, and budget strictly constant across candidates.
-3. **Prototype bounded candidates:** **When** behavior or feasibility is uncertain, use isolated probes per [Architecture Spike](architecture-spike.md) without merging prototype artifacts.
+3. **Sketch Caller-First `2-Shape` & Prototype Candidates:** Write caller usage first across >=2 distinct shapes/approaches (single state owner, one path per task, minimal caller knowledge). **When** feasibility is uncertain, run isolated probes per [Architecture Spike](architecture-spike.md).
 4. **Filter on correctness first:** Run `T0` invariant/acceptance checks across every candidate. Disqualify any option that violates correctness or access-control boundaries (`E20`).
 5. **Measure and explain numbers (`E18`):** Apply [Explain the Number](../principles/explain-the-number.md), [Architecture Lens](../lenses/architecture.md), [Performance Lens](../lenses/performance.md), and [Simplicity Lens](../lenses/simplicity.md). Record exact units, sample size, and `"unavailable"` for missing cost/telemetry fields (never invent numbers or report `0`).
-6. **Select winner and discard losers (`E02`):** Pick the smallest sufficient candidate within `contract.intent` and discard losing prototype code.
+6. **Blind-Select Cleanest `Base` + `Graft` & Re-verify (`E02`, `E07`):** Instead of winner-take-all waste, blind-score structural clarity to pick the cleanest candidate as **Base**, surgically **Graft** high-value edge cases or test insights from sibling worktrees without importing extra abstractions (`E02`), re-run `node bin/sp.mjs verify run` on the grafted result, and discard unused prototype branches.
 
 ## Scope & Non-Duplication Boundaries
 - Detailed architecture & evaluation mechanics live in `design-architecture` (`skills/design-architecture/SKILL.md`) and `review-work` (`skills/review-work/SKILL.md`).
