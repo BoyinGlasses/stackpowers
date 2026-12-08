@@ -18,13 +18,15 @@ function inferAllowedPaths(prompt, repoDir) {
     if (!m[1].startsWith('http')) paths.push(m[1]);
   }
   if (paths.length > 0) return [...new Set(paths)];
-  if (repoDir && fs.existsSync(repoDir)) {
-    const candidates = ['src/**', 'lib/**', 'app/**', 'tools/**', 'bin/**', 'tests/**', 'test/**', 'verify/**'];
-    const found = candidates.filter((pat) => {
-      const top = pat.split('/')[0];
-      return fs.existsSync(path.join(repoDir, top));
-    });
-    if (found.length > 0) return found;
+  if (repoDir) {
+    try {
+      const topSet = new Set(fs.readdirSync(repoDir));
+      const candidates = ['src/**', 'lib/**', 'app/**', 'tools/**', 'bin/**', 'tests/**', 'test/**', 'verify/**'];
+      const found = candidates.filter((pat) => topSet.has(pat.split('/')[0]));
+      if (found.length > 0) return found;
+    } catch {
+      // fall back to wildcard
+    }
   }
   return ['**'];
 }
