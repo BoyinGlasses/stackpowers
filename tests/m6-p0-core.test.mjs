@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { mutateProductContent } from '../tools/lib/fault-probe.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -377,4 +378,128 @@ test('M1: cli-for-agents --dry-run performs zero disk writes and --help emits la
   const missingPrompt = runSp(['route-preflight', '--json']);
   assert.equal(missingPrompt.status, 2);
   assert.match(String(missingPrompt.json?.hint || ''), /route-preflight --prompt/);
+});
+
+test('M1: fault-probe scopes mutations to changed diff hunks, handles ++/Go/Rust syntax, and preserves shared test helpers in base-red', (t) => {
+  // 1. Go and Rust mutations never inject JS void 0 or return null
+  const goVars = mutateProductContent(
+    'package auth\nfunc Guard(w http.ResponseWriter) *User {\n  w.WriteHeader(http.StatusForbidden)\n  return user\n}\n',
+    'auth/guard.go',
+    [{ newStart: 2, newEnd: 4, modifiedNewLines: [3, 4] }],
+  );
+  assert.ok(goVars.some((v) => v.tag === 'deny-neutralize' && v.mutatedContent.includes('http.StatusOK')));
+  assert.ok(goVars.every((v) => !v.mutatedContent.includes('void 0') && !v.mutatedContent.includes('return null')));
+
+  const rustVars = mutateProductContent(
+    'pub fn check_role(admin: bool) -> Result<(), String> {\n  if !admin { return Err("denied".into()); }\n  Ok(())\n}\n',
+    'src/auth.rs',
+    [{ newStart: 2, newEnd: 2, modifiedNewLines: [2] }],
+  );
+  assert.ok(rustVars.some((v) => v.tag === 'deny-neutralize' && !v.mutatedContent.includes('void 0')));
+
+  // 2. Hunk-scoped mutation: 6 unrelated functions at top of file (all tested), new feature hunk at bottom with count++
+  const repo = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'tests'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'test-utils'), { recursive: true });
+    const topFns = [
+      'export const f1 = (x) => x + 1;',
+      'export const f2 = (x) => x + 2;',
+      'export const f3 = (x) => x + 3;',
+      'export const f4 = (x) => x + 4;',
+      'export const f5 = (x) => x + 5;',
+      'export const f6 = (x) => x * 2;',
+    ].join('\n');
+    fs.writeFileSync(path.join(dir, 'src', 'math.mjs'), `${topFns}\n`, 'utf8');
+    fs.writeFileSync(path.join(dir, 'src', 'buggy.mjs'), 'export function parseCount(s) { return Number(s); }\n', 'utf8');
+    fs.writeFileSync(
+      path.join(dir, 'tests', 'math.test.mjs'),
+      [
+        'import assert from "node:assert/strict";',
+        'import { f1, f2, f3, f4, f5, f6 } from "../src/math.mjs";',
+        'assert.equal(f1(1), 2); assert.equal(f2(1), 3); assert.equal(f3(1), 4);',
+        'assert.equal(f4(1), 5); assert.equal(f5(1), 6); assert.equal(f6(3), 6);',
+      ].join('\n') + '\n',
+      'utf8',
+    );
+  });
+
+  // Add bottom hunk with ++ increment, but write a tautological test that never checks bumpScore's return value
+  const mathPath = path.join(repo, 'src', 'math.mjs');
+  fs.appendFileSync(mathPath, '\nexport function bumpScore(n) {\n  let c = n;\n  c++;\n  return c * 10;\n}\n', 'utf8');
+  fs.appendFileSync(
+    path.join(repo, 'tests', 'math.test.mjs'),
+    'import { bumpScore } from "../src/math.mjs";\nbumpScore(2);\n',
+    'utf8',
+  );
+  execFileSync('git', ['add', '-A'], { cwd: repo, stdio: 'ignore' });
+  execFileSync('git', ['commit', '-m', 'feat: add bumpScore with tautological call'], { cwd: repo, stdio: 'ignore' });
+
+  const tautProbe = runSp([
+    'verify',
+    'fault-probe',
+    '--driver',
+    'tests/math.test.mjs',
+    '--mode',
+    'hunk-revert',
+    '--repo',
+    repo,
+    '--json',
+  ]);
+  assert.equal(tautProbe.status, 1, tautProbe.stdout);
+  assert.equal(tautProbe.json?.code, 'E05_TAUTOLOGICAL_VERIFIER');
+
+  // Now assert bumpScore(2) === 30 -> hunk-revert mutates `c++` -> `c--` cleanly (no SyntaxError) and PASSES!
+  fs.appendFileSync(path.join(repo, 'tests', 'math.test.mjs'), 'assert.equal(bumpScore(2), 30);\n', 'utf8');
+  execFileSync('git', ['add', 'tests/math.test.mjs'], { cwd: repo, stdio: 'ignore' });
+  execFileSync('git', ['commit', '--amend', '--no-edit'], { cwd: repo, stdio: 'ignore' });
+
+  const realProbe = runSp([
+    'verify',
+    'fault-probe',
+    '--driver',
+    'tests/math.test.mjs',
+    '--mode',
+    'hunk-revert',
+    '--repo',
+    repo,
+    '--json',
+  ]);
+  assert.equal(realProbe.status, 0, realProbe.stdout);
+  assert.equal(realProbe.json?.verdict, 'PASS');
+
+  // 3. base-red bug fix touching both src/buggy.mjs AND shared test-utils/helper.mjs imported by the new test
+  fs.writeFileSync(path.join(repo, 'src', 'buggy.mjs'), 'export function parseCount(s) { return Number(String(s).trim()); }\n', 'utf8');
+  fs.writeFileSync(path.join(repo, 'test-utils', 'helper.mjs'), 'export const rawInput = () => " 42 ";\n', 'utf8');
+  fs.writeFileSync(
+    path.join(repo, 'tests', 'buggy.test.mjs'),
+    [
+      'import assert from "node:assert/strict";',
+      'import { parseCount } from "../src/buggy.mjs";',
+      'import { rawInput } from "../test-utils/helper.mjs";',
+      'assert.strictEqual(parseCount(rawInput()), 42);',
+    ].join('\n') + '\n',
+    'utf8',
+  );
+  // Return NaN on unfixed base when input has spaces? Wait: Number(" 42 ") is 42 in JS, use "42px" bug!
+  fs.writeFileSync(path.join(repo, 'src', 'buggy.mjs'), 'export function parseCount(s) { return Number.parseInt(s, 10); }\n', 'utf8');
+  fs.writeFileSync(path.join(repo, 'test-utils', 'helper.mjs'), 'export const rawInput = () => "42 items";\n', 'utf8');
+  execFileSync('git', ['add', '-A'], { cwd: repo, stdio: 'ignore' });
+  execFileSync('git', ['commit', '-m', 'fix: parse leading integer with shared test helper'], { cwd: repo, stdio: 'ignore' });
+
+  const baseRedWithHelper = runSp([
+    'verify',
+    'fault-probe',
+    '--driver',
+    'tests/buggy.test.mjs',
+    '--mode',
+    'base-red',
+    '--repo',
+    repo,
+    '--json',
+  ]);
+  assert.equal(baseRedWithHelper.status, 0, baseRedWithHelper.stdout);
+  assert.equal(baseRedWithHelper.json?.verdict, 'PASS');
+  assert.equal(baseRedWithHelper.json?.red_on_base, true);
+  assert.equal(baseRedWithHelper.json?.crash_rejected, false);
 });
