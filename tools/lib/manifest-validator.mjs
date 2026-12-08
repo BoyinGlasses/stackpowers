@@ -16,8 +16,8 @@ const COMMON_REQUIRED_FILES = [
 ];
 
 const HOST_REQUIRED_FILES = {
-  claude: ['.claude-plugin/plugin.json', 'hooks/hooks.json', 'hooks/session-start.mjs'],
-  agy: ['plugin.json', 'hooks.json', 'rules/stackpowers.md', 'hooks/session-start.mjs'],
+  claude: ['.claude-plugin/plugin.json', 'hooks/hooks.json', 'hooks/session-start.mjs', 'hooks/gate-hook.mjs'],
+  agy: ['plugin.json', 'hooks.json', 'rules/stackpowers.md', 'hooks/session-start.mjs', 'hooks/gate-hook.mjs'],
   codex: ['.codex-plugin/plugin.json', '.agents/plugins/marketplace.json'],
   opencode: ['index.js', '.opencode/plugins/stackpowers.js'],
 };
@@ -38,6 +38,7 @@ const REQUIRED_FILES = [
   '.claude-plugin/marketplace.json',
   'hooks/hooks.json',
   'hooks/session-start.mjs',
+  'hooks/gate-hook.mjs',
   '.codex-plugin/plugin.json',
   '.agents/plugins/marketplace.json',
   'index.js',
@@ -469,6 +470,9 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
         for (const entries of Object.values(group)) {
           for (const entry of Array.isArray(entries) ? entries : []) {
             if (entry.command) cmds.push(entry.command);
+            for (const nested of Array.isArray(entry.hooks) ? entry.hooks : []) {
+              if (nested && nested.command) cmds.push(nested.command);
+            }
           }
         }
       }
@@ -859,7 +863,7 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
   }
 
   // Syntax check JS/MJS entrypoints
-  for (const jsRel of ['bin/sp.mjs', 'hooks/session-start.mjs', 'index.js', '.opencode/plugins/stackpowers.js']) {
+  for (const jsRel of ['bin/sp.mjs', 'hooks/session-start.mjs', 'hooks/gate-hook.mjs', 'index.js', '.opencode/plugins/stackpowers.js']) {
     const abs = path.join(root, jsRel);
     if (fs.existsSync(abs)) {
       try {
