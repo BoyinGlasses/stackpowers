@@ -75,7 +75,10 @@ function parsePorcelainPath(line) {
   return p.replace(/\\/g, '/');
 }
 
-export function probeGitState(repoDir, { ignoreRepoRelPaths = [] } = {}) {
+const CANONICAL_UNTRACKED_STACKPOWERS_RE =
+  /^\.stackpowers\/(?:runs\/.+|(?:contract|task-graph|feature-map|checkpoint|receipt|evidence|evidence-receipt|gardening-queue|metrics|perf-report|history|ketchup|ci-(?:pass|fail|pending))\.json|(?:checkpoint|deferred-work|ketchup)\.md|verify\.log)$/;
+
+export function probeGitState(repoDir, { ignoreRepoRelPaths = [], ignoreCanonicalUntrackedState = false } = {}) {
   if (!repoDir) return { isGitRepo: false, head: null, branch: null, dirty: false, dirtyFiles: [] };
   const resolved = path.resolve(repoDir);
   if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
@@ -92,7 +95,15 @@ export function probeGitState(repoDir, { ignoreRepoRelPaths = [] } = {}) {
     ? statusRes.stdout
         .split(/\r?\n/)
         .map((line) => line.replace(/\r$/, ''))
-        .filter((line) => line.length > 0 && !ignored.has(parsePorcelainPath(line)))
+        .filter((line) => {
+          if (line.length === 0) return false;
+          const rel = parsePorcelainPath(line);
+          if (ignored.has(rel)) return false;
+          if (ignoreCanonicalUntrackedState && line.startsWith('?? ') && CANONICAL_UNTRACKED_STACKPOWERS_RE.test(rel)) {
+            return false;
+          }
+          return true;
+        })
     : [];
 
   return {
@@ -1196,7 +1207,7 @@ export function reconcileCheckpoint({
   } catch {
     // ignore path normalization fallback
   }
-  const git = probeGitState(targetRepo, { ignoreRepoRelPaths });
+  const git = probeGitState(targetRepo, { ignoreRepoRelPaths, ignoreCanonicalUntrackedState: true });
   if (!git.isGitRepo) {
     return {
       ok: false,
