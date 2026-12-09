@@ -827,8 +827,9 @@ async function main() {
         process.exit(2);
       }
 
-      const repoDir = resolveOptionalRepoDir(flags, jsonMode, `checkpoint ${sub}`);
+      const explicitRepoDir = resolveOptionalRepoDir(flags, jsonMode, `checkpoint ${sub}`);
       const fileArg = requireNonEmptyFlag(flags, 'file', jsonMode, `checkpoint ${sub}`);
+      const repoDir = inferGitRepoFromStateFile(explicitRepoDir, fileArg, flags.file !== undefined);
 
       if (sub === 'save') {
         const inArg = requireNonEmptyFlag(flags, 'in', jsonMode, 'checkpoint save');
@@ -838,7 +839,15 @@ async function main() {
         const branch = requireNonEmptyFlag(flags, 'branch', jsonMode, 'checkpoint save');
         const stage = requireNonEmptyFlag(flags, 'stage', jsonMode, 'checkpoint save');
         const nextStep = requireNonEmptyFlag(flags, 'next-step', jsonMode, 'checkpoint save');
-        const contract = contractArg ? readJsonFile(contractArg, repoDir) : null;
+        let contract = null;
+        if (contractArg) {
+          contract = readJsonFile(contractArg, repoDir);
+        } else if (!inArg) {
+          const defaultContractPath = path.join(repoDir || process.cwd(), '.stackpowers', 'contract.json');
+          if (fs.existsSync(defaultContractPath)) {
+            contract = readJsonFile(defaultContractPath, repoDir);
+          }
+        }
 
         const res = saveCheckpoint({
           filePath: fileArg,
@@ -861,7 +870,7 @@ async function main() {
       }
 
       if (sub === 'load') {
-        const res = loadCheckpoint({ filePath: fileArg, repoDir });
+        const res = loadCheckpoint({ filePath: fileArg, repoDir: explicitRepoDir });
         emit(res, jsonMode, [
           `checkpoint load: valid=${res.valid} file=${res.file}`,
           ...(res.error ? [`  ERROR: ${res.error}`] : []),
@@ -873,7 +882,15 @@ async function main() {
       if (sub === 'reconcile') {
         const contractArg = requireNonEmptyFlag(flags, 'contract', jsonMode, 'checkpoint reconcile');
         const baseDirArg = requireNonEmptyFlag(flags, 'base-dir', jsonMode, 'checkpoint reconcile');
-        const contract = contractArg ? readJsonFile(contractArg, repoDir) : null;
+        let contract = null;
+        if (contractArg) {
+          contract = readJsonFile(contractArg, repoDir);
+        } else {
+          const defaultContractPath = path.join(repoDir || process.cwd(), '.stackpowers', 'contract.json');
+          if (fs.existsSync(defaultContractPath)) {
+            contract = readJsonFile(defaultContractPath, repoDir);
+          }
+        }
         const res = reconcileCheckpoint({
           filePath: fileArg,
           repoDir,
