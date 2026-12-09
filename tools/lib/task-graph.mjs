@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { checkFreshness, resolveContractOwners, validateReceipt } from './evidence.mjs';
-import { checkIntegration, endpointRank, evaluateCiStatus, resolveAuthority } from './integration.mjs';
+import { checkIntegration, endpointRank, evaluateCiStatus, isMergedViaNonFirstParent, resolveAuthority } from './integration.mjs';
 
 export const TASK_STATES = [
   'PENDING',
@@ -1138,8 +1138,19 @@ export function transitionTask({
     if (!branchSha && (to === 'MERGE_READY' || to === 'MERGED') && isNonEmptyString(resolvedReceipt?.artifact?.identity)) {
       const receiptIdentity = resolvedReceipt.artifact.identity.trim();
       if (/^[0-9a-f]{7,64}$/i.test(receiptIdentity) && isCommitAncestor(effectiveRepoDir, receiptIdentity, effectiveTrunk)) {
-        branchSha = resolveGitRefSha(effectiveRepoDir, receiptIdentity) || receiptIdentity;
-        recoveredDeletedMergedBranch = true;
+        const candidateSha = resolveGitRefSha(effectiveRepoDir, receiptIdentity) || receiptIdentity;
+        const trunkCommitSha = resolveGitRefSha(effectiveRepoDir, effectiveTrunk);
+        const canRecover =
+          to === 'MERGED' ||
+          Boolean(
+            trunkCommitSha &&
+              candidateSha !== trunkCommitSha &&
+              isMergedViaNonFirstParent(effectiveRepoDir, candidateSha, trunkCommitSha),
+          );
+        if (canRecover) {
+          branchSha = candidateSha;
+          recoveredDeletedMergedBranch = true;
+        }
       }
     }
   }
