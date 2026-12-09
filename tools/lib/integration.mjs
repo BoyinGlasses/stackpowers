@@ -554,7 +554,7 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
   };
 }
 
-function isMergedViaNonFirstParent(absRepo, targetSha, trunkSha) {
+export function isMergedViaNonFirstParent(absRepo, targetSha, trunkSha) {
   const mergesRes = runGit(absRepo, ['rev-list', '--merges', '--parents', `${targetSha}..${trunkSha}`]);
   if (!mergesRes.ok || !mergesRes.stdout) return false;
   for (const line of mergesRes.stdout.split(/\r?\n/)) {
