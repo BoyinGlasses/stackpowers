@@ -579,3 +579,191 @@ test('Safety proofs: E10 (require_ci / sp integration check), E13 (allow_merge:f
   assert.equal(e13Res.exitCode, 1);
   assert.match(e13Res.error || '', /E13/);
 });
+
+test('Bare CLI from repo cwd: deleted merged branch MERGE_READY->MERGED, omitted --repo/.stackpowers unwrap, and untracked checkpoint save+reconcile', (t) => {
+  const repo = makeTempGitRepo(t, 'sp-v021-bare-cli-');
+  execFileSync('git', ['-C', repo, 'checkout', '-b', 'plan/new-boss-death'], { stdio: 'ignore' });
+
+  const contract = makeEpicContract({ id: 'boss-death-epic' });
+
+  // Wave 1 T01 & T02 plus an unmerged branch for negative control
+  execFileSync('git', ['-C', repo, 'checkout', '-b', 'boss-death/T01', 'plan/new-boss-death'], { stdio: 'ignore' });
+  fs.writeFileSync(path.join(repo, 'src', 'boss-t01.mjs'), 'export const phase1 = true;\n', 'utf8');
+  execFileSync('git', ['-C', repo, 'add', 'src/boss-t01.mjs'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', repo, 'commit', '-m', 'feat: T01 boss phase 1'], { stdio: 'ignore' });
+  const t01Sha = gitHead(repo);
+
+  execFileSync('git', ['-C', repo, 'checkout', '-b', 'boss-death/T02', 'plan/new-boss-death'], { stdio: 'ignore' });
+  fs.writeFileSync(path.join(repo, 'src', 'boss-t02.mjs'), 'export const phase2 = true;\n', 'utf8');
+  execFileSync('git', ['-C', repo, 'add', 'src/boss-t02.mjs'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', repo, 'commit', '-m', 'feat: T02 boss phase 2'], { stdio: 'ignore' });
+  const t02Sha = gitHead(repo);
+
+  execFileSync('git', ['-C', repo, 'checkout', '-b', 'boss-death/T99', 'plan/new-boss-death'], { stdio: 'ignore' });
+  fs.writeFileSync(path.join(repo, 'src', 'boss-t99.mjs'), 'export const unmerged = true;\n', 'utf8');
+  execFileSync('git', ['-C', repo, 'add', 'src/boss-t99.mjs'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', repo, 'commit', '-m', 'feat: T99 unmerged'], { stdio: 'ignore' });
+  const t99Sha = gitHead(repo);
+
+  // Octopus --no-ff merge T01 & T02 onto plan/new-boss-death and delete boss-death/T01 BEFORE transitions
+  execFileSync('git', ['-C', repo, 'checkout', 'plan/new-boss-death'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', repo, 'merge', '--no-ff', '-m', 'merge wave 1', 'boss-death/T01', 'boss-death/T02'], {
+    stdio: 'ignore',
+  });
+  execFileSync('git', ['-C', repo, 'branch', '-d', 'boss-death/T01'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', repo, 'branch', '-D', 'boss-death/T99'], { stdio: 'ignore' });
+
+  // Populate untracked .stackpowers/ control-plane artifacts (never git-added)
+  fs.writeFileSync(path.join(repo, '.stackpowers', 'contract.json'), `${JSON.stringify(contract, null, 2)}\n`, 'utf8');
+  fs.writeFileSync(path.join(repo, '.stackpowers', 'verify.log'), 'suite ok\n', 'utf8');
+  writePassReceipt(repo, '.stackpowers/receipt.json', contract, t01Sha);
+
+  for (const [taskId, sha] of [
+    ['T01', t01Sha],
+    ['T02', t02Sha],
+    ['T99', t99Sha],
+  ]) {
+    const runDir = path.join(repo, '.stackpowers', 'runs', taskId);
+    fs.mkdirSync(runDir, { recursive: true });
+    const logRel = `.stackpowers/runs/${taskId}/verify.log`;
+    fs.writeFileSync(path.join(repo, logRel), 'PASS\n', 'utf8');
+    const rcpt = createReceipt({
+      contractId: contract.id,
+      contractRevision: contract.revision,
+      artifactIdentity: sha,
+      repoDir: repo,
+      verifierId: 'v-wave',
+      verifierRevision: '1.0.0',
+      scenario: `verify-${taskId}`,
+      properties: ['wave-1'],
+      command: 'node --test',
+      exitStatus: 0,
+      expected: 'pass',
+      observed: 'pass',
+      artifacts: [logRel],
+      verdict: 'PASS',
+      actor: 'verifier-ind',
+    });
+    fs.writeFileSync(path.join(runDir, 'evidence.json'), `${JSON.stringify(rcpt, null, 2)}\n`, 'utf8');
+  }
+
+  const graph = {
+    graph_id: 'boss-death-dag',
+    contract_ref: '.stackpowers/contract.json',
+    integration_branch: 'plan/new-boss-death',
+    nodes: [
+      {
+        id: 'T01',
+        title: 'Wave 1 Deleted Branch',
+        state: 'ACCEPTED',
+        owner: 'worker-1',
+        branch: 'boss-death/T01',
+        worktree: null,
+        depends_on: [],
+        contract_ref: '.stackpowers/contract.json',
+        evidence_ref: '.stackpowers/runs/T01/evidence.json',
+        invalidated_by: [],
+      },
+      {
+        id: 'T02',
+        title: 'Wave 1 Existing Merged Branch',
+        state: 'ACCEPTED',
+        owner: 'worker-2',
+        branch: 'boss-death/T02',
+        worktree: null,
+        depends_on: [],
+        contract_ref: '.stackpowers/contract.json',
+        evidence_ref: '.stackpowers/runs/T02/evidence.json',
+        invalidated_by: [],
+      },
+      {
+        id: 'T05',
+        title: 'Wave 2 Pending',
+        state: 'PENDING',
+        owner: null,
+        branch: 'boss-death/T05',
+        worktree: null,
+        depends_on: ['T01', 'T02'],
+        contract_ref: '.stackpowers/contract.json',
+        evidence_ref: null,
+        invalidated_by: [],
+      },
+    ],
+  };
+  fs.writeFileSync(path.join(repo, '.stackpowers', 'task-graph.json'), `${JSON.stringify(graph, null, 2)}\n`, 'utf8');
+
+  // 1. Bare CLI transitions from cwd=repo (no --repo, --graph, --trunk, --ci) recover deleted merged T01 & transition T02
+  for (const id of ['T01', 'T02']) {
+    const mr = runSp(['task', 'transition', '--id', id, '--to', 'MERGE_READY', '--json'], repo);
+    assert.equal(mr.status, 0, `Expected ${id} -> MERGE_READY exit 0: ${mr.stdout}\n${mr.stderr}`);
+    assert.equal(mr.json?.state, 'MERGE_READY');
+
+    const mg = runSp(['task', 'transition', '--id', id, '--to', 'MERGED', '--json'], repo);
+    assert.equal(mg.status, 0, `Expected ${id} -> MERGED exit 0: ${mg.stdout}\n${mg.stderr}`);
+    assert.equal(mg.json?.state, 'MERGED');
+  }
+
+  // 2. Bare sp graph reconcile from cwd=repo reports 0 drifts
+  const graphRec = runSp(['graph', 'reconcile', '--json'], repo);
+  assert.equal(graphRec.status, 0, graphRec.stdout);
+  assert.equal(graphRec.json?.reconciled, true);
+  assert.deepEqual(graphRec.json?.drifts, []);
+
+  // 3. Negative control: deleted UNMERGED branch still fails MERGE_READY
+  const unmergedGraphPath = path.join(repo, '.stackpowers', 'unmerged-graph.json');
+  fs.writeFileSync(
+    unmergedGraphPath,
+    JSON.stringify({
+      graph_id: 'neg-deleted-unmerged',
+      contract_ref: '.stackpowers/contract.json',
+      integration_branch: 'plan/new-boss-death',
+      nodes: [
+        {
+          id: 'T99',
+          title: 'Deleted Unmerged',
+          state: 'ACCEPTED',
+          owner: 'worker-9',
+          branch: 'boss-death/T99',
+          worktree: null,
+          depends_on: [],
+          contract_ref: '.stackpowers/contract.json',
+          evidence_ref: '.stackpowers/runs/T99/evidence.json',
+          invalidated_by: [],
+        },
+      ],
+    }),
+    'utf8',
+  );
+  const badDeleted = runSp(['task', 'transition', '--graph', unmergedGraphPath, '--id', 'T99', '--to', 'MERGE_READY', '--json'], repo);
+  assert.equal(badDeleted.status, 1);
+  assert.match(badDeleted.json?.error || '', /does not exist/i);
+  fs.rmSync(unmergedGraphPath);
+
+  // 4. Bare sp checkpoint save --stage BLOCKED + sp checkpoint reconcile with untracked .stackpowers/
+  const cpSave = runSp(['checkpoint', 'save', '--stage', 'BLOCKED', '--json'], repo);
+  assert.equal(cpSave.status, 0, `Expected bare checkpoint save exit 0: ${cpSave.stdout}\n${cpSave.stderr}`);
+  assert.equal(cpSave.json?.checkpoint?.implementation_status?.stage, 'blocked');
+  assert.equal(cpSave.json?.checkpoint?.ownership?.branch, 'plan/new-boss-death');
+  assert.equal(cpSave.json?.checkpoint?.ownership?.artifact_identity, gitHead(repo));
+
+  const cpRec = runSp(['checkpoint', 'reconcile', '--json'], repo);
+  assert.equal(cpRec.status, 0, `Expected bare checkpoint reconcile exit 0: ${cpRec.stdout}\n${cpRec.stderr}`);
+  assert.equal(cpRec.json?.reconciled, true);
+  assert.equal(cpRec.json?.git_dirty, false);
+  assert.deepEqual(cpRec.json?.drift, []);
+
+  // 5. Negative controls: arbitrary untracked .stackpowers/extra.txt triggers GIT_DIRTY_WORKING_TREE, and empty dir fails E08_MISSING_SOURCE
+  const extraFile = path.join(repo, '.stackpowers', 'extra.txt');
+  fs.writeFileSync(extraFile, 'unexpected\n', 'utf8');
+  const dirtyRec = runSp(['checkpoint', 'reconcile', '--json'], repo);
+  assert.equal(dirtyRec.status, 1);
+  assert.equal(dirtyRec.json?.git_dirty, true);
+  assert.ok(dirtyRec.json?.drift?.some((d) => d.code === 'GIT_DIRTY_WORKING_TREE'));
+  fs.rmSync(extraFile);
+
+  const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-v021-empty-cp-'));
+  t.after(() => fs.rmSync(emptyDir, { recursive: true, force: true }));
+  const noSourceSave = runSp(['checkpoint', 'save', '--stage', 'BLOCKED', '--json'], emptyDir);
+  assert.equal(noSourceSave.status, 2);
+  assert.ok(noSourceSave.json?.errors?.some((e) => e.code === 'E08_MISSING_SOURCE'));
+});
