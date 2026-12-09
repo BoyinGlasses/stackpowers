@@ -25,7 +25,7 @@ node tools/package-release.mjs --out <dir> [--root <dir>] [--version <ver>] [--h
    - **Cursor (`hosts/cursor/`):** Generates `.cursor-plugin/plugin.json` and `.cursor/rules/stackpowers.mdc` (`alwaysApply: true`), marked `unverified-live` (`static-packaged`; live CLI runtime `unsupported` per `E10`), passing `sp validate --strict` with `0` errors and `0` warnings.
 3. **Integrity & Metadata Outputs:**
    - `SHA256SUMS.txt`: Deterministic SHA-256 checksums for generated bundle files.
-   - `release-manifest.json`: Version (`0.2.0`), git revision, artifact paths, and honest per-host validation statuses (`claude` `manifest-and-hook-validated`, `agy`/`codex` `live-tested`, `opencode`/`cursor` `unverified-live`).
+   - `release-manifest.json`: Version (`0.2.1`), git revision, artifact paths, and honest per-host validation statuses (`claude` `manifest-and-hook-validated`, `agy`/`codex` `live-tested`, `opencode`/`cursor` `unverified-live`).
 
 ## Strict Validation & Pre-Release Gates
 
