@@ -1128,7 +1128,7 @@ export function transitionTask({
     } catch {
       branchSha = null;
     }
-    if (!branchSha && to === 'MERGED' && isNonEmptyString(resolvedReceipt?.artifact?.identity)) {
+    if (!branchSha && (to === 'MERGE_READY' || to === 'MERGED') && isNonEmptyString(resolvedReceipt?.artifact?.identity)) {
       const receiptIdentity = resolvedReceipt.artifact.identity.trim();
       if (/^[0-9a-f]{7,64}$/i.test(receiptIdentity) && isCommitAncestor(effectiveRepoDir, receiptIdentity, effectiveTrunk)) {
         branchSha = resolveGitRefSha(effectiveRepoDir, receiptIdentity) || receiptIdentity;
