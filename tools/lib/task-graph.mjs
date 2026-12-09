@@ -958,6 +958,14 @@ export function transitionTask({
     }
   }
   const refRepoDir = effectiveRepoDir || repoDir;
+  const hasInvalidation = Array.isArray(node.invalidated_by) && node.invalidated_by.length > 0;
+  if (hasInvalidation && isAcceptOrShip && !(from === 'VERIFYING' && to === 'ACCEPTED')) {
+    return reject(
+      1,
+      `Blocked: task "${id}" is invalidated by [${node.invalidated_by.join(', ')}] and must be re-verified before transitioning to ${to}.`,
+      { invalidated_by: node.invalidated_by },
+    );
+  }
 
   // Resolve contract and receipt (explicit flags take precedence; fallback to node.*_ref when resolvable)
   let resolvedContract = contract;
@@ -1018,7 +1026,6 @@ export function transitionTask({
   }
 
   // 1. Invalidation guard (E27)
-  const hasInvalidation = Array.isArray(node.invalidated_by) && node.invalidated_by.length > 0;
   if (hasInvalidation && isAcceptOrShip) {
     const canAttemptClear = from === 'VERIFYING' && to === 'ACCEPTED' && Boolean(resolvedReceipt);
     if (!canAttemptClear) {
