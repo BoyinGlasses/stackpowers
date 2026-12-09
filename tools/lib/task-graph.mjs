@@ -130,6 +130,12 @@ function readJsonSafe(filePath) {
   }
 }
 
+function inferGraphBaseDir(resolvedGraphPath) {
+  if (!resolvedGraphPath) return null;
+  const graphDir = path.dirname(path.resolve(resolvedGraphPath));
+  return path.basename(graphDir) === '.stackpowers' ? path.dirname(graphDir) : graphDir;
+}
+
 function resolveRefFile(refPath, { repoDir = null, graphPath = null, baseDir = null } = {}) {
   if (!isNonEmptyString(refPath)) return null;
   if (path.isAbsolute(refPath)) {
@@ -919,7 +925,8 @@ export function transitionTask({
   }
 
   // Validate graph structural health first
-  const wtValidationBase = baseDir ? path.resolve(baseDir) : repoDir ? path.resolve(repoDir) : (resolvedGraphPath ? path.dirname(resolvedGraphPath) : null);
+  const graphBaseDir = inferGraphBaseDir(resolvedGraphPath);
+  const wtValidationBase = baseDir ? path.resolve(baseDir) : repoDir ? path.resolve(repoDir) : graphBaseDir;
   const validation = validateTaskGraph(workingGraph, { baseDir: wtValidationBase });
   if (!validation.valid) {
     return reject(1, validation.errors.map((e) => e.message).join('; '), {
@@ -936,7 +943,7 @@ export function transitionTask({
   }
 
   const integrationContextProvided = Boolean(repoDir || ciData || ciPath);
-  const effectiveBase = baseDir || repoDir || (resolvedGraphPath ? path.dirname(resolvedGraphPath) : process.cwd());
+  const effectiveBase = baseDir || repoDir || graphBaseDir || process.cwd();
   let effectiveRepoDir = repoDir ? path.resolve(repoDir) : null;
   let missingWorktreePath = null;
   const rawEarlyWorktree = worktree !== undefined ? worktree : node.worktree;
