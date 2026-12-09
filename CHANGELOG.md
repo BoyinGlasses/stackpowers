@@ -2,6 +2,29 @@
 
 All notable changes to Stackpowers are documented in this file.
 
+## [0.2.1] - 2026-12-09
+
+Targeted stabilization release fixing live Antigravity hook lifecycle behavior, multi-wave DAG orchestration and post-merge integration flows, checkpoint `blocked` handling, and Unity/YAML metadata scope analysis.
+
+### Fixed
+
+- **Antigravity `PreToolUse` / `Stop` Protojson & Lifecycle Hooks (`hooks/gate-hook.mjs`, `hooks.json`):**
+  - Emit explicit `{"decision":"allow"}` protojson responses across all Antigravity hook allow paths and add an allow fallback in root `hooks.json`.
+  - Honor Antigravity `continuationActive`, subagent turns, and non-completion stop reasons without false-blocking active turns.
+- **Local Commit, Multi-Wave DAG Merge & Evidence Receipt Discovery (`hooks/gate-hook.mjs`):**
+  - Removed the dirty-tree `git commit` gate deadlock that prevented staging/committing verified work.
+  - Allowed local `git merge` of verified DAG wave task nodes and `Stop` at verified multi-wave DAG wave boundaries.
+  - Expanded receipt discovery to recognize `evidence*.json` receipts and `task-graph.json` `evidence_ref` entries alongside `receipt.json`.
+- **`blocked` Checkpoint Stage & Multi-Wave `task-graph` / `integration` Flows (`schemas/`, `tools/lib/checkpoint.mjs`, `tools/lib/task-graph.mjs`, `tools/lib/integration.mjs`, `bin/sp.mjs`):**
+  - Added `blocked` to `schemas/checkpoint.schema.json` and `VALID_CHECKPOINT_STAGES`, normalizing stage casing on `sp checkpoint save`, auto-loading default contract/repo in checkpoint commands, and ignoring canonical untracked `.stackpowers/` state on `sp checkpoint reconcile`.
+  - Added `integration_branch` (`schemas/task-graph.schema.json`) and `require_ci` (`schemas/contract.schema.json`) support, honoring `graph.integration_branch` and post-merge ancestry/transitions across `sp integration check`, `sp integration ship-stack`, `sp task transition`, and `sp graph reconcile`.
+  - Lifted the `implement-and-verify` endpoint cap when `allow_merge` is set, recovered deleted merged branches on `MERGE_READY` with non-first-parent merge proof, inferred git repo root & unwrapped `.stackpowers` paths automatically, and prioritized `E27` invalidation guards over missing `contract_ref`.
+- **Unity / YAML Metadata Scope Analysis & `.stackpowers/*` State Paths (`tools/lib/diff-core.mjs`, `tools/lib/scope-diff.mjs`):**
+  - Synced `isExemptStatePath` with canonical `.stackpowers/` state and data files so workflow artifacts do not trigger scope drift.
+  - Skipped declared-identifier extraction on non-code asset/metadata files (such as Unity `.meta`, `.prefab`, `.asset`, `.unity`, and YAML files), expanded generic prose non-goal stopwords with flag-delimiter trimming, and improved polyglot modified class/function declaration extraction.
+- **Regression Coverage (`tests/m6-v021-hooks-regressions.test.mjs`, `tests/m6-v021-dag-regressions.test.mjs`, `tests/m6-v021-diff-regressions.test.mjs`):**
+  - Added 13 targeted regression tests across hooks, multi-wave DAG/checkpoint orchestration, and Unity metadata/state-path scope analysis.
+
 ## [0.2.0] - 2026-12-08
 
 Control-hierarchy, polyglot verification, and zero-ceremony operational hardening release inspired by `poteto/pstack` and Lauren Tan's engineering leverage hierarchy (`Architecture & Harness > Deterministic Tools > Prose`), cutting >20,000 lines of brittle static JS pseudo-parsers while expanding polyglot runtime enforcement across all 10 v0.2 pillars.
