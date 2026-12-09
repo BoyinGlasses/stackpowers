@@ -309,6 +309,21 @@ function usageText() {
   ].join('\n');
 }
 
+function inferGitRepoFromStateFile(explicitRepoDir, stateFilePath, hasExplicitFileFlag = false) {
+  if (explicitRepoDir) return explicitRepoDir;
+  if (stateFilePath) {
+    const fileDir = path.dirname(path.resolve(stateFilePath));
+    const rootCandidate = path.basename(fileDir) === '.stackpowers' ? path.dirname(fileDir) : fileDir;
+    if (fs.existsSync(path.join(rootCandidate, '.git'))) {
+      return rootCandidate;
+    }
+  }
+  if (!hasExplicitFileFlag && fs.existsSync(path.join(process.cwd(), '.git'))) {
+    return path.resolve(process.cwd());
+  }
+  return null;
+}
+
 function resolveGraphArgAndLoad(flags, repoDir, jsonMode, cmdLabel) {
   const graphArg = requireNonEmptyFlag(flags, 'graph', jsonMode, cmdLabel);
   const candidate = graphArg
@@ -1187,6 +1202,7 @@ async function main() {
 
       if (sub === 'transition') {
         const { graph, graphPath } = resolveGraphArgAndLoad(flags, repoDir, jsonMode, 'task transition');
+        const effectiveRepoDir = inferGitRepoFromStateFile(repoDir, graphPath, flags.graph !== undefined);
         const id = requireNonEmptyFlag(flags, 'id', jsonMode, 'task transition');
         const to = requireNonEmptyFlag(flags, 'to', jsonMode, 'task transition');
         if (!id || !to) {
@@ -1220,7 +1236,7 @@ async function main() {
           contractPath: contractArg,
           ciPath: ciArg,
           trunk,
-          repoDir,
+          repoDir: effectiveRepoDir,
           baseDir: baseDirArg,
           reason,
           clearInvalidation: Boolean(clearInvalidation),
@@ -1357,9 +1373,10 @@ async function main() {
       }
 
       if (sub === 'reconcile') {
-        const { graph } = resolveGraphArgAndLoad(flags, repoDir, jsonMode, 'graph reconcile');
+        const { graph, graphPath } = resolveGraphArgAndLoad(flags, repoDir, jsonMode, 'graph reconcile');
+        const effectiveRepoDir = inferGitRepoFromStateFile(repoDir, graphPath, flags.graph !== undefined);
         const baseDirArg = requireNonEmptyFlag(flags, 'base-dir', jsonMode, 'graph reconcile');
-        const res = reconcileGraph(graph, { repoDir, baseDir: baseDirArg });
+        const res = reconcileGraph(graph, { repoDir: effectiveRepoDir, baseDir: baseDirArg });
         if (dryRun) res.dry_run = true;
         emit(res, jsonMode, [
           `graph reconcile: reconciled=${res.reconciled} drifts=${res.drifts.length}`,
