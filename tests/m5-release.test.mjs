@@ -232,7 +232,7 @@ test('Positive release packaging with spaced --out path and --verify-hosts passe
 
   // 7. release-manifest.json honesty check
   const manifest = JSON.parse(fs.readFileSync(path.join(outDir, 'release-manifest.json'), 'utf8'));
-  assert.equal(manifest.version, '0.2.0');
+  assert.equal(manifest.version, '0.2.1');
   assert.equal(manifest.hosts?.opencode?.supportStatus, 'unverified-live');
   assert.equal(manifest.hosts?.cursor?.supportStatus, 'unverified-live');
   assert.equal(manifest.hosts?.cursor?.staged, true);
