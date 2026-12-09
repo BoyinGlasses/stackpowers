@@ -1,7 +1,7 @@
 {
   "name": "stackpowers",
   "displayName": "Stackpowers",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Adaptive, verification-first agentic engineering plugin framework",
   "logo": "assets/icon.png",
   "category": "Developer Tools",

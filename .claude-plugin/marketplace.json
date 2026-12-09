@@ -10,7 +10,7 @@
     {
       "name": "stackpowers",
       "description": "Adaptive, verification-first agentic engineering plugin framework",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "source": "./",
       "author": {
         "name": "BoyinGlasses",
