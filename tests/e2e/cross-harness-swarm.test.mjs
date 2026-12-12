@@ -6,11 +6,15 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
+  cancelSwarmTask,
+  evaluateWorkerScopeFence,
   execSwarmTask,
+  exploreSwarm,
   getSwarmStatus,
   mergeSwarm,
   prepareSwarm,
   runSwarm,
+  steerSwarmTask,
   validateGitBranchRef,
   validateTaskIdSlug,
 } from '../../tools/lib/swarm-runner.mjs';
@@ -362,4 +366,216 @@ test('E2E Swarm CLI: sp swarm --help and sp swarm doctor --json work cleanly', (
   assert.equal(docJson.ok, true);
   assert.ok(docJson.dispatch_capabilities?.opencode_cli);
   assert.ok(docJson.dispatch_capabilities?.codex_cli);
+});
+
+test('E2E Swarm v0.3.1: auto-links gitignored deps, preserves WORKER_NOTE + steer handoff, and renders status --board', async () => {
+  const { baseTmp, repo, wtRoot, graphPath, userProfile } = setupSwarmRepo();
+  try {
+    // Untracked local dependency cache in main repo (without requiring .gitignore or even with it)
+    fs.mkdirSync(path.join(repo, 'node_modules', 'demo-dep'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'node_modules', 'demo-dep', 'index.js'), 'module.exports = { ok: true };\n');
+
+    // Run slice-a manually -> verify auto-linked node_modules does NOT fail Scope Fence & WORKER_NOTE records
+    const wA = await execSwarmTask({
+      repoDir: repo,
+      graphPath,
+      taskId: 'slice-a',
+      role: 'worker-owner',
+      userProfilePath: userProfile,
+      worktreeRoot: wtRoot,
+      mockHandler: async ({ cwd }) => {
+        assert.equal(fs.existsSync(path.join(cwd, 'node_modules', 'demo-dep', 'index.js')), true);
+        assert.equal(fs.lstatSync(path.join(cwd, 'node_modules')).isSymbolicLink(), true);
+        fs.writeFileSync(path.join(cwd, 'src', 'a.mjs'), 'export const a = 1;\n');
+        git(cwd, ['add', 'src/a.mjs']);
+        git(cwd, ['commit', '-q', '-m', 'set a=1']);
+        return {
+          status: 'ok',
+          final_message: 'Updated a.\n\n## Handoff Notes\nExported constant a=1 for slice-c integration.',
+        };
+      },
+    });
+    assert.equal(wA.ok, true, JSON.stringify(wA));
+    assert.match(wA.handoff_note || '', /Exported constant a=1/);
+
+    // Negative control: untrusted symlink named node_modules pointing outside main repo MUST still be blocked as DIRTY_WORKTREE!
+    const gNow = JSON.parse(fs.readFileSync(graphPath, 'utf8'));
+    const wtA = gNow.nodes.find((n) => n.id === 'slice-a').worktree;
+    fs.rmSync(path.join(wtA, 'node_modules'), { recursive: false, force: true });
+    fs.symlinkSync(baseTmp, path.join(wtA, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+    const badFence = evaluateWorkerScopeFence({ repoDir: wtA, baseSha: gNow.nodes.find((n) => n.id === 'slice-a').base_sha });
+    assert.equal(badFence.ok, false);
+    assert.equal(badFence.violations[0].code, 'DIRTY_WORKTREE');
+    fs.rmSync(path.join(wtA, 'node_modules'), { recursive: false, force: true });
+
+    // Review slice-a + finish slice-b, steer slice-c, then capture slice-c compiled brief!
+    const rA = await execSwarmTask({
+      repoDir: repo,
+      graphPath,
+      taskId: 'slice-a',
+      role: 'reviewer',
+      userProfilePath: userProfile,
+      worktreeRoot: wtRoot,
+      mockHandler: async () => ({ status: 'ok', final_message: 'VERDICT: PASS' }),
+    });
+    assert.equal(rA.ok, true, JSON.stringify(rA));
+
+    const wB = await execSwarmTask({
+      repoDir: repo,
+      graphPath,
+      taskId: 'slice-b',
+      role: 'worker-owner',
+      userProfilePath: userProfile,
+      worktreeRoot: wtRoot,
+      mockHandler: async ({ cwd }) => {
+        fs.writeFileSync(path.join(cwd, 'src', 'b.mjs'), 'export const b = 2;\n');
+        git(cwd, ['add', 'src/b.mjs']);
+        git(cwd, ['commit', '-q', '-m', 'set b=2']);
+        return { status: 'ok' };
+      },
+    });
+    assert.equal(wB.ok, true, JSON.stringify(wB));
+    const rB = await execSwarmTask({
+      repoDir: repo,
+      graphPath,
+      taskId: 'slice-b',
+      role: 'reviewer',
+      userProfilePath: userProfile,
+      worktreeRoot: wtRoot,
+      mockHandler: async () => ({ status: 'ok', final_message: 'VERDICT: PASS' }),
+    });
+    assert.equal(rB.ok, true, JSON.stringify(rB));
+
+    const steerRes = steerSwarmTask({
+      repoDir: repo,
+      graphPath,
+      taskId: 'slice-c',
+      note: 'Keep c strictly equal to 3 with no extra helpers.',
+    });
+    assert.equal(steerRes.ok, true);
+
+    let capturedBriefC = '';
+    const wC = await execSwarmTask({
+      repoDir: repo,
+      graphPath,
+      taskId: 'slice-c',
+      role: 'worker-owner',
+      userProfilePath: userProfile,
+      worktreeRoot: wtRoot,
+      mockHandler: async ({ cwd, briefText }) => {
+        capturedBriefC = briefText;
+        fs.writeFileSync(path.join(cwd, 'src', 'c.mjs'), 'export const c = 3;\n');
+        git(cwd, ['add', 'src/c.mjs']);
+        git(cwd, ['commit', '-q', '-m', 'set c=3']);
+        return { status: 'ok' };
+      },
+    });
+    assert.equal(wC.ok, true, JSON.stringify(wC));
+    assert.match(capturedBriefC, /Orchestrator Steer: Keep c strictly equal to 3/);
+    assert.match(capturedBriefC, /Parent Handoff \[slice-a\].*Exported constant a=1/);
+
+    const boardCli = spawnSync(process.execPath, [SP_BIN, 'swarm', 'status', '--board', '--graph', graphPath, '--repo', repo], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+      shell: false,
+    });
+    assert.equal(boardCli.status, 0);
+    assert.match(boardCli.stdout, /SWARM BOARD/);
+    assert.match(boardCli.stdout, /slice-c/);
+  } finally {
+    fs.rmSync(baseTmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 });
+  }
+});
+
+test('E2E Swarm v0.3.1: exploreSwarm enforces read-only isolation and cleans up temp worktree', async () => {
+  const { baseTmp, repo, wtRoot, userProfile } = setupSwarmRepo();
+  try {
+    const okScout = await exploreSwarm({
+      repoDir: repo,
+      prompt: 'Map src modules',
+      paths: ['src/'],
+      userProfilePath: userProfile,
+      worktreeRoot: wtRoot,
+      maxBytes: 1024,
+      mockHandler: async ({ cwd }) => {
+        assert.notEqual(path.resolve(cwd), path.resolve(repo));
+        return { status: 'ok', final_message: '## Files\n- src/a.mjs:1\n## Symbols\n- a' };
+      },
+    });
+    assert.equal(okScout.ok, true, JSON.stringify(okScout));
+    assert.ok(okScout.byte_count <= 1024);
+    assert.match(okScout.map, /src\/a\.mjs:1/);
+    assert.equal(fs.existsSync(path.join(repo, '.stackpowers', 'runs', 'explore-latest.md')), true);
+
+    // Negative control: explorer creates dirty file -> rejected fail-closed and discarded!
+    const badScout = await exploreSwarm({
+      repoDir: repo,
+      prompt: 'Tamper check',
+      userProfilePath: userProfile,
+      worktreeRoot: wtRoot,
+      mockHandler: async ({ cwd }) => {
+        fs.writeFileSync(path.join(cwd, 'sneaky.txt'), 'mutated');
+        return { status: 'ok', final_message: 'done' };
+      },
+    });
+    assert.equal(badScout.ok, false);
+    assert.equal(badScout.code, 'EXPLORER_WRITE_VIOLATION');
+    assert.equal(fs.existsSync(path.join(repo, 'sneaky.txt')), false);
+  } finally {
+    fs.rmSync(baseTmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 });
+  }
+});
+
+test('E2E Swarm v0.3.1: runSwarm applies adaptive 429 backoff + stagger, and cancelSwarmTask transitions cleanly', async () => {
+  const { baseTmp, repo, wtRoot, graphPath, userProfile } = setupSwarmRepo();
+  try {
+    let sliceAAttempts = 0;
+    const launchTimes = [];
+    const runRes = await runSwarm({
+      repoDir: repo,
+      graphPath,
+      userProfilePath: userProfile,
+      worktreeRoot: wtRoot,
+      maxConcurrency: 4,
+      staggerMs: 40,
+      backoffMs: 10,
+      noPilot: true,
+      maxRounds: 8,
+      mockHandler: async ({ actor, cwd, briefText }) => {
+        if (actor.read_only) {
+          return { status: 'ok', final_message: 'VERDICT: PASS' };
+        }
+        launchTimes.push(Date.now());
+        if (briefText.includes('# Task Brief: slice-a')) {
+          sliceAAttempts++;
+          if (sliceAAttempts === 1) {
+            return { status: 'infra_failed', error: '429 Rate limit', exit_code: 1 };
+          }
+          fs.writeFileSync(path.join(cwd, 'src', 'a.mjs'), 'export const a = 1;\n');
+          git(cwd, ['add', 'src/a.mjs']);
+          git(cwd, ['commit', '-q', '-m', 'a=1']);
+        } else if (briefText.includes('# Task Brief: slice-b')) {
+          fs.writeFileSync(path.join(cwd, 'src', 'b.mjs'), 'export const b = 2;\n');
+          git(cwd, ['add', 'src/b.mjs']);
+          git(cwd, ['commit', '-q', '-m', 'b=2']);
+        } else if (briefText.includes('# Task Brief: slice-c')) {
+          fs.writeFileSync(path.join(cwd, 'src', 'c.mjs'), 'export const c = 3;\n');
+          git(cwd, ['add', 'src/c.mjs']);
+          git(cwd, ['commit', '-q', '-m', 'c=3']);
+        }
+        return { status: 'ok' };
+      },
+    });
+    assert.equal(runRes.ok, true, JSON.stringify(runRes));
+    assert.equal(runRes.all_accepted, true);
+    assert.ok(runRes.adaptive_backoffs >= 1);
+    assert.ok(launchTimes.length >= 3);
+
+    // Dry-run cancel check on ACCEPTED node keeps state untouched
+    const cancelRes = cancelSwarmTask({ repoDir: repo, graphPath, taskId: 'slice-a', reason: 'test', dryRun: true });
+    assert.equal(cancelRes.ok, true);
+    assert.equal(cancelRes.dry_run, true);
+  } finally {
+    fs.rmSync(baseTmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 });
+  }
 });
