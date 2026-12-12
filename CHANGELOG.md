@@ -21,7 +21,7 @@ Pure-CLI Cross-Harness Reasoning Orchestrator & Copycat-Swarm release. Introduce
 
 ### Hardened
 
-- **Linked-Worktree Hook & Control-Plane Resolution ([hooks/gate-hook.mjs](hooks/gate-hook.mjs), [tools/lib/task-graph.mjs](tools/lib/task-graph.mjs), [tools/lib/verifier-runner.mjs](tools/lib/verifier-runner.mjs), [tools/lib/diff-core.mjs](tools/lib/diff-core.mjs)):**
+- **Linked-Worktree Hook & Control-Plane Resolution (`hooks/gate-hook.mjs`, [tools/lib/task-graph.mjs](tools/lib/task-graph.mjs), [tools/lib/verifier-runner.mjs](tools/lib/verifier-runner.mjs), [tools/lib/diff-core.mjs](tools/lib/diff-core.mjs)):**
   - `gate-hook.mjs` resolves git `commondir` in linked worktrees, enforces `orchestrator-no-worker-code` (`E09`), and inspects `verify_cmd`.
   - Added shell-free `verify_spec: { command, args[] }` in `verifier-runner.mjs`, Win32 case-folded `pathMatchesAllowed` in `diff-core.mjs`, and 3-state `dispatch_capabilities` (`absent | binary-only | live-smoke-verified`) in [tools/lib/trigger-lint.mjs](tools/lib/trigger-lint.mjs).
 
