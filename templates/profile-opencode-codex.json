@@ -8,7 +8,7 @@
     "cleanup_worktree_on_merge": true
   },
   "security_ceilings": {
-    "allowed_harnesses": ["opencode", "codex", "mock"],
+    "allowed_harnesses": ["opencode", "codex", "claude", "agy", "mock"],
     "max_turns_cap": 80,
     "timeout_sec_cap": 1200,
     "enforce_read_only": true
