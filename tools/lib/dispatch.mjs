@@ -716,6 +716,15 @@ function buildScrubbedChildEnv(harness) {
   return clean;
 }
 
+function writeLiveStatusSafe(liveStatusPath, payload) {
+  if (!isNonEmptyString(liveStatusPath)) return;
+  try {
+    writeFileAtomicSync(liveStatusPath, `${JSON.stringify(payload, null, 2)}\n`);
+  } catch {
+    // Non-fatal: telemetry watchboard failure must never fail worker execution
+  }
+}
+
 function spawnMonitoredCli({
   command,
   args,
@@ -726,6 +735,7 @@ function spawnMonitoredCli({
   timeoutSec = 900,
   stallTimeoutSec = 180,
   maxTurns = 60,
+  onProgress = null,
 }) {
   return new Promise((resolve) => {
     const startedAt = Date.now();
@@ -749,6 +759,26 @@ function spawnMonitoredCli({
     let terminationReason = null;
     let infraErrorDetail = null;
     let settled = false;
+    let lastProgressAt = 0;
+    let lastEventLabel = 'started';
+
+    const emitProgress = (label, force = false) => {
+      if (typeof onProgress !== 'function') return;
+      const now = Date.now();
+      if (!force && now - lastProgressAt < 350) return;
+      lastProgressAt = now;
+      lastEventLabel = label || lastEventLabel;
+      onProgress({
+        pid: child.pid || null,
+        turns,
+        max_turns: maxTurns,
+        elapsed_ms: Math.max(0, now - startedAt),
+        last_event: lastEventLabel,
+        status: terminationReason ? 'terminating' : 'running',
+      });
+    };
+
+    emitProgress('started', true);
 
     const killAndMark = (reason, detail = null) => {
       if (terminationReason) return;
@@ -777,6 +807,7 @@ function spawnMonitoredCli({
 
     const processJsonLine = (trimmed) => {
       if (!trimmed.startsWith('{')) return;
+      const prevTurns = turns;
       try {
         const ev = JSON.parse(trimmed);
         if (harness === 'opencode') {
@@ -787,6 +818,7 @@ function spawnMonitoredCli({
             }
           } else if (ev.type === 'retry') {
             const errMsg = `${ev.error?.type || ''} ${ev.error?.message || ''}`.trim();
+            emitProgress(`retry:${ev.attempt || '?'}`, false);
             if (Number(ev.attempt || 0) >= 3 && !meaningfulOutput) {
               killAndMark('infra_failed', `Provider retry storm (attempt ${ev.attempt}): ${errMsg}`);
             }
@@ -895,6 +927,9 @@ function spawnMonitoredCli({
             }
           }
         }
+        if (ev.type) {
+          emitProgress(turns > prevTurns ? `turn:${turns}` : String(ev.type), turns > prevTurns);
+        }
       } catch {
         // non-JSON output line
       }
@@ -974,6 +1009,7 @@ async function runSingleAttempt({
   mockHandler = null,
   allowUnverifiedReadOnly = false,
   capabilities = null,
+  onProgress = null,
 }) {
   const effectiveModel = modelOverride || actor.model || null;
 
@@ -1074,6 +1110,7 @@ async function runSingleAttempt({
       timeoutSec: actor.timeout_sec || 900,
       stallTimeoutSec: actor.stall_timeout_sec || 180,
       maxTurns: actor.max_turns || 60,
+      onProgress,
     });
   }
 
@@ -1102,6 +1139,7 @@ async function runSingleAttempt({
       timeoutSec: actor.timeout_sec || 600,
       stallTimeoutSec: actor.stall_timeout_sec || 180,
       maxTurns: actor.max_turns || 60,
+      onProgress,
     });
   }
 
@@ -1129,6 +1167,7 @@ async function runSingleAttempt({
       timeoutSec: actor.timeout_sec || 900,
       stallTimeoutSec: actor.stall_timeout_sec || 180,
       maxTurns: actor.max_turns || 60,
+      onProgress,
     });
   }
 
@@ -1156,6 +1195,7 @@ async function runSingleAttempt({
       timeoutSec: actor.timeout_sec || 900,
       stallTimeoutSec: actor.stall_timeout_sec || 180,
       maxTurns: actor.max_turns || 60,
+      onProgress,
     });
   }
 
@@ -1186,6 +1226,7 @@ export async function executeDispatch({
   briefPath,
   briefText = null,
   ledgerPath = null,
+  liveStatusPath = null,
   attempt = 1,
   attemptKind = 'primary',
   parentDispatchId = null,
@@ -1217,6 +1258,58 @@ export async function executeDispatch({
     };
   }
 
+  const startedAtIso = new Date().toISOString();
+  const makeLiveReporter = (dispId, modelUsed) => (prog) => {
+    writeLiveStatusSafe(liveStatusPath, {
+      task_id: taskId,
+      dispatch_id: dispId,
+      role,
+      tier,
+      attempt,
+      actor: actorId,
+      harness: actor.harness,
+      model: modelUsed || null,
+      pid: prog.pid ?? null,
+      status: prog.status || 'running',
+      turns: prog.turns ?? 0,
+      max_turns: prog.max_turns ?? actor.max_turns ?? 60,
+      elapsed_ms: prog.elapsed_ms ?? 0,
+      last_event: prog.last_event || 'running',
+      started_at: startedAtIso,
+      updated_at: new Date().toISOString(),
+    });
+  };
+  const finalizeLiveStatus = (dispId, modelUsed, res) => {
+    writeLiveStatusSafe(liveStatusPath, {
+      task_id: taskId,
+      dispatch_id: dispId,
+      role,
+      tier,
+      attempt,
+      actor: actorId,
+      harness: actor.harness,
+      model: modelUsed || null,
+      pid: null,
+      status: res.status,
+      turns: res.turns ?? 0,
+      max_turns: actor.max_turns ?? 60,
+      elapsed_ms: res.duration_ms ?? 0,
+      last_event: res.status,
+      started_at: startedAtIso,
+      updated_at: new Date().toISOString(),
+      finished_at: new Date().toISOString(),
+    });
+  };
+
+  makeLiveReporter(effectiveDispatchId, actor.model)({
+    pid: null,
+    turns: 0,
+    max_turns: actor.max_turns || 60,
+    elapsed_ms: 0,
+    last_event: 'starting',
+    status: 'running',
+  });
+
   if (ledgerPath) {
     recordDispatchEvent(ledgerPath, {
       kind: 'DISPATCH_STARTED',
@@ -1244,7 +1337,9 @@ export async function executeDispatch({
     mockHandler,
     allowUnverifiedReadOnly,
     capabilities,
+    onProgress: makeLiveReporter(effectiveDispatchId, actor.model),
   });
+  finalizeLiveStatus(effectiveDispatchId, actor.model, primaryRes);
 
   if (ledgerPath) {
     recordDispatchEvent(ledgerPath, {
@@ -1281,7 +1376,9 @@ export async function executeDispatch({
       mockHandler,
       allowUnverifiedReadOnly,
       capabilities,
+      onProgress: makeLiveReporter(fbDispatchId, actor.fallback_model),
     });
+    finalizeLiveStatus(fbDispatchId, actor.fallback_model, fbRes);
 
     if (ledgerPath) {
       recordDispatchEvent(ledgerPath, {
