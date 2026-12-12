@@ -2,6 +2,29 @@
 
 All notable changes to Stackpowers are documented in this file.
 
+## [0.3.0] - 2026-12-12
+
+Pure-CLI Cross-Harness Reasoning Orchestrator & Copycat-Swarm release. Introduces Hourglass reasoning orchestration across `opencode`, `codex`, `claude`, and `agy` CLI harnesses with zero background daemons, zero external npm dependencies, zero-config natural-language harness/model selection, isolated external git worktrees, `T0` pre-review gates, `0`-token stall/turn watchdogs, and independent read-only review.
+
+### Added
+
+- **Cross-Harness Pure-CLI Swarm (`sp swarm doctor|configure|prepare|exec|run|status|merge`):**
+  - Supports both **Event-Driven Copycat `/swarm`** (`sp swarm exec --task <id> --role worker-owner|reviewer` for reactive background-task hosts like Antigravity) and **Headless `Promise.race`** (`sp swarm run --max-concurrency N` for any terminal, Claude Code, Codex CLI, or CI).
+  - Pure-CLI dispatch drivers ([tools/lib/dispatch.mjs](tools/lib/dispatch.mjs)) for **`opencode`**, **`codex`**, **`claude`**, and **`agy`** (plus deterministic `mock`), with direct Windows executable unwrapping (`shell: false`, banning `cmd.exe /d /c`), process-tree teardown (`taskkill /T /F`), `stall_timeout_sec` / `max_turns` / `timeout_sec` watchdogs, retry-storm fast-fail, and automatic `fallback_model` recovery without ledger double-counting.
+  - **Zero-Config Harness & Model Selection:** Shorthand actor specs `<harness>[:<model>][#<effort>][@<agent>]` via `--worker` / `--reviewer` flags across `sp swarm doctor|prepare|exec|run` and persistent `sp swarm configure --scope user|repo`, paired with natural-language routing in [skills/orchestrate-program/SKILL.md](skills/orchestrate-program/SKILL.md) and [playbooks/cross-harness-swarm.md](playbooks/cross-harness-swarm.md).
+- **Concurrency-Safe Control Plane & External Worktree Isolation ([tools/lib/store-lock.mjs](tools/lib/store-lock.mjs), [tools/lib/swarm-runner.mjs](tools/lib/swarm-runner.mjs)):**
+  - Cross-platform file locking (`{pid, nonce}` stale-lock recovery), atomic JSON RMW with monotonic `graph_revision`, crash-tail-safe NDJSON append with sequence numbers, and secret redaction.
+  - External worktrees under `<tmpdir>/sp-worktrees/<repo-hash>/<task-id>` keeping the main repo `git status` clean (`E07`), `T0` Scope Fence rejecting dirty trees, symlinks (`120000`), and `.stackpowers/**` tampering, `E03` premise-breaker routing via `gate.mjs:checkPremiseLoop`, and `shipStack`-gated topological `--no-ff` merging with `postMergeAudit`.
+- **Trust-First Layered Profiles, Schemas & Ledger Accounting:**
+  - Added [schemas/profiles.schema.json](schemas/profiles.schema.json), [schemas/dispatch-record.schema.json](schemas/dispatch-record.schema.json), [templates/profile-opencode-codex.json](templates/profile-opencode-codex.json), and [templates/profile-single-host.json](templates/profile-single-host.json). User `~/.stackpowers/profiles.json` `security_ceilings` always dominate untrusted repo configs.
+  - Added `--ledger` support to `sp budget report` (1-row-per-invocation physical cost accounting, honest `"unavailable"` + `observed_partial_cost_usd` + `missing_cost_actors[]`) and `sp context compile` (wrapped in `<untrusted_artifact>`).
+
+### Hardened
+
+- **Linked-Worktree Hook & Control-Plane Resolution ([hooks/gate-hook.mjs](hooks/gate-hook.mjs), [tools/lib/task-graph.mjs](tools/lib/task-graph.mjs), [tools/lib/verifier-runner.mjs](tools/lib/verifier-runner.mjs), [tools/lib/diff-core.mjs](tools/lib/diff-core.mjs)):**
+  - `gate-hook.mjs` resolves git `commondir` in linked worktrees, enforces `orchestrator-no-worker-code` (`E09`), and inspects `verify_cmd`.
+  - Added shell-free `verify_spec: { command, args[] }` in `verifier-runner.mjs`, Win32 case-folded `pathMatchesAllowed` in `diff-core.mjs`, and 3-state `dispatch_capabilities` (`absent | binary-only | live-smoke-verified`) in [tools/lib/trigger-lint.mjs](tools/lib/trigger-lint.mjs).
+
 ## [0.2.1] - 2026-12-09
 
 Targeted stabilization release fixing live Antigravity hook lifecycle behavior, multi-wave DAG orchestration and post-merge integration flows, checkpoint `blocked` handling, and Unity/YAML metadata scope analysis.
