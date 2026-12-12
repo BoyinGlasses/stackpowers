@@ -5,7 +5,7 @@ import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { detectHostCapabilities, resolveDirectExecutableFromShim } from './trigger-lint.mjs';
-import { appendNdjsonAtomicSync, sanitizeSecrets } from './store-lock.mjs';
+import { appendNdjsonAtomicSync, sanitizeSecrets, writeFileAtomicSync } from './store-lock.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -182,12 +182,191 @@ function mergeSecurityCeilings(baseCeilings = {}, overrideCeilings = {}) {
   };
 }
 
+export function parseActorSpec(spec, { readOnly = false } = {}) {
+  if (!isNonEmptyString(spec)) {
+    return { ok: false, error: 'Actor spec must be a non-empty string (<harness>[:<model>][#<effort>][@<agent>])' };
+  }
+  const raw = spec.trim();
+  let rest = raw;
+  let agent = null;
+  let effort = null;
+
+  const atIdx = rest.lastIndexOf('@');
+  if (atIdx > 0) {
+    agent = rest.slice(atIdx + 1).trim();
+    rest = rest.slice(0, atIdx).trim();
+    if (!agent || !SAFE_FLAG_VALUE_RE.test(agent)) {
+      return { ok: false, error: `Invalid @agent value "${agent}" in actor spec "${raw}"` };
+    }
+  }
+
+  const hashIdx = rest.lastIndexOf('#');
+  if (hashIdx > 0) {
+    effort = rest.slice(hashIdx + 1).trim().toLowerCase();
+    rest = rest.slice(0, hashIdx).trim();
+    if (!ALLOWED_EFFORTS.has(effort)) {
+      return { ok: false, error: `Invalid #effort "${effort}" in actor spec "${raw}" (allowed: ${[...ALLOWED_EFFORTS].join('|')})` };
+    }
+  }
+
+  const colonIdx = rest.indexOf(':');
+  const harness = (colonIdx >= 0 ? rest.slice(0, colonIdx) : rest).trim().toLowerCase();
+  const model = colonIdx >= 0 ? rest.slice(colonIdx + 1).trim() : null;
+
+  if (!ALLOWED_HARNESSES.has(harness)) {
+    return {
+      ok: false,
+      error: `Unsupported harness "${harness}" in actor spec "${raw}" (allowed: ${[...ALLOWED_HARNESSES].join('|')})`,
+    };
+  }
+  if (model !== null) {
+    if (!model || !SAFE_FLAG_VALUE_RE.test(model)) {
+      return { ok: false, error: `Invalid model "${model}" in actor spec "${raw}"` };
+    }
+  }
+
+  const modelSlug = model ? model.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 32) : '';
+  const actorId = `cli_${harness}${modelSlug ? `_${modelSlug}` : ''}`;
+  const actor = {
+    harness,
+    ...(model ? { model } : {}),
+    ...(effort ? { effort } : {}),
+    ...(agent ? { agent } : {}),
+    ...(harness === 'codex' ? { sandbox: readOnly ? 'read-only' : 'workspace-write' } : {}),
+    read_only: Boolean(readOnly),
+  };
+
+  return { ok: true, actor_id: actorId, actor };
+}
+
+export function applyCliRoleOverrides(profiles, { workerSpec = null, reviewerSpec = null } = {}) {
+  if (!workerSpec && !reviewerSpec) {
+    return { ok: true, profiles };
+  }
+  const next = {
+    ...profiles,
+    actors: { ...(profiles.actors || {}) },
+    routes: { ...(profiles.routes || {}) },
+    fallback_chains: { ...(profiles.fallback_chains || {}) },
+  };
+
+  if (workerSpec) {
+    const parsed = parseActorSpec(workerSpec, { readOnly: false });
+    if (!parsed.ok) return { ok: false, exitCode: 2, error: `Invalid --worker spec: ${parsed.error}` };
+    const existing = next.actors[parsed.actor_id];
+    next.actors[parsed.actor_id] = {
+      ...(existing || {}),
+      ...parsed.actor,
+      read_only: false,
+    };
+    next.routes['worker-owner'] = {
+      T1: parsed.actor_id,
+      T2: parsed.actor_id,
+      T3: parsed.actor_id,
+    };
+    if (!next.fallback_chains[parsed.actor_id]) {
+      next.fallback_chains[parsed.actor_id] = [];
+    }
+  }
+
+  if (reviewerSpec) {
+    const parsed = parseActorSpec(reviewerSpec, { readOnly: true });
+    if (!parsed.ok) return { ok: false, exitCode: 2, error: `Invalid --reviewer spec: ${parsed.error}` };
+    // Preserve canonical actor_id so E05 catches identical worker+reviewer harness/model overrides!
+    const existing = next.actors[parsed.actor_id];
+    next.actors[parsed.actor_id] = {
+      ...(existing || {}),
+      ...parsed.actor,
+      read_only: existing ? existing.read_only : true,
+    };
+    next.routes.reviewer = {
+      T3: parsed.actor_id,
+      T4: parsed.actor_id,
+    };
+    if (!next.fallback_chains[parsed.actor_id]) {
+      next.fallback_chains[parsed.actor_id] = [];
+    }
+  }
+
+  return { ok: true, profiles: next };
+}
+
+export function configureSwarmProfile({
+  repoDir = null,
+  scope = 'user',
+  workerSpec = null,
+  reviewerSpec = null,
+  maxConcurrency = null,
+  userProfilePath = null,
+  dryRun = false,
+} = {}) {
+  if (!workerSpec && !reviewerSpec && !maxConcurrency) {
+    return {
+      ok: false,
+      exitCode: 2,
+      error: 'swarm configure requires at least one of --worker <spec>, --reviewer <spec>, or --max-concurrency <N>',
+    };
+  }
+  const targetScope = String(scope || 'user').trim().toLowerCase();
+  if (!['user', 'repo'].includes(targetScope)) {
+    return { ok: false, exitCode: 2, error: `Invalid --scope "${scope}" (expected user|repo)` };
+  }
+  if (targetScope === 'repo' && !repoDir) {
+    return { ok: false, exitCode: 2, error: 'swarm configure --scope repo requires --repo <dir>' };
+  }
+
+  const targetPath =
+    targetScope === 'repo'
+      ? path.join(path.resolve(repoDir), '.stackpowers', 'profiles.json')
+      : userProfilePath || path.join(os.homedir(), '.stackpowers', 'profiles.json');
+
+  const existing = readJsonIfExists(targetPath) || loadBuiltInPreset('opencode-codex');
+  const applied = applyCliRoleOverrides(existing, { workerSpec, reviewerSpec });
+  if (!applied.ok) return applied;
+
+  const next = applied.profiles;
+  if (maxConcurrency !== null && maxConcurrency !== undefined) {
+    const n = Number(maxConcurrency);
+    if (!Number.isInteger(n) || n < 1 || n > 16) {
+      return { ok: false, exitCode: 2, error: `Invalid --max-concurrency "${maxConcurrency}" (expected integer 1..16)` };
+    }
+    next.defaults = { ...(next.defaults || {}), max_concurrency: n };
+  }
+
+  const validation = validateProfilesConfig(next);
+  if (!validation.valid) {
+    return {
+      ok: false,
+      exitCode: 2,
+      error: `Generated profile failed validation: ${validation.errors.map((e) => e.message).join('; ')}`,
+      errors: validation.errors,
+    };
+  }
+
+  if (!dryRun) {
+    writeFileAtomicSync(targetPath, `${JSON.stringify(next, null, 2)}\n`);
+  }
+
+  return {
+    ok: true,
+    exitCode: 0,
+    dry_run: Boolean(dryRun),
+    scope: targetScope,
+    profile_path: targetPath,
+    worker: next.routes?.['worker-owner']?.T2 || null,
+    reviewer: next.routes?.reviewer?.T3 || null,
+    profiles: next,
+  };
+}
+
 export function loadLayeredProfiles({
   repoDir = null,
   profilePath = null,
   userProfilePath = null,
   trustRepoProfile = false,
   cliCeilings = null,
+  workerSpec = null,
+  reviewerSpec = null,
 } = {}) {
   const sources = [];
   const defaultUserPath = userProfilePath || path.join(os.homedir(), '.stackpowers', 'profiles.json');
@@ -269,6 +448,15 @@ export function loadLayeredProfiles({
 
   if (cliCeilings) {
     base.security_ceilings = mergeSecurityCeilings(base.security_ceilings, cliCeilings);
+  }
+
+  if (workerSpec || reviewerSpec) {
+    const overridden = applyCliRoleOverrides(base, { workerSpec, reviewerSpec });
+    if (!overridden.ok) {
+      return { ok: false, exitCode: 2, error: overridden.error, sources };
+    }
+    base = overridden.profiles;
+    sources.push({ layer: 'cli-override', worker: workerSpec || null, reviewer: reviewerSpec || null });
   }
 
   const validation = validateProfilesConfig(base);
@@ -1001,10 +1189,19 @@ export async function runSwarmDoctor({
   profilePath = null,
   userProfilePath = null,
   trustRepoProfile = false,
+  workerSpec = null,
+  reviewerSpec = null,
   live = false,
   capabilities = null,
 } = {}) {
-  const loaded = loadLayeredProfiles({ repoDir, profilePath, userProfilePath, trustRepoProfile });
+  const loaded = loadLayeredProfiles({
+    repoDir,
+    profilePath,
+    userProfilePath,
+    trustRepoProfile,
+    workerSpec,
+    reviewerSpec,
+  });
   const caps = capabilities || detectHostCapabilities();
   const warnings = [];
   const errors = [];
