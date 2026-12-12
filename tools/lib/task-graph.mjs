@@ -3,6 +3,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { checkFreshness, resolveContractOwners, validateReceipt } from './evidence.mjs';
 import { checkIntegration, endpointRank, evaluateCiStatus, isMergedViaNonFirstParent, resolveAuthority } from './integration.mjs';
+import { updateJsonAtomicSync } from './store-lock.mjs';
 
 export const TASK_STATES = [
   'PENDING',
@@ -55,10 +56,12 @@ function isNonEmptyString(val) {
 
 function resolveGitRefSha(repoDir, ref) {
   if (!repoDir || !isNonEmptyString(ref)) return null;
+  const trimmed = ref.trim();
+  if (trimmed.startsWith('-')) return null;
   try {
     const out = execFileSync(
       'git',
-      ['-C', repoDir, 'rev-parse', '--verify', '--quiet', `${ref.trim()}^{commit}`],
+      ['-C', repoDir, 'rev-parse', '--verify', '--quiet', `${trimmed}^{commit}`],
       { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 3000, shell: false },
     ).trim();
     return out || null;
@@ -69,10 +72,13 @@ function resolveGitRefSha(repoDir, ref) {
 
 function isCommitAncestor(repoDir, ancestorSha, descendantRef) {
   if (!repoDir || !isNonEmptyString(ancestorSha) || !isNonEmptyString(descendantRef)) return false;
+  const anc = ancestorSha.trim();
+  const desc = descendantRef.trim();
+  if (anc.startsWith('-') || desc.startsWith('-')) return false;
   try {
     execFileSync(
       'git',
-      ['-C', repoDir, 'merge-base', '--is-ancestor', `${ancestorSha.trim()}^{commit}`, descendantRef.trim()],
+      ['-C', repoDir, 'merge-base', '--is-ancestor', `${anc}^{commit}`, `${desc}^{commit}`],
       { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 3000, shell: false },
     );
     return true;
@@ -826,7 +832,25 @@ export function invalidateDownstream({ graph = null, graphPath = null, id, reaso
   workingGraph.updated_at = new Date().toISOString();
 
   if (resolvedGraphPath && !dryRun) {
-    fs.writeFileSync(resolvedGraphPath, `${JSON.stringify(workingGraph, null, 2)}\n`, 'utf8');
+    const invalidatedSet = new Set(invalidatedIds);
+    const resetSet = new Set(resetToNeedsFix);
+    workingGraph = updateJsonAtomicSync(resolvedGraphPath, (latest) => {
+      if (Array.isArray(latest?.nodes)) {
+        for (const n of latest.nodes) {
+          if (!n || !invalidatedSet.has(n.id)) continue;
+          if (!Array.isArray(n.invalidated_by)) n.invalidated_by = [];
+          if (!n.invalidated_by.includes(id)) n.invalidated_by.push(id);
+          if (resetSet.has(n.id) && ['VERIFYING', 'ACCEPTED', 'MERGE_READY'].includes(n.state)) {
+            n.state = 'NEEDS_FIX';
+          }
+          if (isNonEmptyString(reason)) {
+            n.invalidation_reason = reason.trim();
+          }
+        }
+      }
+      latest.updated_at = workingGraph.updated_at;
+      return latest;
+    });
     appendDecisionLog({
       graphPath: resolvedGraphPath,
       graphId: workingGraph.graph_id,
@@ -967,16 +991,21 @@ export function transitionTask({
     );
   }
 
-  // Resolve contract and receipt (explicit flags take precedence; fallback to node.*_ref when resolvable)
+  // Resolve contract and receipt (prioritize control-plane repoDir over worker worktree so workers cannot tamper with contracts)
+  const contractRepoDir = repoDir ? path.resolve(repoDir) : refRepoDir;
   let resolvedContract = contract;
   if (!resolvedContract && contractPath) {
     const cLoaded = readJsonSafe(
-      resolveRefFile(contractPath, { repoDir: refRepoDir, graphPath: resolvedGraphPath, baseDir }) || contractPath,
+      resolveRefFile(contractPath, { repoDir: contractRepoDir, graphPath: resolvedGraphPath, baseDir }) ||
+        resolveRefFile(contractPath, { repoDir: refRepoDir, graphPath: resolvedGraphPath, baseDir }) ||
+        contractPath,
     );
     if (!cLoaded.ok) return reject(2, cLoaded.error);
     resolvedContract = cLoaded.data;
   } else if (!resolvedContract && isNonEmptyString(node.contract_ref)) {
-    const cFile = resolveRefFile(node.contract_ref, { repoDir: refRepoDir, graphPath: resolvedGraphPath, baseDir });
+    const cFile =
+      resolveRefFile(node.contract_ref, { repoDir: contractRepoDir, graphPath: resolvedGraphPath, baseDir }) ||
+      resolveRefFile(node.contract_ref, { repoDir: refRepoDir, graphPath: resolvedGraphPath, baseDir });
     if (cFile) {
       const cLoaded = readJsonSafe(cFile);
       if (!cLoaded.ok) return reject(1, `Cannot transition "${id}" to ${to}: ${cLoaded.error}`, { contract_ref: node.contract_ref });
@@ -1125,15 +1154,17 @@ export function transitionTask({
   let recoveredDeletedMergedBranch = false;
   if (effectiveRepoDir && isNonEmptyString(nextBranch)) {
     const branchName = nextBranch.trim();
-    try {
-      const out = execFileSync(
-        'git',
-        ['-C', effectiveRepoDir, 'rev-parse', '--verify', '--quiet', `refs/heads/${branchName}`],
-        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 3000, shell: false },
-      ).trim();
-      if (out) branchSha = out;
-    } catch {
-      branchSha = null;
+    if (!branchName.startsWith('-')) {
+      try {
+        const out = execFileSync(
+          'git',
+          ['-C', effectiveRepoDir, 'rev-parse', '--verify', '--quiet', `refs/heads/${branchName}`],
+          { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 3000, shell: false },
+        ).trim();
+        if (out) branchSha = out;
+      } catch {
+        branchSha = null;
+      }
     }
     if (!branchSha && (to === 'MERGE_READY' || to === 'MERGED') && isNonEmptyString(resolvedReceipt?.artifact?.identity)) {
       const receiptIdentity = resolvedReceipt.artifact.identity.trim();
@@ -1337,7 +1368,17 @@ export function transitionTask({
   workingGraph.updated_at = ts;
 
   if (resolvedGraphPath && !dryRun) {
-    fs.writeFileSync(resolvedGraphPath, `${JSON.stringify(workingGraph, null, 2)}\n`, 'utf8');
+    const updatedNodeSnapshot = cloneGraph(node);
+    workingGraph = updateJsonAtomicSync(resolvedGraphPath, (latest) => {
+      if (Array.isArray(latest?.nodes)) {
+        const idx = latest.nodes.findIndex((n) => n && n.id === id);
+        if (idx >= 0) {
+          latest.nodes[idx] = updatedNodeSnapshot;
+        }
+      }
+      latest.updated_at = ts;
+      return latest;
+    });
     appendDecisionLog({
       repoDir,
       graphPath: resolvedGraphPath,
@@ -1390,15 +1431,17 @@ export function reconcileGraph(graph, { repoDir = null, baseDir = null } = {}) {
     let branchSha = null;
     if (nodeRepoDir && isNonEmptyString(node.branch)) {
       const branchName = node.branch.trim();
-      try {
-        const out = execFileSync(
-          'git',
-          ['-C', nodeRepoDir, 'rev-parse', '--verify', '--quiet', `refs/heads/${branchName}`],
-          { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 3000, shell: false },
-        ).trim();
-        if (out) branchSha = out;
-      } catch {
-        branchSha = null;
+      if (!branchName.startsWith('-')) {
+        try {
+          const out = execFileSync(
+            'git',
+            ['-C', nodeRepoDir, 'rev-parse', '--verify', '--quiet', `refs/heads/${branchName}`],
+            { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 3000, shell: false },
+          ).trim();
+          if (out) branchSha = out;
+        } catch {
+          branchSha = null;
+        }
       }
       if (!branchSha && ACTIVE_BRANCH_STATES.has(node.state)) {
         nodeIssues.push({ code: 'BRANCH_MISSING', message: `Active branch "${node.branch}" does not exist in ${nodeRepoDir}` });
@@ -1410,7 +1453,9 @@ export function reconcileGraph(graph, { repoDir = null, baseDir = null } = {}) {
       let resolvedContract = null;
       const effectiveContractRef = node.contract_ref ?? graph.contract_ref ?? null;
       if (isNonEmptyString(effectiveContractRef)) {
-        const cFile = resolveRefFile(effectiveContractRef, { repoDir: evRefDir, baseDir: effectiveBase });
+        const cFile =
+          resolveRefFile(effectiveContractRef, { repoDir: absRepo, baseDir: effectiveBase }) ||
+          resolveRefFile(effectiveContractRef, { repoDir: evRefDir, baseDir: effectiveBase });
         if (cFile) {
           const cLoaded = readJsonSafe(cFile);
           if (!cLoaded.ok) {
@@ -1578,7 +1623,12 @@ export function holdGraph({
 
   let decisionLogPath = null;
   if (resolvedGraphPath && !dryRun) {
-    fs.writeFileSync(resolvedGraphPath, `${JSON.stringify(workingGraph, null, 2)}\n`, 'utf8');
+    const nextHold = cloneGraph(workingGraph.hold);
+    workingGraph = updateJsonAtomicSync(resolvedGraphPath, (latest) => {
+      latest.hold = nextHold;
+      latest.updated_at = ts;
+      return latest;
+    });
     decisionLogPath = appendDecisionLog({
       repoDir,
       graphPath: resolvedGraphPath,
