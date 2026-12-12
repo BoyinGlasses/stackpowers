@@ -1792,6 +1792,50 @@
       "upstream_source": "pstack",
       "upstream_decision": "improve",
       "activation_cues": ["sp eval ablate-prose", "/no-prose"]
+    },
+    {
+      "id": "cross-harness-swarm",
+      "kind": "playbook",
+      "path": "playbooks/cross-harness-swarm.md",
+      "routes": ["program-orchestration", "autonomous-run", "feature"],
+      "rigor_min": "orchestrated",
+      "executor": "adaptive",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["sp swarm", "cross-harness orchestrator", "hourglass reasoning", "parallel CLI workers"]
+    },
+    {
+      "id": "store-lock",
+      "kind": "tool",
+      "path": "tools/lib/store-lock.mjs",
+      "routes": ["program-orchestration", "autonomous-run"],
+      "rigor_min": "orchestrated",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["atomic file lock", "NDJSON ledger recovery", "secret scrubbing"]
+    },
+    {
+      "id": "cross-harness-dispatch",
+      "kind": "tool",
+      "path": "tools/lib/dispatch.mjs",
+      "routes": ["program-orchestration", "autonomous-run", "feature"],
+      "rigor_min": "orchestrated",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["sp swarm doctor", "profiles.json", "pure-CLI worker dispatch"]
+    },
+    {
+      "id": "swarm-runner",
+      "kind": "tool",
+      "path": "tools/lib/swarm-runner.mjs",
+      "routes": ["program-orchestration", "autonomous-run", "feature"],
+      "rigor_min": "orchestrated",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["sp swarm prepare", "sp swarm exec", "sp swarm run", "sp swarm status", "sp swarm merge"]
     }
   ]
 }
