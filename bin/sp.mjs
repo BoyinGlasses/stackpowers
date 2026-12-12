@@ -43,6 +43,7 @@ import {
   runSwarm,
   runSwarmDoctor,
 } from '../tools/lib/swarm-runner.mjs';
+import { configureSwarmProfile } from '../tools/lib/dispatch.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -235,9 +236,10 @@ const COMMAND_EXAMPLES = {
   ],
   swarm: [
     'node bin/sp.mjs swarm doctor --repo . --json',
-    'node bin/sp.mjs swarm prepare --graph .stackpowers/task-graph.json --repo . --json',
-    'node bin/sp.mjs swarm exec --graph .stackpowers/task-graph.json --task slice-1 --role worker-owner --repo . --json',
-    'node bin/sp.mjs swarm run --graph .stackpowers/task-graph.json --max-concurrency 3 --repo . --json',
+    'node bin/sp.mjs swarm configure --worker claude:sonnet#medium --reviewer codex:gpt-5.4#max --scope user --json',
+    'node bin/sp.mjs swarm prepare --graph .stackpowers/task-graph.json --worker opencode:xingchiapi/gpt-6.1-sol#high --repo . --json',
+    'node bin/sp.mjs swarm exec --graph .stackpowers/task-graph.json --task slice-1 --role worker-owner --worker claude:sonnet --repo . --json',
+    'node bin/sp.mjs swarm run --graph .stackpowers/task-graph.json --worker opencode:deepseek/r1#high --reviewer codex:gpt-5.4#max --max-concurrency 3 --repo . --json',
     'node bin/sp.mjs swarm status --graph .stackpowers/task-graph.json --repo . --json',
     'node bin/sp.mjs swarm merge --graph .stackpowers/task-graph.json --repo . --dry-run --json',
   ],
@@ -327,10 +329,11 @@ function usageText() {
     '  eval ablate-prose [--root <dir>] [--out <path>] [--dry-run] [--json]',
     '  garden audit [--repo <dir>] [--diff-only] [--since <ref>] [--out <path>] [--save] [--dry-run] [--json]',
     '  perf vet --report <path> [--json]',
-    '  swarm doctor [--profile <path>] [--trust-repo-profile] [--live] [--repo <dir>] [--json]',
-    '  swarm prepare [--graph <path>] [--profile <path>] [--trust-repo-profile] [--max-concurrency <n>] [--no-pilot] [--worktree-root <dir>] [--reset] [--repo <dir>] [--dry-run] [--json]',
-    '  swarm exec --task <id> [--role <worker-owner|reviewer>] [--tier <T1..T4>] [--graph <path>] [--profile <path>] [--trust-repo-profile] [--worktree-root <dir>] [--reset] [--repo <dir>] [--dry-run] [--json]',
-    '  swarm run [--graph <path>] [--profile <path>] [--trust-repo-profile] [--max-concurrency <n>] [--no-pilot] [--max-rounds <n>] [--worktree-root <dir>] [--repo <dir>] [--dry-run] [--json]',
+    '  swarm doctor [--worker <harness[:model][#effort][@agent]>] [--reviewer <spec>] [--profile <path>] [--trust-repo-profile] [--live] [--repo <dir>] [--json]',
+    '  swarm configure [--worker <spec>] [--reviewer <spec>] [--max-concurrency <n>] [--scope <user|repo>] [--repo <dir>] [--dry-run] [--json]',
+    '  swarm prepare [--graph <path>] [--worker <spec>] [--reviewer <spec>] [--profile <path>] [--trust-repo-profile] [--max-concurrency <n>] [--no-pilot] [--worktree-root <dir>] [--reset] [--repo <dir>] [--dry-run] [--json]',
+    '  swarm exec --task <id> [--role <worker-owner|reviewer>] [--tier <T1..T4>] [--worker <spec>] [--reviewer <spec>] [--graph <path>] [--profile <path>] [--trust-repo-profile] [--worktree-root <dir>] [--reset] [--repo <dir>] [--dry-run] [--json]',
+    '  swarm run [--graph <path>] [--worker <spec>] [--reviewer <spec>] [--profile <path>] [--trust-repo-profile] [--max-concurrency <n>] [--no-pilot] [--max-rounds <n>] [--worktree-root <dir>] [--repo <dir>] [--dry-run] [--json]',
     '  swarm status [--graph <path>] [--limit <n>] [--repo <dir>] [--json]',
     '  swarm merge [--graph <path>] [--target <branch>] [--authority <ep>] [--no-cleanup] [--repo <dir>] [--dry-run] [--json]',
   ].join('\n');
@@ -1761,13 +1764,13 @@ async function main() {
 
     if (cmd === 'swarm') {
       if (flags.help) emitCommandHelp('swarm', jsonMode);
-      const validSubs = new Set(['doctor', 'prepare', 'exec', 'run', 'status', 'merge']);
+      const validSubs = new Set(['doctor', 'configure', 'prepare', 'exec', 'run', 'status', 'merge']);
       if (!sub || !validSubs.has(sub)) {
         const hint = 'node bin/sp.mjs swarm doctor --repo . --json';
         emit(
-          { ok: false, error: `swarm requires subcommand doctor|prepare|exec|run|status|merge (got "${sub || '(none)'}")`, hint },
+          { ok: false, error: `swarm requires subcommand doctor|configure|prepare|exec|run|status|merge (got "${sub || '(none)'}")`, hint },
           jsonMode,
-          ['Error: swarm requires subcommand doctor|prepare|exec|run|status|merge', `Hint: ${hint}`],
+          ['Error: swarm requires subcommand doctor|configure|prepare|exec|run|status|merge', `Hint: ${hint}`],
         );
         process.exit(2);
       }
@@ -1776,13 +1779,36 @@ async function main() {
       const graphPath = requireNonEmptyFlag(flags, 'graph', jsonMode, `swarm ${sub}`);
       const profilePath = requireNonEmptyFlag(flags, 'profile', jsonMode, `swarm ${sub}`);
       const worktreeRoot = requireNonEmptyFlag(flags, 'worktree-root', jsonMode, `swarm ${sub}`);
+      const workerSpec = requireNonEmptyFlag(flags, 'worker', jsonMode, `swarm ${sub}`);
+      const reviewerSpec = requireNonEmptyFlag(flags, 'reviewer', jsonMode, `swarm ${sub}`);
       const trustRepoProfile = Boolean(flags['trust-repo-profile']);
+
+      if (sub === 'configure') {
+        const scope = requireNonEmptyFlag(flags, 'scope', jsonMode, 'swarm configure') || 'user';
+        const maxConcArg = requireNonEmptyFlag(flags, 'max-concurrency', jsonMode, 'swarm configure');
+        const res = configureSwarmProfile({
+          repoDir,
+          scope,
+          workerSpec,
+          reviewerSpec,
+          maxConcurrency: maxConcArg ? Number(maxConcArg) : null,
+          dryRun,
+        });
+        emit(res, jsonMode, [
+          res.ok
+            ? `swarm configure: scope=${res.scope} path=${res.profile_path} worker=${res.worker || 'unchanged'} reviewer=${res.reviewer || 'unchanged'}${res.dry_run ? ' (dry-run)' : ''}`
+            : `swarm configure: ERROR ${res.error}`,
+        ]);
+        process.exit(res.exitCode ?? 0);
+      }
 
       if (sub === 'doctor') {
         const res = await runSwarmDoctor({
           repoDir,
           profilePath,
           trustRepoProfile,
+          workerSpec,
+          reviewerSpec,
           live: Boolean(flags.live),
         });
         emit(res, jsonMode, [
@@ -1803,6 +1829,8 @@ async function main() {
           graphPath,
           profilePath,
           trustRepoProfile,
+          workerSpec,
+          reviewerSpec,
           maxConcurrency: maxConcArg ? Number(maxConcArg) : null,
           noPilot: Boolean(flags['no-pilot']),
           worktreeRoot,
@@ -1834,6 +1862,8 @@ async function main() {
           tier,
           profilePath,
           trustRepoProfile,
+          workerSpec,
+          reviewerSpec,
           worktreeRoot,
           reset: Boolean(flags.reset),
           dryRun,
@@ -1854,6 +1884,8 @@ async function main() {
           graphPath,
           profilePath,
           trustRepoProfile,
+          workerSpec,
+          reviewerSpec,
           maxConcurrency: maxConcArg ? Number(maxConcArg) : null,
           noPilot: Boolean(flags['no-pilot']),
           maxRounds: maxRoundsArg ? Number(maxRoundsArg) : 12,
