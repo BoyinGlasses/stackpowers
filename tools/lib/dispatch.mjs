@@ -272,13 +272,13 @@ export function applyCliRoleOverrides(profiles, { workerSpec = null, reviewerSpe
   if (reviewerSpec) {
     const parsed = parseActorSpec(reviewerSpec, { readOnly: true });
     if (!parsed.ok) return { ok: false, exitCode: 2, error: `Invalid --reviewer spec: ${parsed.error}` };
-    // Preserve canonical actor_id so E05 catches identical worker+reviewer harness/model overrides!
-    const existing = next.actors[parsed.actor_id];
-    next.actors[parsed.actor_id] = {
-      ...(existing || {}),
-      ...parsed.actor,
-      read_only: existing ? existing.read_only : true,
-    };
+    // Preserve canonical actor_id so E05 catches identical worker+reviewer overrides without clobbering worker sandbox/effort!
+    if (!next.actors[parsed.actor_id]) {
+      next.actors[parsed.actor_id] = {
+        ...parsed.actor,
+        read_only: true,
+      };
+    }
     next.routes.reviewer = {
       T3: parsed.actor_id,
       T4: parsed.actor_id,
@@ -291,19 +291,19 @@ export function applyCliRoleOverrides(profiles, { workerSpec = null, reviewerSpe
   if (explorerSpec) {
     const parsed = parseActorSpec(explorerSpec, { readOnly: true });
     if (!parsed.ok) return { ok: false, exitCode: 2, error: `Invalid --explorer spec: ${parsed.error}` };
-    const existing = next.actors[parsed.actor_id];
-    next.actors[parsed.actor_id] = {
-      ...(existing || {}),
+    // Namespace explorer actor_id so --explorer never overwrites --worker effort/agent/sandbox
+    const explorerActorId = `cli_explorer_${parsed.actor_id.replace(/^cli_/, '')}`;
+    next.actors[explorerActorId] = {
       ...parsed.actor,
-      read_only: existing ? existing.read_only : true,
+      read_only: true,
     };
     next.routes.explorer = {
-      T1: parsed.actor_id,
-      T2: parsed.actor_id,
-      T3: parsed.actor_id,
+      T1: explorerActorId,
+      T2: explorerActorId,
+      T3: explorerActorId,
     };
-    if (!next.fallback_chains[parsed.actor_id]) {
-      next.fallback_chains[parsed.actor_id] = [];
+    if (!next.fallback_chains[explorerActorId]) {
+      next.fallback_chains[explorerActorId] = [];
     }
   }
 
@@ -320,7 +320,8 @@ export function configureSwarmProfile({
   userProfilePath = null,
   dryRun = false,
 } = {}) {
-  if (!workerSpec && !reviewerSpec && !explorerSpec && !maxConcurrency) {
+  const hasMaxConc = maxConcurrency !== null && maxConcurrency !== undefined;
+  if (!workerSpec && !reviewerSpec && !explorerSpec && !hasMaxConc) {
     return {
       ok: false,
       exitCode: 2,
@@ -622,7 +623,7 @@ export function resolveActor({
 }
 
 export function killProcessTree(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return;
+  if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) return;
   try {
     if (process.platform === 'win32') {
       execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
@@ -709,7 +710,7 @@ function resolveHarnessExecutable(harness, capabilities = null) {
 function buildScrubbedChildEnv(harness) {
   const clean = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (/^(?:AWS_|DATABASE_URL$|NPM_TOKEN$|NODE_AUTH_TOKEN$)/i.test(k)) continue;
+    if (/^(?:AWS_|GITHUB_TOKEN$|GH_TOKEN$|DATABASE_URL$|NPM_TOKEN$|NODE_AUTH_TOKEN$|.*_SECRET$)/i.test(k)) continue;
     if (harness !== 'codex' && /^OPENAI_API_KEY$/i.test(k)) continue;
     clean[k] = v;
   }
@@ -1154,7 +1155,7 @@ async function runSingleAttempt({
       ...(actor.effort ? ['--effort', actor.effort] : []),
       ...(actor.fallback_model ? ['--fallback-model', actor.fallback_model] : []),
       ...(actor.read_only
-        ? ['--permission-mode', 'plan', '--disallowedTools', 'Edit,Write,NotebookEdit']
+        ? ['--permission-mode', 'plan', '--disallowedTools', 'Edit,Write,NotebookEdit,Bash']
         : ['--permission-mode', 'bypassPermissions']),
     ];
     return spawnMonitoredCli({
@@ -1269,6 +1270,7 @@ export async function executeDispatch({
       actor: actorId,
       harness: actor.harness,
       model: modelUsed || null,
+      parent_pid: process.pid,
       pid: prog.pid ?? null,
       status: prog.status || 'running',
       turns: prog.turns ?? 0,
