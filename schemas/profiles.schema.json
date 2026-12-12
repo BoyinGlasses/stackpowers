@@ -14,6 +14,9 @@
         "max_concurrency": { "type": "integer", "minimum": 1, "maximum": 16 },
         "brief_max_bytes": { "type": "integer", "minimum": 512, "maximum": 32768 },
         "stall_timeout_sec": { "type": "integer", "minimum": 15, "maximum": 1800 },
+        "stagger_ms": { "type": "integer", "minimum": 0, "maximum": 30000 },
+        "backoff_ms": { "type": "integer", "minimum": 0, "maximum": 60000 },
+        "auto_link_deps": { "type": "boolean" },
         "cleanup_worktree_on_merge": { "type": "boolean" }
       },
       "additionalProperties": false

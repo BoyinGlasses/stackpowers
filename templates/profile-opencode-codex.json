@@ -46,6 +46,11 @@
       "T2": "worker_opencode",
       "T3": "worker_codex_fallback"
     },
+    "explorer": {
+      "T1": "worker_opencode",
+      "T2": "worker_opencode",
+      "T3": "worker_codex_fallback"
+    },
     "reviewer": {
       "T3": "reviewer_codex",
       "T4": "reviewer_codex"

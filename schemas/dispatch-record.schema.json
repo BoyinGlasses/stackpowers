@@ -19,6 +19,10 @@
         "PREMISE_BREAKER_TRIPPED",
         "REVIEW_VERDICT",
         "TASK_ACCEPTED",
+        "WORKER_NOTE",
+        "WORKER_CANCELED",
+        "ADAPTIVE_BACKOFF",
+        "EXPLORE_RESULT",
         "ANDON_HOLD",
         "MERGED",
         "NOTE"

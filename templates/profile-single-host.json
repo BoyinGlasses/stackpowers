@@ -37,6 +37,11 @@
       "T2": "worker_codex",
       "T3": "worker_codex"
     },
+    "explorer": {
+      "T1": "reviewer_codex",
+      "T2": "reviewer_codex",
+      "T3": "reviewer_codex"
+    },
     "reviewer": {
       "T3": "reviewer_codex",
       "T4": "reviewer_codex"
