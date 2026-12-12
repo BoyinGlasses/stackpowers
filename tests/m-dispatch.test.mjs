@@ -465,6 +465,27 @@ console.log(JSON.stringify({ type: 'step_finish', part: { tokens: { input: 50, o
     assert.equal(liveDoc.max_turns, 10);
     assert.equal(liveDoc.pid, null);
     assert.ok(liveDoc.finished_at);
+
+    // Regression: --explorer sharing harness+model with --worker must NOT clobber worker effort/agent/sandbox
+    const nonClobber = configureSwarmProfile({
+      scope: 'user',
+      userProfilePath: path.join(tmp, 'non-clobber.json'),
+      workerSpec: 'codex:gpt-5.4#high@build',
+      explorerSpec: 'codex:gpt-5.4#low@scout',
+      reviewerSpec: 'claude:opus#max',
+      dryRun: true,
+    });
+    assert.equal(nonClobber.ok, true);
+    assert.notEqual(nonClobber.worker, nonClobber.explorer);
+    assert.equal(nonClobber.profiles.actors[nonClobber.worker].effort, 'high');
+    assert.equal(nonClobber.profiles.actors[nonClobber.worker].sandbox, 'workspace-write');
+    assert.equal(nonClobber.profiles.actors[nonClobber.explorer].effort, 'low');
+    assert.equal(nonClobber.profiles.actors[nonClobber.explorer].read_only, true);
+
+    // Regression: maxConcurrency=0 returns explicit range error instead of missing-arg error
+    const badConc = configureSwarmProfile({ scope: 'user', maxConcurrency: 0, dryRun: true });
+    assert.equal(badConc.ok, false);
+    assert.match(badConc.error, /1\.\.16/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
