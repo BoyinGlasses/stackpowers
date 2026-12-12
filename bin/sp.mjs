@@ -156,6 +156,21 @@ function requireNonEmptyFlag(flags, name, jsonMode, cmdName) {
   return flags[name].trim();
 }
 
+function parseIntFlag(flags, name, jsonMode, cmdName, { min = 0, max = Number.MAX_SAFE_INTEGER } = {}) {
+  const raw = requireNonEmptyFlag(flags, name, jsonMode, cmdName);
+  if (raw === null) return null;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < min || n > max) {
+    emit(
+      { ok: false, error: `${cmdName} --${name} must be an integer between ${min} and ${max} (got "${raw}")` },
+      jsonMode,
+      [`Error: --${name} must be an integer between ${min} and ${max} (got "${raw}")`],
+    );
+    process.exit(2);
+  }
+  return n;
+}
+
 function parseBooleanFlag(value, defaultValue = false) {
   if (value === undefined) return defaultValue;
   if (typeof value === 'boolean') return value;
@@ -346,7 +361,7 @@ function usageText() {
     '  swarm status [--graph <path>] [--limit <n>] [--board] [--repo <dir>] [--json]',
     '  swarm cancel --task <id> [--reason <text>] [--graph <path>] [--repo <dir>] [--dry-run] [--json]',
     '  swarm steer --task <id> --note <text> [--no-cancel] [--graph <path>] [--repo <dir>] [--dry-run] [--json]',
-    '  swarm merge [--graph <path>] [--target <branch>] [--authority <ep>] [--no-cleanup] [--repo <dir>] [--dry-run] [--json]',
+    '  swarm merge [--graph <path>] [--target <branch>] [--authority <ep>] [--ci <path>] [--no-cleanup] [--repo <dir>] [--dry-run] [--json]',
   ].join('\n');
 }
 
@@ -1797,14 +1812,14 @@ async function main() {
 
       if (sub === 'configure') {
         const scope = requireNonEmptyFlag(flags, 'scope', jsonMode, 'swarm configure') || 'user';
-        const maxConcArg = requireNonEmptyFlag(flags, 'max-concurrency', jsonMode, 'swarm configure');
+        const maxConc = parseIntFlag(flags, 'max-concurrency', jsonMode, 'swarm configure', { min: 1, max: 16 });
         const res = configureSwarmProfile({
           repoDir,
           scope,
           workerSpec,
           reviewerSpec,
           explorerSpec,
-          maxConcurrency: maxConcArg ? Number(maxConcArg) : null,
+          maxConcurrency: maxConc,
           dryRun,
         });
         emit(res, jsonMode, [
@@ -1824,7 +1839,7 @@ async function main() {
           process.exit(2);
         }
         const pathsArg = requireNonEmptyFlag(flags, 'paths', jsonMode, 'swarm explore');
-        const maxBytesArg = requireNonEmptyFlag(flags, 'max-bytes', jsonMode, 'swarm explore');
+        const maxBytes = parseIntFlag(flags, 'max-bytes', jsonMode, 'swarm explore', { min: 512, max: 8192 });
         const outArg = requireNonEmptyFlag(flags, 'out', jsonMode, 'swarm explore');
         const res = await exploreSwarm({
           repoDir,
@@ -1835,7 +1850,7 @@ async function main() {
           trustRepoProfile,
           worktreeRoot,
           outPath: outArg,
-          maxBytes: maxBytesArg ? Number(maxBytesArg) : 2048,
+          maxBytes: maxBytes ?? 2048,
           dryRun,
         });
         emit(res, jsonMode, [
@@ -1870,7 +1885,7 @@ async function main() {
       }
 
       if (sub === 'prepare') {
-        const maxConcArg = requireNonEmptyFlag(flags, 'max-concurrency', jsonMode, 'swarm prepare');
+        const maxConc = parseIntFlag(flags, 'max-concurrency', jsonMode, 'swarm prepare', { min: 1, max: 16 });
         const res = prepareSwarm({
           repoDir,
           graphPath,
@@ -1878,7 +1893,7 @@ async function main() {
           trustRepoProfile,
           workerSpec,
           reviewerSpec,
-          maxConcurrency: maxConcArg ? Number(maxConcArg) : null,
+          maxConcurrency: maxConc,
           noPilot: Boolean(flags['no-pilot']),
           worktreeRoot,
           reset: Boolean(flags.reset),
@@ -1924,10 +1939,10 @@ async function main() {
       }
 
       if (sub === 'run') {
-        const maxConcArg = requireNonEmptyFlag(flags, 'max-concurrency', jsonMode, 'swarm run');
-        const maxRoundsArg = requireNonEmptyFlag(flags, 'max-rounds', jsonMode, 'swarm run');
-        const staggerArg = requireNonEmptyFlag(flags, 'stagger-ms', jsonMode, 'swarm run');
-        const backoffArg = requireNonEmptyFlag(flags, 'backoff-ms', jsonMode, 'swarm run');
+        const maxConc = parseIntFlag(flags, 'max-concurrency', jsonMode, 'swarm run', { min: 1, max: 16 });
+        const maxRounds = parseIntFlag(flags, 'max-rounds', jsonMode, 'swarm run', { min: 1, max: 500 });
+        const staggerMs = parseIntFlag(flags, 'stagger-ms', jsonMode, 'swarm run', { min: 0, max: 30000 });
+        const backoffMs = parseIntFlag(flags, 'backoff-ms', jsonMode, 'swarm run', { min: 0, max: 60000 });
         const res = await runSwarm({
           repoDir,
           graphPath,
@@ -1935,11 +1950,11 @@ async function main() {
           trustRepoProfile,
           workerSpec,
           reviewerSpec,
-          maxConcurrency: maxConcArg ? Number(maxConcArg) : null,
-          staggerMs: staggerArg !== null ? Number(staggerArg) : null,
-          backoffMs: backoffArg !== null ? Number(backoffArg) : null,
+          maxConcurrency: maxConc,
+          staggerMs,
+          backoffMs,
           noPilot: Boolean(flags['no-pilot']),
-          maxRounds: maxRoundsArg ? Number(maxRoundsArg) : 12,
+          maxRounds: maxRounds ?? 12,
           worktreeRoot,
           dryRun,
         });
@@ -1953,11 +1968,11 @@ async function main() {
       }
 
       if (sub === 'status') {
-        const limitArg = requireNonEmptyFlag(flags, 'limit', jsonMode, 'swarm status');
+        const limit = parseIntFlag(flags, 'limit', jsonMode, 'swarm status', { min: 1, max: 1000 });
         const res = getSwarmStatus({
           repoDir,
           graphPath,
-          limit: limitArg ? Number(limitArg) : 15,
+          limit: limit ?? 15,
         });
         const boardLines = res.ok && flags.board
           ? [
