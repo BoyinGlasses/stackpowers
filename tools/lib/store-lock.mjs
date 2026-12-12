@@ -13,7 +13,7 @@ function sleepAsync(ms) {
   return new Promise((resolve) => setTimeout(resolve, Math.max(1, Math.floor(ms))));
 }
 
-function isProcessAlive(pid) {
+export function isProcessAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
