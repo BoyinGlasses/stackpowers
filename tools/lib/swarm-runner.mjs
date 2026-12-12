@@ -15,7 +15,7 @@ import {
   resolveActor,
   runSwarmDoctor,
 } from './dispatch.mjs';
-import { checkFreshness, resolveGitHead, validateReceipt } from './evidence.mjs';
+import { AUTO_LINKED_DEP_DIRS, checkFreshness, isAutoLinkedWorktreeDep, resolveGitHead, validateReceipt } from './evidence.mjs';
 import { checkPremiseLoop } from './gate.mjs';
 import { postMergeAudit, resolveAuthority, shipStack } from './integration.mjs';
 import {
@@ -32,7 +32,6 @@ import { runVerifier } from './verifier-runner.mjs';
 const TASK_ID_SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 const SATISFIED_STATES = new Set(['ACCEPTED', 'MERGE_READY', 'MERGED']);
-const DEFAULT_DEP_LINK_DIRS = ['node_modules', '.venv', 'venv'];
 
 function isNonEmptyString(v) {
   return typeof v === 'string' && v.trim().length > 0;
@@ -57,43 +56,6 @@ function runGit(repoDir, args, timeout = 15000) {
   }
 }
 
-function resolveCommonRepoRoot(worktreeDir) {
-  try {
-    const commonDir = execFileSync('git', ['-C', worktreeDir, 'rev-parse', '--path-format=absolute', '--git-common-dir'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 3000,
-      shell: false,
-    }).trim();
-    if (commonDir && path.basename(commonDir).toLowerCase() === '.git') {
-      return path.dirname(commonDir);
-    }
-  } catch {
-    // fallback if unavailable
-  }
-  return null;
-}
-
-function isAutoLinkedDepEntry(absWorktree, line) {
-  if (!line.startsWith('?? ')) return false;
-  let rel = line.slice(3).trim();
-  if (rel.startsWith('"') && rel.endsWith('"')) rel = rel.slice(1, -1);
-  rel = normalizePosix(rel).replace(/\/+$/, '');
-  if (!DEFAULT_DEP_LINK_DIRS.includes(rel)) return false;
-
-  const wtTarget = path.join(absWorktree, rel);
-  const mainRoot = resolveCommonRepoRoot(absWorktree);
-  if (!mainRoot) return false;
-  const mainTarget = path.join(mainRoot, rel);
-  try {
-    const stWt = fs.lstatSync(wtTarget);
-    if (!stWt.isSymbolicLink()) return false;
-    return fs.realpathSync(wtTarget) === fs.realpathSync(mainTarget);
-  } catch {
-    return false;
-  }
-}
-
 export function linkWorktreeDependencies(mainRepoDir, worktreeDir) {
   const linked = [];
   const absMain = path.resolve(mainRepoDir);
@@ -101,7 +63,7 @@ export function linkWorktreeDependencies(mainRepoDir, worktreeDir) {
   if (absMain === absWt) return linked;
 
   const linkType = process.platform === 'win32' ? 'junction' : 'dir';
-  for (const depName of DEFAULT_DEP_LINK_DIRS) {
+  for (const depName of AUTO_LINKED_DEP_DIRS) {
     const srcDep = path.join(absMain, depName);
     const dstDep = path.join(absWt, depName);
     if (!fs.existsSync(srcDep) || fs.existsSync(dstDep)) continue;
@@ -121,7 +83,7 @@ export function linkWorktreeDependencies(mainRepoDir, worktreeDir) {
 
 function cleanupLinkedWorktreeDeps(worktreeDir) {
   const absWt = path.resolve(worktreeDir);
-  for (const depName of DEFAULT_DEP_LINK_DIRS) {
+  for (const depName of AUTO_LINKED_DEP_DIRS) {
     const p = path.join(absWt, depName);
     try {
       const st = fs.lstatSync(p);
@@ -162,7 +124,7 @@ export function evaluateWorkerScopeFence({ repoDir, baseSha, headSha = 'HEAD', a
       if (rel.startsWith('"') && rel.endsWith('"')) rel = rel.slice(1, -1);
       rel = normalizePosix(rel).toLowerCase();
       if (line.startsWith('?? ') && rel.startsWith('.stackpowers/runs/')) return false;
-      if (isAutoLinkedDepEntry(absRepo, line)) return false;
+      if (isAutoLinkedWorktreeDep(absRepo, line)) return false;
       return true;
     });
 
@@ -1999,15 +1961,19 @@ export async function exploreSwarm({
     tier: 'T2',
     capabilities,
   });
-  if (!actorRes.ok && actorRes.code === 'E10_NO_ROUTE_ACTOR') {
-    actorRes = resolveActor({
+  if (!actorRes.ok && !explorerSpec) {
+    const fallbackWorker = resolveActor({
       profiles: profRes.profiles,
       role: 'worker-owner',
       tier: 'T2',
       capabilities,
     });
-    if (actorRes.ok) {
-      actorRes.actor = { ...actorRes.actor, read_only: true };
+    if (fallbackWorker.ok) {
+      actorRes = {
+        ...fallbackWorker,
+        fallback_from: actorRes.rejected_candidates?.[0]?.actor_id || 'explorer',
+        actor: { ...fallbackWorker.actor, read_only: true },
+      };
     }
   }
   if (!actorRes.ok) return actorRes;
