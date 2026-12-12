@@ -360,7 +360,7 @@ export function runVerifier({
   // Probe git cleanliness after driver run and before writing verify.log
   const gitState = resolvedRepo ? probeGitState(resolvedRepo) : null;
   const dirtyRepoFiles = gitState?.isGitRepo
-    ? gitState.dirtyFiles.filter((line) => !isIgnorableUntrackedStateLine(line))
+    ? gitState.dirtyFiles.filter((line) => !isIgnorableUntrackedStateLine(line, resolvedRepo))
     : [];
   const isDirtyGitRepo = Boolean(gitState?.isGitRepo && dirtyRepoFiles.length > 0);
 
