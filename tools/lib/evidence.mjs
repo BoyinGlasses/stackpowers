@@ -23,6 +23,7 @@ export const REQUIRED_RECEIPT_FIELDS = [
 
 export const VALID_VERDICTS = new Set(['PASS', 'FAIL', 'INCONCLUSIVE', 'BLOCKED']);
 export const VALID_ARTIFACT_KINDS = new Set(['git-commit', 'working-tree', 'build', 'pr', 'fixture']);
+export const AUTO_LINKED_DEP_DIRS = new Set(['node_modules', '.venv', 'venv']);
 
 export function resolveGitHead(repoDir) {
   if (!repoDir) return null;
@@ -67,8 +68,53 @@ function parsePorcelainStatusPath(line) {
   return p.replace(/\\/g, '/').replace(/^\.\//, '');
 }
 
-export function isIgnorableUntrackedStateLine(porcelainLine) {
+function resolveCommonRepoRoot(worktreeDir) {
+  if (!worktreeDir) return null;
+  try {
+    const commonDir = execFileSync(
+      'git',
+      ['-C', path.resolve(worktreeDir), 'rev-parse', '--path-format=absolute', '--git-common-dir'],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 3000, shell: false },
+    ).trim();
+    if (commonDir && path.basename(commonDir).toLowerCase() === '.git') {
+      return path.dirname(commonDir);
+    }
+  } catch {
+    // ignore non-git worktree
+  }
+  return null;
+}
+
+export function isAutoLinkedWorktreeDep(worktreeDir, porcelainLine) {
+  if (!worktreeDir) return false;
   const raw = String(porcelainLine || '');
+  if (!raw.startsWith('?? ')) return false;
+  const rel = parsePorcelainStatusPath(raw).replace(/\/+$/, '');
+  const topDir = rel.split('/')[0];
+  if (!AUTO_LINKED_DEP_DIRS.has(topDir)) return false;
+
+  const absWorktree = path.resolve(worktreeDir);
+  const mainRoot = resolveCommonRepoRoot(absWorktree);
+  if (!mainRoot) return false;
+  const wtTarget = path.join(absWorktree, topDir);
+  const mainTarget = path.join(mainRoot, topDir);
+  try {
+    if (!fs.lstatSync(wtTarget).isSymbolicLink()) return false;
+    const realWt = fs.realpathSync(wtTarget);
+    const realMain = fs.realpathSync(mainTarget);
+    return process.platform === 'win32'
+      ? realWt.toLowerCase() === realMain.toLowerCase()
+      : realWt === realMain;
+  } catch {
+    return false;
+  }
+}
+
+export function isIgnorableUntrackedStateLine(porcelainLine, repoDir = null) {
+  const raw = String(porcelainLine || '');
+  if (repoDir && isAutoLinkedWorktreeDep(repoDir, raw)) {
+    return true;
+  }
   const rel = parsePorcelainStatusPath(raw);
   const lower = rel.toLowerCase();
   // Stackpowers control-plane data/log files under .stackpowers/ (never executable scripts)
@@ -94,7 +140,7 @@ export function probeRepoCleanliness(repoDir) {
   if (!git.isGitRepo) {
     return { ...git, dirty: false, dirtyFiles: [] };
   }
-  const dirtyFiles = git.dirtyFiles.filter((line) => !isIgnorableUntrackedStateLine(line));
+  const dirtyFiles = git.dirtyFiles.filter((line) => !isIgnorableUntrackedStateLine(line, repoDir));
   return {
     ...git,
     dirty: dirtyFiles.length > 0,
