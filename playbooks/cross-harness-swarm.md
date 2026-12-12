@@ -17,10 +17,10 @@ Coordinate parallel, reasoning-tiered cross-harness execution (**Hourglass Reaso
 
 ## Zero-Config Natural-Language Selection
 Users never need to write `profiles.json` by hand. Translate brief natural-language preferences directly into shorthand actor specs `<harness>[:<model>][#<effort>][@<agent>]` (`opencode`, `codex`, `claude`, `agy`):
-- **One-off run override:** pass `--worker <spec>` and/or `--reviewer <spec>` directly to `sp swarm doctor|prepare|exec|run`:
+- **One-off run override:** pass `--worker <spec>`, `--reviewer <spec>`, and/or `--explorer <spec>` directly to `sp swarm doctor|explore|prepare|exec|run`:
   - *"3 claude sonnet workers, codex gpt-5.4 review"* -> `--worker claude:sonnet#medium --reviewer codex:gpt-5.4#max --max-concurrency 3`
-  - *"opencode deepseek làm worker, agy neon review"* -> `--worker opencode:deepseek/r1#high --reviewer agy:neon#xhigh`
-- **Persist user default:** when the user wants a standing preference, run `sp swarm configure --worker <spec> --reviewer <spec> --scope user --json` (writes schema-validated `~/.stackpowers/profiles.json`).
+  - *"opencode scout codebase, deepseek worker, agy neon review"* -> `--explorer opencode:xingchiapi/gpt-6.1-sol --worker opencode:deepseek/r1#high --reviewer agy:neon#xhigh`
+- **Persist user default:** when the user wants a standing preference, run `sp swarm configure --worker <spec> --reviewer <spec> --explorer <spec> --scope user --json` (writes schema-validated `~/.stackpowers/profiles.json`).
 - **Auto-detect fallback:** when the user names no harness/model, inspect `sp swarm doctor --json` and pick from available harnesses while keeping `E05` reviewer independence (distinct actor/model from `worker-owner`) and `security_ceilings` intact.
 
 ## Conditional Steps
@@ -29,32 +29,39 @@ Users never need to write `profiles.json` by hand. Translate brief natural-langu
    node bin/sp.mjs swarm doctor --repo <dir> --json
    ```
    - Inspect 3-state `dispatch_capabilities` (`absent | binary-only | live-smoke-verified`) and direct Windows executable resolution (no `cmd.exe /d /c` wrapping). Pass `--live` to verify live read-only `codex` execution explicitly (`E10`).
-2. **Frame contract & disjoint slice DAG:**
+2. **Scout codebase without burning orchestrator quota (`sp swarm explore`):**
+   ```bash
+   node bin/sp.mjs swarm explore --prompt "Map module boundaries and test files" --paths src/,tests/ --explorer <spec> --repo <dir> --json
+   ```
+   - Runs inside an isolated detached worktree, verifies zero mutations post-run (`EXPLORER_WRITE_VIOLATION` on write attempts), and emits a bounded `<=2KB` map so the orchestrator frames the DAG cleanly without reading raw files.
+3. **Frame contract & disjoint slice DAG:**
    - Create `.stackpowers/contract.json` (`sp contract init`) and `.stackpowers/task-graph.json` with disjoint `allowed_paths[]` and shell-free `verifier_driver` or `verify_spec: { command, args[] }` per node.
-3. **Prepare external worktrees & compiled `<=4KB` briefs (`sp swarm prepare`):**
+4. **Prepare external worktrees & compiled `<=4KB` briefs (`sp swarm prepare`):**
    ```bash
    node bin/sp.mjs swarm prepare --graph .stackpowers/task-graph.json --repo <dir> --json
    ```
-   - Worktrees are created outside the main repo (`<tmpdir>/sp-worktrees/<repo-hash>/<task-id>`) so main repo `git status` remains clean (`E07`).
+   - Worktrees are created outside the main repo (`<tmpdir>/sp-worktrees/<repo-hash>/<task-id>`) so main repo `git status` remains clean (`E07`), and automatically junction/symlink gitignored dependency caches (`node_modules`, `.venv`, `venv`) at `0` disk cost.
    - Pilot-first default: graphs with `>=3` nodes and `0` accepted slices prepare 1 root slice first unless `--no-pilot` is explicitly passed.
-4. **Execute workers & reviewers (Choose Host Mode):**
+5. **Execute workers & reviewers (Choose Host Mode):**
    - **Mode A — Event-Driven Copycat `/swarm` (Antigravity / hosts with reactive background tasks):**
-     Launch `N` parallel background commands (`sp swarm exec --task <id> --role worker-owner`). Each process runs `opencode.exe`/`codex` directly with `stall_timeout_sec`, `max_turns`, and `timeout_sec` watchdogs (`0` token), executes `T0` gates (`RUNNING -> VERIFYING`), updates locked `task-graph.json` + `.stackpowers/runs/dispatch-ledger.jsonl`, and exits to wake the orchestrator immediately. On `T0` green, invoke:
+     Launch `N` parallel background commands (`sp swarm exec --task <id> --role worker-owner`). Each process runs `opencode.exe`/`codex`/`claude`/`agy` directly with `stall_timeout_sec`, `max_turns`, and `timeout_sec` watchdogs (`0` token), updates `.stackpowers/runs/live/<task>.json`, captures optional `## Handoff Notes` as `WORKER_NOTE` for downstream nodes, executes `T0` gates (`RUNNING -> VERIFYING`), and exits to wake the orchestrator immediately. On `T0` green, invoke:
      ```bash
      node bin/sp.mjs swarm exec --graph .stackpowers/task-graph.json --task <id> --role reviewer --repo <dir> --json
      ```
    - **Mode B — Headless `Promise.race` Loop (Any terminal, Claude Code, Codex CLI, CI):**
      ```bash
-     node bin/sp.mjs swarm run --graph .stackpowers/task-graph.json --max-concurrency 3 --repo <dir> --json
+     node bin/sp.mjs swarm run --graph .stackpowers/task-graph.json --max-concurrency 3 --stagger-ms 1000 --repo <dir> --json
      ```
-     Refills freed slots immediately as slices complete, retries failed slices with fresh compiled briefs, and routes repeated failures through `gate.mjs:checkPremiseLoop` (`E03` -> `NEEDS_DECISION`).
-5. **Inspect board & ledger cost (`sp swarm status` & `sp budget report --ledger`):**
+     Staggers worker launches to prevent proxy/API bursts, halves concurrency adaptively on `infra_failed`/`429` rates, retries failed slices with fresh compiled briefs + parent `WORKER_NOTE` handoffs, and routes repeated failures through `gate.mjs:checkPremiseLoop` (`E03` -> `NEEDS_DECISION`).
+6. **Watchboard, live intervention & ledger cost (`status --board`, `cancel`, `steer`):**
    ```bash
-   node bin/sp.mjs swarm status --graph .stackpowers/task-graph.json --repo <dir> --json
+   node bin/sp.mjs swarm status --graph .stackpowers/task-graph.json --board --repo <dir>
+   node bin/sp.mjs swarm steer --task <id> --note "Export createStore instead of Store class" --repo <dir> --json
+   node bin/sp.mjs swarm cancel --task <id> --reason "Stuck loop" --repo <dir> --json
    node bin/sp.mjs budget report --ledger .stackpowers/runs/dispatch-ledger.jsonl --json
    ```
    - Missing cost telemetry stays `"unavailable"` alongside `observed_partial_cost_usd` and `missing_cost_actors[]` (`E10`/`E11`).
-6. **Topological integration (`sp swarm merge`):**
+7. **Topological integration (`sp swarm merge`):**
    ```bash
    node bin/sp.mjs swarm merge --graph .stackpowers/task-graph.json --repo <dir> --dry-run --json
    ```
