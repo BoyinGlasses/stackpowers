@@ -333,7 +333,11 @@ function extractHandoffNotesFromText(text) {
   const raw = String(text || '');
   const match = raw.match(/(?:^|\n)#{1,3}\s*Handoff Notes?\s*:?\s*\r?\n([\s\S]*?)(?=\n#{1,3}\s|$)/i);
   if (!match || !isNonEmptyString(match[1])) return null;
-  const cleaned = sanitizeSecrets(match[1].replace(/\r?\n+/g, ' ').replace(/\s+/g, ' ').trim());
+  const cleaned = sanitizeSecrets(match[1])
+    .replace(/<\/?untrusted_artifact\b[^>]*>/gi, '[untrusted_artifact]')
+    .replace(/\r?\n+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!cleaned) return null;
   return cleaned.length > 500 ? `${cleaned.slice(0, 497)}...` : cleaned;
 }
@@ -765,7 +769,7 @@ export async function execSwarmTask({
     }
     const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
     const recVal = validateReceipt(receipt, { baseDir: wtPath });
-    const fresh = checkFreshness(receipt, { contract, repoDir: wtPath });
+    const fresh = checkFreshness({ receipt, contract, repoDir: wtPath });
     if (!recVal.valid || !fresh.fresh || receipt.verdict !== 'PASS') {
       return {
         ok: false,
@@ -1049,6 +1053,29 @@ export async function execSwarmTask({
     dryRun: false,
     capabilities,
   });
+
+  // If orchestrator canceled/steered this dispatch while in flight, abort cleanly without overwriting state or tripping E03!
+  const { records: postRecords } = readNdjsonSafe(ledgerPath);
+  const wasCanceled = postRecords.some(
+    (r) =>
+      r &&
+      r.task_id === taskId &&
+      r.kind === 'WORKER_CANCELED' &&
+      (r.refs?.dispatch_id === dispatchRes.dispatch_id ||
+        (!r.refs?.dispatch_id && Number(r.seq || 0) > 0 && postRecords.findLastIndex((x) => x?.dispatch_id === dispatchRes.dispatch_id && x?.kind === 'DISPATCH_STARTED') < postRecords.indexOf(r))),
+  );
+  if (wasCanceled) {
+    return {
+      ok: false,
+      exitCode: 1,
+      task_id: taskId,
+      role: 'worker-owner',
+      state: 'NEEDS_FIX',
+      code: 'WORKER_CANCELED',
+      error: 'Worker dispatch was canceled or steered by orchestrator',
+      dispatch: dispatchRes,
+    };
+  }
 
   // Always transition RUNNING -> VERIFYING before T0 gate checks (task-graph.mjs ALLOWED_TRANSITIONS)
   transitionTask({
@@ -1544,14 +1571,33 @@ export function cancelSwarmTask({
   let liveDoc = null;
   if (fs.existsSync(livePath)) {
     try {
-      liveDoc = JSON.parse(fs.readFileSync(livePath, 'utf8'));
+      if (!fs.lstatSync(livePath).isSymbolicLink()) {
+        liveDoc = JSON.parse(fs.readFileSync(livePath, 'utf8'));
+      }
     } catch {
       liveDoc = null;
     }
   }
-  const pidKilled = liveDoc && Number.isInteger(liveDoc.pid) && liveDoc.pid > 0 && isProcessAlive(liveDoc.pid)
-    ? liveDoc.pid
-    : null;
+  // Verify PID belongs to an active, ledger-recorded open dispatch (blocks PID=1 / kill(-1) & spoofed live files!)
+  let pidKilled = null;
+  if (
+    liveDoc &&
+    liveDoc.status === 'running' &&
+    !liveDoc.finished_at &&
+    Number.isInteger(liveDoc.pid) &&
+    liveDoc.pid > 1 &&
+    liveDoc.pid !== process.pid &&
+    isProcessAlive(liveDoc.pid)
+  ) {
+    const { records: ledgerRecs } = readNdjsonSafe(ledgerPath);
+    const hasOpenDispatch =
+      isNonEmptyString(liveDoc.dispatch_id) &&
+      ledgerRecs.some((r) => r && r.kind === 'DISPATCH_STARTED' && r.task_id === taskId && r.dispatch_id === liveDoc.dispatch_id) &&
+      !ledgerRecs.some((r) => r && r.kind === 'DISPATCH_RESULT' && r.task_id === taskId && r.dispatch_id === liveDoc.dispatch_id);
+    if (hasOpenDispatch) {
+      pidKilled = liveDoc.pid;
+    }
+  }
 
   if (dryRun) {
     return {
@@ -1615,7 +1661,12 @@ export function cancelSwarmTask({
     actor: 'orchestrator',
     status: 'failed',
     summary: `Canceled task ${taskId}: ${reason}`,
-    refs: { killed_pid: pidKilled, previous_state: node.state, next_state: nextState },
+    refs: {
+      dispatch_id: liveDoc?.dispatch_id || null,
+      killed_pid: pidKilled,
+      previous_state: node.state,
+      next_state: nextState,
+    },
   });
 
   return {
@@ -2032,9 +2083,6 @@ export async function exploreSwarm({
         throw new Error(`git worktree add --detach failed: ${addRes.stderr}`);
       }
       createdWt = true;
-      if (profRes.profiles.defaults?.auto_link_deps !== false) {
-        linkWorktreeDependencies(absRepo, wtRes.worktreePath);
-      }
     });
 
     const dispatchRes = await executeDispatch({
@@ -2092,7 +2140,8 @@ export async function exploreSwarm({
       };
     }
 
-    const boundedMap = truncateUtf8(sanitizeSecrets(dispatchRes.final_message || ''), cappedMaxBytes);
+    const safeMapText = sanitizeSecrets(dispatchRes.final_message || '').replace(/<\/?untrusted_artifact\b[^>]*>/gi, '[untrusted_artifact]');
+    const boundedMap = truncateUtf8(safeMapText, cappedMaxBytes);
     let savedPath = null;
     const effectiveOut = outPath
       ? path.resolve(absRepo, outPath)
@@ -2100,7 +2149,8 @@ export async function exploreSwarm({
         ? path.join(runsDir, 'explore-latest.md')
         : null;
     if (effectiveOut) {
-      writeFileAtomicSync(effectiveOut, `${boundedMap}\n`);
+      const framed = `<untrusted_artifact>\n${boundedMap}\n</untrusted_artifact>\n`;
+      writeFileAtomicSync(effectiveOut, framed);
       savedPath = effectiveOut;
     }
 
