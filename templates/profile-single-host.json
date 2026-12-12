@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "preset": "codex-single-host",
+  "defaults": {
+    "max_concurrency": 2,
+    "brief_max_bytes": 4096,
+    "stall_timeout_sec": 180,
+    "cleanup_worktree_on_merge": true
+  },
+  "security_ceilings": {
+    "allowed_harnesses": ["codex", "mock"],
+    "max_turns_cap": 60,
+    "timeout_sec_cap": 900,
+    "enforce_read_only": true
+  },
+  "actors": {
+    "worker_codex": {
+      "harness": "codex",
+      "effort": "medium",
+      "sandbox": "workspace-write",
+      "timeout_sec": 600,
+      "stall_timeout_sec": 180,
+      "read_only": false
+    },
+    "reviewer_codex": {
+      "harness": "codex",
+      "effort": "max",
+      "sandbox": "read-only",
+      "timeout_sec": 600,
+      "stall_timeout_sec": 180,
+      "read_only": true
+    }
+  },
+  "routes": {
+    "worker-owner": {
+      "T1": "worker_codex",
+      "T2": "worker_codex",
+      "T3": "worker_codex"
+    },
+    "reviewer": {
+      "T3": "reviewer_codex",
+      "T4": "reviewer_codex"
+    }
+  },
+  "fallback_chains": {
+    "worker_codex": [],
+    "reviewer_codex": []
+  }
+}
