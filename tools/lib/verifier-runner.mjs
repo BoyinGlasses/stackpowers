@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,6 +7,18 @@ import { createReceipt, isIgnorableUntrackedStateLine, resolveGitHead, validateR
 import { probeGitState } from './checkpoint.mjs';
 import { normalizePosix, pathMatchesAllowed, resolveGitWorktreeRoot, verifyGitRef } from './diff-core.mjs';
 import { resolveRuntimeInvocation } from './fault-probe.mjs';
+import { sanitizeSecrets } from './store-lock.mjs';
+
+const SCRUB_ENV_KEY_RE = /^(?:AWS_|GITHUB_TOKEN$|GH_TOKEN$|OPENAI_API_KEY$|ANTHROPIC_API_KEY$|GEMINI_API_KEY$|GOOGLE_API_KEY$|DATABASE_URL$|NPM_TOKEN$|NODE_AUTH_TOKEN$|.*_SECRET$|.*_API_KEY$)/i;
+
+function buildScrubbedEnv(extraEnv = {}) {
+  const clean = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (SCRUB_ENV_KEY_RE.test(k)) continue;
+    clean[k] = v;
+  }
+  return { ...clean, ...extraEnv };
+}
 
 const VALID_DRIVER_VERDICTS = new Set(['PASS', 'FAIL', 'INCONCLUSIVE', 'BLOCKED']);
 
@@ -89,6 +102,7 @@ function resolvePathAgainst(baseDir, inputPath) {
 
 export function runVerifier({
   driverPath = null,
+  verifySpec = null,
   runtime = null,
   driverArgs = [],
   doctorPath = null,
@@ -102,6 +116,7 @@ export function runVerifier({
   scenario = null,
   timeoutMs = 30000,
   dryRun = false,
+  scrubEnv = false,
 } = {}) {
   const resolvedRepo = repoDir ? path.resolve(repoDir) : null;
   if (resolvedRepo && (!fs.existsSync(resolvedRepo) || !fs.statSync(resolvedRepo).isDirectory())) {
@@ -114,16 +129,20 @@ export function runVerifier({
   }
 
   const baseResolveDir = resolvedRepo || process.cwd();
-  const mapSpec = extractDriverSpecFromFeatureMap(featureMap);
-  const effectiveDriverArg =
-    (typeof driverPath === 'string' && driverPath.trim() ? driverPath.trim() : null) ||
-    mapSpec?.driverPath ||
-    null;
-  const effectiveRuntime = runtime || mapSpec?.runtime || null;
-  const baseExtraArgs = [
-    ...(Array.isArray(mapSpec?.extraArgs) && !driverPath ? mapSpec.extraArgs : []),
-    ...(Array.isArray(driverArgs) ? driverArgs : []),
-  ];
+  const hasVerifySpec = Boolean(verifySpec && typeof verifySpec === 'object' && typeof verifySpec.command === 'string' && verifySpec.command.trim());
+  const mapSpec = hasVerifySpec ? null : extractDriverSpecFromFeatureMap(featureMap);
+  const effectiveDriverArg = hasVerifySpec
+    ? verifySpec.command.trim()
+    : (typeof driverPath === 'string' && driverPath.trim() ? driverPath.trim() : null) ||
+      mapSpec?.driverPath ||
+      null;
+  const effectiveRuntime = hasVerifySpec ? 'verify-spec' : runtime || mapSpec?.runtime || null;
+  const baseExtraArgs = hasVerifySpec
+    ? [...(Array.isArray(verifySpec.args) ? verifySpec.args.map(String) : []), ...(Array.isArray(driverArgs) ? driverArgs : [])]
+    : [
+        ...(Array.isArray(mapSpec?.extraArgs) && !driverPath ? mapSpec.extraArgs : []),
+        ...(Array.isArray(driverArgs) ? driverArgs : []),
+      ];
 
   if (!effectiveDriverArg) {
     return {
@@ -134,15 +153,30 @@ export function runVerifier({
     };
   }
 
-  const absDriver = resolvePathAgainst(baseResolveDir, effectiveDriverArg);
-  if (effectiveRuntime !== 'cargo' && (!absDriver || !fs.existsSync(absDriver) || !fs.statSync(absDriver).isFile())) {
-    return {
-      ok: false,
-      verdict: 'BLOCKED',
-      exitCode: 2,
-      driver: effectiveDriverArg,
-      error: `Driver file not found: ${effectiveDriverArg}`,
-    };
+  let absDriver = null;
+  if (!hasVerifySpec) {
+    absDriver = resolvePathAgainst(baseResolveDir, effectiveDriverArg);
+    if (effectiveRuntime !== 'cargo' && (!absDriver || !fs.existsSync(absDriver) || !fs.statSync(absDriver).isFile())) {
+      return {
+        ok: false,
+        verdict: 'BLOCKED',
+        exitCode: 2,
+        driver: effectiveDriverArg,
+        error: `Driver file not found: ${effectiveDriverArg}`,
+      };
+    }
+  } else {
+    const cmdBase = path.basename(effectiveDriverArg).toLowerCase();
+    if (/^(?:cmd|cmd\.exe|sh|bash|zsh|pwsh|pwsh\.exe|powershell|powershell\.exe)$/.test(cmdBase)) {
+      return {
+        ok: false,
+        verdict: 'BLOCKED',
+        exitCode: 2,
+        code: 'E15_SHELL_VERIFIER_FORBIDDEN',
+        driver: effectiveDriverArg,
+        error: `verifySpec.command forbids raw shell interpreter "${effectiveDriverArg}"; specify direct executable + args[]`,
+      };
+    }
   }
 
   let absNeg = null;
@@ -200,7 +234,14 @@ export function runVerifier({
     }
   }
 
-  const posInv = resolveRuntimeInvocation(absDriver, { runtime: effectiveRuntime, extraArgs: baseExtraArgs });
+  const posInv = hasVerifySpec
+    ? {
+        ok: true,
+        runtime: 'verify-spec',
+        command: effectiveDriverArg === 'node' ? process.execPath : effectiveDriverArg,
+        args: baseExtraArgs,
+      }
+    : resolveRuntimeInvocation(absDriver, { runtime: effectiveRuntime, extraArgs: baseExtraArgs });
   if (!posInv.ok) {
     return {
       ok: false,
@@ -214,7 +255,8 @@ export function runVerifier({
     };
   }
 
-  const execCwd = resolvedRepo || path.dirname(absDriver);
+  const execCwd = resolvedRepo || (absDriver ? path.dirname(absDriver) : process.cwd());
+  const childEnv = scrubEnv ? buildScrubbedEnv() : process.env;
 
   if (dryRun) {
     return {
@@ -278,6 +320,7 @@ export function runVerifier({
   // Phase 2: Execute positive driver deterministically (shell: false)
   const driverProc = spawnSync(posInv.command, posInv.args, {
     cwd: execCwd,
+    env: childEnv,
     encoding: 'utf8',
     shell: false,
     timeout: timeoutMs,
@@ -332,7 +375,7 @@ export function runVerifier({
   fs.mkdirSync(logDir, { recursive: true });
   const logPath = path.join(logDir, 'verify.log');
   const logLines = [
-    `driver=${absDriver}`,
+    `driver=${absDriver || effectiveDriverArg}`,
     `runtime=${posInv.runtime}`,
     `cwd=${execCwd}`,
     `driver_exit_status=${driverOutcome.status}`,
@@ -340,8 +383,8 @@ export function runVerifier({
     ...(absDoctor ? [`doctor=${absDoctor}`] : []),
     ...(absNeg ? [`negative_control=${absNeg}`, negDetails] : []),
     `overall_verdict=${overallVerdict}`,
-    `stdout=${String(driverProc.stdout || '').trim()}`,
-    `stderr=${String(driverProc.stderr || '').trim()}`,
+    `stdout=${sanitizeSecrets(String(driverProc.stdout || '').trim())}`,
+    `stderr=${sanitizeSecrets(String(driverProc.stderr || '').trim())}`,
   ];
   fs.writeFileSync(logPath, `${logLines.join('\n')}\n`, 'utf8');
 
@@ -395,7 +438,12 @@ export function runVerifier({
     : [];
   const properties = featureIds.length > 0 ? featureIds : ['real-product-path'];
 
-  const commandStr = `${posInv.runtime} ${effectiveDriverArg}${negativeControlPath ? ` --negative-control ${negativeControlPath}` : ''}`;
+  const commandStr = hasVerifySpec
+    ? [effectiveDriverArg, ...baseExtraArgs].join(' ')
+    : `${posInv.runtime} ${effectiveDriverArg}${negativeControlPath ? ` --negative-control ${negativeControlPath}` : ''}`;
+  const verifierSpecDigest = hasVerifySpec
+    ? `sha256:${crypto.createHash('sha256').update(JSON.stringify({ command: effectiveDriverArg, args: baseExtraArgs })).digest('hex')}`
+    : null;
   const expectedStr = absNeg
     ? 'Positive driver exits 0 with PASS and negative control fails (non-zero)'
     : 'Positive driver exits 0 with PASS';
@@ -411,8 +459,9 @@ export function runVerifier({
     artifactKind,
     artifactIdentity,
     repoDir: resolvedRepo,
-    verifierId: path.basename(absDriver),
+    verifierId: hasVerifySpec ? `verify-spec:${path.basename(effectiveDriverArg)}` : path.basename(absDriver),
     verifierPath: absDriver,
+    ...(verifierSpecDigest ? { verifierRevision: verifierSpecDigest } : {}),
     scenario: scenario || (absNeg ? 'positive-and-negative-control' : 'driver-verification'),
     properties,
     environment: `${process.platform} ${posInv.runtime} node ${process.version}`,
