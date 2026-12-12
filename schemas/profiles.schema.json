@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://stackpowers.dev/schemas/profiles.schema.json",
+  "title": "Stackpowers Cross-Harness Orchestration Profiles",
+  "description": "Layered actor, routing, fallback, and security-ceiling configuration mapping abstract Stackpowers roles and T0-T4 tiers onto concrete CLI harnesses without embedding credentials.",
+  "type": "object",
+  "required": ["schema_version", "actors", "routes"],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "preset": { "type": "string", "minLength": 1 },
+    "defaults": {
+      "type": "object",
+      "properties": {
+        "max_concurrency": { "type": "integer", "minimum": 1, "maximum": 16 },
+        "brief_max_bytes": { "type": "integer", "minimum": 512, "maximum": 32768 },
+        "stall_timeout_sec": { "type": "integer", "minimum": 15, "maximum": 1800 },
+        "cleanup_worktree_on_merge": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "security_ceilings": {
+      "type": "object",
+      "properties": {
+        "allowed_harnesses": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["opencode", "codex", "claude", "agy", "mock"] }
+        },
+        "max_turns_cap": { "type": "integer", "minimum": 1, "maximum": 200 },
+        "timeout_sec_cap": { "type": "integer", "minimum": 10, "maximum": 3600 },
+        "enforce_read_only": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "actors": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "required": ["harness"],
+        "properties": {
+          "harness": { "type": "string", "enum": ["opencode", "codex", "claude", "agy", "mock"] },
+          "model": { "type": "string", "minLength": 1 },
+          "fallback_model": { "type": "string", "minLength": 1 },
+          "agent": { "type": "string", "minLength": 1 },
+          "effort": { "type": "string", "enum": ["none", "low", "medium", "high", "xhigh", "max", "ultra"] },
+          "sandbox": { "type": "string", "enum": ["read-only", "workspace-write"] },
+          "max_turns": { "type": "integer", "minimum": 1, "maximum": 200 },
+          "timeout_sec": { "type": "integer", "minimum": 10, "maximum": 3600 },
+          "stall_timeout_sec": { "type": "integer", "minimum": 10, "maximum": 1800 },
+          "read_only": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "routes": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "T1": { "type": "string", "minLength": 1 },
+          "T2": { "type": "string", "minLength": 1 },
+          "T3": { "type": "string", "minLength": 1 },
+          "T4": { "type": "string", "minLength": 1 }
+        },
+        "additionalProperties": false
+      }
+    },
+    "fallback_chains": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": { "type": "string", "minLength": 1 }
+      }
+    }
+  },
+  "additionalProperties": false
+}
