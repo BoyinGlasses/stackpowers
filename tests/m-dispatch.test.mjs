@@ -4,8 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  applyCliRoleOverrides,
+  configureSwarmProfile,
   executeDispatch,
   loadLayeredProfiles,
+  parseActorSpec,
   parseReviewVerdictFromText,
   resolveActor,
   runSwarmDoctor,
@@ -210,5 +213,198 @@ test('dispatch: runSwarmDoctor reports honest dispatch_capabilities without live
   assert.ok(doc.dispatch_capabilities);
   for (const key of ['opencode_cli', 'codex_cli', 'claude_cli', 'agy_cli']) {
     assert.ok(['absent', 'binary-only', 'shim-unresolved'].includes(doc.dispatch_capabilities[key].probe_status));
+  }
+});
+
+test('dispatch: parseActorSpec parses harness, model, effort, agent and rejects unsafe inputs', () => {
+  const s1 = parseActorSpec('opencode:xingchiapi/gpt-6.1-sol#high@build');
+  assert.equal(s1.ok, true);
+  assert.equal(s1.actor.harness, 'opencode');
+  assert.equal(s1.actor.model, 'xingchiapi/gpt-6.1-sol');
+  assert.equal(s1.actor.effort, 'high');
+  assert.equal(s1.actor.agent, 'build');
+
+  const s2 = parseActorSpec('claude:sonnet#medium');
+  assert.equal(s2.ok, true);
+  assert.equal(s2.actor_id, 'cli_claude_sonnet');
+  assert.equal(s2.actor.harness, 'claude');
+
+  const s3 = parseActorSpec('agy:neon#xhigh', { readOnly: true });
+  assert.equal(s3.ok, true);
+  assert.equal(s3.actor.read_only, true);
+
+  const badHarness = parseActorSpec('unknown:foo');
+  assert.equal(badHarness.ok, false);
+
+  const badModel = parseActorSpec('claude:sonnet;rm -rf /');
+  assert.equal(badModel.ok, false);
+
+  const badEffort = parseActorSpec('codex:gpt-5.4#ludicrous');
+  assert.equal(badEffort.ok, false);
+});
+
+test('dispatch: CLI --worker/--reviewer overrides preserve security_ceilings and E05 independence', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-cli-override-'));
+  try {
+    const userProf = path.join(tmp, 'user-profiles.json');
+    fs.writeFileSync(
+      userProf,
+      JSON.stringify({
+        schema_version: 1,
+        security_ceilings: { allowed_harnesses: ['claude', 'codex', 'mock'], max_turns_cap: 40, timeout_sec_cap: 300, enforce_read_only: true },
+        actors: { w: { harness: 'mock' } },
+        routes: { 'worker-owner': { T2: 'w' }, reviewer: { T3: 'w' } },
+      }),
+    );
+
+    const caps = {
+      dispatch_capabilities: {
+        claude_cli: { available: true, probe_status: 'binary-only', direct_executable: process.execPath },
+        codex_cli: { available: true, probe_status: 'binary-only', direct_executable: process.execPath },
+        agy_cli: { available: true, probe_status: 'binary-only', direct_executable: process.execPath },
+      },
+    };
+
+    // Different models on claude -> distinct canonical actor_ids -> passes E05
+    const loaded1 = loadLayeredProfiles({
+      userProfilePath: userProf,
+      workerSpec: 'claude:sonnet#medium',
+      reviewerSpec: 'claude:opus#high',
+    });
+    assert.equal(loaded1.ok, true);
+    const w1 = resolveActor({ profiles: loaded1.profiles, role: 'worker-owner', tier: 'T2', capabilities: caps });
+    const r1 = resolveActor({
+      profiles: loaded1.profiles,
+      role: 'reviewer',
+      tier: 'T3',
+      independentRequired: true,
+      forbiddenActors: [w1.actor_id],
+      capabilities: caps,
+    });
+    assert.equal(w1.ok, true);
+    assert.equal(r1.ok, true);
+    assert.equal(r1.actor.read_only, true);
+    assert.notEqual(w1.actor_id, r1.actor_id);
+
+    // Same harness+model -> same canonical actor_id -> E05 blocks self-approval
+    const loadedSame = loadLayeredProfiles({
+      userProfilePath: userProf,
+      workerSpec: 'codex:gpt-5.4#high',
+      reviewerSpec: 'codex:gpt-5.4#max',
+    });
+    const wSame = resolveActor({ profiles: loadedSame.profiles, role: 'worker-owner', tier: 'T2', capabilities: caps });
+    const rSame = resolveActor({
+      profiles: loadedSame.profiles,
+      role: 'reviewer',
+      tier: 'T3',
+      independentRequired: true,
+      forbiddenActors: [wSame.actor_id],
+      capabilities: caps,
+    });
+    assert.equal(rSame.ok, false);
+    assert.equal(rSame.code, 'E05_SELF_APPROVAL_BLOCKED');
+
+    // Disallowed harness in user ceilings -> blocked even via CLI override
+    const loadedBlocked = loadLayeredProfiles({
+      userProfilePath: userProf,
+      workerSpec: 'agy:neon#high',
+    });
+    const wBlocked = resolveActor({ profiles: loadedBlocked.profiles, role: 'worker-owner', tier: 'T2', capabilities: caps });
+    assert.equal(wBlocked.ok, false);
+    assert.ok(wBlocked.rejected_candidates.some((c) => c.code === 'SECURITY_CEILING_HARNESS'));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('dispatch: configureSwarmProfile writes schema-valid profile for any chosen harness/model', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-configure-'));
+  try {
+    const outPath = path.join(tmp, 'profiles.json');
+    const res = configureSwarmProfile({
+      scope: 'user',
+      userProfilePath: outPath,
+      workerSpec: 'claude:sonnet#medium',
+      reviewerSpec: 'agy:neon#xhigh',
+      maxConcurrency: 4,
+    });
+    assert.equal(res.ok, true);
+    assert.equal(fs.existsSync(outPath), true);
+    const saved = JSON.parse(fs.readFileSync(outPath, 'utf8'));
+    assert.equal(validateProfilesConfig(saved).valid, true);
+    assert.equal(saved.defaults.max_concurrency, 4);
+    assert.equal(saved.actors[saved.routes['worker-owner'].T2].harness, 'claude');
+    assert.equal(saved.actors[saved.routes['worker-owner'].T2].model, 'sonnet');
+    assert.equal(saved.actors[saved.routes.reviewer.T3].harness, 'agy');
+    assert.equal(saved.actors[saved.routes.reviewer.T3].model, 'neon');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('dispatch: claude and agy pure-CLI drivers parse stream-json output, tokens, and cost', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-claude-agy-'));
+  try {
+    const fakeCli = path.join(tmp, 'fake-cli.mjs');
+    fs.writeFileSync(
+      fakeCli,
+      `
+const args = process.argv.slice(2);
+const isClaude = args.includes('--permission-mode');
+if (isClaude) {
+  console.log(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'checking' }] } }));
+  console.log(JSON.stringify({ type: 'result', result: 'VERDICT: PASS', usage: { input_tokens: 320, output_tokens: 45 }, total_cost_usd: 0.012 }));
+} else {
+  console.log(JSON.stringify({ type: 'assistant', text: 'reviewing' }));
+  console.log(JSON.stringify({ type: 'result', result: 'VERDICT: PASS', usage: { input_tokens: 210, output_tokens: 30 }, total_cost_usd: 0.008 }));
+}
+`,
+    );
+
+    const fakeShim = process.platform === 'win32' ? path.join(tmp, 'fake.cmd') : path.join(tmp, 'fake.sh');
+    if (process.platform === 'win32') {
+      fs.writeFileSync(fakeShim, `@echo off\r\n"${process.execPath}" "${fakeCli}" %*\r\n`);
+    } else {
+      fs.writeFileSync(fakeShim, `#!/bin/sh\nexec "${process.execPath}" "${fakeCli}" "$@"\n`, { mode: 0o755 });
+    }
+
+    const caps = {
+      dispatch_capabilities: {
+        claude_cli: { available: true, probe_status: 'binary-only', path: fakeShim, direct_executable: process.execPath },
+        agy_cli: { available: true, probe_status: 'binary-only', path: fakeShim, direct_executable: process.execPath },
+      },
+    };
+
+    const claudeRes = await executeDispatch({
+      taskId: 't-claude',
+      role: 'reviewer',
+      actorId: 'cli_claude_opus',
+      actor: { harness: 'claude', model: 'opus', effort: 'high', read_only: true, timeout_sec: 30, stall_timeout_sec: 15, max_turns: 5 },
+      cwd: tmp,
+      briefText: 'Review slice',
+      capabilities: caps,
+    });
+    assert.equal(claudeRes.ok, true);
+    assert.equal(claudeRes.tokens_in, 320);
+    assert.equal(claudeRes.tokens_out, 45);
+    assert.equal(claudeRes.cost_usd, 0.012);
+    assert.match(claudeRes.final_message, /VERDICT: PASS/);
+
+    const agyRes = await executeDispatch({
+      taskId: 't-agy',
+      role: 'reviewer',
+      actorId: 'cli_agy_neon',
+      actor: { harness: 'agy', model: 'neon', effort: 'xhigh', read_only: true, timeout_sec: 30, stall_timeout_sec: 15, max_turns: 5 },
+      cwd: tmp,
+      briefText: 'Review slice',
+      capabilities: caps,
+    });
+    assert.equal(agyRes.ok, true);
+    assert.equal(agyRes.tokens_in, 210);
+    assert.equal(agyRes.tokens_out, 30);
+    assert.equal(agyRes.cost_usd, 0.008);
+    assert.match(agyRes.final_message, /VERDICT: PASS/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
