@@ -27,7 +27,7 @@ Separate deterministic `T0` execution from semantic `T1`–`T4` judgment, reuse 
    node bin/sp.mjs budget report --metrics <path> [--repo <dir>] --json
    ```
    - Track human time separately (`human_minutes`, `human_hours`) — never mix human minutes into USD/token totals ([Explain the Number](../principles/explain-the-number.md)).
-   - **Strict missing telemetry (`E10`):** When host usage metrics (`tokens_in`, `tokens_out`, `cost_usd`) are absent, report `"unavailable"` — never coerce missing fields to `0` or `null`.
+   - **Strict missing telemetry (`E10`):** When host usage metrics (`tokens_in`, `tokens_out`, `cost_usd`) are absent, report `"unavailable"` — never coerce missing fields to `0` or `null`. For cross-harness runs, aggregate physical invocation rows directly via `node bin/sp.mjs budget report --ledger .stackpowers/runs/dispatch-ledger.jsonl --json` (exposes `observed_partial_cost_usd` and `missing_cost_actors[]` without double-counting retries).
 4. **Enforce host capability honesty (`E10`):** Consult `adapters/MATRIX.md` for live host support:
    - If the active host lacks runtime model switching, run with the host's available model and explicitly record the limitation.
    - `--host cursor` (or unknown host) exits `2` (`status: "BLOCKED"`, `unsupported: true`, `tier: null`) without inventing tiers.
@@ -43,7 +43,7 @@ Separate deterministic `T0` execution from semantic `T1`–`T4` judgment, reuse 
 - **Stop:** Return tier assignment, evidence reuse status, and any host capability limitations to the orchestrator or active route.
 
 ## Canonical References
-- [5 Progressive Rigor Modes](../skills/using-stackpowers/references/rigor-modes.md), [Checkpoint & Resume Playbook](checkpoint-resume.md)
+- [5 Progressive Rigor Modes](../skills/using-stackpowers/references/rigor-modes.md), [Checkpoint & Resume Playbook](checkpoint-resume.md), [Cross-Harness Swarm Playbook](cross-harness-swarm.md)
 - [Explain the Number](../principles/explain-the-number.md), [Build the Lever](../principles/build-the-lever.md), [Context Discipline](../principles/context-discipline.md), [Cross-Cutting Policies](../principles/policies.md)
 - [Orchestrator Role](../roles/orchestrator.md), [Evaluator Role](../roles/evaluator.md)
 - [Evidence Receipt Schema](../schemas/evidence-receipt.schema.json), [Contract Schema](../schemas/contract.schema.json)

@@ -17,7 +17,7 @@ Route steps across deterministic `T0` tools and isolated or combined semantic ac
    ```bash
    node bin/sp.mjs route-preflight --prompt "<request>" [--repo <dir>] [--host <name>] --json
    ```
-   - Inspect `host_capabilities` (`claude`, `agy`, `codex`, `opencode`, `cursor`, `subagents_via_sp_cli`, `background_wake_daemon`).
+   - Inspect `host_capabilities` (`claude`, `agy`, `codex`, `opencode`, `cursor`, `dispatch_capabilities`, `subagents_via_sp_cli`, `background_wake_daemon`).
    - **If `clarification_needed === true`** (e.g., `autonomous-run` requested while `background_wake_daemon === false`) or target host is `unverified-live` / `unsupported`, surface the gap honestly instead of fabricating autonomy (`E10`).
 2. **Apply Split vs. Gather rules:**
    - **Split tool from agent (`E21`):** Keep deterministic validation, diff analysis, test execution, and receipt checks in `T0` `sp` commands (`executor: tool`).
@@ -40,7 +40,7 @@ Route steps across deterministic `T0` tools and isolated or combined semantic ac
 5. **Degrade gracefully per host matrix (`E10`, `adapters/MATRIX.md`):**
    - **Missing native subagents:** Execute `Worker` -> `Verifier` -> `Reviewer` sequentially with fresh compiled context (`sp context compile`) and explicit independence notes (or report `BLOCKED` if host-level parallel isolation is mandatory).
    - **Worktree isolation:** Treat `git worktree` as file/branch isolation only, never as an OS/process security sandbox.
-   - **Future M4/M5 commands:** `sp task`, `sp graph`, `sp integration`, and `sp eval` remain reserved in `bin/sp.mjs` for M4/M5; do not invoke them as live steps in M3.
+   - **Cross-harness pure-CLI dispatch:** When running multi-slice programs across CLI harnesses (`opencode`, `codex`), use [Cross-Harness Swarm](cross-harness-swarm.md) (`sp swarm doctor|prepare|exec|run|status|merge`) with external worktrees and `0`-token stall/turn watchdogs; never assume `binary-only` equals `live-smoke-verified` (`E10`).
 
 ## Scope & Non-Duplication Boundaries
 - Route selection and adaptive router rules live in [Adaptive Router](../skills/using-stackpowers/references/adaptive-router.md) and [11 Adaptive Routes](../skills/using-stackpowers/references/routes.md); tier/cost rules live in [Model & Reasoning Routing](model-routing.md).
@@ -54,7 +54,7 @@ Route steps across deterministic `T0` tools and isolated or combined semantic ac
 
 ## Canonical References
 - [Adaptive Router](../skills/using-stackpowers/references/adaptive-router.md), [11 Adaptive Routes](../skills/using-stackpowers/references/routes.md)
-- [Checkpoint & Resume Playbook](checkpoint-resume.md), [Model & Reasoning Routing Playbook](model-routing.md)
+- [Checkpoint & Resume Playbook](checkpoint-resume.md), [Model & Reasoning Routing Playbook](model-routing.md), [Cross-Harness Swarm Playbook](cross-harness-swarm.md)
 - [Context Discipline](../principles/context-discipline.md), [Build the Lever](../principles/build-the-lever.md), [Verifiable Units](../principles/verifiable-units.md), [Cross-Cutting Policies](../principles/policies.md)
 - [Orchestrator Role](../roles/orchestrator.md), [Worker/Owner Role](../roles/worker-owner.md), [Verifier Role](../roles/verifier.md), [Reviewer Role](../roles/reviewer.md)
 - [Execute Work](../skills/execute-work/SKILL.md), [Review Work](../skills/review-work/SKILL.md)
