@@ -12,7 +12,7 @@ const __dirname = path.dirname(__filename);
 const PACKAGE_ROOT = path.resolve(__dirname, '..', '..');
 
 export const ALLOWED_HARNESSES = new Set(['opencode', 'codex', 'claude', 'agy', 'mock']);
-export const IMPLEMENTED_CLI_HARNESSES = new Set(['opencode', 'codex', 'mock']);
+export const IMPLEMENTED_CLI_HARNESSES = new Set(['opencode', 'codex', 'claude', 'agy', 'mock']);
 const ALLOWED_EFFORTS = new Set(['none', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
 const SAFE_FLAG_VALUE_RE = /^[A-Za-z0-9._:/@#=-]+$/;
 const FORBIDDEN_SECRET_KEY_RE = /^(?:api[_-]?key|secret|token|password|headers|authorization|auth[_-]?header|bearer)$/i;
@@ -803,6 +803,75 @@ function spawnMonitoredCli({
             meaningfulOutput = true;
             finalMessage = ev.item.text;
           }
+        } else if (harness === 'claude') {
+          if (ev.type === 'assistant') {
+            turns++;
+            if (turns > maxTurns) {
+              killAndMark('max_turns', `Reached max_turns=${maxTurns}`);
+            }
+            const blocks = Array.isArray(ev.message?.content) ? ev.message.content : [];
+            const texts = blocks.filter((b) => b && b.type === 'text' && typeof b.text === 'string').map((b) => b.text);
+            if (texts.length > 0) {
+              meaningfulOutput = true;
+              finalMessage = texts.join('\n');
+            }
+          } else if (ev.type === 'result') {
+            if (typeof ev.result === 'string' && ev.result.trim()) {
+              meaningfulOutput = true;
+              finalMessage = ev.result;
+            }
+            if (ev.usage) {
+              if (typeof ev.usage.input_tokens === 'number' && ev.usage.input_tokens > 0) {
+                tokensIn = (tokensIn || 0) + ev.usage.input_tokens;
+              }
+              if (typeof ev.usage.output_tokens === 'number' && ev.usage.output_tokens > 0) {
+                tokensOut = (tokensOut || 0) + ev.usage.output_tokens;
+              }
+            }
+            if (typeof ev.total_cost_usd === 'number' && ev.total_cost_usd > 0) {
+              costUsd = (costUsd || 0) + ev.total_cost_usd;
+            }
+            if (ev.is_error && INFRA_ERROR_RE.test(String(ev.result || ''))) {
+              killAndMark('infra_failed', String(ev.result || 'claude provider error'));
+            }
+          }
+        } else if (harness === 'agy') {
+          if (ev.type === 'assistant' || ev.type === 'turn' || ev.type === 'step_start') {
+            turns++;
+            if (turns > maxTurns) {
+              killAndMark('max_turns', `Reached max_turns=${maxTurns}`);
+            }
+            const text =
+              typeof ev.text === 'string'
+                ? ev.text
+                : typeof ev.part?.text === 'string'
+                  ? ev.part.text
+                  : Array.isArray(ev.message?.content)
+                    ? ev.message.content.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n')
+                    : '';
+            if (text.trim()) {
+              meaningfulOutput = true;
+              finalMessage = text;
+            }
+          } else if (ev.type === 'result' || ev.type === 'step_finish') {
+            const resText = typeof ev.result === 'string' ? ev.result : typeof ev.text === 'string' ? ev.text : '';
+            if (resText.trim()) {
+              meaningfulOutput = true;
+              finalMessage = resText;
+            }
+            const u = ev.usage || ev.part?.tokens;
+            if (u) {
+              const inTok = u.input_tokens ?? u.input;
+              const outTok = u.output_tokens ?? u.output;
+              if (typeof inTok === 'number' && inTok > 0) tokensIn = (tokensIn || 0) + inTok;
+              if (typeof outTok === 'number' && outTok > 0) tokensOut = (tokensOut || 0) + outTok;
+            }
+            const c = ev.total_cost_usd ?? ev.cost ?? ev.part?.cost;
+            if (typeof c === 'number' && c > 0) costUsd = (costUsd || 0) + c;
+            if (ev.is_error && INFRA_ERROR_RE.test(resText)) {
+              killAndMark('infra_failed', resText);
+            }
+          }
         }
       } catch {
         // non-JSON output line
@@ -1009,6 +1078,60 @@ async function runSingleAttempt({
       stdinText: briefText,
       harness: 'codex',
       timeoutSec: actor.timeout_sec || 600,
+      stallTimeoutSec: actor.stall_timeout_sec || 180,
+      maxTurns: actor.max_turns || 60,
+    });
+  }
+
+  if (actor.harness === 'claude') {
+    const args = [
+      ...exeRes.prefixArgs,
+      '-p',
+      '--output-format',
+      'stream-json',
+      '--verbose',
+      ...(effectiveModel ? ['--model', effectiveModel] : []),
+      ...(actor.effort ? ['--effort', actor.effort] : []),
+      ...(actor.fallback_model ? ['--fallback-model', actor.fallback_model] : []),
+      ...(actor.read_only
+        ? ['--permission-mode', 'plan', '--disallowedTools', 'Edit,Write,NotebookEdit']
+        : ['--permission-mode', 'bypassPermissions']),
+    ];
+    return spawnMonitoredCli({
+      command: exeRes.command,
+      args,
+      cwd,
+      env,
+      stdinText: briefText,
+      harness: 'claude',
+      timeoutSec: actor.timeout_sec || 900,
+      stallTimeoutSec: actor.stall_timeout_sec || 180,
+      maxTurns: actor.max_turns || 60,
+    });
+  }
+
+  if (actor.harness === 'agy') {
+    const args = [
+      ...exeRes.prefixArgs,
+      '-p',
+      '--output-format',
+      'stream-json',
+      '--disable-slash-commands',
+      ...(effectiveModel ? ['--model', effectiveModel] : []),
+      ...(actor.effort ? ['--effort', actor.effort] : []),
+      ...(actor.agent ? ['--agent', actor.agent] : []),
+      ...(actor.read_only
+        ? ['--mode', 'plan', '--sandbox']
+        : ['--mode', 'auto', '--dangerously-skip-permissions']),
+    ];
+    return spawnMonitoredCli({
+      command: exeRes.command,
+      args,
+      cwd,
+      env,
+      stdinText: briefText,
+      harness: 'agy',
+      timeoutSec: actor.timeout_sec || 900,
       stallTimeoutSec: actor.stall_timeout_sec || 180,
       maxTurns: actor.max_turns || 60,
     });
