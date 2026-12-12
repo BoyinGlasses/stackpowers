@@ -1275,6 +1275,10 @@ export async function execSwarmTask({
   };
 }
 
+function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, Math.max(0, Number(ms) || 0)));
+}
+
 export async function runSwarm({
   repoDir,
   graphPath = null,
@@ -1284,6 +1288,8 @@ export async function runSwarm({
   workerSpec = null,
   reviewerSpec = null,
   maxConcurrency = null,
+  staggerMs = null,
+  backoffMs = null,
   noPilot = false,
   maxRounds = 12,
   worktreeRoot = null,
@@ -1324,9 +1330,23 @@ export async function runSwarm({
   });
   if (!profRes.ok) return profRes;
   const defaultConc = Math.max(1, Number(maxConcurrency) || profRes.profiles.defaults?.max_concurrency || 3);
+  const configuredStaggerMs =
+    staggerMs !== null && staggerMs !== undefined
+      ? Math.max(0, Number(staggerMs) || 0)
+      : typeof mockHandler === 'function'
+        ? 0
+        : profRes.profiles.defaults?.stagger_ms ?? 1000;
+  const configuredBackoffMs =
+    backoffMs !== null && backoffMs !== undefined
+      ? Math.max(0, Number(backoffMs) || 0)
+      : typeof mockHandler === 'function'
+        ? 0
+        : profRes.profiles.defaults?.backoff_ms ?? 3000;
 
   const inFlight = new Map(); // taskId -> Promise<{ taskId, result }>
   const results = [];
+  let activeConcCap = defaultConc;
+  let backoffEvents = 0;
   let rounds = 0;
   let held = false;
 
@@ -1379,15 +1399,20 @@ export async function runSwarm({
 
     const acceptedCount = graph.nodes.filter((n) => n && SATISFIED_STATES.has(n.state)).length;
     const pilotMode = !noPilot && graph.nodes.length >= 3 && acceptedCount === 0;
-    const cap = pilotMode ? 1 : defaultConc;
+    const cap = pilotMode ? 1 : activeConcCap;
 
     const readyQueue = computeReadyQueue(graph, { repoDir: absRepo }).ready;
     const retryQueue = graph.nodes.filter((n) => n && n.state === 'NEEDS_FIX').map((n) => n.id);
     const runnable = [...new Set([...readyQueue, ...retryQueue])].filter((id) => !inFlight.has(id));
 
+    let launchedInWave = 0;
     while (inFlight.size < cap && runnable.length > 0) {
+      if (launchedInWave > 0 && configuredStaggerMs > 0) {
+        await sleepMs(configuredStaggerMs);
+      }
       const nextId = runnable.shift();
       launchSlot(nextId);
+      launchedInWave++;
     }
 
     if (inFlight.size === 0) break;
@@ -1397,6 +1422,29 @@ export async function runSwarm({
     inFlight.delete(finished.taskId);
     results.push(finished);
     rounds++;
+
+    const dispStatus = finished.result?.dispatch?.status || finished.worker_result?.dispatch?.status;
+    if (dispStatus === 'infra_failed' || finished.result?.code === 'WORKER_INFRA_FAILED') {
+      const prevCap = activeConcCap;
+      activeConcCap = Math.max(1, Math.floor(activeConcCap / 2));
+      backoffEvents++;
+      recordDispatchEvent(ledgerPath, {
+        kind: 'ADAPTIVE_BACKOFF',
+        graph_id: graph.graph_id,
+        task_id: finished.taskId,
+        role: 'orchestrator',
+        tier: 'T0',
+        actor: 'swarm-scheduler',
+        status: 'infra_failed',
+        summary: `Infra/429 detected; reduced concurrency cap ${prevCap} -> ${activeConcCap}`,
+        refs: { prev_cap: prevCap, new_cap: activeConcCap, backoff_ms: configuredBackoffMs },
+      });
+      if (configuredBackoffMs > 0) {
+        await sleepMs(configuredBackoffMs);
+      }
+    } else if (finished.result?.ok === true && activeConcCap < defaultConc) {
+      activeConcCap = Math.min(defaultConc, activeConcCap + 1);
+    }
   }
 
   // Drain any remaining in-flight slots cleanly (e.g. if Andon hold tripped mid-wave)
@@ -1419,6 +1467,8 @@ export async function runSwarm({
     held,
     all_accepted: allAccepted,
     rounds_completed: rounds,
+    concurrency_final: activeConcCap,
+    adaptive_backoffs: backoffEvents,
     node_states: finalGraph.nodes.map((n) => ({ id: n.id, state: n.state, owner: n.owner, evidence_ref: n.evidence_ref })),
     results,
     budget,
