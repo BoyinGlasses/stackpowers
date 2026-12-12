@@ -217,22 +217,37 @@ function buildPrioritySections({ taskId, checkpoint, contract, taskGraph, ledger
     sections.push({ name: 'verified_state', text: lines.join('\n') });
   }
 
-  // 8. Recent Swarm Context & Failure Summary (bounded <=1024 bytes, wrapped as untrusted data)
-  const relevantIds = new Set([taskId, ...(Array.isArray(activeNode?.depends_on) ? activeNode.depends_on : [])]);
-  const filteredEvents = Array.isArray(ledgerRecords)
-    ? ledgerRecords.filter((r) => r && relevantIds.has(r.task_id)).slice(-5)
-    : [];
+  // 8. Recent Swarm Context, Parent WORKER_NOTE Handoffs, Steer Notes & Failure Summary (bounded, untrusted data)
+  const parentIds = new Set(Array.isArray(activeNode?.depends_on) ? activeNode.depends_on : []);
+  const relevantIds = new Set([taskId, ...parentIds]);
+  const allLedger = Array.isArray(ledgerRecords) ? ledgerRecords : [];
+  const latestSteer = [...allLedger].reverse().find((r) => r && r.task_id === taskId && r.kind === 'NOTE' && r.refs?.steer);
+  const handoffByParent = new Map();
+  for (const r of allLedger) {
+    if (r && r.kind === 'WORKER_NOTE' && parentIds.has(r.task_id) && isNonEmptyString(r.summary)) {
+      handoffByParent.set(r.task_id, r);
+    }
+  }
+  const filteredEvents = allLedger
+    .filter((r) => r && relevantIds.has(r.task_id) && r.kind !== 'WORKER_NOTE' && !(r.kind === 'NOTE' && r.refs?.steer))
+    .slice(-5);
   const cleanFailure = isNonEmptyString(failureSummary) ? sanitizeSecrets(failureSummary.trim()) : null;
-  if (filteredEvents.length > 0 || cleanFailure) {
+  if (latestSteer || handoffByParent.size > 0 || filteredEvents.length > 0 || cleanFailure) {
     const bodyLines = [];
+    if (latestSteer && isNonEmptyString(latestSteer.summary)) {
+      bodyLines.push(`Orchestrator Steer: ${truncateUtf8(sanitizeSecrets(latestSteer.summary.trim()), 360)}`);
+    }
     if (cleanFailure) {
       bodyLines.push(`Last Failure: ${truncateUtf8(cleanFailure, 512)}`);
+    }
+    for (const [pid, noteEv] of handoffByParent.entries()) {
+      bodyLines.push(`Parent Handoff [${pid}] (${noteEv.actor || 'worker'}): ${truncateUtf8(sanitizeSecrets(noteEv.summary.trim()), 260)}`);
     }
     for (const ev of filteredEvents) {
       const sum = sanitizeSecrets(String(ev.summary || ev.status || ev.kind || ''));
       bodyLines.push(`- #${ev.seq ?? '-'} [${ev.task_id}] ${ev.kind || 'EVENT'} (${ev.actor || '-'}): ${truncateUtf8(sum, 140)}`);
     }
-    const boundedBody = truncateUtf8(bodyLines.join('\n'), 900);
+    const boundedBody = truncateUtf8(bodyLines.join('\n'), 960);
     sections.push({
       name: 'swarm_context',
       text: [
