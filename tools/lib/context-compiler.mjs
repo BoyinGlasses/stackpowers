@@ -231,21 +231,26 @@ function buildPrioritySections({ taskId, checkpoint, contract, taskGraph, ledger
   const filteredEvents = allLedger
     .filter((r) => r && relevantIds.has(r.task_id) && r.kind !== 'WORKER_NOTE' && !(r.kind === 'NOTE' && r.refs?.steer))
     .slice(-5);
-  const cleanFailure = isNonEmptyString(failureSummary) ? sanitizeSecrets(failureSummary.trim()) : null;
+  const neutralizeTags = (s) =>
+    sanitizeSecrets(String(s || ''))
+      .replace(/<\/?untrusted_artifact\b[^>]*>/gi, '[untrusted_artifact]')
+      .replace(/\r?\n+/g, ' ')
+      .trim();
+  const cleanFailure = isNonEmptyString(failureSummary) ? neutralizeTags(failureSummary) : null;
   if (latestSteer || handoffByParent.size > 0 || filteredEvents.length > 0 || cleanFailure) {
     const bodyLines = [];
     if (latestSteer && isNonEmptyString(latestSteer.summary)) {
-      bodyLines.push(`Orchestrator Steer: ${truncateUtf8(sanitizeSecrets(latestSteer.summary.trim()), 360)}`);
+      bodyLines.push(`Orchestrator Steer: ${truncateUtf8(neutralizeTags(latestSteer.summary), 360)}`);
     }
     if (cleanFailure) {
       bodyLines.push(`Last Failure: ${truncateUtf8(cleanFailure, 512)}`);
     }
     for (const [pid, noteEv] of handoffByParent.entries()) {
-      bodyLines.push(`Parent Handoff [${pid}] (${noteEv.actor || 'worker'}): ${truncateUtf8(sanitizeSecrets(noteEv.summary.trim()), 260)}`);
+      bodyLines.push(`Parent Handoff [${pid}] (${neutralizeTags(noteEv.actor || 'worker')}): ${truncateUtf8(neutralizeTags(noteEv.summary), 260)}`);
     }
     for (const ev of filteredEvents) {
-      const sum = sanitizeSecrets(String(ev.summary || ev.status || ev.kind || ''));
-      bodyLines.push(`- #${ev.seq ?? '-'} [${ev.task_id}] ${ev.kind || 'EVENT'} (${ev.actor || '-'}): ${truncateUtf8(sum, 140)}`);
+      const sum = neutralizeTags(ev.summary || ev.status || ev.kind || '');
+      bodyLines.push(`- #${ev.seq ?? '-'} [${ev.task_id}] ${ev.kind || 'EVENT'} (${neutralizeTags(ev.actor || '-')}): ${truncateUtf8(sum, 140)}`);
     }
     const boundedBody = truncateUtf8(bodyLines.join('\n'), 960);
     sections.push({
