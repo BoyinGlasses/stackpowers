@@ -26,6 +26,7 @@ Honest, evidence-backed compatibility matrix for Stackpowers across locally test
 
 - **Baseline evaluation scope:** `sp eval baseline` is a deterministic `T0` guardrail ablation comparing plain `node --test` (`baseline_unit_only`) against Stackpowers CLI guardrails; upstream frameworks (`superpowers` and `pstack`) remain `not-executed` until controlled live LLM A/B trials run.
 - **Orchestration & shipping scope:** Orchestration (`sp graph`, `sp task`) and shipping (`sp integration`) are currently verified via deterministic `T0` CLI tests and local git repositories; live multi-subagent host sessions and remote GitHub/GitLab forge PR/CI integration remain unverified in the offline test environment.
+- **Cross-harness pure-CLI dispatch (`sp swarm`):** `sp route-preflight` and `sp swarm doctor` report 3-state `dispatch_capabilities` (`absent | binary-only | live-smoke-verified`) with direct Windows executable unwrapping (no `cmd.exe /d /c`), strictly separating CLI worker dispatch probes from host plugin status (e.g., `opencode` host plugin remains `unverified-live` until live plugin eval runs). `background_wake_daemon` remains `false`.
 - **Live transcript snapshot caveat:** `evals/transcripts/summary.json` was recorded at commit `481c5a6` (`codex` and `agy` passed local CLI checks while `claude` recorded `BLOCKED` on `401 authentication_failed`) and requires a fresh rerun with valid credentials and isolated plugin loading at current `HEAD`.
 
 ## E10 Honest Degradation & Fallback Rules
@@ -42,4 +43,5 @@ Honest, evidence-backed compatibility matrix for Stackpowers across locally test
 - [Checkpoint & Resume Playbook](../playbooks/checkpoint-resume.md)
 - [Model & Reasoning Routing Playbook](../playbooks/model-routing.md)
 - [Execution Routing Playbook](../playbooks/execution-routing.md)
+- [Cross-Harness Swarm Playbook](../playbooks/cross-harness-swarm.md)
 - Deterministic host probes: [`tools/lib/trigger-lint.mjs`](../tools/lib/trigger-lint.mjs), [`tools/lib/budget.mjs`](../tools/lib/budget.mjs)
