@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://stackpowers.dev/schemas/dispatch-record.schema.json",
+  "title": "Stackpowers Swarm Dispatch & Ledger Record",
+  "description": "Immutable append-only NDJSON record capturing physical cross-harness CLI invocations, T0 gate verdicts, E03 premise breaker triggers, and E11 telemetry.",
+  "type": "object",
+  "required": ["seq", "ts", "kind", "graph_id", "task_id"],
+  "properties": {
+    "seq": { "type": "integer", "minimum": 1 },
+    "ts": { "type": "string", "minLength": 1 },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "SWARM_PREPARED",
+        "DISPATCH_STARTED",
+        "DISPATCH_RESULT",
+        "T0_GATE_PASS",
+        "T0_GATE_FAIL",
+        "PREMISE_BREAKER_TRIPPED",
+        "REVIEW_VERDICT",
+        "TASK_ACCEPTED",
+        "ANDON_HOLD",
+        "MERGED",
+        "NOTE"
+      ]
+    },
+    "graph_id": { "type": "string", "minLength": 1 },
+    "task_id": { "type": "string", "minLength": 1 },
+    "dispatch_id": { "type": ["string", "null"] },
+    "parent_dispatch_id": { "type": ["string", "null"] },
+    "attempt": { "type": ["integer", "null"], "minimum": 1 },
+    "attempt_kind": { "type": ["string", "null"], "enum": ["primary", "retry", "infra_fallback", null] },
+    "role": { "type": ["string", "null"] },
+    "tier": { "type": ["string", "null"], "enum": ["T0", "T1", "T2", "T3", "T4", null] },
+    "actor": { "type": ["string", "null"] },
+    "harness": { "type": ["string", "null"] },
+    "model": { "type": ["string", "null"] },
+    "status": {
+      "type": ["string", "null"],
+      "enum": ["ok", "failed", "infra_failed", "timeout", "stalled", "max_turns", "blocked", null]
+    },
+    "summary": { "type": "string" },
+    "tokens_in": {
+      "oneOf": [
+        { "type": "number", "exclusiveMinimum": 0 },
+        { "type": "string", "const": "unavailable" }
+      ]
+    },
+    "tokens_out": {
+      "oneOf": [
+        { "type": "number", "exclusiveMinimum": 0 },
+        { "type": "string", "const": "unavailable" }
+      ]
+    },
+    "cost_usd": {
+      "oneOf": [
+        { "type": "number", "exclusiveMinimum": 0 },
+        { "type": "string", "const": "unavailable" }
+      ]
+    },
+    "duration_ms": {
+      "oneOf": [
+        { "type": "number", "minimum": 0 },
+        { "type": "string", "const": "unavailable" }
+      ]
+    },
+    "failure_premise": { "type": ["string", "null"] },
+    "refs": { "type": "object", "additionalProperties": true }
+  },
+  "additionalProperties": true
+}
