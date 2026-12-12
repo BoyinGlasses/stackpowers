@@ -142,6 +142,33 @@ function isDeferredWorkFile(absPath, repoRoot) {
   return rel === '.stackpowers/deferred-work.md' || rel === 'deferred-work.md';
 }
 
+function resolveLinkedWorktreeMainRoot(worktreeDir) {
+  try {
+    const dotGit = path.join(worktreeDir, '.git');
+    const st = fs.statSync(dotGit);
+    if (!st.isFile()) return null;
+    const raw = fs.readFileSync(dotGit, 'utf8');
+    const match = raw.match(/^\s*gitdir:\s*(.+?)\s*$/im);
+    if (!match) return null;
+    const gitDir = path.resolve(worktreeDir, match[1].trim());
+    const commonDirFile = path.join(gitDir, 'commondir');
+    let commonDir = gitDir;
+    if (fs.existsSync(commonDirFile)) {
+      const commonRel = fs.readFileSync(commonDirFile, 'utf8').trim();
+      if (commonRel) {
+        commonDir = path.resolve(gitDir, commonRel);
+      }
+    }
+    const candidateRoot = path.dirname(commonDir);
+    if (candidateRoot && candidateRoot !== worktreeDir && fs.existsSync(path.join(candidateRoot, '.stackpowers', 'contract.json'))) {
+      return candidateRoot;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function findContractRepoRoot(startDir) {
   if (!startDir) return null;
   let cur = path.resolve(startDir);
@@ -150,7 +177,7 @@ export function findContractRepoRoot(startDir) {
       return cur;
     }
     if (fs.existsSync(path.join(cur, '.git'))) {
-      return null;
+      return resolveLinkedWorktreeMainRoot(cur);
     }
     const parent = path.dirname(cur);
     if (parent === cur) return null;
@@ -454,14 +481,39 @@ function resolveRepoGitHead(repoDir) {
   const absRepo = path.resolve(repoDir);
   try {
     const dotGit = path.join(absRepo, '.git');
-    if (fs.existsSync(dotGit) && fs.statSync(dotGit).isDirectory()) {
-      const headRaw = fs.readFileSync(path.join(dotGit, 'HEAD'), 'utf8').trim();
-      if (/^[0-9a-f]{40,64}$/i.test(headRaw)) return headRaw;
-      if (headRaw.startsWith('ref:')) {
-        const refPath = path.join(dotGit, headRaw.slice(4).trim());
-        if (fs.existsSync(refPath)) {
-          const sha = fs.readFileSync(refPath, 'utf8').trim();
-          if (/^[0-9a-f]{40,64}$/i.test(sha)) return sha;
+    if (fs.existsSync(dotGit)) {
+      const st = fs.statSync(dotGit);
+      let gitDir = null;
+      let commonDir = null;
+      if (st.isDirectory()) {
+        gitDir = dotGit;
+        commonDir = dotGit;
+      } else if (st.isFile()) {
+        const raw = fs.readFileSync(dotGit, 'utf8');
+        const match = raw.match(/^\s*gitdir:\s*(.+?)\s*$/im);
+        if (match) {
+          gitDir = path.resolve(absRepo, match[1].trim());
+          commonDir = gitDir;
+          const commonFile = path.join(gitDir, 'commondir');
+          if (fs.existsSync(commonFile)) {
+            const rel = fs.readFileSync(commonFile, 'utf8').trim();
+            if (rel) commonDir = path.resolve(gitDir, rel);
+          }
+        }
+      }
+      if (gitDir) {
+        const headRaw = fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf8').trim();
+        if (/^[0-9a-f]{40,64}$/i.test(headRaw)) return headRaw;
+        if (headRaw.startsWith('ref:')) {
+          const refRel = headRaw.slice(4).trim();
+          for (const base of [gitDir, commonDir]) {
+            if (!base) continue;
+            const refPath = path.join(base, refRel);
+            if (fs.existsSync(refPath)) {
+              const sha = fs.readFileSync(refPath, 'utf8').trim();
+              if (/^[0-9a-f]{40,64}$/i.test(sha)) return sha;
+            }
+          }
         }
       }
     }
@@ -655,9 +707,10 @@ function resolveDagNodeContext(node, repoRoot, fallbackContract) {
   let nodeContract = fallbackContract;
   if (typeof node?.contract_ref === 'string' && node.contract_ref.trim()) {
     const cRef = node.contract_ref.trim();
+    // Always prioritize control-plane repoRoot over worker wtDir so workers cannot tamper with contract authority.
     const candidates = path.isAbsolute(cRef)
       ? [path.resolve(cRef)]
-      : [...(wtDir ? [path.resolve(wtDir, cRef)] : []), path.resolve(repoRoot, cRef)];
+      : [path.resolve(repoRoot, cRef), ...(wtDir ? [path.resolve(wtDir, cRef)] : [])];
     for (const c of candidates) {
       try {
         if (fs.existsSync(c) && fs.statSync(c).isFile()) {
@@ -967,9 +1020,11 @@ export async function evaluateGateHook({
         break;
       }
     }
-    if (typeof args?.verify === 'string' && args.verify.trim()) {
-      const entryCwd = typeof args?.cwd === 'string' && args.cwd.trim() ? path.resolve(effectiveCwd, args.cwd.trim()) : effectiveCwd;
-      commandEntries.push({ command: args.verify.trim(), cwd: entryCwd });
+    for (const verifyKey of ['verify', 'verify_cmd']) {
+      if (typeof args?.[verifyKey] === 'string' && args[verifyKey].trim()) {
+        const entryCwd = typeof args?.cwd === 'string' && args.cwd.trim() ? path.resolve(effectiveCwd, args.cwd.trim()) : effectiveCwd;
+        commandEntries.push({ command: args[verifyKey].trim(), cwd: entryCwd });
+      }
     }
     if (Array.isArray(args?.commands)) {
       const topBatchCwd = typeof args?.cwd === 'string' && args.cwd.trim() ? path.resolve(effectiveCwd, args.cwd.trim()) : effectiveCwd;
@@ -1020,6 +1075,44 @@ export async function evaluateGateHook({
             mode,
             reason: `E15: Active contract "${contract.id || 'current'}" is read-only (endpoint=${contract.endpoint}); file modification via ${toolName || 'write tool'} is forbidden.`,
           });
+        }
+      }
+
+      // E09 orchestrator-no-worker-code: block direct product edits in main repoRoot while active worker worktrees own slices
+      if (writeTargets.length > 0) {
+        const activeGraph = loadTaskGraphSafe(repoRoot);
+        const activeWorkerNodes = Array.isArray(activeGraph?.nodes)
+          ? activeGraph.nodes.filter(
+              (n) =>
+                n &&
+                ['RUNNING', 'VERIFYING', 'NEEDS_FIX'].includes(n.state) &&
+                typeof n.worktree === 'string' &&
+                n.worktree.trim().length > 0,
+            )
+          : [];
+        if (activeWorkerNodes.length > 0) {
+          const normKey = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
+          const repoKey = normKey(repoRoot);
+          const wtKeys = activeWorkerNodes.map((n) =>
+            normKey(path.isAbsolute(n.worktree.trim()) ? n.worktree.trim() : path.resolve(repoRoot, n.worktree.trim())),
+          );
+          const insideRoot = (targetKey, baseKey) => targetKey === baseKey || targetKey.startsWith(`${baseKey}${path.sep}`);
+          const violatesOrchestratorBoundary = writeTargets.some((targetPath) => {
+            const tKey = normKey(targetPath);
+            if (!insideRoot(tKey, repoKey)) return false;
+            if (wtKeys.some((wk) => insideRoot(tKey, wk))) return false;
+            const rel = path.relative(repoRoot, targetPath).replace(/\\/g, '/');
+            if (rel === '.stackpowers' || rel.startsWith('.stackpowers/')) return false;
+            return true;
+          });
+          if (violatesOrchestratorBoundary) {
+            return formatHookVerdict({
+              host,
+              eventName,
+              mode,
+              reason: `E09 (orchestrator-no-worker-code): Active swarm DAG "${activeGraph.graph_id || 'current'}" has active worker worktrees; orchestrator must not modify product files directly in main repo root.`,
+            });
+          }
         }
       }
       if (commandEntries.length === 0) return allowPayload;
