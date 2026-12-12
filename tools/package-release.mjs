@@ -301,7 +301,7 @@ function stageOpencodeBundle(srcRoot, dstRoot, outDirAbs) {
   finalizeHostBundle(dstRoot, 'opencode');
 }
 
-function stageCursorBundle(srcRoot, dstRoot, outDirAbs, resolvedVersion = '0.2.1') {
+function stageCursorBundle(srcRoot, dstRoot, outDirAbs, resolvedVersion = '0.3.0') {
   fs.rmSync(dstRoot, { recursive: true, force: true });
   copyCommonContent(srcRoot, dstRoot, outDirAbs, { host: 'cursor' });
 
@@ -642,7 +642,7 @@ export function packageRelease({
   }
 
   const pkg = JSON.parse(fs.readFileSync(path.join(resolvedRoot, 'package.json'), 'utf8'));
-  const resolvedVersion = version || pkg.version || '0.2.1';
+  const resolvedVersion = version || pkg.version || '0.3.0';
   const resolvedOut = path.resolve(outDir || path.join(resolvedRoot, 'dist'));
   fs.mkdirSync(resolvedOut, { recursive: true });
 
