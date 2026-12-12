@@ -1,5 +1,6 @@
 import { checkFreshness, resolveContractOwners, validateReceipt } from './evidence.mjs';
 import { detectHostCapabilities } from './trigger-lint.mjs';
+import { readNdjsonSafe } from './store-lock.mjs';
 
 export const TELEMETRY_UNAVAILABLE = 'unavailable';
 
@@ -566,8 +567,129 @@ export function routeBudget({
   };
 }
 
-export function generateBudgetReport({ metrics = null } = {}) {
-  const cost = computeCostMetrics(metrics);
+function isStrictPositiveNumber(v) {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0;
+}
+
+export function aggregateDispatchLedger(records = []) {
+  const rows = Array.isArray(records) ? records.filter((r) => isPlainObject(r)) : [];
+  const invocations = rows.filter(
+    (r) => r.kind === 'DISPATCH_RESULT' || (typeof r.dispatch_id === 'string' && typeof r.role === 'string' && r.tier !== 'T0'),
+  );
+
+  const stageTotals = { coord: 0, impl: 0, verify: 0, review: 0, repair: 0 };
+  const stageMissing = { coord: false, impl: false, verify: false, review: false, repair: false };
+  const missingCostActors = new Set();
+  const acceptedTasks = new Set();
+  let observedPartialCost = 0;
+  let hasObservedCost = false;
+  let tokensInSum = 0;
+  let tokensInMissing = invocations.length === 0;
+  let tokensOutSum = 0;
+  let tokensOutMissing = invocations.length === 0;
+  let durationMsSum = 0;
+  let durationMissing = invocations.length === 0;
+  let retryCount = 0;
+  let fallbackCount = 0;
+
+  for (const r of rows) {
+    if (r.kind === 'TASK_ACCEPTED' || r.kind === 'MERGED') {
+      if (typeof r.task_id === 'string' && r.task_id.trim()) acceptedTasks.add(r.task_id.trim());
+    } else if (r.kind === 'REVIEW_VERDICT' && r.refs?.verdict === 'PASS' && typeof r.task_id === 'string') {
+      acceptedTasks.add(r.task_id.trim());
+    }
+  }
+
+  for (const inv of invocations) {
+    const role = String(inv.role || '').toLowerCase();
+    const attemptKind = String(inv.attempt_kind || 'primary').toLowerCase();
+    if (attemptKind === 'retry') retryCount++;
+    if (attemptKind === 'infra_fallback') fallbackCount++;
+
+    const stage =
+      role === 'orchestrator'
+        ? 'coord'
+        : role === 'reviewer'
+          ? 'review'
+          : role === 'verifier'
+            ? 'verify'
+            : attemptKind === 'retry'
+              ? 'repair'
+              : 'impl';
+
+    if (isStrictPositiveNumber(inv.tokens_in)) tokensInSum += inv.tokens_in;
+    else tokensInMissing = true;
+
+    if (isStrictPositiveNumber(inv.tokens_out)) tokensOutSum += inv.tokens_out;
+    else tokensOutMissing = true;
+
+    if (isFiniteNonNeg(inv.duration_ms)) durationMsSum += inv.duration_ms;
+    else durationMissing = true;
+
+    if (inv.tier !== 'T0') {
+      if (isStrictPositiveNumber(inv.cost_usd)) {
+        observedPartialCost += inv.cost_usd;
+        hasObservedCost = true;
+        stageTotals[stage] += inv.cost_usd;
+      } else {
+        stageMissing[stage] = true;
+        missingCostActors.add(String(inv.actor || inv.harness || role || 'unknown'));
+      }
+    }
+  }
+
+  const allCostsPresent = invocations.length > 0 && missingCostActors.size === 0;
+  const acceptedCount = acceptedTasks.size;
+  const costPerAcceptedPr =
+    allCostsPresent && acceptedCount > 0 ? Number((observedPartialCost / acceptedCount).toFixed(6)) : TELEMETRY_UNAVAILABLE;
+
+  const stageBreakdown = {
+    allPresent: allCostsPresent,
+    coord: stageMissing.coord ? TELEMETRY_UNAVAILABLE : Number(stageTotals.coord.toFixed(6)),
+    impl: stageMissing.impl ? TELEMETRY_UNAVAILABLE : Number(stageTotals.impl.toFixed(6)),
+    verify: stageMissing.verify ? TELEMETRY_UNAVAILABLE : Number(stageTotals.verify.toFixed(6)),
+    review: stageMissing.review ? TELEMETRY_UNAVAILABLE : Number(stageTotals.review.toFixed(6)),
+    repair: stageMissing.repair ? TELEMETRY_UNAVAILABLE : Number(stageTotals.repair.toFixed(6)),
+    total: allCostsPresent ? Number(observedPartialCost.toFixed(6)) : TELEMETRY_UNAVAILABLE,
+  };
+
+  return {
+    invocations_count: invocations.length,
+    accepted_tasks: acceptedCount,
+    retries: retryCount,
+    infra_fallbacks: fallbackCount,
+    cost_per_accepted_pr: costPerAcceptedPr,
+    observed_partial_cost_usd: hasObservedCost ? Number(observedPartialCost.toFixed(6)) : TELEMETRY_UNAVAILABLE,
+    missing_cost_actors: [...missingCostActors].sort(),
+    metrics: {
+      tokens_in: tokensInMissing ? TELEMETRY_UNAVAILABLE : tokensInSum,
+      tokens_out: tokensOutMissing ? TELEMETRY_UNAVAILABLE : tokensOutSum,
+      cost_usd: allCostsPresent ? Number(observedPartialCost.toFixed(6)) : TELEMETRY_UNAVAILABLE,
+      duration_ms: durationMissing ? TELEMETRY_UNAVAILABLE : durationMsSum,
+      retries: retryCount,
+    },
+    stage_breakdown: stageBreakdown,
+  };
+}
+
+export function generateBudgetReport({ metrics = null, ledgerRecords = null, ledgerPath = null } = {}) {
+  let ledgerSummary = null;
+  if (Array.isArray(ledgerRecords)) {
+    ledgerSummary = aggregateDispatchLedger(ledgerRecords);
+  } else if (typeof ledgerPath === 'string' && ledgerPath.trim()) {
+    ledgerSummary = aggregateDispatchLedger(readNdjsonSafe(ledgerPath.trim()).records);
+  }
+
+  const cost = ledgerSummary
+    ? {
+        cost_per_accepted_pr: ledgerSummary.cost_per_accepted_pr,
+        metrics: ledgerSummary.metrics,
+        comparison: null,
+        stage_breakdown: ledgerSummary.stage_breakdown,
+        human_effort: null,
+      }
+    : computeCostMetrics(metrics);
+
   const notes = [
     'Missing or unmeasured telemetry is strictly reported as "unavailable", never 0 or null.',
     'Cost per accepted PR accounts for coordination, implementation, verification, review, and retry/repair overhead.',
@@ -577,6 +699,18 @@ export function generateBudgetReport({ metrics = null } = {}) {
     exitCode: 0,
     status: 'OK',
     ...cost,
+    ...(ledgerSummary
+      ? {
+          ledger: {
+            invocations_count: ledgerSummary.invocations_count,
+            accepted_tasks: ledgerSummary.accepted_tasks,
+            retries: ledgerSummary.retries,
+            infra_fallbacks: ledgerSummary.infra_fallbacks,
+            observed_partial_cost_usd: ledgerSummary.observed_partial_cost_usd,
+            missing_cost_actors: ledgerSummary.missing_cost_actors,
+          },
+        }
+      : {}),
     notes,
   };
 }
