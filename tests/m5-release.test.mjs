@@ -194,7 +194,10 @@ test('Positive release packaging with spaced --out path and --verify-hosts passe
   const codexHostDir = path.join(outDir, 'hosts', 'codex');
   const codexPlugin = JSON.parse(fs.readFileSync(path.join(codexHostDir, '.codex-plugin', 'plugin.json'), 'utf8'));
   const codexMarket = JSON.parse(fs.readFileSync(path.join(codexHostDir, '.agents', 'plugins', 'marketplace.json'), 'utf8'));
-  assert.deepEqual(codexPlugin.hooks, {});
+  assert.equal(codexPlugin.hooks, './hooks/codex-hooks.json');
+  assert.ok(fs.existsSync(path.resolve(codexHostDir, codexPlugin.hooks)));
+  assert.ok(fs.existsSync(path.join(codexHostDir, 'hooks', 'gate-hook.mjs')));
+  assert.ok(!fs.existsSync(path.join(codexHostDir, 'hooks', 'hooks.json')));
   assert.equal(fs.existsSync(path.resolve(codexHostDir, codexPlugin.skills)), true);
   assert.ok(Array.isArray(codexMarket.plugins) && codexMarket.plugins.length >= 1);
 

@@ -46,7 +46,7 @@ agy plugin validate /path/to/stackpowers
 
 ### Codex CLI
 
-Manifests live at `.codex-plugin/plugin.json` and `.agents/plugins/marketplace.json`. The plugin manifest sets `"skills": "./skills/"` and `"hooks": {}` so Codex loads Stackpowers skills directly without executing Claude's `hooks/hooks.json`.
+Manifests live at `.codex-plugin/plugin.json` and `.agents/plugins/marketplace.json`. The plugin manifest sets `"skills": "./skills/"` and `"hooks": "./hooks/codex-hooks.json"` so Codex loads Stackpowers skills directly without executing Claude's `hooks/hooks.json`. After refreshing a manual local install, review both hooks in **Settings > Hooks**. See `adapters/codex/README.md` for verification and limitations.
 
 ### OpenCode
 
@@ -129,7 +129,7 @@ Manifest files alone do not prove runtime compatibility, and `BLOCKED` never cou
 |---|---|---|---|---|
 | Claude Code (`claude`) | `manifest-and-hook-validated` (`2.1.325`) | `.claude-plugin/{plugin,marketplace}.json`, `hooks/hooks.json`, `hooks/session-start.mjs` | `claude plugin validate --profile directory --strict --json .` exits `0` (`0` errors, `0` warnings) and `hooks/session-start.mjs` emits `hookSpecificOutput`-only payload. Live LLM session in `evals/transcripts/claude-session.json` recorded `verdict: "BLOCKED"` due to `401 authentication_failed` (`BLOCKED != PASS`), awaiting an authenticated isolated rerun. | `adapters/claude/README.md` |
 | Antigravity (`agy`) | `live-tested` (`1.5.24`) | `plugin.json`, `hooks.json`, `rules/stackpowers.md`, `hooks/session-start.mjs` | `agy plugin validate --json .` exits `0` (`0` errors). Co-hosted Claude `hooks/hooks.json` produces 1 warning at repo root under `--strict`; the `hosts/agy` release bundle excludes it and passes `--strict` with `0` warnings. | `adapters/agy/README.md` |
-| Codex CLI (`codex`) | `live-tested` (`0.172.0`) | `.codex-plugin/plugin.json`, `.agents/plugins/marketplace.json` | `codex exec` runs live; `"hooks": {}` blocks auto-loading Claude hooks. `multi_agent` is deprecated and `codex plugin list` timed out locally (`>60s`). | `adapters/codex/README.md` |
+| Codex CLI (`codex`) | `live-tested` (`0.172.0`) | `.codex-plugin/plugin.json`, `.agents/plugins/marketplace.json` | `codex exec` runs live; `"hooks": "./hooks/codex-hooks.json"` selects local PreToolUse/Stop gates (fixture-tested, not live-verified). `multi_agent` is deprecated and `codex plugin list` timed out locally (`>60s`). | `adapters/codex/README.md` |
 | OpenCode (`opencode`) | `unverified-live` | `package.json`, `index.js`, `.opencode/plugins/stackpowers.js` | Dual V1/V2 ESM exports pass local Node unit tests. `opencode-cli.exe` is absent in the test environment; semantic routing returns exit `2` (`BLOCKED`). | `adapters/opencode/README.md` |
 | Cursor (`cursor`) | `unverified-live` (`static-packaged`; live CLI `unsupported`) | `.cursor-plugin/plugin.json`, `.cursor/rules/stackpowers.mdc` | `hosts/cursor` stages static plugin & `.mdc` rule; `route-preflight` reports `unsupported` and `budget route` exits `2` (`BLOCKED`) until live Cursor transcripts exist. | `adapters/cursor/README.md` |
 

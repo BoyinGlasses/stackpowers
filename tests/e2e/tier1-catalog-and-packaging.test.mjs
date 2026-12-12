@@ -829,7 +829,8 @@ describe('Tier 1 — F16: Hooks, Manifests & Commands', () => {
   it('T1-F16-03 validates Codex manifests (.codex-plugin/plugin.json and .agents/plugins/marketplace.json)', () => {
     const codexPlugin = readJson(path.join(REPO_ROOT, '.codex-plugin', 'plugin.json'));
     assert.equal(codexPlugin.name, 'stackpowers');
-    assert.deepEqual(codexPlugin.hooks, {}, 'Codex plugin must explicitly set hooks: {}');
+    assert.equal(codexPlugin.hooks, './hooks/codex-hooks.json');
+    assert.deepEqual(Object.keys(readJson(path.resolve(REPO_ROOT, codexPlugin.hooks)).hooks).sort(), ['PreToolUse', 'Stop']);
     assert.equal(fs.existsSync(path.resolve(REPO_ROOT, codexPlugin.skills)), true, 'Codex skills path missing');
     assert.equal(
       fs.existsSync(path.resolve(REPO_ROOT, codexPlugin.interface?.logo || '')),

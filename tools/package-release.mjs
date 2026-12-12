@@ -215,7 +215,7 @@ function filterHostCapabilitiesRegistry(dstRoot, host) {
   );
   if (!HOSTS_WITH_SESSION_HOOK.has(host)) {
     excludedPaths.add('hooks/session-start.mjs');
-    if (host !== 'opencode') {
+    if (host !== 'opencode' && host !== 'codex') {
       excludedPaths.add('hooks/gate-hook.mjs');
     }
   }
@@ -285,6 +285,8 @@ function stageCodexBundle(srcRoot, dstRoot, outDirAbs) {
       outDirAbs,
     });
   }
+  copyFileIfPresent(srcRoot, dstRoot, 'hooks/codex-hooks.json');
+  copyFileIfPresent(srcRoot, dstRoot, 'hooks/gate-hook.mjs');
   finalizeHostBundle(dstRoot, 'codex');
 }
 

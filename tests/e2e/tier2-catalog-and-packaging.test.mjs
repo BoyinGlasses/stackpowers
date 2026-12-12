@@ -713,7 +713,7 @@ describe('Tier 2 — F16: Hooks, Manifests & Commands negative & boundary contro
     assert.equal(claudeRes.json?.success, false);
   });
 
-  it('T2-F16-05 non-empty Codex hooks & broken hook target fail sp validate, while missing hooks.json fallback emits {}', (t) => {
+  it('T2-F16-05 inline Codex hooks & broken hook target fail sp validate, while missing hooks.json fallback emits {}', (t) => {
     const tmp = copyFullTempBundle(t, 'sp-e2e-codex-hooks-');
     const codexManifest = readJson(path.join(tmp, '.codex-plugin', 'plugin.json'));
     codexManifest.hooks = { SessionStart: [] };
@@ -730,7 +730,7 @@ describe('Tier 2 — F16: Hooks, Manifests & Commands negative & boundary contro
     const spRes = runSp(['validate', '--root', tmp, '--json']);
     assertSpExecuted(spRes, 'T2-F16-05 sp');
     assert.equal(spRes.status, 1);
-    assert.ok(spRes.json?.errors?.some((e) => e.code === 'CODEX_HOOKS_NOT_EMPTY_OBJECT'));
+    assert.ok(spRes.json?.errors?.some((e) => e.code === 'CODEX_HOOKS_PATH'));
     assert.ok(spRes.json?.errors?.some((e) => e.code === 'E23_HOOK_TARGET'));
 
     const emptyDir = makeTempDir('sp-e2e-hook-empty-', { t });

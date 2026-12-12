@@ -1,0 +1,108 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { validateBundle } from '../tools/lib/manifest-validator.mjs';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
+
+// Run the exact installed command, not just the exported evaluator. The Codex
+// host verifier only checks manifests; no model, CLI or user config is needed.
+test('Codex-only package runs native hook fixtures without Claude bootstrap', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'stackpowers codex #'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const out = path.join(tmp, 'release');
+  const report = JSON.parse(execFileSync(process.execPath, [
+    'tools/package-release.mjs', '--out', out, '--host', 'codex', '--verify-hosts', '--json',
+  ], { cwd: root, encoding: 'utf8' }));
+  assert.equal(report.ok, true);
+  const plugin = path.join(out, 'hosts', 'codex');
+  const manifest = readJson(path.join(plugin, '.codex-plugin', 'plugin.json'));
+  assert.equal(manifest.hooks, './hooks/codex-hooks.json');
+  assert.ok(fs.existsSync(path.join(plugin, manifest.skills, 'using-stackpowers', 'SKILL.md')));
+  assert.ok(!fs.existsSync(path.join(plugin, 'hooks', 'hooks.json')));
+  const file = path.join(plugin, manifest.hooks);
+  const { hooks } = readJson(file);
+  assert.deepEqual(Object.keys(hooks).sort(), ['PreToolUse', 'Stop']);
+  const matcher = new RegExp(hooks.PreToolUse[0].matcher);
+  assert.ok(!matcher.test('Read') && !matcher.test('mcp__other__Read'));
+  const workspace = path.join(tmp, 'workspace');
+  const state = path.join(workspace, '.stackpowers');
+  fs.mkdirSync(state, { recursive: true });
+  const write = (name, data) => fs.writeFileSync(path.join(state, name), JSON.stringify(data));
+  const contract = (endpoint) => write('contract.json', { id: 'codex-test', endpoint, active: true });
+  function run(event, fields = {}, mode = '') {
+    const [group] = hooks[event];
+    if (event === 'PreToolUse') assert.match(fields.tool_name, matcher);
+    const result = spawnSync(group.hooks[0].command, {
+      shell: true, cwd: tmp, encoding: 'utf8', timeout: 10000,
+      input: JSON.stringify({ hook_event_name: event, cwd: workspace, session_id: 'fixture', ...fields }),
+      env: { ...process.env, PLUGIN_ROOT: plugin, AGY_PLUGIN_ROOT: tmp, SP_GATE_HOOK_MODE: mode },
+    });
+    assert.equal(result.status, 0, String(result.error || result.stderr));
+    assert.equal(result.stderr, '');
+    return JSON.parse(result.stdout);
+  }
+  const shell = (command, mode) => run('PreToolUse', { tool_name: 'Bash', tool_input: { command } }, mode);
+  const patch = (body) => run('PreToolUse', {
+    tool_name: 'apply_patch', tool_input: { command: '*** Begin Patch\n' + body + '\n*** End Patch' },
+  });
+  function denied(payload, reason) {
+    assert.equal(payload.hookSpecificOutput?.hookEventName, 'PreToolUse');
+    assert.equal(payload.hookSpecificOutput?.permissionDecision, 'deny');
+    assert.match(payload.hookSpecificOutput.permissionDecisionReason, reason);
+  }
+
+  await t.test('no active contract yields one empty verdict per event', () => {
+    assert.deepEqual(shell('git push origin main'), {});
+    assert.deepEqual(run('Stop'), {});
+  });
+  await t.test('Bash uses command; warns without granting permissions', () => {
+    contract('implement-and-verify');
+    assert.deepEqual(shell('git status'), {});
+    denied(shell('git push origin main'), /missing evidence receipt/i);
+    const warning = shell('git push origin main', 'warn');
+    assert.match(warning.hookSpecificOutput.additionalContext, /Gate Warning/);
+    assert.ok(!('permissionDecision' in warning.hookSpecificOutput));
+    assert.deepEqual(shell('git push origin main', 'off'), {});
+  });
+  await t.test('patch paths include move destinations, deletions and large payloads', () => {
+    contract('review');
+    const deferred = '*** Add File: .stackpowers/deferred-work.md\n+later';
+    assert.deepEqual(patch(deferred), {});
+    denied(patch(deferred + '\n*** Delete File: src/a.js'), /E15/);
+    denied(patch('*** Update File: deferred-work.md\n*** Move to: src/a.js\n@@\n-a\n+b'), /E15/);
+    denied(patch('*** Add File: src/b.js\n+' + 'x'.repeat(300000)), /E15/);
+    denied(run('PreToolUse', { tool_name: 'mcp__fs__apply_edits', tool_input: { edits: [{ path: 'b' }] } }), /E15/);
+  });
+  await t.test('patch text is not a shell; active worker boundaries apply', () => {
+    contract('implement-and-verify');
+    const body = '*** Add File: docs/example.md\n+example; git push origin main';
+    assert.deepEqual(patch(body), {});
+    write('task-graph.json', { nodes: [{ state: 'RUNNING', worktree: 'worker' }] });
+    denied(patch(body), /E09/);
+    assert.deepEqual(patch('*** Add File: worker/file\n+ok'), {});
+    write('task-graph.json', { nodes: [] });
+  });
+  await t.test('Stop continues once; honest BLOCKED or continuation stops cleanly', () => {
+    contract('implement-and-verify');
+    const verdict = run('Stop', { stop_hook_active: false });
+    assert.equal(verdict.decision, 'block');
+    assert.match(verdict.reason, /no evidence receipt/i);
+    assert.deepEqual(run('Stop', { stop_hook_active: true }), {});
+    write('checkpoint.json', { implementation_status: { stage: 'BLOCKED' } });
+    assert.deepEqual(run('Stop'), {});
+  });
+  await t.test('validator rejects extra bootstrap and alternate Windows commands', () => {
+    const invalid = () => validateBundle({ rootDir: plugin, strict: true }).errors.some(e => e.code === 'CODEX_HOOKS_INVALID');
+    fs.writeFileSync(file, JSON.stringify({ hooks: { ...hooks, SessionStart: [] } }));
+    assert.ok(invalid());
+    hooks.Stop[0].hooks[0].commandWindows = 'node ./untrusted.mjs';
+    fs.writeFileSync(file, JSON.stringify({ hooks }));
+    assert.ok(invalid());
+  });
+});

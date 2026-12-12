@@ -6,15 +6,23 @@
 - **Cross-Host Overview:** [Cross-Host Adapter Capability Matrix](../MATRIX.md)
 
 ## Packaging & Hook Artifacts
-- [`.codex-plugin/plugin.json`](../../.codex-plugin/plugin.json) — Explicitly sets `"skills": "./skills/"` and `"hooks": {}` (enforced by `manifest-validator.mjs` so Codex does not auto-load Claude's `hooks/hooks.json`).
+- [`.codex-plugin/plugin.json`](../../.codex-plugin/plugin.json) — Explicitly sets `"skills": "./skills/"` and `"hooks": "./hooks/codex-hooks.json"` (enforced by `manifest-validator.mjs` so Codex does not auto-load Claude's `hooks/hooks.json`).
 - [`.agents/plugins/marketplace.json`](../../.agents/plugins/marketplace.json) — Marketplace entry pointing to the Stackpowers plugin root.
 - [`skills/using-stackpowers/SKILL.md`](../../skills/using-stackpowers/SKILL.md) — Adaptive router loaded natively via `"skills": "./skills/"` with strict `name` + `description` YAML frontmatter.
+
+## Local lifecycle gates
+
+The [Codex hook contract](https://learn.chatgpt.com/docs/hooks) uses `Bash` for shell calls and `apply_patch` for file changes. Both send `tool_input.command`. Stackpowers parses patch paths, never patch text as shell. `PreToolUse` also matches MCP `apply_edits` and `run_checks`. `Stop` can request one continuation for missing evidence; `stop_hook_active` prevents a loop. No active contract means no gate. There is no Codex `SessionStart` handler: the skill remains the single entrypoint.
+
+1. For a manual local install, update or reinstall from the local marketplace. The cached plugin is a copy; editing the source checkout does not prove it refreshed. The [portable manifest](https://developers.openai.com/plugins/build/plugins) has no `extensions["com.openai"]` object here, so Codex uses the compatibility manifest. An inline object would replace the overlay, not merge it.
+2. Review the installed scripts and both hook definitions in **Settings > Hooks** (CLI: `/hooks`) before trusting them. New or changed hooks are skipped until trusted. These local hooks do not run in cloud-orchestrated Work.
+3. From the source checkout, `node --test tests/m-codex-hooks.test.mjs` checks the packaged Node commands with fixture payloads without invoking Codex. The earlier live CLI result above does **not** verify host delivery of these new events.
 
 ## 8-Area Capability Mapping (`05-catalog-and-packaging.md`)
 
 | Area | Codex CLI (`codex`) Behavior | Verified Scope & Caveats |
 |---|---|---|
-| **1. Discovery / Activation (`discovery`)** | `.codex-plugin/plugin.json` (`"skills": "./skills/"`, `"hooks": {}`) + `.agents/plugins/marketplace.json`. | Caveat: `codex plugin list` timed out (`>60s`) in environment survey; do not rely on it in fast `T0` tests. |
+| **1. Discovery / Activation (`discovery`)** | `.codex-plugin/plugin.json` (`"skills": "./skills/"`, `"hooks": "./hooks/codex-hooks.json"`) + `.agents/plugins/marketplace.json`. | Caveat: `codex plugin list` timed out (`>60s`) in environment survey; do not rely on it in fast `T0` tests. |
 | **2. Agent Launch / Messaging (`launch`)** | `codex exec` (`--ephemeral`, `--json`) via Windows `codex.cmd` wrapper. | Caveat: `codex features list` reports `multi_agent: deprecated true` and `multi_agent_v2: stable false`; `sp` CLI reports `subagents_via_sp_cli: false`. |
 | **3. Model / Reasoning & Telemetry (`model`)** | Host model/reasoning configuration; `sp budget route` classifies `T0` deterministic steps vs `T1`–`T4` semantic steps. | Missing usage telemetry (`tokens_in`, `tokens_out`, `cost_usd`) stays `"unavailable"` in `sp budget report` (`E10`, `E11`). |
 | **4. Isolation & Git Worktree (`worktree`)** | `codex exec` sandbox options combined with `git worktree` branch isolation. | `git worktree` alone provides file/branch isolation only, not a process/network security sandbox. |

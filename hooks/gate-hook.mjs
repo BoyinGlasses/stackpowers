@@ -54,6 +54,7 @@ function writeAndExit(payloadObj) {
 }
 
 export function detectHost(argv = process.argv, env = process.env) {
+  if (argv.includes('--codex')) return 'codex';
   if (argv.includes('--opencode') || env.OPENCODE_PLUGIN_ROOT) {
     return 'opencode';
   }
@@ -109,6 +110,20 @@ export function extractHookToolAndArgs(input) {
     (input?.input && typeof input.input === 'object' && input.input) ||
     (typeof input?.command === 'string' ? { command: input.command } : {});
   return unwrapMcpMetaTool(tName, tArgs);
+}
+
+// Codex reports both Bash and apply_patch as tool_input.command. Never
+// interpret a patch body (e.g. a line of shell documentation) as a shell.
+function nativeCodexTool(input) {
+  const tool = extractHookToolAndArgs(input);
+  if (tool.toolName !== 'apply_patch') return tool;
+  const patch = typeof tool.args.command === 'string' ? tool.args.command : '';
+  const edits = [];
+  for (const line of patch.split(/\r?\n/)) {
+    const header = /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/.exec(line);
+    if (header) edits.push({ path: header[1].trim() });
+  }
+  return { toolName: tool.toolName, args: { edits } };
 }
 
 function isFileWriteToolName(toolName) {
@@ -947,7 +962,7 @@ function formatHookVerdict({ host, eventName, mode, reason }) {
       return {
         hookSpecificOutput: {
           hookEventName: 'PreToolUse',
-          permissionDecision: 'allow',
+          ...(host === 'codex' ? {} : { permissionDecision: 'allow' }),
           additionalContext: warnMsg,
         },
       };
@@ -968,7 +983,7 @@ function formatHookVerdict({ host, eventName, mode, reason }) {
     }
     return formatAllowVerdict(host, eventName);
   }
-  if (host === 'claude' && eventName === 'PreToolUse') {
+  if ((host === 'claude' || host === 'codex') && eventName === 'PreToolUse') {
     return {
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
@@ -1011,7 +1026,7 @@ export async function evaluateGateHook({
   }
 
   if (eventName === 'PreToolUse') {
-    const { toolName, args } = extractHookToolAndArgs(input);
+    const { toolName, args } = host === 'codex' ? nativeCodexTool(input) : extractHookToolAndArgs(input);
     const commandEntries = [];
     for (const key of ['command', 'CommandLine', 'commandLine', 'cmd']) {
       if (typeof args?.[key] === 'string' && args[key].trim()) {
@@ -1320,9 +1335,23 @@ export async function evaluateGateHook({
   return allowPayload;
 }
 
+// The legacy synchronous reader truncates at ~256 KiB. Native patches
+// can exceed that size; consume stdin through EOF before evaluating.
+async function readCodexInput() {
+  if (process.stdin.isTTY) return {};
+  let raw = '';
+  process.stdin.setEncoding('utf8');
+  for await (const chunk of process.stdin) raw += chunk;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return {};
+  }
+}
+
 export async function main(argv = process.argv, env = process.env) {
   const host = detectHost(argv, env);
-  const input = readStdinJsonSync();
+  const input = host === 'codex' ? await readCodexInput() : readStdinJsonSync();
   const eventName =
     parseEventFlag(argv) ||
     input?.hook_event_name ||
