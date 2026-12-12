@@ -474,6 +474,8 @@ export function prepareSwarm({
   profilePath = null,
   userProfilePath = null,
   trustRepoProfile = false,
+  workerSpec = null,
+  reviewerSpec = null,
   maxConcurrency = null,
   noPilot = false,
   worktreeRoot = null,
@@ -508,7 +510,14 @@ export function prepareSwarm({
     };
   }
 
-  const profRes = loadLayeredProfiles({ repoDir: absRepo, profilePath, userProfilePath, trustRepoProfile });
+  const profRes = loadLayeredProfiles({
+    repoDir: absRepo,
+    profilePath,
+    userProfilePath,
+    trustRepoProfile,
+    workerSpec,
+    reviewerSpec,
+  });
   if (!profRes.ok) return profRes;
   const profiles = profRes.profiles;
 
@@ -592,7 +601,7 @@ export function prepareSwarm({
       branch: node.branch,
       worktree: wtRes.worktree,
       brief_path: briefPath,
-      exec_command: `node bin/sp.mjs swarm exec --graph ${JSON.stringify(absGraph)} --task ${taskId} --role worker-owner --repo ${JSON.stringify(absRepo)} --json`,
+      exec_command: `node bin/sp.mjs swarm exec --graph ${JSON.stringify(absGraph)} --task ${taskId} --role worker-owner${workerSpec ? ` --worker ${JSON.stringify(workerSpec)}` : ''}${reviewerSpec ? ` --reviewer ${JSON.stringify(reviewerSpec)}` : ''} --repo ${JSON.stringify(absRepo)} --json`,
     });
   }
 
@@ -617,6 +626,8 @@ export async function execSwarmTask({
   profilePath = null,
   userProfilePath = null,
   trustRepoProfile = false,
+  workerSpec = null,
+  reviewerSpec = null,
   worktreeRoot = null,
   reset = false,
   dryRun = false,
@@ -651,7 +662,14 @@ export async function execSwarmTask({
   if (!contractRes.ok) return { ok: false, exitCode: 2, error: contractRes.error };
   const contract = contractRes.contract;
 
-  const profRes = loadLayeredProfiles({ repoDir: absRepo, profilePath, userProfilePath, trustRepoProfile });
+  const profRes = loadLayeredProfiles({
+    repoDir: absRepo,
+    profilePath,
+    userProfilePath,
+    trustRepoProfile,
+    workerSpec,
+    reviewerSpec,
+  });
   if (!profRes.ok) return profRes;
   const profiles = profRes.profiles;
 
@@ -755,7 +773,10 @@ export async function execSwarmTask({
       tier: effectiveTier,
       actor: actorRes.actor_id,
       harness: actorRes.actor.harness,
-      summary: parsedVerdict.summary,
+      summary:
+        parsedVerdict.verdict === 'FAIL' && Array.isArray(parsedVerdict.blockers) && parsedVerdict.blockers.length > 0
+          ? `${parsedVerdict.summary} | Blockers: ${parsedVerdict.blockers.join('; ')}`.slice(0, 600)
+          : parsedVerdict.summary,
       failure_premise: failurePremise,
       refs: { verdict: parsedVerdict.verdict, blockers: parsedVerdict.blockers },
     });
@@ -832,7 +853,10 @@ export async function execSwarmTask({
         state: targetState,
         verdict: 'FAIL',
         premise_breaker: premiseRes,
-        summary: parsedVerdict.summary,
+        summary:
+        parsedVerdict.verdict === 'FAIL' && Array.isArray(parsedVerdict.blockers) && parsedVerdict.blockers.length > 0
+          ? `${parsedVerdict.summary} | Blockers: ${parsedVerdict.blockers.join('; ')}`.slice(0, 600)
+          : parsedVerdict.summary,
         dispatch: dispatchRes,
       };
     }
@@ -855,7 +879,10 @@ export async function execSwarmTask({
       role: 'reviewer',
       state: 'NEEDS_DECISION',
       verdict: parsedVerdict.verdict,
-      summary: parsedVerdict.summary,
+      summary:
+        parsedVerdict.verdict === 'FAIL' && Array.isArray(parsedVerdict.blockers) && parsedVerdict.blockers.length > 0
+          ? `${parsedVerdict.summary} | Blockers: ${parsedVerdict.blockers.join('; ')}`.slice(0, 600)
+          : parsedVerdict.summary,
       dispatch: dispatchRes,
     };
   }
@@ -1116,7 +1143,7 @@ export async function execSwarmTask({
     t0_gate: 'PASS',
     evidence_ref: relReceipt,
     changed_files: fence.changed_files,
-    next_command: `node bin/sp.mjs swarm exec --graph ${JSON.stringify(absGraph)} --task ${taskId} --role reviewer --repo ${JSON.stringify(absRepo)} --json`,
+    next_command: `node bin/sp.mjs swarm exec --graph ${JSON.stringify(absGraph)} --task ${taskId} --role reviewer${reviewerSpec ? ` --reviewer ${JSON.stringify(reviewerSpec)}` : ''} --repo ${JSON.stringify(absRepo)} --json`,
     dispatch: dispatchRes,
   };
 }
@@ -1127,6 +1154,8 @@ export async function runSwarm({
   profilePath = null,
   userProfilePath = null,
   trustRepoProfile = false,
+  workerSpec = null,
+  reviewerSpec = null,
   maxConcurrency = null,
   noPilot = false,
   maxRounds = 12,
@@ -1148,6 +1177,8 @@ export async function runSwarm({
       profilePath,
       userProfilePath,
       trustRepoProfile,
+      workerSpec,
+      reviewerSpec,
       maxConcurrency,
       noPilot,
       worktreeRoot,
@@ -1156,7 +1187,14 @@ export async function runSwarm({
     });
   }
 
-  const profRes = loadLayeredProfiles({ repoDir: absRepo, profilePath, userProfilePath, trustRepoProfile });
+  const profRes = loadLayeredProfiles({
+    repoDir: absRepo,
+    profilePath,
+    userProfilePath,
+    trustRepoProfile,
+    workerSpec,
+    reviewerSpec,
+  });
   if (!profRes.ok) return profRes;
   const defaultConc = Math.max(1, Number(maxConcurrency) || profRes.profiles.defaults?.max_concurrency || 3);
 
@@ -1175,6 +1213,8 @@ export async function runSwarm({
         profilePath,
         userProfilePath,
         trustRepoProfile,
+        workerSpec,
+        reviewerSpec,
         worktreeRoot,
         mockHandler,
         capabilities,
@@ -1191,6 +1231,8 @@ export async function runSwarm({
         profilePath,
         userProfilePath,
         trustRepoProfile,
+        workerSpec,
+        reviewerSpec,
         worktreeRoot,
         mockHandler,
         capabilities,
