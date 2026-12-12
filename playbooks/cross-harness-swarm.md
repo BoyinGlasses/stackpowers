@@ -3,7 +3,7 @@
 Coordinate parallel, reasoning-tiered cross-harness execution (**Hourglass Reasoning**) using pure-CLI dispatch (`sp swarm`), external git worktrees, locked atomic DAG state, `T0` pre-review gates, `0`-token stall watchdogs, and independent read-only review (`E03`, `E05`, `E09`, `E10`, `E11`, `E21`).
 
 ## Applicability & Skip Rules
-- **When:** Multi-slice `orchestrated` or `product-engineering` work where disjoint slices benefit from parallel `T1/T2` ephemeral CLI workers (`opencode`, `codex`) paired with `T0` verification and `T3/T4` independent read-only review.
+- **When:** Multi-slice `orchestrated` or `product-engineering` work where disjoint slices benefit from parallel `T1/T2` ephemeral CLI workers (`opencode`, `codex`, `claude`, `agy`) paired with `T0` verification and `T3/T4` independent read-only review.
 - **Minimum Rigor:** `orchestrated` (or `engineered` for multi-slice feature programs).
 - **Skip when:** Single-slice `direct`/`verified` tasks (`E01`), read-only routes (`E15`), or uniform mechanical multi-file edits better served by 1 tested `T0` codemod (`E30`).
 
@@ -14,6 +14,14 @@ Coordinate parallel, reasoning-tiered cross-harness execution (**Hourglass Reaso
   - Worker commits touching `.stackpowers/**` (except `.stackpowers/deferred-work.md`) or symlinks (`120000`) fail `T0` immediately before review.
   - `E05` independence: `reviewer` actors and `fallback_chains` exclude any actor in `contractOwners ∪ node.owner_history ∪ {orchestrator}` when `independent_required === true`.
   - User `~/.stackpowers/profiles.json` security ceilings (`allowed_harnesses`, `max_turns_cap`, `timeout_sec_cap`, `enforce_read_only`) always dominate untrusted repo `.stackpowers/profiles.json`.
+
+## Zero-Config Natural-Language Selection
+Users never need to write `profiles.json` by hand. Translate brief natural-language preferences directly into shorthand actor specs `<harness>[:<model>][#<effort>][@<agent>]` (`opencode`, `codex`, `claude`, `agy`):
+- **One-off run override:** pass `--worker <spec>` and/or `--reviewer <spec>` directly to `sp swarm doctor|prepare|exec|run`:
+  - *"3 claude sonnet workers, codex gpt-5.4 review"* -> `--worker claude:sonnet#medium --reviewer codex:gpt-5.4#max --max-concurrency 3`
+  - *"opencode deepseek làm worker, agy neon review"* -> `--worker opencode:deepseek/r1#high --reviewer agy:neon#xhigh`
+- **Persist user default:** when the user wants a standing preference, run `sp swarm configure --worker <spec> --reviewer <spec> --scope user --json` (writes schema-validated `~/.stackpowers/profiles.json`).
+- **Auto-detect fallback:** when the user names no harness/model, inspect `sp swarm doctor --json` and pick from available harnesses while keeping `E05` reviewer independence (distinct actor/model from `worker-owner`) and `security_ceilings` intact.
 
 ## Conditional Steps
 1. **Preflight & profile health (`sp swarm doctor`):**
