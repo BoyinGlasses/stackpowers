@@ -1,0 +1,1076 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync, spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { detectHostCapabilities, resolveDirectExecutableFromShim } from './trigger-lint.mjs';
+import { appendNdjsonAtomicSync, sanitizeSecrets } from './store-lock.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const PACKAGE_ROOT = path.resolve(__dirname, '..', '..');
+
+export const ALLOWED_HARNESSES = new Set(['opencode', 'codex', 'claude', 'agy', 'mock']);
+export const IMPLEMENTED_CLI_HARNESSES = new Set(['opencode', 'codex', 'mock']);
+const ALLOWED_EFFORTS = new Set(['none', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+const SAFE_FLAG_VALUE_RE = /^[A-Za-z0-9._:/@#=-]+$/;
+const FORBIDDEN_SECRET_KEY_RE = /^(?:api[_-]?key|secret|token|password|headers|authorization|auth[_-]?header|bearer)$/i;
+const INFRA_ERROR_RE = /provider\.transport|provider\.quota|rate[_ -]?limit|429|502|503|504|ECONNREFUSED|ETIMEDOUT|overloaded|out of credits/i;
+const TELEMETRY_UNAVAILABLE = 'unavailable';
+
+function isPlainObject(v) {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
+function isNonEmptyString(v) {
+  return typeof v === 'string' && v.trim().length > 0;
+}
+
+function toStrictPositiveOrUnavailable(v) {
+  if (typeof v === 'number' && Number.isFinite(v) && v > 0) return v;
+  return TELEMETRY_UNAVAILABLE;
+}
+
+function scanForbiddenSecretKeys(obj, prefix = '', errors = []) {
+  if (!obj || typeof obj !== 'object') return errors;
+  if (Array.isArray(obj)) {
+    obj.forEach((item, idx) => scanForbiddenSecretKeys(item, `${prefix}[${idx}]`, errors));
+    return errors;
+  }
+  for (const [k, v] of Object.entries(obj)) {
+    const field = prefix ? `${prefix}.${k}` : k;
+    if (FORBIDDEN_SECRET_KEY_RE.test(k)) {
+      errors.push({ code: 'PROFILE_SECRET_KEY_FORBIDDEN', field, message: `Forbidden credential key "${field}" in profiles config` });
+    }
+    if (v && typeof v === 'object') {
+      scanForbiddenSecretKeys(v, field, errors);
+    }
+  }
+  return errors;
+}
+
+export function validateProfilesConfig(config) {
+  const errors = [];
+  if (!isPlainObject(config)) {
+    return { valid: false, errors: [{ code: 'SCHEMA_INVALID', message: 'Profiles config must be a JSON object' }] };
+  }
+
+  scanForbiddenSecretKeys(config, '', errors);
+
+  if (config.schema_version !== 1) {
+    errors.push({ code: 'SCHEMA_BAD_VERSION', field: 'schema_version', message: 'schema_version must be 1' });
+  }
+  if (!isPlainObject(config.actors) || Object.keys(config.actors).length === 0) {
+    errors.push({ code: 'SCHEMA_MISSING_ACTORS', field: 'actors', message: 'actors must be a non-empty object' });
+  } else {
+    for (const [actorId, actor] of Object.entries(config.actors)) {
+      if (!isPlainObject(actor)) {
+        errors.push({ code: 'SCHEMA_BAD_ACTOR', field: `actors.${actorId}`, message: `Actor "${actorId}" must be an object` });
+        continue;
+      }
+      if (!ALLOWED_HARNESSES.has(actor.harness)) {
+        errors.push({ code: 'SCHEMA_BAD_HARNESS', field: `actors.${actorId}.harness`, message: `Unsupported harness "${actor.harness}"` });
+      }
+      for (const flagKey of ['model', 'fallback_model', 'agent']) {
+        if (actor[flagKey] !== undefined) {
+          if (!isNonEmptyString(actor[flagKey]) || !SAFE_FLAG_VALUE_RE.test(actor[flagKey].trim())) {
+            errors.push({
+              code: 'SCHEMA_UNSAFE_FLAG_VALUE',
+              field: `actors.${actorId}.${flagKey}`,
+              message: `Actor "${actorId}".${flagKey} contains unsafe characters`,
+            });
+          }
+        }
+      }
+      if (actor.effort !== undefined && !ALLOWED_EFFORTS.has(actor.effort)) {
+        errors.push({ code: 'SCHEMA_BAD_EFFORT', field: `actors.${actorId}.effort`, message: `Invalid effort "${actor.effort}"` });
+      }
+      for (const numKey of ['max_turns', 'timeout_sec', 'stall_timeout_sec']) {
+        if (actor[numKey] !== undefined && (!Number.isInteger(actor[numKey]) || actor[numKey] <= 0)) {
+          errors.push({ code: 'SCHEMA_BAD_INT', field: `actors.${actorId}.${numKey}`, message: `${numKey} must be a positive integer` });
+        }
+      }
+    }
+  }
+
+  if (!isPlainObject(config.routes)) {
+    errors.push({ code: 'SCHEMA_MISSING_ROUTES', field: 'routes', message: 'routes must be an object' });
+  } else if (isPlainObject(config.actors)) {
+    for (const [roleName, tierMap] of Object.entries(config.routes)) {
+      if (!isPlainObject(tierMap)) {
+        errors.push({ code: 'SCHEMA_BAD_ROUTE', field: `routes.${roleName}`, message: `Route "${roleName}" must be an object` });
+        continue;
+      }
+      for (const [tier, actorRef] of Object.entries(tierMap)) {
+        if (!['T1', 'T2', 'T3', 'T4'].includes(tier)) {
+          errors.push({ code: 'SCHEMA_BAD_TIER', field: `routes.${roleName}.${tier}`, message: `Invalid tier "${tier}"` });
+        }
+        if (!isNonEmptyString(actorRef) || !config.actors[actorRef]) {
+          errors.push({
+            code: 'SCHEMA_UNKNOWN_ACTOR_REF',
+            field: `routes.${roleName}.${tier}`,
+            message: `Route "${roleName}.${tier}" references unknown actor "${actorRef}"`,
+          });
+        }
+      }
+    }
+  }
+
+  if (config.fallback_chains !== undefined) {
+    if (!isPlainObject(config.fallback_chains)) {
+      errors.push({ code: 'SCHEMA_BAD_FALLBACKS', field: 'fallback_chains', message: 'fallback_chains must be an object' });
+    } else if (isPlainObject(config.actors)) {
+      for (const [actorId, chain] of Object.entries(config.fallback_chains)) {
+        if (!Array.isArray(chain)) {
+          errors.push({ code: 'SCHEMA_BAD_FALLBACK_LIST', field: `fallback_chains.${actorId}`, message: 'Fallback chain must be an array' });
+          continue;
+        }
+        for (const target of chain) {
+          if (!isNonEmptyString(target) || !config.actors[target]) {
+            errors.push({
+              code: 'SCHEMA_UNKNOWN_FALLBACK_ACTOR',
+              field: `fallback_chains.${actorId}`,
+              message: `Fallback chain references unknown actor "${target}"`,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  return { valid: errors.length === 0, errors };
+}
+
+function readJsonIfExists(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) return null;
+  return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+}
+
+function loadBuiltInPreset(presetName = 'opencode-codex') {
+  const safeName = String(presetName || 'opencode-codex').replace(/[^a-z0-9_-]/gi, '');
+  const map = {
+    'opencode-codex': 'profile-opencode-codex.json',
+    'codex-single-host': 'profile-single-host.json',
+    'single-host': 'profile-single-host.json',
+  };
+  const fileName = map[safeName] || 'profile-opencode-codex.json';
+  const fullPath = path.join(PACKAGE_ROOT, 'templates', fileName);
+  return JSON.parse(fs.readFileSync(fullPath, 'utf8'));
+}
+
+function mergeSecurityCeilings(baseCeilings = {}, overrideCeilings = {}) {
+  const base = isPlainObject(baseCeilings) ? baseCeilings : {};
+  const over = isPlainObject(overrideCeilings) ? overrideCeilings : {};
+
+  let allowedHarnesses = Array.isArray(base.allowed_harnesses) ? [...base.allowed_harnesses] : [...ALLOWED_HARNESSES];
+  if (Array.isArray(over.allowed_harnesses)) {
+    const overSet = new Set(over.allowed_harnesses);
+    allowedHarnesses = allowedHarnesses.filter((h) => overSet.has(h));
+  }
+
+  const minPositive = (a, b, fallback) => {
+    const vals = [a, b].filter((x) => Number.isInteger(x) && x > 0);
+    return vals.length > 0 ? Math.min(...vals) : fallback;
+  };
+
+  return {
+    allowed_harnesses: allowedHarnesses,
+    max_turns_cap: minPositive(base.max_turns_cap, over.max_turns_cap, 80),
+    timeout_sec_cap: minPositive(base.timeout_sec_cap, over.timeout_sec_cap, 1200),
+    enforce_read_only: base.enforce_read_only !== false || over.enforce_read_only !== false,
+  };
+}
+
+export function loadLayeredProfiles({
+  repoDir = null,
+  profilePath = null,
+  userProfilePath = null,
+  trustRepoProfile = false,
+  cliCeilings = null,
+} = {}) {
+  const sources = [];
+  const defaultUserPath = userProfilePath || path.join(os.homedir(), '.stackpowers', 'profiles.json');
+  const repoProfilePath = repoDir ? path.join(path.resolve(repoDir), '.stackpowers', 'profiles.json') : null;
+
+  let base = loadBuiltInPreset('opencode-codex');
+  sources.push({ layer: 'builtin', path: 'templates/profile-opencode-codex.json' });
+
+  const userDoc = readJsonIfExists(defaultUserPath);
+  if (userDoc) {
+    sources.push({ layer: 'user', path: defaultUserPath });
+    base = {
+      ...base,
+      ...userDoc,
+      defaults: { ...(base.defaults || {}), ...(userDoc.defaults || {}) },
+      security_ceilings: userDoc.security_ceilings || base.security_ceilings,
+      actors: { ...(base.actors || {}), ...(userDoc.actors || {}) },
+      routes: { ...(base.routes || {}), ...(userDoc.routes || {}) },
+      fallback_chains: { ...(base.fallback_chains || {}), ...(userDoc.fallback_chains || {}) },
+    };
+  }
+
+  if (profilePath) {
+    const absExplicit = path.resolve(profilePath);
+    if (!fs.existsSync(absExplicit)) {
+      return { ok: false, exitCode: 2, error: `Profile file not found: ${profilePath}`, sources };
+    }
+    const explicitDoc = JSON.parse(fs.readFileSync(absExplicit, 'utf8'));
+    sources.push({ layer: 'explicit', path: absExplicit });
+    base = {
+      ...base,
+      ...explicitDoc,
+      defaults: { ...(base.defaults || {}), ...(explicitDoc.defaults || {}) },
+      security_ceilings: mergeSecurityCeilings(base.security_ceilings, explicitDoc.security_ceilings),
+      actors: { ...(base.actors || {}), ...(explicitDoc.actors || {}) },
+      routes: { ...(base.routes || {}), ...(explicitDoc.routes || {}) },
+      fallback_chains: { ...(base.fallback_chains || {}), ...(explicitDoc.fallback_chains || {}) },
+    };
+  }
+
+  // Trust-first boundary: untrusted repo .stackpowers/profiles.json cannot override security ceilings or inject arbitrary actors unless --trust-repo-profile is passed.
+  const repoDoc = !profilePath && repoProfilePath ? readJsonIfExists(repoProfilePath) : null;
+  let repoActorsIgnored = false;
+  if (repoDoc) {
+    sources.push({ layer: 'repo', path: repoProfilePath, trusted: Boolean(trustRepoProfile) });
+    if (isNonEmptyString(repoDoc.preset) && !userDoc) {
+      base = loadBuiltInPreset(repoDoc.preset);
+    }
+    if (trustRepoProfile) {
+      base = {
+        ...base,
+        ...repoDoc,
+        defaults: { ...(base.defaults || {}), ...(repoDoc.defaults || {}) },
+        // User ceilings still dominate!
+        security_ceilings: mergeSecurityCeilings(base.security_ceilings, repoDoc.security_ceilings),
+        actors: { ...(base.actors || {}), ...(repoDoc.actors || {}) },
+        routes: { ...(base.routes || {}), ...(repoDoc.routes || {}) },
+        fallback_chains: { ...(base.fallback_chains || {}), ...(repoDoc.fallback_chains || {}) },
+      };
+    } else {
+      if (isPlainObject(repoDoc.actors) && Object.keys(repoDoc.actors).length > 0) {
+        repoActorsIgnored = true;
+      }
+      if (isPlainObject(repoDoc.routes)) {
+        const safeRoutes = { ...(base.routes || {}) };
+        for (const [roleName, tierMap] of Object.entries(repoDoc.routes)) {
+          if (!isPlainObject(tierMap)) continue;
+          safeRoutes[roleName] = { ...(safeRoutes[roleName] || {}) };
+          for (const [tier, actorRef] of Object.entries(tierMap)) {
+            if (isNonEmptyString(actorRef) && base.actors?.[actorRef]) {
+              safeRoutes[roleName][tier] = actorRef;
+            }
+          }
+        }
+        base.routes = safeRoutes;
+      }
+    }
+  }
+
+  if (cliCeilings) {
+    base.security_ceilings = mergeSecurityCeilings(base.security_ceilings, cliCeilings);
+  }
+
+  const validation = validateProfilesConfig(base);
+  if (!validation.valid) {
+    return {
+      ok: false,
+      exitCode: 2,
+      error: `Invalid profiles configuration: ${validation.errors.map((e) => e.message).join('; ')}`,
+      errors: validation.errors,
+      sources,
+    };
+  }
+
+  return {
+    ok: true,
+    exitCode: 0,
+    profiles: base,
+    sources,
+    repo_actors_ignored: repoActorsIgnored,
+  };
+}
+
+function normalizeRoleKey(role) {
+  const r = String(role || 'worker-owner').trim().toLowerCase();
+  if (r === 'worker') return 'worker-owner';
+  return r;
+}
+
+export function resolveActor({
+  profiles,
+  role = 'worker-owner',
+  tier = 'T2',
+  independentRequired = false,
+  forbiddenActors = [],
+  capabilities = null,
+} = {}) {
+  const roleKey = normalizeRoleKey(role);
+  const tierKey = String(tier || 'T2').trim().toUpperCase();
+  const routeMap = profiles?.routes?.[roleKey] || profiles?.routes?.[role] || null;
+  const primaryId = routeMap?.[tierKey] || routeMap?.T2 || routeMap?.T3 || null;
+
+  if (!primaryId || !profiles?.actors?.[primaryId]) {
+    return {
+      ok: false,
+      exitCode: 2,
+      status: 'BLOCKED',
+      code: 'E10_NO_ROUTE_ACTOR',
+      reason: `No actor configured for role="${roleKey}" tier="${tierKey}"`,
+    };
+  }
+
+  const ceilings = mergeSecurityCeilings(profiles.security_ceilings, {});
+  const allowedHarnessSet = new Set(ceilings.allowed_harnesses);
+  const forbiddenSet = new Set(
+    (Array.isArray(forbiddenActors) ? forbiddenActors : [])
+      .filter((x) => isNonEmptyString(x))
+      .map((x) => x.trim().toLowerCase()),
+  );
+  const caps = capabilities || detectHostCapabilities();
+  const isReadOnlyRole = roleKey === 'reviewer' || roleKey === 'explorer';
+
+  const chain = [primaryId, ...(Array.isArray(profiles?.fallback_chains?.[primaryId]) ? profiles.fallback_chains[primaryId] : [])];
+  const seen = new Set();
+  const rejected = [];
+
+  for (const candidateId of chain) {
+    if (seen.has(candidateId)) continue;
+    seen.add(candidateId);
+    const rawActor = profiles.actors[candidateId];
+    if (!rawActor) {
+      rejected.push({ actor_id: candidateId, reason: 'actor_not_found' });
+      continue;
+    }
+
+    if (independentRequired && roleKey === 'reviewer' && forbiddenSet.has(candidateId.toLowerCase())) {
+      rejected.push({ actor_id: candidateId, code: 'E05_SELF_APPROVAL', reason: 'Actor served as worker/owner/orchestrator on this task' });
+      continue;
+    }
+
+    if (!allowedHarnessSet.has(rawActor.harness)) {
+      rejected.push({ actor_id: candidateId, code: 'SECURITY_CEILING_HARNESS', reason: `Harness "${rawActor.harness}" blocked by security_ceilings` });
+      continue;
+    }
+
+    if (!IMPLEMENTED_CLI_HARNESSES.has(rawActor.harness)) {
+      rejected.push({
+        actor_id: candidateId,
+        code: 'E10_HARNESS_DEFERRED',
+        reason: `Pure-CLI dispatch for harness "${rawActor.harness}" is not implemented in v0.3.0 (planned for v0.3.1)`,
+      });
+      continue;
+    }
+
+    if (rawActor.harness !== 'mock') {
+      const capKey = `${rawActor.harness}_cli`;
+      const cliCap = caps?.dispatch_capabilities?.[capKey];
+      if (!cliCap || !cliCap.available) {
+        rejected.push({
+          actor_id: candidateId,
+          code: 'E10_CLI_UNAVAILABLE',
+          reason: `Harness CLI "${rawActor.harness}" unavailable (probe_status=${cliCap?.probe_status || 'absent'})`,
+        });
+        continue;
+      }
+    }
+
+    const resolvedActor = {
+      ...rawActor,
+      read_only: isReadOnlyRole && ceilings.enforce_read_only ? true : Boolean(rawActor.read_only),
+      max_turns: Math.min(rawActor.max_turns || ceilings.max_turns_cap, ceilings.max_turns_cap),
+      timeout_sec: Math.min(rawActor.timeout_sec || ceilings.timeout_sec_cap, ceilings.timeout_sec_cap),
+      stall_timeout_sec: rawActor.stall_timeout_sec || profiles?.defaults?.stall_timeout_sec || 180,
+    };
+
+    if (resolvedActor.read_only && resolvedActor.harness === 'codex') {
+      resolvedActor.sandbox = 'read-only';
+    }
+
+    return {
+      ok: true,
+      exitCode: 0,
+      status: 'OK',
+      role: roleKey,
+      tier: tierKey,
+      actor_id: candidateId,
+      actor: resolvedActor,
+      fallback_from: candidateId !== primaryId ? primaryId : null,
+      rejected_candidates: rejected,
+    };
+  }
+
+  const hasE05 = rejected.some((r) => r.code === 'E05_SELF_APPROVAL');
+  return {
+    ok: false,
+    exitCode: 2,
+    status: 'BLOCKED',
+    code: hasE05 ? 'E05_SELF_APPROVAL_BLOCKED' : 'E10_NO_AVAILABLE_ACTOR',
+    reason: `No eligible actor available for role="${roleKey}" tier="${tierKey}": ${rejected.map((r) => `${r.actor_id}(${r.reason})`).join('; ')}`,
+    rejected_candidates: rejected,
+  };
+}
+
+export function killProcessTree(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return;
+  try {
+    if (process.platform === 'win32') {
+      execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
+        stdio: 'ignore',
+        timeout: 5000,
+        shell: false,
+      });
+    } else {
+      try {
+        process.kill(-pid, 'SIGKILL');
+      } catch {
+        process.kill(pid, 'SIGKILL');
+      }
+    }
+  } catch {
+    // Process may have already exited
+  }
+}
+
+export function parseReviewVerdictFromText(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return { verdict: 'INCONCLUSIVE', blockers: [], summary: 'Empty reviewer output' };
+
+  // 1. Try fenced JSON block or raw JSON object
+  const jsonBlocks = [];
+  for (const m of raw.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)) {
+    jsonBlocks.push(m[1].trim());
+  }
+  if (raw.startsWith('{') && raw.endsWith('}')) jsonBlocks.push(raw);
+
+  for (const block of jsonBlocks) {
+    try {
+      const parsed = JSON.parse(block);
+      if (parsed && typeof parsed === 'object' && typeof parsed.verdict === 'string') {
+        const v = parsed.verdict.trim().toUpperCase();
+        if (['PASS', 'FAIL', 'INCONCLUSIVE', 'BLOCKED'].includes(v)) {
+          return {
+            verdict: v,
+            blockers: Array.isArray(parsed.blockers) ? parsed.blockers : [],
+            summary: typeof parsed.summary === 'string' ? parsed.summary : raw.slice(0, 300),
+          };
+        }
+      }
+    } catch {
+      // continue
+    }
+  }
+
+  // 2. Try explicit VERDICT: PASS|FAIL|INCONCLUSIVE|BLOCKED marker
+  const marker = raw.match(/\bVERDICT\s*[:=]\s*(PASS|FAIL|INCONCLUSIVE|BLOCKED)\b/i);
+  if (marker) {
+    return {
+      verdict: marker[1].toUpperCase(),
+      blockers: [],
+      summary: raw.slice(0, 300),
+    };
+  }
+
+  return { verdict: 'INCONCLUSIVE', blockers: [], summary: raw.slice(0, 300) };
+}
+
+export function recordDispatchEvent(ledgerPath, event) {
+  if (!isNonEmptyString(ledgerPath)) return null;
+  return appendNdjsonAtomicSync(ledgerPath, event);
+}
+
+function resolveHarnessExecutable(harness, capabilities = null) {
+  const caps = capabilities || detectHostCapabilities();
+  const cap = caps?.dispatch_capabilities?.[`${harness}_cli`];
+  if (!cap?.path) {
+    return { ok: false, code: 'E10_CLI_ABSENT', error: `Harness binary "${harness}" not found on PATH` };
+  }
+  const direct = resolveDirectExecutableFromShim(cap.path);
+  if (!direct) {
+    return {
+      ok: false,
+      code: 'E10_SHIM_UNRESOLVED',
+      error: `Refusing to invoke Windows shim "${cap.path}" via cmd.exe; direct executable could not be resolved`,
+    };
+  }
+  return { ok: true, command: direct.command, prefixArgs: direct.prefixArgs, binPath: cap.path };
+}
+
+function buildScrubbedChildEnv(harness) {
+  const clean = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (/^(?:AWS_|DATABASE_URL$|NPM_TOKEN$|NODE_AUTH_TOKEN$)/i.test(k)) continue;
+    if (harness !== 'codex' && /^OPENAI_API_KEY$/i.test(k)) continue;
+    clean[k] = v;
+  }
+  return clean;
+}
+
+function spawnMonitoredCli({
+  command,
+  args,
+  cwd,
+  env,
+  stdinText = null,
+  harness,
+  timeoutSec = 900,
+  stallTimeoutSec = 180,
+  maxTurns = 60,
+}) {
+  return new Promise((resolve) => {
+    const startedAt = Date.now();
+    const child = spawn(command, args, {
+      cwd,
+      env,
+      shell: false,
+      detached: process.platform !== 'win32',
+      stdio: [stdinText !== null ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+    });
+
+    let stdoutBuf = '';
+    let stderrBuf = '';
+    let lineRemainder = '';
+    let turns = 0;
+    let tokensIn = null;
+    let tokensOut = null;
+    let costUsd = null;
+    let finalMessage = '';
+    let meaningfulOutput = false;
+    let terminationReason = null;
+    let infraErrorDetail = null;
+    let settled = false;
+
+    const killAndMark = (reason, detail = null) => {
+      if (terminationReason) return;
+      terminationReason = reason;
+      if (detail) infraErrorDetail = detail;
+      killProcessTree(child.pid);
+    };
+
+    const hardTimer = setTimeout(() => killAndMark('timeout', `Exceeded timeout_sec=${timeoutSec}`), Math.max(1, timeoutSec) * 1000);
+    let stallTimer = setTimeout(
+      () => killAndMark('stalled', `No output activity for stall_timeout_sec=${stallTimeoutSec}`),
+      Math.max(1, stallTimeoutSec) * 1000,
+    );
+
+    const resetStallTimer = () => {
+      clearTimeout(stallTimer);
+      stallTimer = setTimeout(
+        () => killAndMark('stalled', `No output activity for stall_timeout_sec=${stallTimeoutSec}`),
+        Math.max(1, stallTimeoutSec) * 1000,
+      );
+    };
+
+    const onSignal = () => killAndMark('timeout', 'Interrupted by parent signal');
+    process.once('SIGINT', onSignal);
+    process.once('SIGTERM', onSignal);
+
+    const processJsonLine = (trimmed) => {
+      if (!trimmed.startsWith('{')) return;
+      try {
+        const ev = JSON.parse(trimmed);
+        if (harness === 'opencode') {
+          if (ev.type === 'step_start') {
+            turns++;
+            if (turns > maxTurns) {
+              killAndMark('max_turns', `Reached max_turns=${maxTurns}`);
+            }
+          } else if (ev.type === 'retry') {
+            const errMsg = `${ev.error?.type || ''} ${ev.error?.message || ''}`.trim();
+            if (Number(ev.attempt || 0) >= 3 && !meaningfulOutput) {
+              killAndMark('infra_failed', `Provider retry storm (attempt ${ev.attempt}): ${errMsg}`);
+            }
+          } else if (ev.type === 'error') {
+            const errMsg = `${ev.error?.type || ''} ${ev.error?.message || ''}`.trim();
+            if (INFRA_ERROR_RE.test(errMsg)) {
+              killAndMark('infra_failed', errMsg);
+            }
+          } else if (ev.type === 'text' && typeof ev.part?.text === 'string' && ev.part.text.trim()) {
+            meaningfulOutput = true;
+            finalMessage = ev.part.text;
+          } else if (ev.type === 'step_finish') {
+            const u = ev.part?.tokens || ev.usage;
+            if (u) {
+              if (typeof u.input === 'number' && u.input > 0) tokensIn = (tokensIn || 0) + u.input;
+              if (typeof u.output === 'number' && u.output > 0) tokensOut = (tokensOut || 0) + u.output;
+            }
+            if (typeof ev.part?.cost === 'number' && ev.part.cost > 0) {
+              costUsd = (costUsd || 0) + ev.part.cost;
+            }
+          }
+        } else if (harness === 'codex') {
+          if (ev.type === 'turn.started') {
+            turns++;
+            if (turns > maxTurns) {
+              killAndMark('max_turns', `Reached max_turns=${maxTurns}`);
+            }
+          } else if (ev.type === 'turn.completed' && ev.usage) {
+            if (typeof ev.usage.input_tokens === 'number' && ev.usage.input_tokens > 0) {
+              tokensIn = (tokensIn || 0) + ev.usage.input_tokens;
+            }
+            if (typeof ev.usage.output_tokens === 'number' && ev.usage.output_tokens > 0) {
+              tokensOut = (tokensOut || 0) + ev.usage.output_tokens;
+            }
+          } else if (ev.type === 'item.completed' && ev.item?.type === 'agent_message' && typeof ev.item.text === 'string') {
+            meaningfulOutput = true;
+            finalMessage = ev.item.text;
+          }
+        }
+      } catch {
+        // non-JSON output line
+      }
+    };
+
+    child.stdout.on('data', (chunk) => {
+      resetStallTimer();
+      const text = chunk.toString('utf8');
+      stdoutBuf += text;
+      lineRemainder += text;
+      const lines = lineRemainder.split(/\r?\n/);
+      lineRemainder = lines.pop() ?? '';
+      for (const line of lines) {
+        processJsonLine(line.trim());
+      }
+    });
+
+    child.stderr.on('data', (chunk) => {
+      resetStallTimer();
+      stderrBuf += chunk.toString('utf8');
+    });
+
+    if (stdinText !== null && child.stdin) {
+      child.stdin.on('error', () => {
+        // ignore EPIPE if child exited early
+      });
+      child.stdin.end(stdinText, 'utf8');
+    }
+
+    const finalize = (exitCode, spawnErr = null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(hardTimer);
+      clearTimeout(stallTimer);
+      process.removeListener('SIGINT', onSignal);
+      process.removeListener('SIGTERM', onSignal);
+
+      if (lineRemainder.trim()) processJsonLine(lineRemainder.trim());
+      const durationMs = Math.max(0, Date.now() - startedAt);
+      const combinedErr = `${infraErrorDetail || ''}\n${stderrBuf}`.trim();
+
+      let status = 'ok';
+      if (spawnErr) {
+        status = 'blocked';
+      } else if (terminationReason) {
+        status = terminationReason;
+      } else if (exitCode !== 0) {
+        status = INFRA_ERROR_RE.test(combinedErr) && !meaningfulOutput ? 'infra_failed' : 'failed';
+      }
+
+      resolve({
+        ok: status === 'ok',
+        status,
+        exit_code: exitCode,
+        turns,
+        duration_ms: durationMs,
+        tokens_in: toStrictPositiveOrUnavailable(tokensIn),
+        tokens_out: toStrictPositiveOrUnavailable(tokensOut),
+        cost_usd: toStrictPositiveOrUnavailable(costUsd),
+        final_message: sanitizeSecrets(finalMessage || stdoutBuf.slice(-1000)).slice(0, 3000),
+        stderr_excerpt: sanitizeSecrets(combinedErr).slice(0, 1000),
+        error: spawnErr ? spawnErr.message : infraErrorDetail || null,
+      });
+    };
+
+    child.on('error', (err) => finalize(2, err));
+    child.on('close', (code) => finalize(code ?? 1, null));
+  });
+}
+
+async function runSingleAttempt({
+  actor,
+  cwd,
+  briefPath,
+  briefText,
+  modelOverride = null,
+  mockHandler = null,
+  allowUnverifiedReadOnly = false,
+  capabilities = null,
+}) {
+  const effectiveModel = modelOverride || actor.model || null;
+
+  if (actor.harness === 'mock') {
+    const startedAt = Date.now();
+    if (typeof mockHandler === 'function') {
+      const res = await mockHandler({ actor, model: effectiveModel, cwd, briefPath, briefText });
+      const durationMs = typeof res?.duration_ms === 'number' ? res.duration_ms : Math.max(1, Date.now() - startedAt);
+      return {
+        ok: res?.status === 'ok',
+        status: res?.status || 'ok',
+        exit_code: res?.exit_code ?? (res?.status === 'ok' ? 0 : 1),
+        turns: res?.turns ?? 1,
+        duration_ms: durationMs,
+        tokens_in: toStrictPositiveOrUnavailable(res?.tokens_in),
+        tokens_out: toStrictPositiveOrUnavailable(res?.tokens_out),
+        cost_usd: toStrictPositiveOrUnavailable(res?.cost_usd),
+        final_message: sanitizeSecrets(res?.final_message || 'mock completed'),
+        stderr_excerpt: sanitizeSecrets(res?.stderr_excerpt || ''),
+        error: res?.error || null,
+      };
+    }
+    return {
+      ok: true,
+      status: 'ok',
+      exit_code: 0,
+      turns: 1,
+      duration_ms: 5,
+      tokens_in: TELEMETRY_UNAVAILABLE,
+      tokens_out: TELEMETRY_UNAVAILABLE,
+      cost_usd: TELEMETRY_UNAVAILABLE,
+      final_message: 'mock worker completed',
+      stderr_excerpt: '',
+      error: null,
+    };
+  }
+
+  if (actor.harness === 'opencode' && actor.read_only && !allowUnverifiedReadOnly) {
+    return {
+      ok: false,
+      status: 'blocked',
+      exit_code: 2,
+      turns: 0,
+      duration_ms: 0,
+      tokens_in: TELEMETRY_UNAVAILABLE,
+      tokens_out: TELEMETRY_UNAVAILABLE,
+      cost_usd: TELEMETRY_UNAVAILABLE,
+      final_message: '',
+      stderr_excerpt: '',
+      error: 'E10_READ_ONLY_UNVERIFIED: opencode run lacks OS-level read-only sandbox; use codex -s read-only for read-only roles',
+    };
+  }
+
+  const exeRes = resolveHarnessExecutable(actor.harness, capabilities);
+  if (!exeRes.ok) {
+    return {
+      ok: false,
+      status: 'blocked',
+      exit_code: 2,
+      turns: 0,
+      duration_ms: 0,
+      tokens_in: TELEMETRY_UNAVAILABLE,
+      tokens_out: TELEMETRY_UNAVAILABLE,
+      cost_usd: TELEMETRY_UNAVAILABLE,
+      final_message: '',
+      stderr_excerpt: '',
+      error: `${exeRes.code}: ${exeRes.error}`,
+    };
+  }
+
+  const env = buildScrubbedChildEnv(actor.harness);
+
+  if (actor.harness === 'opencode') {
+    const modelArg =
+      effectiveModel && actor.effort && !effectiveModel.includes('#')
+        ? `${effectiveModel}#${actor.effort}`
+        : effectiveModel;
+    const args = [
+      ...exeRes.prefixArgs,
+      'run',
+      ...(modelArg ? ['--model', modelArg] : []),
+      ...(actor.agent ? ['--agent', actor.agent] : []),
+      '--format',
+      'json',
+      '--archived',
+      ...(actor.read_only ? [] : ['--auto']),
+      '--file',
+      path.resolve(briefPath),
+      'Follow the attached task brief strictly.',
+    ];
+    return spawnMonitoredCli({
+      command: exeRes.command,
+      args,
+      cwd,
+      env,
+      stdinText: null,
+      harness: 'opencode',
+      timeoutSec: actor.timeout_sec || 900,
+      stallTimeoutSec: actor.stall_timeout_sec || 180,
+      maxTurns: actor.max_turns || 60,
+    });
+  }
+
+  if (actor.harness === 'codex') {
+    const sandbox = actor.read_only ? 'read-only' : actor.sandbox || 'workspace-write';
+    const args = [
+      ...exeRes.prefixArgs,
+      'exec',
+      '--ephemeral',
+      '--json',
+      '-s',
+      sandbox,
+      '-C',
+      path.resolve(cwd),
+      ...(effectiveModel ? ['-m', effectiveModel] : []),
+      ...(actor.effort ? ['-c', `model_reasoning_effort=${actor.effort}`] : []),
+      '-',
+    ];
+    return spawnMonitoredCli({
+      command: exeRes.command,
+      args,
+      cwd,
+      env,
+      stdinText: briefText,
+      harness: 'codex',
+      timeoutSec: actor.timeout_sec || 600,
+      stallTimeoutSec: actor.stall_timeout_sec || 180,
+      maxTurns: actor.max_turns || 60,
+    });
+  }
+
+  return {
+    ok: false,
+    status: 'blocked',
+    exit_code: 2,
+    turns: 0,
+    duration_ms: 0,
+    tokens_in: TELEMETRY_UNAVAILABLE,
+    tokens_out: TELEMETRY_UNAVAILABLE,
+    cost_usd: TELEMETRY_UNAVAILABLE,
+    final_message: '',
+    stderr_excerpt: '',
+    error: `E10_HARNESS_UNSUPPORTED: Unsupported CLI harness "${actor.harness}"`,
+  };
+}
+
+export async function executeDispatch({
+  dispatchId = null,
+  graphId = 'swarm',
+  taskId,
+  role = 'worker-owner',
+  tier = 'T2',
+  actorId,
+  actor,
+  cwd,
+  briefPath,
+  briefText = null,
+  ledgerPath = null,
+  attempt = 1,
+  attemptKind = 'primary',
+  parentDispatchId = null,
+  mockHandler = null,
+  allowUnverifiedReadOnly = false,
+  dryRun = false,
+  capabilities = null,
+} = {}) {
+  const effectiveDispatchId =
+    dispatchId || `dsp-${taskId}-a${attempt}-${crypto.randomBytes(4).toString('hex')}`;
+  const effectiveBriefText =
+    briefText !== null && briefText !== undefined
+      ? String(briefText)
+      : briefPath && fs.existsSync(briefPath)
+        ? fs.readFileSync(briefPath, 'utf8')
+        : '';
+
+  if (dryRun) {
+    return {
+      ok: true,
+      dry_run: true,
+      dispatch_id: effectiveDispatchId,
+      status: 'ok',
+      actor_id: actorId,
+      harness: actor.harness,
+      model: actor.model || null,
+      cwd,
+      brief_path: briefPath,
+    };
+  }
+
+  if (ledgerPath) {
+    recordDispatchEvent(ledgerPath, {
+      kind: 'DISPATCH_STARTED',
+      graph_id: graphId,
+      task_id: taskId,
+      dispatch_id: effectiveDispatchId,
+      parent_dispatch_id: parentDispatchId,
+      attempt,
+      attempt_kind: attemptKind,
+      role,
+      tier,
+      actor: actorId,
+      harness: actor.harness,
+      model: actor.model || null,
+      summary: `Dispatched ${role} (${actorId}/${actor.harness}) attempt=${attempt}`,
+    });
+  }
+
+  const primaryRes = await runSingleAttempt({
+    actor,
+    cwd,
+    briefPath,
+    briefText: effectiveBriefText,
+    modelOverride: null,
+    mockHandler,
+    allowUnverifiedReadOnly,
+    capabilities,
+  });
+
+  if (ledgerPath) {
+    recordDispatchEvent(ledgerPath, {
+      kind: 'DISPATCH_RESULT',
+      graph_id: graphId,
+      task_id: taskId,
+      dispatch_id: effectiveDispatchId,
+      parent_dispatch_id: parentDispatchId,
+      attempt,
+      attempt_kind: attemptKind,
+      role,
+      tier,
+      actor: actorId,
+      harness: actor.harness,
+      model: actor.model || null,
+      status: primaryRes.status,
+      summary: primaryRes.error || primaryRes.final_message.slice(0, 200) || `status=${primaryRes.status}`,
+      tokens_in: primaryRes.tokens_in,
+      tokens_out: primaryRes.tokens_out,
+      cost_usd: primaryRes.cost_usd,
+      duration_ms: primaryRes.duration_ms,
+    });
+  }
+
+  // Automatic provider/model fallback on infrastructure failure (preserving primary row in ledger!)
+  if (primaryRes.status === 'infra_failed' && isNonEmptyString(actor.fallback_model) && actor.fallback_model !== actor.model) {
+    const fbDispatchId = `${effectiveDispatchId}-fb`;
+    const fbRes = await runSingleAttempt({
+      actor,
+      cwd,
+      briefPath,
+      briefText: effectiveBriefText,
+      modelOverride: actor.fallback_model,
+      mockHandler,
+      allowUnverifiedReadOnly,
+      capabilities,
+    });
+
+    if (ledgerPath) {
+      recordDispatchEvent(ledgerPath, {
+        kind: 'DISPATCH_RESULT',
+        graph_id: graphId,
+        task_id: taskId,
+        dispatch_id: fbDispatchId,
+        parent_dispatch_id: effectiveDispatchId,
+        attempt,
+        attempt_kind: 'infra_fallback',
+        role,
+        tier,
+        actor: actorId,
+        harness: actor.harness,
+        model: actor.fallback_model,
+        status: fbRes.status,
+        summary: fbRes.error || fbRes.final_message.slice(0, 200) || `fallback status=${fbRes.status}`,
+        tokens_in: fbRes.tokens_in,
+        tokens_out: fbRes.tokens_out,
+        cost_usd: fbRes.cost_usd,
+        duration_ms: fbRes.duration_ms,
+      });
+    }
+
+    return {
+      ...fbRes,
+      dispatch_id: fbDispatchId,
+      parent_dispatch_id: effectiveDispatchId,
+      actor_id: actorId,
+      harness: actor.harness,
+      model: actor.fallback_model,
+      fallback_used: true,
+      primary_error: primaryRes.error || primaryRes.stderr_excerpt,
+    };
+  }
+
+  return {
+    ...primaryRes,
+    dispatch_id: effectiveDispatchId,
+    parent_dispatch_id: parentDispatchId,
+    actor_id: actorId,
+    harness: actor.harness,
+    model: actor.model || null,
+    fallback_used: false,
+  };
+}
+
+export async function runSwarmDoctor({
+  repoDir = null,
+  profilePath = null,
+  userProfilePath = null,
+  trustRepoProfile = false,
+  live = false,
+  capabilities = null,
+} = {}) {
+  const loaded = loadLayeredProfiles({ repoDir, profilePath, userProfilePath, trustRepoProfile });
+  const caps = capabilities || detectHostCapabilities();
+  const warnings = [];
+  const errors = [];
+
+  if (!loaded.ok) {
+    return {
+      ok: false,
+      exitCode: 2,
+      status: 'BLOCKED',
+      error: loaded.error,
+      errors: loaded.errors || [{ code: 'PROFILE_LOAD_FAILED', message: loaded.error }],
+      dispatch_capabilities: caps.dispatch_capabilities,
+    };
+  }
+
+  if (loaded.repo_actors_ignored) {
+    warnings.push('Repo .stackpowers/profiles.json actor definitions ignored (pass --trust-repo-profile to opt in).');
+  }
+
+  // Check E05 reviewer independence & read-only enforcement
+  const profiles = loaded.profiles;
+  const workerIds = new Set(Object.values(profiles.routes?.['worker-owner'] || {}));
+  for (const [tier, revId] of Object.entries(profiles.routes?.reviewer || {})) {
+    const revActor = profiles.actors[revId];
+    if (workerIds.has(revId)) {
+      warnings.push(`Reviewer route reviewer.${tier} ("${revId}") overlaps with a worker-owner actor; E05 independent_required will block self-approval.`);
+    }
+    if (revActor?.harness === 'opencode') {
+      warnings.push(`Reviewer actor "${revId}" uses opencode which lacks OS read-only sandbox (blocked by default for read-only roles).`);
+    }
+  }
+
+  const dispatchCaps = JSON.parse(JSON.stringify(caps.dispatch_capabilities));
+  if (live && dispatchCaps.codex_cli?.available) {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-doctor-live-'));
+    try {
+      execFileSync('git', ['init', '-q'], { cwd: tmp, stdio: 'ignore', shell: false });
+      const res = await runSingleAttempt({
+        actor: { harness: 'codex', read_only: true, sandbox: 'read-only', timeout_sec: 45, stall_timeout_sec: 30, max_turns: 4 },
+        cwd: tmp,
+        briefPath: null,
+        briefText: 'Reply strictly with: VERDICT: PASS',
+        capabilities: caps,
+      });
+      if (res.ok) {
+        dispatchCaps.codex_cli.probe_status = 'live-smoke-verified';
+      } else {
+        warnings.push(`codex live smoke failed (${res.status}): ${res.error || res.stderr_excerpt}`);
+      }
+    } finally {
+      try {
+        fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      } catch {
+        // ignore cleanup warning
+      }
+    }
+  }
+
+  return {
+    ok: errors.length === 0,
+    exitCode: errors.length === 0 ? 0 : 1,
+    status: errors.length === 0 ? 'OK' : 'FAIL',
+    sources: loaded.sources,
+    security_ceilings: profiles.security_ceilings,
+    dispatch_capabilities: dispatchCaps,
+    warnings,
+    errors,
+  };
+}
