@@ -239,8 +239,8 @@ export function parseActorSpec(spec, { readOnly = false } = {}) {
   return { ok: true, actor_id: actorId, actor };
 }
 
-export function applyCliRoleOverrides(profiles, { workerSpec = null, reviewerSpec = null } = {}) {
-  if (!workerSpec && !reviewerSpec) {
+export function applyCliRoleOverrides(profiles, { workerSpec = null, reviewerSpec = null, explorerSpec = null } = {}) {
+  if (!workerSpec && !reviewerSpec && !explorerSpec) {
     return { ok: true, profiles };
   }
   const next = {
@@ -288,6 +288,25 @@ export function applyCliRoleOverrides(profiles, { workerSpec = null, reviewerSpe
     }
   }
 
+  if (explorerSpec) {
+    const parsed = parseActorSpec(explorerSpec, { readOnly: true });
+    if (!parsed.ok) return { ok: false, exitCode: 2, error: `Invalid --explorer spec: ${parsed.error}` };
+    const existing = next.actors[parsed.actor_id];
+    next.actors[parsed.actor_id] = {
+      ...(existing || {}),
+      ...parsed.actor,
+      read_only: existing ? existing.read_only : true,
+    };
+    next.routes.explorer = {
+      T1: parsed.actor_id,
+      T2: parsed.actor_id,
+      T3: parsed.actor_id,
+    };
+    if (!next.fallback_chains[parsed.actor_id]) {
+      next.fallback_chains[parsed.actor_id] = [];
+    }
+  }
+
   return { ok: true, profiles: next };
 }
 
@@ -296,15 +315,16 @@ export function configureSwarmProfile({
   scope = 'user',
   workerSpec = null,
   reviewerSpec = null,
+  explorerSpec = null,
   maxConcurrency = null,
   userProfilePath = null,
   dryRun = false,
 } = {}) {
-  if (!workerSpec && !reviewerSpec && !maxConcurrency) {
+  if (!workerSpec && !reviewerSpec && !explorerSpec && !maxConcurrency) {
     return {
       ok: false,
       exitCode: 2,
-      error: 'swarm configure requires at least one of --worker <spec>, --reviewer <spec>, or --max-concurrency <N>',
+      error: 'swarm configure requires at least one of --worker <spec>, --reviewer <spec>, --explorer <spec>, or --max-concurrency <N>',
     };
   }
   const targetScope = String(scope || 'user').trim().toLowerCase();
@@ -321,7 +341,7 @@ export function configureSwarmProfile({
       : userProfilePath || path.join(os.homedir(), '.stackpowers', 'profiles.json');
 
   const existing = readJsonIfExists(targetPath) || loadBuiltInPreset('opencode-codex');
-  const applied = applyCliRoleOverrides(existing, { workerSpec, reviewerSpec });
+  const applied = applyCliRoleOverrides(existing, { workerSpec, reviewerSpec, explorerSpec });
   if (!applied.ok) return applied;
 
   const next = applied.profiles;
@@ -355,6 +375,7 @@ export function configureSwarmProfile({
     profile_path: targetPath,
     worker: next.routes?.['worker-owner']?.T2 || null,
     reviewer: next.routes?.reviewer?.T3 || null,
+    explorer: next.routes?.explorer?.T2 || null,
     profiles: next,
   };
 }
@@ -367,6 +388,7 @@ export function loadLayeredProfiles({
   cliCeilings = null,
   workerSpec = null,
   reviewerSpec = null,
+  explorerSpec = null,
 } = {}) {
   const sources = [];
   const defaultUserPath = userProfilePath || path.join(os.homedir(), '.stackpowers', 'profiles.json');
@@ -450,13 +472,13 @@ export function loadLayeredProfiles({
     base.security_ceilings = mergeSecurityCeilings(base.security_ceilings, cliCeilings);
   }
 
-  if (workerSpec || reviewerSpec) {
-    const overridden = applyCliRoleOverrides(base, { workerSpec, reviewerSpec });
+  if (workerSpec || reviewerSpec || explorerSpec) {
+    const overridden = applyCliRoleOverrides(base, { workerSpec, reviewerSpec, explorerSpec });
     if (!overridden.ok) {
       return { ok: false, exitCode: 2, error: overridden.error, sources };
     }
     base = overridden.profiles;
-    sources.push({ layer: 'cli-override', worker: workerSpec || null, reviewer: reviewerSpec || null });
+    sources.push({ layer: 'cli-override', worker: workerSpec || null, reviewer: reviewerSpec || null, explorer: explorerSpec || null });
   }
 
   const validation = validateProfilesConfig(base);
@@ -1314,6 +1336,7 @@ export async function runSwarmDoctor({
   trustRepoProfile = false,
   workerSpec = null,
   reviewerSpec = null,
+  explorerSpec = null,
   live = false,
   capabilities = null,
 } = {}) {
@@ -1324,6 +1347,7 @@ export async function runSwarmDoctor({
     trustRepoProfile,
     workerSpec,
     reviewerSpec,
+    explorerSpec,
   });
   const caps = capabilities || detectHostCapabilities();
   const warnings = [];
