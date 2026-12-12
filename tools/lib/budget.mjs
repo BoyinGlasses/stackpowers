@@ -574,7 +574,9 @@ function isStrictPositiveNumber(v) {
 export function aggregateDispatchLedger(records = []) {
   const rows = Array.isArray(records) ? records.filter((r) => isPlainObject(r)) : [];
   const invocations = rows.filter(
-    (r) => r.kind === 'DISPATCH_RESULT' || (typeof r.dispatch_id === 'string' && typeof r.role === 'string' && r.tier !== 'T0'),
+    (r) =>
+      r.kind === 'DISPATCH_RESULT' ||
+      (!r.kind && typeof r.dispatch_id === 'string' && typeof r.role === 'string' && r.tier !== 'T0'),
   );
 
   const stageTotals = { coord: 0, impl: 0, verify: 0, review: 0, repair: 0 };
