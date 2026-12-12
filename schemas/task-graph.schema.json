@@ -7,6 +7,7 @@
   "required": ["graph_id", "contract_ref", "nodes"],
   "properties": {
     "graph_id": { "type": "string", "minLength": 1 },
+    "graph_revision": { "type": "integer", "minimum": 0 },
     "contract_ref": { "type": "string", "minLength": 1 },
     "integration_branch": { "type": "string", "minLength": 1 },
     "updated_at": { "type": "string" },
@@ -69,7 +70,28 @@
             "items": { "type": "string", "minLength": 1 }
           },
           "last_heartbeat_at": { "type": ["string", "null"] },
-          "waiting_reason": { "type": ["string", "null"] }
+          "waiting_reason": { "type": ["string", "null"] },
+          "allowed_paths": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "base_sha": { "type": ["string", "null"] },
+          "role": { "type": ["string", "null"] },
+          "tier": { "type": ["string", "null"], "enum": ["T0", "T1", "T2", "T3", "T4", null] },
+          "verifier_driver": { "type": ["string", "null"] },
+          "verifier_args": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "verify_spec": {
+            "type": ["object", "null"],
+            "required": ["command"],
+            "properties": {
+              "command": { "type": "string", "minLength": 1 },
+              "args": { "type": "array", "items": { "type": "string" } }
+            },
+            "additionalProperties": false
+          }
         },
         "additionalProperties": true
       }
