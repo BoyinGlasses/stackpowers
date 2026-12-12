@@ -59,9 +59,12 @@ export function resolveGitHead(repoDir) {
 }
 
 function parsePorcelainStatusPath(line) {
-  let p = String(line || '').slice(3).trim();
-  const arrowIdx = p.indexOf(' -> ');
-  if (arrowIdx !== -1) p = p.slice(arrowIdx + 4).trim();
+  const raw = String(line || '');
+  let p = raw.slice(3).trim();
+  if (!raw.startsWith('?? ')) {
+    const arrowIdx = p.indexOf(' -> ');
+    if (arrowIdx !== -1) p = p.slice(arrowIdx + 4).trim();
+  }
   if (p.startsWith('"') && p.endsWith('"') && p.length >= 2) {
     p = p.slice(1, -1);
   }
@@ -96,10 +99,19 @@ export function isAutoLinkedWorktreeDep(worktreeDir, porcelainLine) {
   const absWorktree = path.resolve(worktreeDir);
   const mainRoot = resolveCommonRepoRoot(absWorktree);
   if (!mainRoot) return false;
-  const wtTarget = path.join(absWorktree, topDir);
-  const mainTarget = path.join(mainRoot, topDir);
   try {
+    const realWtRoot = fs.realpathSync(absWorktree);
+    const realMainRoot = fs.realpathSync(mainRoot);
+    const sameRoot =
+      process.platform === 'win32'
+        ? realWtRoot.toLowerCase() === realMainRoot.toLowerCase()
+        : realWtRoot === realMainRoot;
+    if (sameRoot) return false;
+
+    const wtTarget = path.join(absWorktree, topDir);
+    const mainTarget = path.join(mainRoot, topDir);
     if (!fs.lstatSync(wtTarget).isSymbolicLink()) return false;
+    if (fs.lstatSync(mainTarget).isSymbolicLink()) return false;
     const realWt = fs.realpathSync(wtTarget);
     const realMain = fs.realpathSync(mainTarget);
     return process.platform === 'win32'
