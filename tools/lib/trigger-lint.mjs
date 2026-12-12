@@ -371,6 +371,61 @@ function probeBinary(name, { dirCache = new Map(), diskCache = undefined, diskUp
   return result;
 }
 
+export function resolveDirectExecutableFromShim(binPath) {
+  if (!binPath || typeof binPath !== 'string') return null;
+  const resolved = path.resolve(binPath);
+  if (!fs.existsSync(resolved)) return null;
+  if (process.platform !== 'win32' || !/\.(cmd|bat)$/i.test(resolved)) {
+    return { command: resolved, prefixArgs: [], direct: true };
+  }
+
+  try {
+    const raw = fs.readFileSync(resolved, 'utf8');
+    const shimDir = path.dirname(resolved);
+    // Pattern 1: direct native executable invocation e.g. "C:\...\opencode.exe" %*
+    const exeMatch = raw.match(/"([^"\r\n]+\.exe)"\s+%\*/i);
+    if (exeMatch) {
+      const candidate = exeMatch[1].replace(/%~dp0\\?/gi, `${shimDir}${path.sep}`).replace(/%dp0%\\?/gi, `${shimDir}${path.sep}`);
+      const absExe = path.resolve(shimDir, candidate);
+      if (fs.existsSync(absExe) && fs.statSync(absExe).isFile()) {
+        return { command: absExe, prefixArgs: [], direct: true };
+      }
+    }
+    // Pattern 2: npm node shim e.g. "%_prog%" "%dp0%\node_modules\...\codex.js" %*
+    const jsMatch = raw.match(/"([^"\r\n]+\.(?:m?js|cjs))"\s+%\*/i);
+    if (jsMatch) {
+      const candidate = jsMatch[1].replace(/%~dp0\\?/gi, `${shimDir}${path.sep}`).replace(/%dp0%\\?/gi, `${shimDir}${path.sep}`);
+      const absJs = path.resolve(shimDir, candidate);
+      if (fs.existsSync(absJs) && fs.statSync(absJs).isFile()) {
+        return { command: process.execPath, prefixArgs: [absJs], direct: true };
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function buildDispatchCapability(probe) {
+  if (!probe || !probe.available || !probe.path) {
+    return {
+      available: false,
+      probe_status: 'absent',
+      version: null,
+      path: probe?.path ?? null,
+      direct_executable: null,
+    };
+  }
+  const direct = resolveDirectExecutableFromShim(probe.path);
+  return {
+    available: Boolean(direct),
+    probe_status: direct ? 'binary-only' : 'shim-unresolved',
+    version: probe.version ?? null,
+    path: probe.path,
+    direct_executable: direct ? direct.command : null,
+  };
+}
+
 function cloneHostCapabilities(caps) {
   return {
     node: { ...caps.node },
@@ -381,6 +436,12 @@ function cloneHostCapabilities(caps) {
     gh: { ...caps.gh },
     opencode: { ...caps.opencode },
     cursor: { ...caps.cursor },
+    dispatch_capabilities: {
+      opencode_cli: { ...caps.dispatch_capabilities.opencode_cli },
+      codex_cli: { ...caps.dispatch_capabilities.codex_cli },
+      claude_cli: { ...caps.dispatch_capabilities.claude_cli },
+      agy_cli: { ...caps.dispatch_capabilities.agy_cli },
+    },
     subagents_via_sp_cli: caps.subagents_via_sp_cli,
     background_wake_daemon: caps.background_wake_daemon,
   };
@@ -401,14 +462,17 @@ export function detectHostCapabilities() {
   const diskUpdates = cacheDisabled ? null : {};
   const opts = { dirCache, diskCache, diskUpdates };
 
+  const claudeProbe = probeBinary('claude', opts);
+  const agyProbe = probeBinary('agy', opts);
+  const codexProbe = probeBinary('codex', opts);
   const opencodeProbe = probeBinary('opencode', opts);
   const cursorProbe = probeBinary('cursor', opts);
   const caps = {
     node: { available: true, version: process.version, path: process.execPath },
     git: probeBinary('git', opts),
-    claude: probeBinary('claude', opts),
-    agy: probeBinary('agy', opts),
-    codex: probeBinary('codex', opts),
+    claude: claudeProbe,
+    agy: agyProbe,
+    codex: codexProbe,
     gh: probeBinary('gh', opts),
     opencode: {
       ...opencodeProbe,
@@ -423,6 +487,12 @@ export function detectHostCapabilities() {
       binary_detected: cursorProbe.available,
       adapter_verified: false,
       status: 'unsupported',
+    },
+    dispatch_capabilities: {
+      opencode_cli: buildDispatchCapability(opencodeProbe),
+      codex_cli: buildDispatchCapability(codexProbe),
+      claude_cli: buildDispatchCapability(claudeProbe),
+      agy_cli: buildDispatchCapability(agyProbe),
     },
     subagents_via_sp_cli: false,
     background_wake_daemon: false,
