@@ -408,3 +408,64 @@ if (isClaude) {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('dispatch: liveStatusPath records 0-token turns and finalized status, and --explorer routes safely', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-live-exp-'));
+  try {
+    const outPath = path.join(tmp, 'profiles.json');
+    const cfg = configureSwarmProfile({
+      scope: 'user',
+      userProfilePath: outPath,
+      workerSpec: 'claude:sonnet#medium',
+      explorerSpec: 'opencode:xingchiapi/gpt-6.1-sol#low',
+      reviewerSpec: 'codex:gpt-5.4#max',
+    });
+    assert.equal(cfg.ok, true);
+    assert.equal(cfg.profiles.routes.explorer.T2, cfg.explorer);
+
+    const fakeCli = path.join(tmp, 'fake-stream.mjs');
+    fs.writeFileSync(
+      fakeCli,
+      `
+console.log(JSON.stringify({ type: 'step_start' }));
+console.log(JSON.stringify({ type: 'text', part: { text: 'mapped files' } }));
+console.log(JSON.stringify({ type: 'step_finish', part: { tokens: { input: 50, output: 12 } } }));
+`,
+    );
+    const fakeShim = process.platform === 'win32' ? path.join(tmp, 'fake.cmd') : path.join(tmp, 'fake.sh');
+    if (process.platform === 'win32') {
+      fs.writeFileSync(fakeShim, `@echo off\r\n"${process.execPath}" "${fakeCli}" %*\r\n`);
+    } else {
+      fs.writeFileSync(fakeShim, `#!/bin/sh\nexec "${process.execPath}" "${fakeCli}" "$@"\n`, { mode: 0o755 });
+    }
+    const briefFile = path.join(tmp, 'brief.md');
+    fs.writeFileSync(briefFile, 'Scout repo');
+    const liveFile = path.join(tmp, 'live', 'slice-x.json');
+
+    const res = await executeDispatch({
+      taskId: 'slice-x',
+      role: 'worker-owner',
+      actorId: 'cli_opencode',
+      actor: { harness: 'opencode', model: 'm1', timeout_sec: 30, stall_timeout_sec: 15, max_turns: 10 },
+      cwd: tmp,
+      briefPath: briefFile,
+      liveStatusPath: liveFile,
+      capabilities: {
+        dispatch_capabilities: {
+          opencode_cli: { available: true, probe_status: 'binary-only', path: fakeShim, direct_executable: process.execPath },
+        },
+      },
+    });
+    assert.equal(res.ok, true);
+    assert.equal(fs.existsSync(liveFile), true);
+    const liveDoc = JSON.parse(fs.readFileSync(liveFile, 'utf8'));
+    assert.equal(liveDoc.task_id, 'slice-x');
+    assert.equal(liveDoc.status, 'ok');
+    assert.equal(liveDoc.turns, 1);
+    assert.equal(liveDoc.max_turns, 10);
+    assert.equal(liveDoc.pid, null);
+    assert.ok(liveDoc.finished_at);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
