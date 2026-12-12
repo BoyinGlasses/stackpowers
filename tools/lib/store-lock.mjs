@@ -1,0 +1,394 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSync(ms) {
+  const clamped = Math.max(1, Math.min(5000, Math.floor(ms)));
+  Atomics.wait(SLEEP_BUF, 0, 0, clamped);
+}
+
+function sleepAsync(ms) {
+  return new Promise((resolve) => setTimeout(resolve, Math.max(1, Math.floor(ms))));
+}
+
+function isProcessAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    // EPERM means process exists but owned by another user
+    return err?.code === 'EPERM';
+  }
+}
+
+export function sanitizeSecrets(text) {
+  return String(text ?? '')
+    .replace(/(?:[A-Za-z]):\\+Users\\+[^\\\s"'`<>]+/gi, '<USER_HOME>')
+    .replace(/\/(?:home|Users)\/[^/\s"'`<>]+/g, '<USER_HOME>')
+    .replace(/\b(?:sk-[A-Za-z0-9_-]{16,}|sk-ant-[A-Za-z0-9_-]{16,}|sk-proj-[A-Za-z0-9_-]{16,})\b/g, '<REDACTED_KEY>')
+    .replace(/\bgh[pousr]_[A-Za-z0-9]{16,}\b/g, '<REDACTED_GH_TOKEN>')
+    .replace(/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, '<REDACTED_GH_TOKEN>')
+    .replace(/\bAKIA[0-9A-Z]{16}\b/g, '<REDACTED_AWS_KEY>')
+    .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, '<REDACTED_GOOGLE_KEY>')
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{16,}\b/gi, 'Bearer <REDACTED_TOKEN>')
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1<REDACTED_USER>:<REDACTED_PASS>@');
+}
+
+export function sanitizeObjectSecrets(value) {
+  if (typeof value === 'string') return sanitizeSecrets(value);
+  if (Array.isArray(value)) return value.map((item) => sanitizeObjectSecrets(item));
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (/^(?:api[_-]?key|secret|token|password|authorization|auth[_-]?header)$/i.test(k)) {
+        out[k] = '<REDACTED>';
+      } else {
+        out[k] = sanitizeObjectSecrets(v);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
+function tryAcquireLock(lockPath, nonce, leaseMs) {
+  const dir = path.dirname(lockPath);
+  fs.mkdirSync(dir, { recursive: true });
+
+  const payload = JSON.stringify({
+    pid: process.pid,
+    nonce,
+    acquired_at: Date.now(),
+  });
+
+  try {
+    const fd = fs.openSync(lockPath, 'wx', 0o600);
+    try {
+      fs.writeSync(fd, payload, 0, 'utf8');
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    return { acquired: true, retryable: false };
+  } catch (err) {
+    if (err?.code === 'EEXIST') {
+      // Check whether existing lock is stale (expired lease AND dead PID)
+      try {
+        const raw = fs.readFileSync(lockPath, 'utf8');
+        const info = JSON.parse(raw);
+        const ageMs = Date.now() - Number(info?.acquired_at || 0);
+        const ownerDead = Number.isInteger(info?.pid) && !isProcessAlive(info.pid);
+        if (ageMs >= leaseMs && (ownerDead || ageMs >= leaseMs * 2)) {
+          const stalePath = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
+          try {
+            fs.renameSync(lockPath, stalePath);
+            try {
+              fs.rmSync(stalePath, { force: true });
+            } catch {
+              // ignore cleanup error on stale file
+            }
+          } catch {
+            // another contender won the stale reclaim race
+          }
+        }
+      } catch {
+        // lock file might be mid-write or already removed; retry
+        try {
+          const st = fs.statSync(lockPath);
+          if (Date.now() - st.mtimeMs >= leaseMs * 2) {
+            const stalePath = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
+            fs.renameSync(lockPath, stalePath);
+            fs.rmSync(stalePath, { force: true });
+          }
+        } catch {
+          // ignore
+        }
+      }
+      return { acquired: false, retryable: true };
+    }
+    if (err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES') {
+      return { acquired: false, retryable: true };
+    }
+    throw err;
+  }
+}
+
+function releaseLock(lockPath, nonce) {
+  try {
+    const raw = fs.readFileSync(lockPath, 'utf8');
+    const info = JSON.parse(raw);
+    if (info?.nonce !== nonce) return;
+  } catch {
+    return;
+  }
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      fs.unlinkSync(lockPath);
+      return;
+    } catch (err) {
+      if (err?.code === 'ENOENT') return;
+      if ((err?.code === 'EBUSY' || err?.code === 'EPERM') && attempt < 4) {
+        sleepSync(15 * (attempt + 1));
+        continue;
+      }
+      return;
+    }
+  }
+}
+
+export function withFileLockSync(
+  lockPath,
+  fn,
+  { leaseMs = 30_000, timeoutMs = 15_000, retryMinMs = 15, retryMaxMs = 80 } = {},
+) {
+  const absLock = path.resolve(lockPath);
+  const effectiveLease = Math.max(1000, Number(leaseMs) || 30_000);
+  const deadline = Date.now() + Math.max(200, Number(timeoutMs) || 15_000);
+  const nonce = `${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
+
+  while (true) {
+    const attempt = tryAcquireLock(absLock, nonce, effectiveLease);
+    if (attempt.acquired) break;
+    if (Date.now() >= deadline) {
+      const err = new Error(`Timed out acquiring file lock: ${absLock}`);
+      err.code = 'LOCK_TIMEOUT';
+      throw err;
+    }
+    const jitter = retryMinMs + Math.floor(Math.random() * Math.max(1, retryMaxMs - retryMinMs));
+    sleepSync(jitter);
+  }
+
+  try {
+    return fn();
+  } finally {
+    releaseLock(absLock, nonce);
+  }
+}
+
+export async function withFileLock(
+  lockPath,
+  fn,
+  { leaseMs = 30_000, timeoutMs = 15_000, retryMinMs = 15, retryMaxMs = 80 } = {},
+) {
+  const absLock = path.resolve(lockPath);
+  const effectiveLease = Math.max(1000, Number(leaseMs) || 30_000);
+  const deadline = Date.now() + Math.max(200, Number(timeoutMs) || 15_000);
+  const nonce = `${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
+
+  while (true) {
+    const attempt = tryAcquireLock(absLock, nonce, effectiveLease);
+    if (attempt.acquired) break;
+    if (Date.now() >= deadline) {
+      const err = new Error(`Timed out acquiring file lock: ${absLock}`);
+      err.code = 'LOCK_TIMEOUT';
+      throw err;
+    }
+    const jitter = retryMinMs + Math.floor(Math.random() * Math.max(1, retryMaxMs - retryMinMs));
+    await sleepAsync(jitter);
+  }
+
+  try {
+    return await fn();
+  } finally {
+    releaseLock(absLock, nonce);
+  }
+}
+
+export function writeFileAtomicSync(filePath, content) {
+  const absPath = path.resolve(filePath);
+  const dir = path.dirname(absPath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = path.join(dir, `.${path.basename(absPath)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
+
+  try {
+    const fd = fs.openSync(tmpPath, 'wx', 0o600);
+    try {
+      fs.writeSync(fd, content, 0, 'utf8');
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+
+    for (let attempt = 0; attempt < 8; attempt++) {
+      try {
+        fs.renameSync(tmpPath, absPath);
+        return absPath;
+      } catch (err) {
+        if ((err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES') && attempt < 7) {
+          sleepSync(20 * (attempt + 1));
+          continue;
+        }
+        throw err;
+      }
+    }
+    return absPath;
+  } finally {
+    try {
+      if (fs.existsSync(tmpPath)) fs.rmSync(tmpPath, { force: true });
+    } catch {
+      // ignore temp cleanup error
+    }
+  }
+}
+
+export function writeJsonAtomicSync(filePath, data) {
+  return writeFileAtomicSync(filePath, `${JSON.stringify(data, null, 2)}\n`);
+}
+
+export function updateJsonAtomicSync(
+  filePath,
+  mutator,
+  {
+    expectedRevision = null,
+    revisionField = 'graph_revision',
+    lockPath = null,
+    leaseMs = 30_000,
+    timeoutMs = 15_000,
+    createIfMissing = false,
+    defaultValue = null,
+  } = {},
+) {
+  const absPath = path.resolve(filePath);
+  const effectiveLock = lockPath || `${absPath}.lock`;
+
+  return withFileLockSync(
+    effectiveLock,
+    () => {
+      let current;
+      if (fs.existsSync(absPath)) {
+        const raw = fs.readFileSync(absPath, 'utf8');
+        current = JSON.parse(raw);
+      } else if (createIfMissing) {
+        current = defaultValue !== null ? JSON.parse(JSON.stringify(defaultValue)) : {};
+      } else {
+        const err = new Error(`File not found: ${absPath}`);
+        err.code = 'ENOENT';
+        throw err;
+      }
+
+      const currentRev = Number.isInteger(current?.[revisionField]) ? current[revisionField] : 0;
+      if (expectedRevision !== null && expectedRevision !== undefined && Number(expectedRevision) !== currentRev) {
+        const err = new Error(
+          `Revision conflict on ${path.basename(absPath)}: expected ${revisionField}=${expectedRevision}, found ${currentRev}`,
+        );
+        err.code = 'REVISION_CONFLICT';
+        err.expectedRevision = Number(expectedRevision);
+        err.actualRevision = currentRev;
+        throw err;
+      }
+
+      const mutated = mutator(current);
+      const next = mutated === undefined ? current : mutated;
+      if (next && typeof next === 'object' && !Array.isArray(next) && revisionField) {
+        next[revisionField] = currentRev + 1;
+      }
+      writeJsonAtomicSync(absPath, next);
+      return next;
+    },
+    { leaseMs, timeoutMs },
+  );
+}
+
+export function readNdjsonSafe(filePath) {
+  const absPath = path.resolve(filePath);
+  if (!fs.existsSync(absPath)) {
+    return { records: [], corruptLines: 0, lastSeq: 0 };
+  }
+  const raw = fs.readFileSync(absPath, 'utf8');
+  const lines = raw.split(/\r?\n/);
+  const records = [];
+  let corruptLines = 0;
+  let lastSeq = 0;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        records.push(parsed);
+        if (Number.isInteger(parsed.seq) && parsed.seq > lastSeq) {
+          lastSeq = parsed.seq;
+        }
+      } else {
+        corruptLines++;
+      }
+    } catch {
+      corruptLines++;
+    }
+  }
+  return { records, corruptLines, lastSeq };
+}
+
+export function appendNdjsonAtomicSync(
+  filePath,
+  record,
+  { lockPath = null, assignSeq = true, sanitize = true, leaseMs = 30_000, timeoutMs = 15_000 } = {},
+) {
+  const absPath = path.resolve(filePath);
+  const effectiveLock = lockPath || `${absPath}.lock`;
+
+  return withFileLockSync(
+    effectiveLock,
+    () => {
+      fs.mkdirSync(path.dirname(absPath), { recursive: true });
+      let lastSeq = 0;
+
+      if (fs.existsSync(absPath)) {
+        const raw = fs.readFileSync(absPath, 'utf8');
+        const endsWithNewline = raw.length === 0 || raw.endsWith('\n');
+        const rawLines = raw.split('\n');
+        const validLines = [];
+        let hadCorruptTail = false;
+
+        for (let i = 0; i < rawLines.length; i++) {
+          const line = rawLines[i].replace(/\r$/, '');
+          const isLast = i === rawLines.length - 1;
+          if (line.trim() === '') continue;
+          try {
+            const parsed = JSON.parse(line);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              validLines.push(line);
+              if (Number.isInteger(parsed.seq) && parsed.seq > lastSeq) {
+                lastSeq = parsed.seq;
+              }
+            } else if (isLast) {
+              hadCorruptTail = true;
+            }
+          } catch {
+            if (isLast) {
+              hadCorruptTail = true;
+            }
+          }
+        }
+
+        if (hadCorruptTail || !endsWithNewline) {
+          const repaired = validLines.length > 0 ? `${validLines.join('\n')}\n` : '';
+          writeFileAtomicSync(absPath, repaired);
+        }
+      }
+
+      const baseRecord = sanitize ? sanitizeObjectSecrets(record) : { ...record };
+      const finalRecord = {
+        ...(assignSeq ? { seq: lastSeq + 1 } : {}),
+        ts: baseRecord.ts || new Date().toISOString(),
+        ...baseRecord,
+        ...(assignSeq ? { seq: lastSeq + 1 } : {}),
+      };
+
+      const line = `${JSON.stringify(finalRecord)}\n`;
+      const fd = fs.openSync(absPath, 'a', 0o600);
+      try {
+        fs.writeSync(fd, line, null, 'utf8');
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      return finalRecord;
+    },
+    { leaseMs, timeoutMs },
+  );
+}
