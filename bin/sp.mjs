@@ -36,12 +36,15 @@ import {
   shipStack,
 } from '../tools/lib/integration.mjs';
 import {
+  cancelSwarmTask,
   execSwarmTask,
+  exploreSwarm,
   getSwarmStatus,
   mergeSwarm,
   prepareSwarm,
   runSwarm,
   runSwarmDoctor,
+  steerSwarmTask,
 } from '../tools/lib/swarm-runner.mjs';
 import { configureSwarmProfile } from '../tools/lib/dispatch.mjs';
 
@@ -70,6 +73,8 @@ const BOOLEAN_FLAGS = new Set([
   'reset',
   'live',
   'no-cleanup',
+  'board',
+  'no-cancel',
 ]);
 
 function parseArgs(argv) {
@@ -236,11 +241,14 @@ const COMMAND_EXAMPLES = {
   ],
   swarm: [
     'node bin/sp.mjs swarm doctor --repo . --json',
-    'node bin/sp.mjs swarm configure --worker claude:sonnet#medium --reviewer codex:gpt-5.4#max --scope user --json',
-    'node bin/sp.mjs swarm prepare --graph .stackpowers/task-graph.json --worker opencode:xingchiapi/gpt-6.1-sol#high --repo . --json',
+    'node bin/sp.mjs swarm configure --worker opencode:xingchiapi/gpt-6.1-sol#high --explorer opencode:xingchiapi/gpt-6.1-sol#medium --reviewer codex:gpt-5.4#max --scope user --json',
+    'node bin/sp.mjs swarm explore --prompt "Map auth flow and existing tests" --paths src/,tests/ --explorer opencode:xingchiapi/gpt-6.1-sol#medium --repo . --json',
+    'node bin/sp.mjs swarm prepare --graph .stackpowers/task-graph.json --worker claude:sonnet#medium --repo . --json',
     'node bin/sp.mjs swarm exec --graph .stackpowers/task-graph.json --task slice-1 --role worker-owner --worker claude:sonnet --repo . --json',
-    'node bin/sp.mjs swarm run --graph .stackpowers/task-graph.json --worker opencode:deepseek/r1#high --reviewer codex:gpt-5.4#max --max-concurrency 3 --repo . --json',
-    'node bin/sp.mjs swarm status --graph .stackpowers/task-graph.json --repo . --json',
+    'node bin/sp.mjs swarm run --graph .stackpowers/task-graph.json --worker opencode:deepseek/r1#high --reviewer codex:gpt-5.4#max --max-concurrency 3 --stagger-ms 1000 --repo . --json',
+    'node bin/sp.mjs swarm status --graph .stackpowers/task-graph.json --board --repo .',
+    'node bin/sp.mjs swarm steer --task slice-1 --note "Export createStore instead of Store class" --repo . --json',
+    'node bin/sp.mjs swarm cancel --task slice-1 --reason "Stalled worker" --repo . --json',
     'node bin/sp.mjs swarm merge --graph .stackpowers/task-graph.json --repo . --dry-run --json',
   ],
 };
@@ -329,12 +337,15 @@ function usageText() {
     '  eval ablate-prose [--root <dir>] [--out <path>] [--dry-run] [--json]',
     '  garden audit [--repo <dir>] [--diff-only] [--since <ref>] [--out <path>] [--save] [--dry-run] [--json]',
     '  perf vet --report <path> [--json]',
-    '  swarm doctor [--worker <harness[:model][#effort][@agent]>] [--reviewer <spec>] [--profile <path>] [--trust-repo-profile] [--live] [--repo <dir>] [--json]',
-    '  swarm configure [--worker <spec>] [--reviewer <spec>] [--max-concurrency <n>] [--scope <user|repo>] [--repo <dir>] [--dry-run] [--json]',
+    '  swarm doctor [--worker <harness[:model][#effort][@agent]>] [--reviewer <spec>] [--explorer <spec>] [--profile <path>] [--trust-repo-profile] [--live] [--repo <dir>] [--json]',
+    '  swarm configure [--worker <spec>] [--reviewer <spec>] [--explorer <spec>] [--max-concurrency <n>] [--scope <user|repo>] [--repo <dir>] [--dry-run] [--json]',
+    '  swarm explore --prompt <text> [--paths <csv>] [--explorer <spec>] [--max-bytes <n>] [--out <path>] [--profile <path>] [--trust-repo-profile] [--worktree-root <dir>] [--repo <dir>] [--dry-run] [--json]',
     '  swarm prepare [--graph <path>] [--worker <spec>] [--reviewer <spec>] [--profile <path>] [--trust-repo-profile] [--max-concurrency <n>] [--no-pilot] [--worktree-root <dir>] [--reset] [--repo <dir>] [--dry-run] [--json]',
     '  swarm exec --task <id> [--role <worker-owner|reviewer>] [--tier <T1..T4>] [--worker <spec>] [--reviewer <spec>] [--graph <path>] [--profile <path>] [--trust-repo-profile] [--worktree-root <dir>] [--reset] [--repo <dir>] [--dry-run] [--json]',
-    '  swarm run [--graph <path>] [--worker <spec>] [--reviewer <spec>] [--profile <path>] [--trust-repo-profile] [--max-concurrency <n>] [--no-pilot] [--max-rounds <n>] [--worktree-root <dir>] [--repo <dir>] [--dry-run] [--json]',
-    '  swarm status [--graph <path>] [--limit <n>] [--repo <dir>] [--json]',
+    '  swarm run [--graph <path>] [--worker <spec>] [--reviewer <spec>] [--profile <path>] [--trust-repo-profile] [--max-concurrency <n>] [--stagger-ms <n>] [--backoff-ms <n>] [--no-pilot] [--max-rounds <n>] [--worktree-root <dir>] [--repo <dir>] [--dry-run] [--json]',
+    '  swarm status [--graph <path>] [--limit <n>] [--board] [--repo <dir>] [--json]',
+    '  swarm cancel --task <id> [--reason <text>] [--graph <path>] [--repo <dir>] [--dry-run] [--json]',
+    '  swarm steer --task <id> --note <text> [--no-cancel] [--graph <path>] [--repo <dir>] [--dry-run] [--json]',
     '  swarm merge [--graph <path>] [--target <branch>] [--authority <ep>] [--no-cleanup] [--repo <dir>] [--dry-run] [--json]',
   ].join('\n');
 }
@@ -1764,13 +1775,13 @@ async function main() {
 
     if (cmd === 'swarm') {
       if (flags.help) emitCommandHelp('swarm', jsonMode);
-      const validSubs = new Set(['doctor', 'configure', 'prepare', 'exec', 'run', 'status', 'merge']);
+      const validSubs = new Set(['doctor', 'configure', 'explore', 'prepare', 'exec', 'run', 'status', 'cancel', 'steer', 'merge']);
       if (!sub || !validSubs.has(sub)) {
         const hint = 'node bin/sp.mjs swarm doctor --repo . --json';
         emit(
-          { ok: false, error: `swarm requires subcommand doctor|configure|prepare|exec|run|status|merge (got "${sub || '(none)'}")`, hint },
+          { ok: false, error: `swarm requires subcommand doctor|configure|explore|prepare|exec|run|status|cancel|steer|merge (got "${sub || '(none)'}")`, hint },
           jsonMode,
-          ['Error: swarm requires subcommand doctor|configure|prepare|exec|run|status|merge', `Hint: ${hint}`],
+          ['Error: swarm requires subcommand doctor|configure|explore|prepare|exec|run|status|cancel|steer|merge', `Hint: ${hint}`],
         );
         process.exit(2);
       }
@@ -1781,6 +1792,7 @@ async function main() {
       const worktreeRoot = requireNonEmptyFlag(flags, 'worktree-root', jsonMode, `swarm ${sub}`);
       const workerSpec = requireNonEmptyFlag(flags, 'worker', jsonMode, `swarm ${sub}`);
       const reviewerSpec = requireNonEmptyFlag(flags, 'reviewer', jsonMode, `swarm ${sub}`);
+      const explorerSpec = requireNonEmptyFlag(flags, 'explorer', jsonMode, `swarm ${sub}`);
       const trustRepoProfile = Boolean(flags['trust-repo-profile']);
 
       if (sub === 'configure') {
@@ -1791,13 +1803,47 @@ async function main() {
           scope,
           workerSpec,
           reviewerSpec,
+          explorerSpec,
           maxConcurrency: maxConcArg ? Number(maxConcArg) : null,
           dryRun,
         });
         emit(res, jsonMode, [
           res.ok
-            ? `swarm configure: scope=${res.scope} path=${res.profile_path} worker=${res.worker || 'unchanged'} reviewer=${res.reviewer || 'unchanged'}${res.dry_run ? ' (dry-run)' : ''}`
+            ? `swarm configure: scope=${res.scope} path=${res.profile_path} worker=${res.worker || 'unchanged'} reviewer=${res.reviewer || 'unchanged'} explorer=${res.explorer || 'unchanged'}${res.dry_run ? ' (dry-run)' : ''}`
             : `swarm configure: ERROR ${res.error}`,
+        ]);
+        process.exit(res.exitCode ?? 0);
+      }
+
+      if (sub === 'explore') {
+        const promptArg = requireNonEmptyFlag(flags, 'prompt', jsonMode, 'swarm explore');
+        if (!promptArg) {
+          emit({ ok: false, error: 'swarm explore requires --prompt "<question>"' }, jsonMode, [
+            'Error: swarm explore requires --prompt "<question>"',
+          ]);
+          process.exit(2);
+        }
+        const pathsArg = requireNonEmptyFlag(flags, 'paths', jsonMode, 'swarm explore');
+        const maxBytesArg = requireNonEmptyFlag(flags, 'max-bytes', jsonMode, 'swarm explore');
+        const outArg = requireNonEmptyFlag(flags, 'out', jsonMode, 'swarm explore');
+        const res = await exploreSwarm({
+          repoDir,
+          prompt: promptArg,
+          paths: pathsArg ? pathsArg.split(',').map((s) => s.trim()).filter(Boolean) : [],
+          explorerSpec,
+          profilePath,
+          trustRepoProfile,
+          worktreeRoot,
+          outPath: outArg,
+          maxBytes: maxBytesArg ? Number(maxBytesArg) : 2048,
+          dryRun,
+        });
+        emit(res, jsonMode, [
+          res.ok
+            ? (res.dry_run
+                ? `swarm explore (dry-run): actor=${res.actor_id} (${res.harness}${res.model ? `:${res.model}` : ''}) head=${res.head_sha}`
+                : `swarm explore: actor=${res.actor_id} (${res.byte_count}B)${res.out_path ? ` -> ${res.out_path}` : ''}\n${res.map || ''}`)
+            : `swarm explore: FAILED (${res.code || res.status || 'error'}): ${res.error}`,
         ]);
         process.exit(res.exitCode ?? 0);
       }
@@ -1809,6 +1855,7 @@ async function main() {
           trustRepoProfile,
           workerSpec,
           reviewerSpec,
+          explorerSpec,
           live: Boolean(flags.live),
         });
         emit(res, jsonMode, [
@@ -1879,6 +1926,8 @@ async function main() {
       if (sub === 'run') {
         const maxConcArg = requireNonEmptyFlag(flags, 'max-concurrency', jsonMode, 'swarm run');
         const maxRoundsArg = requireNonEmptyFlag(flags, 'max-rounds', jsonMode, 'swarm run');
+        const staggerArg = requireNonEmptyFlag(flags, 'stagger-ms', jsonMode, 'swarm run');
+        const backoffArg = requireNonEmptyFlag(flags, 'backoff-ms', jsonMode, 'swarm run');
         const res = await runSwarm({
           repoDir,
           graphPath,
@@ -1887,6 +1936,8 @@ async function main() {
           workerSpec,
           reviewerSpec,
           maxConcurrency: maxConcArg ? Number(maxConcArg) : null,
+          staggerMs: staggerArg !== null ? Number(staggerArg) : null,
+          backoffMs: backoffArg !== null ? Number(backoffArg) : null,
           noPilot: Boolean(flags['no-pilot']),
           maxRounds: maxRoundsArg ? Number(maxRoundsArg) : 12,
           worktreeRoot,
@@ -1894,7 +1945,7 @@ async function main() {
         });
         emit(res, jsonMode, [
           res.ok
-            ? `swarm run: graph=${res.graph_id} all_accepted=${res.all_accepted} rounds=${res.rounds_completed}`
+            ? `swarm run: graph=${res.graph_id} all_accepted=${res.all_accepted} rounds=${res.rounds_completed} backoffs=${res.adaptive_backoffs || 0}`
             : `swarm run: graph=${res.graph_id || 'unknown'} held=${res.held || false} all_accepted=${res.all_accepted || false}${res.error ? ` error=${res.error}` : ''}`,
           ...(res.node_states || []).map((n) => `  ${n.id}: state=${n.state} owner=${n.owner || 'none'}`),
         ]);
@@ -1908,11 +1959,67 @@ async function main() {
           graphPath,
           limit: limitArg ? Number(limitArg) : 15,
         });
+        const boardLines = res.ok && flags.board
+          ? [
+              `SWARM BOARD  graph=${res.graph_id}  rev=${res.graph_revision}  held=${res.held}  seq=${res.board_last_seq}  cost/PR=${res.budget?.cost_per_accepted_pr}`,
+              'TASK                 STATE           LIVE         TURNS    ELAPSED  HARNESS/MODEL                    LAST EVENT',
+              ...(res.board_rows || []).map((r) =>
+                `${r.id.slice(0, 20).padEnd(20)} ${String(r.state).padEnd(15)} ${String(r.live_status).padEnd(12)} ${String(r.turns).padEnd(8)} ${String(r.elapsed_sec !== null ? `${r.elapsed_sec}s` : '-').padEnd(8)} ${`${r.harness}/${r.model}`.slice(0, 32).padEnd(32)} ${r.last_event}`,
+              ),
+            ]
+          : [
+              res.ok
+                ? `swarm status: graph=${res.graph_id} rev=${res.graph_revision} held=${res.held} seq=${res.board_last_seq} cost_per_pr=${res.budget?.cost_per_accepted_pr}`
+                : `swarm status: ERROR ${res.error}`,
+              ...(res.nodes || []).map((n) => `  ${n.id}: ${n.state} owner=${n.owner || 'none'} branch=${n.branch}`),
+            ];
+        emit(res, jsonMode, boardLines);
+        process.exit(res.exitCode ?? 0);
+      }
+
+      if (sub === 'cancel') {
+        const taskId = requireNonEmptyFlag(flags, 'task', jsonMode, 'swarm cancel');
+        if (!taskId) {
+          emit({ ok: false, error: 'swarm cancel requires --task <id>' }, jsonMode, ['Error: swarm cancel requires --task <id>']);
+          process.exit(2);
+        }
+        const reasonArg = requireNonEmptyFlag(flags, 'reason', jsonMode, 'swarm cancel') || 'Canceled by orchestrator';
+        const res = cancelSwarmTask({
+          repoDir,
+          graphPath,
+          taskId,
+          reason: reasonArg,
+          dryRun,
+        });
         emit(res, jsonMode, [
           res.ok
-            ? `swarm status: graph=${res.graph_id} rev=${res.graph_revision} held=${res.held} seq=${res.board_last_seq} cost_per_pr=${res.budget?.cost_per_accepted_pr}`
-            : `swarm status: ERROR ${res.error}`,
-          ...(res.nodes || []).map((n) => `  ${n.id}: ${n.state} owner=${n.owner || 'none'} branch=${n.branch}`),
+            ? `swarm cancel: task=${res.task_id} state=${res.state || res.target_state} killed_pid=${res.killed_pid || res.would_kill_pid || 'none'}`
+            : `swarm cancel: ERROR ${res.error}`,
+        ]);
+        process.exit(res.exitCode ?? 0);
+      }
+
+      if (sub === 'steer') {
+        const taskId = requireNonEmptyFlag(flags, 'task', jsonMode, 'swarm steer');
+        const noteArg = requireNonEmptyFlag(flags, 'note', jsonMode, 'swarm steer');
+        if (!taskId || !noteArg) {
+          emit({ ok: false, error: 'swarm steer requires --task <id> and --note "<instruction>"' }, jsonMode, [
+            'Error: swarm steer requires --task <id> and --note "<instruction>"',
+          ]);
+          process.exit(2);
+        }
+        const res = steerSwarmTask({
+          repoDir,
+          graphPath,
+          taskId,
+          note: noteArg,
+          cancelActive: !Boolean(flags['no-cancel']),
+          dryRun,
+        });
+        emit(res, jsonMode, [
+          res.ok
+            ? `swarm steer: task=${res.task_id} state=${res.state} canceled=${res.canceled || false} note="${res.note}"`
+            : `swarm steer: ERROR ${res.error}`,
         ]);
         process.exit(res.exitCode ?? 0);
       }
