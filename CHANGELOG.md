@@ -2,6 +2,30 @@
 
 All notable changes to Stackpowers are documented in this file.
 
+## [0.3.1] - 2026-12-12
+
+Swarm scaling, orchestrator quota-saving, live observability, and pre-ship security hardening release building on the `v0.3.0` Pure-CLI Cross-Harness Swarm control plane.
+
+### Added
+
+- **Auto-Link Gitignored Worktree Dependencies ([tools/lib/evidence.mjs](tools/lib/evidence.mjs), [tools/lib/verifier-runner.mjs](tools/lib/verifier-runner.mjs), [tools/lib/swarm-runner.mjs](tools/lib/swarm-runner.mjs)):**
+  - Automatically links untracked/gitignored dependency directories (`node_modules`, `.venv`, `venv`) from the main repository into external worker worktrees via Win32 junctions / POSIX directory symlinks (`0` extra disk space).
+  - Shared `isAutoLinkedWorktreeDep` guard verifies exact `realpath` containment against `--git-common-dir` (excluding main-repo root and rejecting `??` arrow spoofing or untrusted symlinks) so commit-bound receipts and `T0` Scope Fence stay accurate.
+- **Read-Only Codebase Scout Offload (`sp swarm explore` & `--explorer <spec>`):**
+  - Offloads codebase exploration to any configured CLI harness (`opencode`, `codex`, `claude`, `agy`) inside an isolated detached git worktree without writable dep links, verifies zero mutations post-run (`EXPLORER_WRITE_VIOLATION`), and emits a bounded `<=2KB` `<untrusted_artifact>`-framed map to preserve high-tier orchestrator quota.
+- **Staggered Launches & Adaptive `429` Concurrency Backoff (`sp swarm run`):**
+  - Added launch staggering (`stagger_ms`, default `1000ms`, `--stagger-ms`) and adaptive concurrency halving + cooldown on `infra_failed`/`429` events (`ADAPTIVE_BACKOFF` ledger record) with automatic ramp-up on green slices.
+- **`0`-Token Live Watchboard, Mid-Flight Steering & Structured Handoffs:**
+  - `executeDispatch` writes throttled `0`-token progress telemetry to `.stackpowers/runs/live/<task>.json`; `sp swarm status --board` renders a compact roster table.
+  - Added `sp swarm cancel --task <id>` (with ledger-verified open-dispatch PID checks blocking `pid <= 1` / spoofed live files) and `sp swarm steer --task <id> --note "<text>"` (aborting cleanly without tripping false `E03` premise loops).
+  - Auto-extracts `## Handoff Notes` (`<=500` chars) into `WORKER_NOTE` records on `T0_GATE_PASS`; [tools/lib/context-compiler.mjs](tools/lib/context-compiler.mjs) injects parent `WORKER_NOTE` handoffs and `Orchestrator Steer` notes into downstream `<=4KB` briefs with `</untrusted_artifact>` tag neutralization.
+
+### Fixed & Hardened
+
+- Fixed positional `checkFreshness` invocation in reviewer pre-check (`execSwarmTask`) so stale/mismatched receipts fail closed before invoking reviewers (`E07_RECEIPT_INVALID`).
+- Namespaced `--explorer` CLI overrides (`cli_explorer_*`) so sharing a harness/model with `--worker` never clobbers worker effort, agent, or sandbox settings.
+- Hardened `killProcessTree` (`pid <= 1 || pid === process.pid`), disallowed `Bash` in `claude` read-only mode, expanded `sanitizeSecrets` (PEM keys, Slack tokens, JWTs) and `buildScrubbedChildEnv` (`GITHUB_TOKEN`, `GH_TOKEN`, `*_SECRET`), and added strict integer validation for CLI swarm flags in [bin/sp.mjs](bin/sp.mjs).
+
 ## [0.3.0] - 2026-12-12
 
 Pure-CLI Cross-Harness Reasoning Orchestrator & Copycat-Swarm release. Introduces Hourglass reasoning orchestration across `opencode`, `codex`, `claude`, and `agy` CLI harnesses with zero background daemons, zero external npm dependencies, zero-config natural-language harness/model selection, isolated external git worktrees, `T0` pre-review gates, `0`-token stall/turn watchdogs, and independent read-only review.
