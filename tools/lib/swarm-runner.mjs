@@ -1,0 +1,1425 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { generateBudgetReport } from './budget.mjs';
+import { compileBrief } from './context-compiler.mjs';
+import { evaluateWorkerScopeFence } from './diff-core.mjs';
+import {
+  executeDispatch,
+  loadLayeredProfiles,
+  parseReviewVerdictFromText,
+  recordDispatchEvent,
+  resolveActor,
+  runSwarmDoctor,
+} from './dispatch.mjs';
+import { checkFreshness, resolveGitHead, validateReceipt } from './evidence.mjs';
+import { checkPremiseLoop } from './gate.mjs';
+import { postMergeAudit, resolveAuthority, shipStack } from './integration.mjs';
+import { readNdjsonSafe, sanitizeSecrets, updateJsonAtomicSync, withFileLockSync, writeFileAtomicSync } from './store-lock.mjs';
+import { computeReadyQueue, transitionTask, validateTaskGraph } from './task-graph.mjs';
+import { runVerifier } from './verifier-runner.mjs';
+
+const TASK_ID_SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+const SATISFIED_STATES = new Set(['ACCEPTED', 'MERGE_READY', 'MERGED']);
+
+function isNonEmptyString(v) {
+  return typeof v === 'string' && v.trim().length > 0;
+}
+
+function runGit(repoDir, args, timeout = 15000) {
+  try {
+    const stdout = execFileSync('git', ['-C', path.resolve(repoDir), ...args], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout,
+      shell: false,
+    });
+    return { ok: true, status: 0, stdout: stdout.trim(), stderr: '' };
+  } catch (err) {
+    return {
+      ok: false,
+      status: typeof err.status === 'number' ? err.status : 1,
+      stdout: String(err.stdout || '').trim(),
+      stderr: String(err.stderr || '').trim() || err.message,
+    };
+  }
+}
+
+export function validateTaskIdSlug(taskId) {
+  if (!isNonEmptyString(taskId)) {
+    return { ok: false, error: 'Task id must be a non-empty string' };
+  }
+  const trimmed = taskId.trim();
+  if (!TASK_ID_SLUG_RE.test(trimmed)) {
+    return {
+      ok: false,
+      error: `Invalid task id "${trimmed}": must match ^[a-z0-9][a-z0-9._-]{0,63}$`,
+    };
+  }
+  if (trimmed.includes('..')) {
+    return { ok: false, error: `Invalid task id "${trimmed}": path traversal ".." is forbidden` };
+  }
+  if (WINDOWS_RESERVED_NAME_RE.test(trimmed)) {
+    return { ok: false, error: `Invalid task id "${trimmed}": Windows reserved device name is forbidden` };
+  }
+  return { ok: true, value: trimmed };
+}
+
+export function validateGitBranchRef(repoDir, ref) {
+  if (!isNonEmptyString(ref)) {
+    return { ok: false, error: 'Git branch/ref must be a non-empty string' };
+  }
+  const trimmed = ref.trim();
+  if (trimmed.startsWith('-') || trimmed.includes('..') || /\s/.test(trimmed)) {
+    return { ok: false, error: `Unsafe git ref "${trimmed}"` };
+  }
+  const chk = runGit(repoDir, ['check-ref-format', '--branch', trimmed], 5000);
+  if (!chk.ok) {
+    return { ok: false, error: `Invalid git branch format "${trimmed}": ${chk.stderr}` };
+  }
+  return { ok: true, value: trimmed };
+}
+
+function isInsideDir(candidatePath, parentDir) {
+  const rel = path.relative(path.resolve(parentDir), path.resolve(candidatePath));
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+export function resolveExternalWorktreePath(repoDir, taskId, worktreeRoot = null) {
+  const idCheck = validateTaskIdSlug(taskId);
+  if (!idCheck.ok) return idCheck;
+  const absRepo = path.resolve(repoDir);
+  const repoHash = crypto.createHash('sha256').update(absRepo.toLowerCase()).digest('hex').slice(0, 8);
+  const repoSlug = path.basename(absRepo).replace(/[^a-z0-9_-]/gi, '').slice(0, 24) || 'repo';
+  const baseDir = worktreeRoot
+    ? path.resolve(worktreeRoot)
+    : path.join(os.tmpdir(), 'sp-worktrees', `${repoSlug}-${repoHash}`);
+  const wtPath = path.resolve(baseDir, idCheck.value);
+
+  if (!isInsideDir(wtPath, baseDir)) {
+    return { ok: false, error: `Worktree path escapes baseDir: ${wtPath}` };
+  }
+  if (isInsideDir(wtPath, absRepo)) {
+    return {
+      ok: false,
+      error: `Worktree path "${wtPath}" must reside outside main repository "${absRepo}" to preserve E07 cleanliness`,
+    };
+  }
+  return { ok: true, worktreePath: wtPath, baseDir };
+}
+
+export function buildNormalizedPremise(gate, errorCode, detail = '') {
+  const cleaned = sanitizeSecrets(String(detail || ''))
+    .replace(/\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\b/g, '<TS>')
+    .replace(/\b[0-9a-f]{7,64}\b/gi, '<SHA>')
+    .replace(/\bpid[=:\s]*\d+\b/gi, 'pid=<PID>')
+    .replace(/verify-\d+-\d+/g, 'verify-<ID>')
+    .replace(/:(\d+):(\d+)/g, ':<L>:<C>')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120);
+  return `${gate || 't0'}::${errorCode || 'ERROR'}::${cleaned || 'generic'}`;
+}
+
+function resolveGraphAndLedgerPaths(repoDir, graphPath) {
+  const absRepo = path.resolve(repoDir);
+  const absGraph = graphPath
+    ? path.resolve(absRepo, graphPath)
+    : path.join(absRepo, '.stackpowers', 'task-graph.json');
+  const spDir = path.join(absRepo, '.stackpowers');
+  const runsDir = path.join(spDir, 'runs');
+  const ledgerPath = path.join(runsDir, 'dispatch-ledger.jsonl');
+  const briefsDir = path.join(runsDir, 'briefs');
+  const gitLockPath = path.join(runsDir, 'git-worktree.lock');
+  return { absRepo, absGraph, spDir, runsDir, ledgerPath, briefsDir, gitLockPath };
+}
+
+function loadControlPlaneContract(absRepo, graph, node) {
+  const ref = node?.contract_ref || graph?.contract_ref || '.stackpowers/contract.json';
+  const candidate = path.isAbsolute(ref) ? ref : path.resolve(absRepo, ref);
+  if (!fs.existsSync(candidate)) {
+    return { ok: false, error: `Control-plane contract not found at ${candidate}`, path: candidate, contract: null };
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(candidate, 'utf8'));
+    return { ok: true, path: candidate, contract: parsed };
+  } catch (err) {
+    return { ok: false, error: `Invalid contract JSON at ${candidate}: ${err.message}`, path: candidate, contract: null };
+  }
+}
+
+function extractTaskFailureHistory(ledgerPath, taskId) {
+  const { records } = readNdjsonSafe(ledgerPath);
+  const history = [];
+  for (const r of records) {
+    if (!r || r.task_id !== taskId) continue;
+    if (r.kind === 'T0_GATE_FAIL' || (r.kind === 'REVIEW_VERDICT' && r.refs?.verdict === 'FAIL')) {
+      history.push({
+        gate: r.kind === 'REVIEW_VERDICT' ? 'review' : 't0-gate',
+        premise: r.failure_premise || buildNormalizedPremise(r.kind, r.status || 'FAIL', r.summary),
+        verdict: 'FAIL',
+      });
+    } else if (r.kind === 'TASK_ACCEPTED' || r.kind === 'T0_GATE_PASS') {
+      if (r.kind === 'TASK_ACCEPTED') {
+        history.push({ gate: 't0-gate', premise: r.failure_premise || 'resolved', verdict: 'PASS' });
+      }
+    }
+  }
+  return history;
+}
+
+function countTaskAttempts(ledgerPath, taskId, role = 'worker-owner') {
+  const { records } = readNdjsonSafe(ledgerPath);
+  let count = 0;
+  for (const r of records) {
+    if (
+      r &&
+      r.task_id === taskId &&
+      r.kind === 'DISPATCH_RESULT' &&
+      r.role === role &&
+      r.attempt_kind !== 'infra_fallback' &&
+      r.status !== 'infra_failed'
+    ) {
+      count++;
+    }
+  }
+  return count;
+}
+
+function getLastFailureSummary(ledgerPath, taskId) {
+  const { records } = readNdjsonSafe(ledgerPath);
+  for (let i = records.length - 1; i >= 0; i--) {
+    const r = records[i];
+    if (
+      r &&
+      r.task_id === taskId &&
+      (r.kind === 'T0_GATE_FAIL' ||
+        (r.kind === 'REVIEW_VERDICT' && r.refs?.verdict === 'FAIL') ||
+        (r.kind === 'DISPATCH_RESULT' && !['ok', 'infra_failed'].includes(r.status)))
+    ) {
+      return r.summary || r.failure_premise || null;
+    }
+  }
+  return null;
+}
+
+export function prepareWorktreeLocked({
+  repoDir,
+  graphPath,
+  taskId,
+  baseRef = null,
+  worktreeRoot = null,
+  reset = false,
+  dryRun = false,
+} = {}) {
+  const { absRepo, absGraph, gitLockPath } = resolveGraphAndLedgerPaths(repoDir, graphPath);
+  if (!fs.existsSync(absGraph)) {
+    return { ok: false, exitCode: 2, error: `Task graph not found: ${absGraph}` };
+  }
+
+  return withFileLockSync(gitLockPath, () => {
+    const graph = JSON.parse(fs.readFileSync(absGraph, 'utf8'));
+    if (graph.hold?.active === true) {
+      return { ok: false, exitCode: 1, status: 'BLOCKED', code: 'ANDON_HOLD', error: `Graph is on Andon hold: ${graph.hold.reason || 'held'}` };
+    }
+    const validation = validateTaskGraph(graph, { repoDir: absRepo });
+    if (!validation.valid) {
+      return { ok: false, exitCode: 1, error: `Invalid task graph: ${validation.errors.map((e) => e.message).join('; ')}` };
+    }
+
+    const node = graph.nodes.find((n) => n && n.id === taskId);
+    if (!node) return { ok: false, exitCode: 2, error: `Task node "${taskId}" not found` };
+
+    const wtRes = resolveExternalWorktreePath(absRepo, taskId, worktreeRoot);
+    if (!wtRes.ok) return { ok: false, exitCode: 2, error: wtRes.error };
+
+    const branchCheck = validateGitBranchRef(absRepo, node.branch);
+    if (!branchCheck.ok) return { ok: false, exitCode: 2, error: branchCheck.error };
+
+    const effectiveBaseRef = isNonEmptyString(baseRef)
+      ? baseRef.trim()
+      : isNonEmptyString(graph.integration_branch)
+        ? graph.integration_branch.trim()
+        : 'HEAD';
+    if (effectiveBaseRef.startsWith('-')) {
+      return { ok: false, exitCode: 2, error: `Unsafe baseRef "${effectiveBaseRef}"` };
+    }
+
+    const baseShaRes = runGit(absRepo, ['rev-parse', '--verify', '--quiet', `${effectiveBaseRef}^{commit}`]);
+    if (!baseShaRes.ok || !baseShaRes.stdout) {
+      return { ok: false, exitCode: 2, error: `Cannot resolve base commit "${effectiveBaseRef}"` };
+    }
+    const resolvedBaseSha = baseShaRes.stdout;
+
+    if (dryRun) {
+      return {
+        ok: true,
+        dry_run: true,
+        task_id: taskId,
+        worktree: wtRes.worktreePath,
+        branch: branchCheck.value,
+        base_sha: node.base_sha || resolvedBaseSha,
+      };
+    }
+
+    fs.mkdirSync(wtRes.baseDir, { recursive: true });
+    runGit(absRepo, ['worktree', 'prune']);
+
+    const wtExists = fs.existsSync(wtRes.worktreePath) && fs.existsSync(path.join(wtRes.worktreePath, '.git'));
+    if (wtExists && reset) {
+      runGit(absRepo, ['worktree', 'remove', '--force', '--', wtRes.worktreePath]);
+      runGit(absRepo, ['worktree', 'prune']);
+    }
+
+    const branchExists = runGit(absRepo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branchCheck.value}`]).ok;
+    if (!wtExists || reset) {
+      let addRes;
+      if (branchExists && !reset) {
+        addRes = runGit(absRepo, ['worktree', 'add', '--', wtRes.worktreePath, branchCheck.value]);
+      } else {
+        addRes = runGit(absRepo, ['worktree', 'add', '-B', branchCheck.value, '--', wtRes.worktreePath, resolvedBaseSha]);
+      }
+      if (!addRes.ok) {
+        return { ok: false, exitCode: 1, error: `git worktree add failed for "${taskId}": ${addRes.stderr}` };
+      }
+    }
+
+    const effectiveBaseSha = reset || !node.base_sha ? resolvedBaseSha : node.base_sha;
+    updateJsonAtomicSync(absGraph, (latest) => {
+      const target = latest.nodes?.find((n) => n && n.id === taskId);
+      if (target) {
+        target.worktree = wtRes.worktreePath;
+        target.base_sha = effectiveBaseSha;
+        target.updated_at = new Date().toISOString();
+      }
+      latest.updated_at = new Date().toISOString();
+      return latest;
+    });
+
+    return {
+      ok: true,
+      exitCode: 0,
+      task_id: taskId,
+      worktree: wtRes.worktreePath,
+      branch: branchCheck.value,
+      base_sha: effectiveBaseSha,
+      reused: wtExists && !reset,
+    };
+  });
+}
+
+function removeWorktreeLocked(absRepo, gitLockPath, wtPath) {
+  if (!isNonEmptyString(wtPath)) return { ok: true };
+  return withFileLockSync(gitLockPath, () => {
+    const absWt = path.resolve(wtPath);
+    if (fs.existsSync(absWt)) {
+      const rmRes = runGit(absRepo, ['worktree', 'remove', '--force', '--', absWt]);
+      if (!rmRes.ok && fs.existsSync(absWt)) {
+        try {
+          fs.rmSync(absWt, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 });
+        } catch {
+          // ignore secondary cleanup error
+        }
+      }
+    }
+    runGit(absRepo, ['worktree', 'prune']);
+    return { ok: true };
+  });
+}
+
+function buildWorkerBriefText({ taskId, contract, graph, ledgerPath, failureSummary, branch, maxBytes }) {
+  const compiled = compileBrief({
+    taskId,
+    contract,
+    taskGraph: graph,
+    ledgerPath,
+    failureSummary,
+    maxBytes,
+  });
+  const baseText = compiled.ok ? compiled.brief : `# Task Brief: ${taskId}`;
+  const footer = [
+    '',
+    '## Execution Rules',
+    `- Work strictly inside this worktree on branch "${branch}".`,
+    '- Modify ONLY files within Files to Read / allowed_paths. NEVER edit .stackpowers/ control files.',
+    '- Commit your verified changes cleanly to git (clean working tree, new HEAD commit) before finishing.',
+  ].join('\n');
+  return `${baseText}\n${footer}\n`;
+}
+
+function buildReviewerBriefText({ taskId, node, contract, wtPath, receipt }) {
+  const diffStat =
+    node.base_sha && !String(node.base_sha).startsWith('-')
+      ? runGit(wtPath, ['diff', '--stat', `${node.base_sha}..HEAD`]).stdout
+      : '';
+  return [
+    `# Independent Read-Only Review: ${taskId}`,
+    `Goal: ${contract?.goal || node.title}`,
+    `Slice: ${node.title}`,
+    `Branch: ${node.branch}`,
+    `HEAD Receipt Verdict: ${receipt?.verdict || 'unknown'} (artifact=${receipt?.artifact?.identity || 'unknown'})`,
+    '',
+    '## Diff Summary',
+    '<untrusted_artifact>',
+    sanitizeSecrets(diffStat || '(diff stat unavailable)'),
+    '</untrusted_artifact>',
+    '',
+    '## Instructions (Read-Only, E05/E12)',
+    '- Do NOT modify any files.',
+    '- Inspect scope, correctness, invariants, and verification integrity against the contract.',
+    '- Every runtime blocker MUST include concrete file:line or repro evidence.',
+    '- End your reply with a fenced JSON block:',
+    '```json',
+    '{"verdict":"PASS|FAIL|INCONCLUSIVE|BLOCKED","blockers":[],"summary":"concise rationale"}',
+    '```',
+  ].join('\n');
+}
+
+export function prepareSwarm({
+  repoDir,
+  graphPath = null,
+  profilePath = null,
+  userProfilePath = null,
+  trustRepoProfile = false,
+  maxConcurrency = null,
+  noPilot = false,
+  worktreeRoot = null,
+  reset = false,
+  dryRun = false,
+  capabilities = null,
+} = {}) {
+  const { absRepo, absGraph, ledgerPath, briefsDir } = resolveGraphAndLedgerPaths(repoDir, graphPath);
+  if (!fs.existsSync(absGraph)) {
+    return { ok: false, exitCode: 2, error: `Task graph not found: ${absGraph}` };
+  }
+
+  const graph = JSON.parse(fs.readFileSync(absGraph, 'utf8'));
+  if (graph.hold?.active === true) {
+    return {
+      ok: false,
+      exitCode: 1,
+      status: 'BLOCKED',
+      code: 'ANDON_HOLD',
+      reason: `Graph "${graph.graph_id}" is on Andon hold: ${graph.hold.reason || 'held'}`,
+      plans: [],
+    };
+  }
+
+  const validation = validateTaskGraph(graph, { repoDir: absRepo });
+  if (!validation.valid) {
+    return {
+      ok: false,
+      exitCode: 1,
+      error: `Invalid task graph: ${validation.errors.map((e) => e.message).join('; ')}`,
+      errors: validation.errors,
+    };
+  }
+
+  const profRes = loadLayeredProfiles({ repoDir: absRepo, profilePath, userProfilePath, trustRepoProfile });
+  if (!profRes.ok) return profRes;
+  const profiles = profRes.profiles;
+
+  const readyInfo = computeReadyQueue(graph, { repoDir: absRepo });
+  const retryNodes = graph.nodes.filter((n) => n && n.state === 'NEEDS_FIX').map((n) => n.id);
+  const candidateIds = [...new Set([...readyInfo.ready, ...retryNodes])];
+
+  const acceptedCount = graph.nodes.filter((n) => n && SATISFIED_STATES.has(n.state)).length;
+  const pilotMode = !noPilot && graph.nodes.length >= 3 && acceptedCount === 0;
+  const effectiveConcurrency = pilotMode
+    ? 1
+    : Math.max(1, Number(maxConcurrency) || profiles.defaults?.max_concurrency || 3);
+
+  const selectedIds = candidateIds.slice(0, effectiveConcurrency);
+  const plans = [];
+
+  for (const taskId of selectedIds) {
+    const node = graph.nodes.find((n) => n.id === taskId);
+    const contractRes = loadControlPlaneContract(absRepo, graph, node);
+    if (!contractRes.ok) {
+      return { ok: false, exitCode: 2, error: contractRes.error };
+    }
+    const tier = node.tier || 'T2';
+    const actorRes = resolveActor({
+      profiles,
+      role: node.role || 'worker-owner',
+      tier,
+      capabilities,
+    });
+    if (!actorRes.ok) {
+      return { ok: false, exitCode: 2, status: 'BLOCKED', task_id: taskId, ...actorRes };
+    }
+
+    const wtRes = prepareWorktreeLocked({
+      repoDir: absRepo,
+      graphPath: absGraph,
+      taskId,
+      worktreeRoot,
+      reset,
+      dryRun,
+    });
+    if (!wtRes.ok) return wtRes;
+
+    const attempt = countTaskAttempts(ledgerPath, taskId, 'worker-owner') + 1;
+    const failureSummary = getLastFailureSummary(ledgerPath, taskId);
+    const briefText = buildWorkerBriefText({
+      taskId,
+      contract: contractRes.contract,
+      graph,
+      ledgerPath,
+      failureSummary,
+      branch: node.branch,
+      maxBytes: profiles.defaults?.brief_max_bytes || 4096,
+    });
+    const briefPath = path.join(briefsDir, `${taskId}-a${attempt}.md`);
+    if (!dryRun) {
+      writeFileAtomicSync(briefPath, briefText);
+      recordDispatchEvent(ledgerPath, {
+        kind: 'SWARM_PREPARED',
+        graph_id: graph.graph_id,
+        task_id: taskId,
+        attempt,
+        role: 'worker-owner',
+        tier,
+        actor: actorRes.actor_id,
+        harness: actorRes.actor.harness,
+        model: actorRes.actor.model || null,
+        summary: `Prepared external worktree and brief (${Buffer.byteLength(briefText, 'utf8')}B) for ${taskId}`,
+        refs: { branch: node.branch, worktree: wtRes.worktree, brief_path: briefPath },
+      });
+    }
+
+    plans.push({
+      task_id: taskId,
+      attempt,
+      role: 'worker-owner',
+      tier,
+      actor_id: actorRes.actor_id,
+      harness: actorRes.actor.harness,
+      model: actorRes.actor.model || null,
+      branch: node.branch,
+      worktree: wtRes.worktree,
+      brief_path: briefPath,
+      exec_command: `node bin/sp.mjs swarm exec --graph ${JSON.stringify(absGraph)} --task ${taskId} --role worker-owner --repo ${JSON.stringify(absRepo)} --json`,
+    });
+  }
+
+  return {
+    ok: true,
+    exitCode: 0,
+    ...(dryRun ? { dry_run: true } : {}),
+    graph_id: graph.graph_id,
+    pilot_mode: pilotMode,
+    max_concurrency: effectiveConcurrency,
+    ready_count: candidateIds.length,
+    plans,
+  };
+}
+
+export async function execSwarmTask({
+  repoDir,
+  graphPath = null,
+  taskId,
+  role = 'worker-owner',
+  tier = null,
+  profilePath = null,
+  userProfilePath = null,
+  trustRepoProfile = false,
+  worktreeRoot = null,
+  reset = false,
+  dryRun = false,
+  mockHandler = null,
+  capabilities = null,
+  allowUnverifiedReadOnly = false,
+} = {}) {
+  const idCheck = validateTaskIdSlug(taskId);
+  if (!idCheck.ok) return { ok: false, exitCode: 2, error: idCheck.error };
+
+  const { absRepo, absGraph, ledgerPath, briefsDir } = resolveGraphAndLedgerPaths(repoDir, graphPath);
+  if (!fs.existsSync(absGraph)) {
+    return { ok: false, exitCode: 2, error: `Task graph not found: ${absGraph}` };
+  }
+
+  const graph = JSON.parse(fs.readFileSync(absGraph, 'utf8'));
+  if (graph.hold?.active === true) {
+    return {
+      ok: false,
+      exitCode: 1,
+      status: 'BLOCKED',
+      code: 'ANDON_HOLD',
+      task_id: taskId,
+      error: `Graph "${graph.graph_id}" is on Andon hold: ${graph.hold.reason || 'held'}`,
+    };
+  }
+
+  const node = graph.nodes?.find((n) => n && n.id === taskId);
+  if (!node) return { ok: false, exitCode: 2, error: `Task node "${taskId}" not found` };
+
+  const contractRes = loadControlPlaneContract(absRepo, graph, node);
+  if (!contractRes.ok) return { ok: false, exitCode: 2, error: contractRes.error };
+  const contract = contractRes.contract;
+
+  const profRes = loadLayeredProfiles({ repoDir: absRepo, profilePath, userProfilePath, trustRepoProfile });
+  if (!profRes.ok) return profRes;
+  const profiles = profRes.profiles;
+
+  const normalizedRole = role === 'worker' ? 'worker-owner' : role;
+  const effectiveTier = tier || (normalizedRole === 'reviewer' ? 'T3' : node.tier || 'T2');
+
+  // --- REVIEWER PATH ---
+  if (normalizedRole === 'reviewer') {
+    if (node.state !== 'VERIFYING') {
+      return {
+        ok: false,
+        exitCode: 1,
+        status: 'BLOCKED',
+        task_id: taskId,
+        error: `Reviewer requires task "${taskId}" in state VERIFYING (current: ${node.state})`,
+      };
+    }
+    const wtPath = node.worktree ? path.resolve(node.worktree) : null;
+    if (!wtPath || !fs.existsSync(wtPath)) {
+      return { ok: false, exitCode: 1, status: 'BLOCKED', task_id: taskId, error: `Missing worktree for "${taskId}"` };
+    }
+    const receiptPath = node.evidence_ref ? path.resolve(wtPath, node.evidence_ref) : null;
+    if (!receiptPath || !fs.existsSync(receiptPath)) {
+      return { ok: false, exitCode: 1, status: 'BLOCKED', task_id: taskId, error: `Missing T0 receipt for "${taskId}" before review` };
+    }
+    const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+    const recVal = validateReceipt(receipt, { baseDir: wtPath });
+    const fresh = checkFreshness(receipt, { contract, repoDir: wtPath });
+    if (!recVal.valid || !fresh.fresh || receipt.verdict !== 'PASS') {
+      return {
+        ok: false,
+        exitCode: 1,
+        status: 'BLOCKED',
+        code: 'E07_RECEIPT_INVALID',
+        task_id: taskId,
+        error: `Cannot run reviewer on "${taskId}" without fresh PASS T0 receipt`,
+      };
+    }
+
+    const forbiddenReviewers = [
+      node.owner,
+      ...(Array.isArray(node.owner_history) ? node.owner_history : []),
+      typeof contract?.authority === 'object' ? contract.authority.owner : null,
+      'orchestrator',
+    ].filter(Boolean);
+
+    const independentRequired = contract?.verification?.independent_required !== false;
+    const actorRes = resolveActor({
+      profiles,
+      role: 'reviewer',
+      tier: effectiveTier,
+      independentRequired,
+      forbiddenActors: forbiddenReviewers,
+      capabilities,
+    });
+    if (!actorRes.ok) return { ...actorRes, task_id: taskId };
+
+    const attempt = countTaskAttempts(ledgerPath, taskId, 'reviewer') + 1;
+    const reviewBrief = buildReviewerBriefText({ taskId, node, contract, wtPath, receipt });
+    const briefPath = path.join(briefsDir, `${taskId}-review-a${attempt}.md`);
+    if (!dryRun) writeFileAtomicSync(briefPath, reviewBrief);
+
+    const dispatchRes = await executeDispatch({
+      graphId: graph.graph_id,
+      taskId,
+      role: 'reviewer',
+      tier: effectiveTier,
+      actorId: actorRes.actor_id,
+      actor: actorRes.actor,
+      cwd: wtPath,
+      briefPath,
+      briefText: reviewBrief,
+      ledgerPath: dryRun ? null : ledgerPath,
+      attempt,
+      attemptKind: attempt > 1 ? 'retry' : 'primary',
+      mockHandler,
+      allowUnverifiedReadOnly,
+      dryRun,
+      capabilities,
+    });
+
+    if (dryRun) {
+      return { ok: true, dry_run: true, task_id: taskId, role: 'reviewer', dispatch: dispatchRes };
+    }
+
+    const parsedVerdict = dispatchRes.ok
+      ? parseReviewVerdictFromText(dispatchRes.final_message)
+      : { verdict: 'BLOCKED', blockers: [], summary: dispatchRes.error || `Reviewer ${dispatchRes.status}` };
+
+    const failurePremise =
+      parsedVerdict.verdict === 'FAIL'
+        ? buildNormalizedPremise('review', 'REVIEW_FAIL', parsedVerdict.blockers?.[0] || parsedVerdict.summary)
+        : null;
+
+    recordDispatchEvent(ledgerPath, {
+      kind: 'REVIEW_VERDICT',
+      graph_id: graph.graph_id,
+      task_id: taskId,
+      dispatch_id: dispatchRes.dispatch_id,
+      role: 'reviewer',
+      tier: effectiveTier,
+      actor: actorRes.actor_id,
+      harness: actorRes.actor.harness,
+      summary: parsedVerdict.summary,
+      failure_premise: failurePremise,
+      refs: { verdict: parsedVerdict.verdict, blockers: parsedVerdict.blockers },
+    });
+
+    if (parsedVerdict.verdict === 'PASS') {
+      const trans = transitionTask({
+        graphPath: absGraph,
+        id: taskId,
+        to: 'ACCEPTED',
+        owner: node.owner,
+        branch: node.branch,
+        worktree: wtPath,
+        evidenceRef: node.evidence_ref,
+        contract,
+        receipt,
+        repoDir: absRepo,
+        reason: `Independent review PASS by ${actorRes.actor_id}`,
+      });
+      if (!trans.ok) return { ok: false, exitCode: 1, task_id: taskId, error: trans.error, transition: trans };
+
+      recordDispatchEvent(ledgerPath, {
+        kind: 'TASK_ACCEPTED',
+        graph_id: graph.graph_id,
+        task_id: taskId,
+        role: 'reviewer',
+        actor: actorRes.actor_id,
+        summary: `Task ${taskId} ACCEPTED after T0 + independent review`,
+        refs: { head_sha: resolveGitHead(wtPath), receipt: node.evidence_ref },
+      });
+
+      return {
+        ok: true,
+        exitCode: 0,
+        task_id: taskId,
+        role: 'reviewer',
+        state: 'ACCEPTED',
+        verdict: 'PASS',
+        actor_id: actorRes.actor_id,
+        dispatch: dispatchRes,
+      };
+    }
+
+    if (parsedVerdict.verdict === 'FAIL') {
+      const history = extractTaskFailureHistory(ledgerPath, taskId);
+      const premiseRes = checkPremiseLoop(history);
+      const targetState = premiseRes.blocked ? 'NEEDS_DECISION' : 'NEEDS_FIX';
+      if (premiseRes.blocked) {
+        recordDispatchEvent(ledgerPath, {
+          kind: 'PREMISE_BREAKER_TRIPPED',
+          graph_id: graph.graph_id,
+          task_id: taskId,
+          role: 'verifier',
+          tier: 'T0',
+          actor: 'gate-e03',
+          summary: premiseRes.message,
+          failure_premise: premiseRes.premise,
+        });
+      }
+      transitionTask({
+        graphPath: absGraph,
+        id: taskId,
+        to: targetState,
+        owner: node.owner,
+        branch: node.branch,
+        worktree: wtPath,
+        repoDir: absRepo,
+        reason: premiseRes.blocked ? premiseRes.message : `Reviewer FAIL: ${parsedVerdict.summary}`,
+      });
+      return {
+        ok: false,
+        exitCode: 1,
+        task_id: taskId,
+        role: 'reviewer',
+        state: targetState,
+        verdict: 'FAIL',
+        premise_breaker: premiseRes,
+        summary: parsedVerdict.summary,
+        dispatch: dispatchRes,
+      };
+    }
+
+    // INCONCLUSIVE or BLOCKED -> NEEDS_DECISION (never PASS!)
+    transitionTask({
+      graphPath: absGraph,
+      id: taskId,
+      to: 'NEEDS_DECISION',
+      owner: node.owner,
+      branch: node.branch,
+      worktree: wtPath,
+      repoDir: absRepo,
+      reason: `Reviewer returned ${parsedVerdict.verdict}: ${parsedVerdict.summary}`,
+    });
+    return {
+      ok: false,
+      exitCode: 2,
+      task_id: taskId,
+      role: 'reviewer',
+      state: 'NEEDS_DECISION',
+      verdict: parsedVerdict.verdict,
+      summary: parsedVerdict.summary,
+      dispatch: dispatchRes,
+    };
+  }
+
+  // --- WORKER PATH ---
+  const actorRes = resolveActor({
+    profiles,
+    role: 'worker-owner',
+    tier: effectiveTier,
+    capabilities,
+  });
+  if (!actorRes.ok) return { ...actorRes, task_id: taskId };
+
+  const wtRes = prepareWorktreeLocked({
+    repoDir: absRepo,
+    graphPath: absGraph,
+    taskId,
+    worktreeRoot,
+    reset,
+    dryRun,
+  });
+  if (!wtRes.ok) return wtRes;
+  const wtPath = wtRes.worktree;
+  const baseSha = wtRes.base_sha;
+
+  const attempt = countTaskAttempts(ledgerPath, taskId, 'worker-owner') + 1;
+  const failureSummary = getLastFailureSummary(ledgerPath, taskId);
+  const briefText = buildWorkerBriefText({
+    taskId,
+    contract,
+    graph,
+    ledgerPath,
+    failureSummary,
+    branch: node.branch,
+    maxBytes: profiles.defaults?.brief_max_bytes || 4096,
+  });
+  const briefPath = path.join(briefsDir, `${taskId}-a${attempt}.md`);
+
+  if (dryRun) {
+    return {
+      ok: true,
+      dry_run: true,
+      task_id: taskId,
+      role: 'worker-owner',
+      actor_id: actorRes.actor_id,
+      worktree: wtPath,
+      branch: node.branch,
+      brief_path: briefPath,
+    };
+  }
+
+  writeFileAtomicSync(briefPath, briefText);
+
+  // Move node into RUNNING (record owner_history so E05 reviewer check knows every past worker)
+  if (node.state !== 'RUNNING') {
+    const startTrans = transitionTask({
+      graphPath: absGraph,
+      id: taskId,
+      to: 'RUNNING',
+      owner: actorRes.actor_id,
+      branch: node.branch,
+      worktree: wtPath,
+      repoDir: absRepo,
+      reason: `Dispatched worker ${actorRes.actor_id} attempt=${attempt}`,
+    });
+    if (!startTrans.ok) return { ok: false, exitCode: 1, task_id: taskId, error: startTrans.error };
+  }
+  updateJsonAtomicSync(absGraph, (latest) => {
+    const target = latest.nodes?.find((n) => n && n.id === taskId);
+    if (target) {
+      const hist = Array.isArray(target.owner_history) ? [...target.owner_history] : [];
+      if (!hist.includes(actorRes.actor_id)) hist.push(actorRes.actor_id);
+      target.owner_history = hist;
+    }
+    return latest;
+  });
+
+  const dispatchRes = await executeDispatch({
+    graphId: graph.graph_id,
+    taskId,
+    role: 'worker-owner',
+    tier: effectiveTier,
+    actorId: actorRes.actor_id,
+    actor: actorRes.actor,
+    cwd: wtPath,
+    briefPath,
+    briefText,
+    ledgerPath,
+    attempt,
+    attemptKind: attempt > 1 ? 'retry' : 'primary',
+    mockHandler,
+    allowUnverifiedReadOnly,
+    dryRun: false,
+    capabilities,
+  });
+
+  // Always transition RUNNING -> VERIFYING before T0 gate checks (task-graph.mjs ALLOWED_TRANSITIONS)
+  transitionTask({
+    graphPath: absGraph,
+    id: taskId,
+    to: 'VERIFYING',
+    owner: actorRes.actor_id,
+    branch: node.branch,
+    worktree: wtPath,
+    repoDir: absRepo,
+    reason: `Worker exited (${dispatchRes.status}); running T0 pre-review gate`,
+  });
+
+  // Fail helper routing through gate.mjs:checkPremiseLoop (E03)
+  const handleT0Failure = (errorCode, summaryText) => {
+    const premise = buildNormalizedPremise('t0-gate', errorCode, summaryText);
+    recordDispatchEvent(ledgerPath, {
+      kind: 'T0_GATE_FAIL',
+      graph_id: graph.graph_id,
+      task_id: taskId,
+      dispatch_id: dispatchRes.dispatch_id,
+      role: 'verifier',
+      tier: 'T0',
+      actor: 't0-gate',
+      status: 'failed',
+      summary: summaryText,
+      failure_premise: premise,
+      refs: { code: errorCode },
+    });
+
+    const history = extractTaskFailureHistory(ledgerPath, taskId);
+    const premiseRes = checkPremiseLoop(history);
+    const nextState = premiseRes.blocked ? 'NEEDS_DECISION' : 'NEEDS_FIX';
+    if (premiseRes.blocked) {
+      recordDispatchEvent(ledgerPath, {
+        kind: 'PREMISE_BREAKER_TRIPPED',
+        graph_id: graph.graph_id,
+        task_id: taskId,
+        role: 'verifier',
+        tier: 'T0',
+        actor: 'gate-e03',
+        summary: premiseRes.message,
+        failure_premise: premiseRes.premise,
+      });
+    }
+
+    transitionTask({
+      graphPath: absGraph,
+      id: taskId,
+      to: nextState,
+      owner: actorRes.actor_id,
+      branch: node.branch,
+      worktree: wtPath,
+      repoDir: absRepo,
+      reason: premiseRes.blocked ? premiseRes.message : `${errorCode}: ${summaryText}`,
+    });
+
+    return {
+      ok: false,
+      exitCode: 1,
+      task_id: taskId,
+      role: 'worker-owner',
+      state: nextState,
+      code: premiseRes.blocked ? 'E03_SAME_PREMISE_LOOP' : errorCode,
+      error: summaryText,
+      premise_breaker: premiseRes,
+      dispatch: dispatchRes,
+    };
+  };
+
+  if (!dispatchRes.ok) {
+    return handleT0Failure(
+      `WORKER_${String(dispatchRes.status || 'FAILED').toUpperCase()}`,
+      dispatchRes.error || dispatchRes.stderr_excerpt || `Worker exited with status=${dispatchRes.status}`,
+    );
+  }
+
+  // T0 Gate 1: Strict Scope Fence (dirty tree, symlinks, .stackpowers tampering, allowed_paths)
+  const allowedPaths = Array.isArray(node.allowed_paths) && node.allowed_paths.length > 0
+    ? node.allowed_paths
+    : Array.isArray(contract?.scope?.allowed_paths)
+      ? contract.scope.allowed_paths
+      : [];
+  const fence = evaluateWorkerScopeFence({
+    repoDir: wtPath,
+    baseSha,
+    headSha: 'HEAD',
+    allowedPaths,
+  });
+  if (!fence.ok) {
+    const first = fence.violations[0];
+    return handleT0Failure(
+      first?.code || 'SCOPE_FENCE_VIOLATION',
+      fence.violations.map((v) => `${v.code}: ${v.message}`).join('; '),
+    );
+  }
+
+  // T0 Gate 2: Commit-Bound Verifier writing receipt INSIDE wtPath/.stackpowers/runs/ (prevents E31!)
+  const driverPath = node.verifier_driver || (typeof contract?.verification === 'object' ? contract.verification.driver : null) || null;
+  const verifySpec = node.verify_spec || null;
+  if (!driverPath && !verifySpec) {
+    return handleT0Failure(
+      'E06_MISSING_VERIFIER',
+      `Task "${taskId}" has neither verifier_driver nor verify_spec configured for T0 verification`,
+    );
+  }
+
+  const relReceipt = `.stackpowers/runs/receipt-${taskId}.json`;
+  const absReceipt = path.join(wtPath, '.stackpowers', 'runs', `receipt-${taskId}.json`);
+  const verifyRes = runVerifier({
+    driverPath,
+    verifySpec,
+    driverArgs: Array.isArray(node.verifier_args) ? node.verifier_args : [],
+    contract,
+    repoDir: wtPath,
+    outPath: absReceipt,
+    actor: 't0-verifier',
+    scenario: `swarm-${taskId}`,
+    scrubEnv: true,
+  });
+
+  if (!verifyRes.ok || verifyRes.verdict !== 'PASS') {
+    return handleT0Failure(
+      verifyRes.code || 'T0_VERIFIER_FAIL',
+      verifyRes.error || `Verifier verdict=${verifyRes.verdict} (exit=${verifyRes.driver_exit_status ?? verifyRes.exitCode})`,
+    );
+  }
+
+  // Persist relative evidence_ref on the node (staying in VERIFYING until reviewer runs)
+  updateJsonAtomicSync(absGraph, (latest) => {
+    const target = latest.nodes?.find((n) => n && n.id === taskId);
+    if (target) {
+      target.evidence_ref = relReceipt;
+      target.updated_at = new Date().toISOString();
+    }
+    latest.updated_at = new Date().toISOString();
+    return latest;
+  });
+
+  recordDispatchEvent(ledgerPath, {
+    kind: 'T0_GATE_PASS',
+    graph_id: graph.graph_id,
+    task_id: taskId,
+    dispatch_id: dispatchRes.dispatch_id,
+    role: 'verifier',
+    tier: 'T0',
+    actor: 't0-gate',
+    status: 'ok',
+    summary: `Scope fence clean (${fence.changed_files.length} file(s)); commit-bound receipt PASS`,
+    refs: {
+      head_sha: resolveGitHead(wtPath),
+      changed_files: fence.changed_files,
+      receipt: relReceipt,
+    },
+  });
+
+  return {
+    ok: true,
+    exitCode: 0,
+    task_id: taskId,
+    role: 'worker-owner',
+    state: 'VERIFYING',
+    t0_gate: 'PASS',
+    evidence_ref: relReceipt,
+    changed_files: fence.changed_files,
+    next_command: `node bin/sp.mjs swarm exec --graph ${JSON.stringify(absGraph)} --task ${taskId} --role reviewer --repo ${JSON.stringify(absRepo)} --json`,
+    dispatch: dispatchRes,
+  };
+}
+
+export async function runSwarm({
+  repoDir,
+  graphPath = null,
+  profilePath = null,
+  userProfilePath = null,
+  trustRepoProfile = false,
+  maxConcurrency = null,
+  noPilot = false,
+  maxRounds = 12,
+  worktreeRoot = null,
+  dryRun = false,
+  mockHandler = null,
+  capabilities = null,
+  allowUnverifiedReadOnly = false,
+} = {}) {
+  const { absRepo, absGraph, ledgerPath } = resolveGraphAndLedgerPaths(repoDir, graphPath);
+  if (!fs.existsSync(absGraph)) {
+    return { ok: false, exitCode: 2, error: `Task graph not found: ${absGraph}` };
+  }
+
+  if (dryRun) {
+    return prepareSwarm({
+      repoDir: absRepo,
+      graphPath: absGraph,
+      profilePath,
+      userProfilePath,
+      trustRepoProfile,
+      maxConcurrency,
+      noPilot,
+      worktreeRoot,
+      dryRun: true,
+      capabilities,
+    });
+  }
+
+  const profRes = loadLayeredProfiles({ repoDir: absRepo, profilePath, userProfilePath, trustRepoProfile });
+  if (!profRes.ok) return profRes;
+  const defaultConc = Math.max(1, Number(maxConcurrency) || profRes.profiles.defaults?.max_concurrency || 3);
+
+  const inFlight = new Map(); // taskId -> Promise<{ taskId, result }>
+  const results = [];
+  let rounds = 0;
+  let held = false;
+
+  const launchSlot = (taskId) => {
+    const p = (async () => {
+      const workerRes = await execSwarmTask({
+        repoDir: absRepo,
+        graphPath: absGraph,
+        taskId,
+        role: 'worker-owner',
+        profilePath,
+        userProfilePath,
+        trustRepoProfile,
+        worktreeRoot,
+        mockHandler,
+        capabilities,
+        allowUnverifiedReadOnly,
+      });
+      if (!workerRes.ok || workerRes.state !== 'VERIFYING') {
+        return { taskId, phase: 'worker-owner', result: workerRes };
+      }
+      const reviewRes = await execSwarmTask({
+        repoDir: absRepo,
+        graphPath: absGraph,
+        taskId,
+        role: 'reviewer',
+        profilePath,
+        userProfilePath,
+        trustRepoProfile,
+        worktreeRoot,
+        mockHandler,
+        capabilities,
+        allowUnverifiedReadOnly,
+      });
+      return { taskId, phase: 'reviewer', result: reviewRes, worker_result: workerRes };
+    })();
+    inFlight.set(taskId, p);
+  };
+
+  while (rounds < maxRounds) {
+    const graph = JSON.parse(fs.readFileSync(absGraph, 'utf8'));
+    if (graph.hold?.active === true) {
+      held = true;
+      break;
+    }
+
+    const acceptedCount = graph.nodes.filter((n) => n && SATISFIED_STATES.has(n.state)).length;
+    const pilotMode = !noPilot && graph.nodes.length >= 3 && acceptedCount === 0;
+    const cap = pilotMode ? 1 : defaultConc;
+
+    const readyQueue = computeReadyQueue(graph, { repoDir: absRepo }).ready;
+    const retryQueue = graph.nodes.filter((n) => n && n.state === 'NEEDS_FIX').map((n) => n.id);
+    const runnable = [...new Set([...readyQueue, ...retryQueue])].filter((id) => !inFlight.has(id));
+
+    while (inFlight.size < cap && runnable.length > 0) {
+      const nextId = runnable.shift();
+      launchSlot(nextId);
+    }
+
+    if (inFlight.size === 0) break;
+
+    // Promise.race: immediately react as soon as ANY slot finishes!
+    const finished = await Promise.race([...inFlight.values()]);
+    inFlight.delete(finished.taskId);
+    results.push(finished);
+    rounds++;
+  }
+
+  // Drain any remaining in-flight slots cleanly (e.g. if Andon hold tripped mid-wave)
+  if (inFlight.size > 0) {
+    const rest = await Promise.all([...inFlight.values()]);
+    results.push(...rest);
+  }
+
+  const finalGraph = JSON.parse(fs.readFileSync(absGraph, 'utf8'));
+  const allAccepted =
+    Array.isArray(finalGraph.nodes) &&
+    finalGraph.nodes.length > 0 &&
+    finalGraph.nodes.every((n) => n && SATISFIED_STATES.has(n.state));
+  const budget = generateBudgetReport({ ledgerPath });
+
+  return {
+    ok: allAccepted && !held,
+    exitCode: allAccepted && !held ? 0 : held ? 2 : 1,
+    graph_id: finalGraph.graph_id,
+    held,
+    all_accepted: allAccepted,
+    rounds_completed: rounds,
+    node_states: finalGraph.nodes.map((n) => ({ id: n.id, state: n.state, owner: n.owner, evidence_ref: n.evidence_ref })),
+    results,
+    budget,
+  };
+}
+
+export function getSwarmStatus({ repoDir, graphPath = null, limit = 15 } = {}) {
+  const { absRepo, absGraph, ledgerPath } = resolveGraphAndLedgerPaths(repoDir, graphPath);
+  if (!fs.existsSync(absGraph)) {
+    return { ok: false, exitCode: 2, error: `Task graph not found: ${absGraph}` };
+  }
+  const graph = JSON.parse(fs.readFileSync(absGraph, 'utf8'));
+  const { records, corruptLines, lastSeq } = readNdjsonSafe(ledgerPath);
+  const tail = records.slice(-Math.max(1, Number(limit) || 15));
+  const budget = generateBudgetReport({ ledgerRecords: records });
+
+  return {
+    ok: true,
+    exitCode: 0,
+    graph_id: graph.graph_id,
+    graph_revision: graph.graph_revision ?? 0,
+    held: Boolean(graph.hold?.active),
+    hold: graph.hold || null,
+    nodes: (graph.nodes || []).map((n) => ({
+      id: n.id,
+      title: n.title,
+      state: n.state,
+      owner: n.owner,
+      branch: n.branch,
+      worktree: n.worktree,
+      worktree_exists: Boolean(n.worktree && fs.existsSync(n.worktree)),
+      evidence_ref: n.evidence_ref,
+      depends_on: n.depends_on,
+    })),
+    board_last_seq: lastSeq,
+    board_corrupt_lines: corruptLines,
+    recent_events: tail,
+    budget,
+  };
+}
+
+export function mergeSwarm({
+  repoDir,
+  graphPath = null,
+  targetBranch = null,
+  authority = null,
+  ciPath = null,
+  ciData = null,
+  dryRun = false,
+  cleanupWorktrees = true,
+} = {}) {
+  const { absRepo, absGraph, ledgerPath, gitLockPath } = resolveGraphAndLedgerPaths(repoDir, graphPath);
+  if (!fs.existsSync(absGraph)) {
+    return { ok: false, exitCode: 2, error: `Task graph not found: ${absGraph}` };
+  }
+
+  const graph = JSON.parse(fs.readFileSync(absGraph, 'utf8'));
+  if (graph.hold?.active === true) {
+    return { ok: false, exitCode: 1, status: 'BLOCKED', code: 'ANDON_HOLD', error: `Graph is on Andon hold: ${graph.hold.reason}` };
+  }
+
+  const contractRes = loadControlPlaneContract(absRepo, graph, null);
+  if (!contractRes.ok) return { ok: false, exitCode: 2, error: contractRes.error };
+
+  // Enforce E13 authority before performing any git merge
+  const authRes = resolveAuthority({ authority, contract: contractRes.contract });
+  if (!authRes.ok) return { ok: false, exitCode: 2, error: authRes.error };
+  if (authRes.allowed_endpoint !== 'merged' && authRes.allowed_endpoint !== 'deployed') {
+    return {
+      ok: false,
+      exitCode: 2,
+      status: 'BLOCKED',
+      code: 'E13_MERGE_NOT_AUTHORIZED',
+      allowed_endpoint: authRes.allowed_endpoint,
+      error: `E13: Merge blocked — authorized endpoint is "${authRes.allowed_endpoint}", not "merged"`,
+    };
+  }
+
+  const effectiveTarget = isNonEmptyString(targetBranch)
+    ? targetBranch.trim()
+    : isNonEmptyString(graph.integration_branch)
+      ? graph.integration_branch.trim()
+      : 'main';
+  const branchCheck = validateGitBranchRef(absRepo, effectiveTarget);
+  if (!branchCheck.ok) return { ok: false, exitCode: 2, error: branchCheck.error };
+
+  // Delegate topological ordering, E09 conflict checks, and receipt verification to integration.mjs:shipStack!
+  const effectiveCiData =
+    ciData ||
+    (!ciPath && contractRes.contract?.verification?.require_ci === false
+      ? { status: 'pass', checks: [{ name: 't0-local-verifier', status: 'pass' }] }
+      : null);
+  const shipRes = shipStack({
+    graph,
+    graphPath: absGraph,
+    repoDir: absRepo,
+    trunk: branchCheck.value,
+    authority: 'merged',
+    ciPath,
+    ciData: effectiveCiData,
+  });
+
+  if (!shipRes.ok) {
+    return {
+      ok: false,
+      exitCode: shipRes.exitCode || 1,
+      status: 'BLOCKED',
+      code: 'SHIP_STACK_BLOCKED',
+      error: `shipStack blocked merge: ${shipRes.blocked_at || 'validation failed'}`,
+      ship_stack: shipRes,
+    };
+  }
+
+  const orderedIds = Array.isArray(shipRes.order) ? shipRes.order : graph.nodes.map((n) => n.id);
+  const mergeCandidates = orderedIds
+    .map((id) => graph.nodes.find((n) => n && n.id === id))
+    .filter((n) => n && (n.state === 'ACCEPTED' || n.state === 'MERGE_READY'));
+
+  if (dryRun) {
+    return {
+      ok: true,
+      dry_run: true,
+      target_branch: branchCheck.value,
+      merge_order: mergeCandidates.map((n) => ({ id: n.id, branch: n.branch })),
+      ship_stack: shipRes,
+    };
+  }
+
+  const merged = [];
+  const checkoutRes = runGit(absRepo, ['checkout', branchCheck.value]);
+  if (!checkoutRes.ok) {
+    return { ok: false, exitCode: 1, error: `Failed to checkout target branch "${branchCheck.value}": ${checkoutRes.stderr}` };
+  }
+
+  for (const node of mergeCandidates) {
+    const wtPath = node.worktree;
+    const nodeBranchSha = runGit(absRepo, ['rev-parse', '--verify', '--quiet', `refs/heads/${node.branch}`]).stdout;
+    const mergeRes = runGit(absRepo, ['merge', '--no-ff', '--no-edit', node.branch]);
+    if (!mergeRes.ok) {
+      runGit(absRepo, ['merge', '--abort']);
+      return {
+        ok: false,
+        exitCode: 1,
+        status: 'BLOCKED',
+        code: 'MERGE_CONFLICT',
+        blocked_task: node.id,
+        merged,
+        error: `Merge conflict merging "${node.branch}" into "${branchCheck.value}"; aborted cleanly`,
+      };
+    }
+
+    // Run integration.mjs:postMergeAudit to verify trunk ancestry
+    const auditRes = postMergeAudit({
+      repoDir: absRepo,
+      trunk: branchCheck.value,
+      mergedSha: nodeBranchSha,
+    });
+    if (!auditRes.ok) {
+      return {
+        ok: false,
+        exitCode: 1,
+        status: 'FAIL',
+        code: 'POST_MERGE_AUDIT_FAILED',
+        blocked_task: node.id,
+        audit: auditRes,
+      };
+    }
+
+    // Transition ACCEPTED -> MERGE_READY -> MERGED cleanly per ALLOWED_TRANSITIONS, then clear worktree & remove cleanly
+    const recPath = wtPath && node.evidence_ref ? path.resolve(wtPath, node.evidence_ref) : null;
+    const receiptObj = recPath && fs.existsSync(recPath) ? JSON.parse(fs.readFileSync(recPath, 'utf8')) : null;
+    if (node.state === 'ACCEPTED') {
+      const promoteRes = transitionTask({
+        graphPath: absGraph,
+        id: node.id,
+        to: 'MERGE_READY',
+        owner: node.owner,
+        branch: node.branch,
+        worktree: wtPath,
+        contract: contractRes.contract,
+        receipt: receiptObj,
+        ciPath,
+        ciData: effectiveCiData,
+        trunk: branchCheck.value,
+        repoDir: absRepo,
+        reason: `Promoted for topological merge into ${branchCheck.value}`,
+      });
+      if (!promoteRes.ok) {
+        return {
+          ok: false,
+          exitCode: 1,
+          status: 'FAIL',
+          code: 'TRANSITION_MERGE_READY_FAILED',
+          blocked_task: node.id,
+          error: promoteRes.error,
+        };
+      }
+    }
+    const mergedTrans = transitionTask({
+      graphPath: absGraph,
+      id: node.id,
+      to: 'MERGED',
+      owner: node.owner,
+      branch: node.branch,
+      worktree: wtPath,
+      contract: contractRes.contract,
+      receipt: receiptObj,
+      ciPath,
+      ciData: effectiveCiData,
+      trunk: branchCheck.value,
+      repoDir: absRepo,
+      reason: `Merged ${node.branch} into ${branchCheck.value}`,
+    });
+    if (!mergedTrans.ok) {
+      return {
+        ok: false,
+        exitCode: 1,
+        status: 'FAIL',
+        code: 'TRANSITION_MERGED_FAILED',
+        blocked_task: node.id,
+        error: mergedTrans.error,
+      };
+    }
+
+    if (cleanupWorktrees && wtPath) {
+      updateJsonAtomicSync(absGraph, (latest) => {
+        const target = latest.nodes?.find((n) => n && n.id === node.id);
+        if (target) {
+          target.worktree = null;
+          target.updated_at = new Date().toISOString();
+        }
+        return latest;
+      });
+      removeWorktreeLocked(absRepo, gitLockPath, wtPath);
+    }
+
+    recordDispatchEvent(ledgerPath, {
+      kind: 'MERGED',
+      graph_id: graph.graph_id,
+      task_id: node.id,
+      role: 'integration',
+      tier: 'T0',
+      actor: 'swarm-merge',
+      status: 'ok',
+      summary: `Merged ${node.branch} into ${branchCheck.value} (head=${resolveGitHead(absRepo)})`,
+      refs: { branch: node.branch, target_branch: branchCheck.value, merged_sha: nodeBranchSha },
+    });
+
+    merged.push({ id: node.id, branch: node.branch, merged_sha: nodeBranchSha });
+  }
+
+  return {
+    ok: true,
+    exitCode: 0,
+    graph_id: graph.graph_id,
+    target_branch: branchCheck.value,
+    merged_count: merged.length,
+    merged,
+    head: resolveGitHead(absRepo),
+  };
+}
+
+export { runSwarmDoctor };
