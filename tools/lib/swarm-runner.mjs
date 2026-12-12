@@ -24,6 +24,7 @@ import { runVerifier } from './verifier-runner.mjs';
 const TASK_ID_SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 const SATISFIED_STATES = new Set(['ACCEPTED', 'MERGE_READY', 'MERGED']);
+const DEFAULT_DEP_LINK_DIRS = ['node_modules', '.venv', 'venv'];
 
 function isNonEmptyString(v) {
   return typeof v === 'string' && v.trim().length > 0;
@@ -45,6 +46,83 @@ function runGit(repoDir, args, timeout = 15000) {
       stdout: String(err.stdout || '').trim(),
       stderr: String(err.stderr || '').trim() || err.message,
     };
+  }
+}
+
+function resolveCommonRepoRoot(worktreeDir) {
+  try {
+    const commonDir = execFileSync('git', ['-C', worktreeDir, 'rev-parse', '--path-format=absolute', '--git-common-dir'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 3000,
+      shell: false,
+    }).trim();
+    if (commonDir && path.basename(commonDir).toLowerCase() === '.git') {
+      return path.dirname(commonDir);
+    }
+  } catch {
+    // fallback if unavailable
+  }
+  return null;
+}
+
+function isAutoLinkedDepEntry(absWorktree, line) {
+  if (!line.startsWith('?? ')) return false;
+  let rel = line.slice(3).trim();
+  if (rel.startsWith('"') && rel.endsWith('"')) rel = rel.slice(1, -1);
+  rel = normalizePosix(rel).replace(/\/+$/, '');
+  if (!DEFAULT_DEP_LINK_DIRS.includes(rel)) return false;
+
+  const wtTarget = path.join(absWorktree, rel);
+  const mainRoot = resolveCommonRepoRoot(absWorktree);
+  if (!mainRoot) return false;
+  const mainTarget = path.join(mainRoot, rel);
+  try {
+    const stWt = fs.lstatSync(wtTarget);
+    if (!stWt.isSymbolicLink()) return false;
+    return fs.realpathSync(wtTarget) === fs.realpathSync(mainTarget);
+  } catch {
+    return false;
+  }
+}
+
+export function linkWorktreeDependencies(mainRepoDir, worktreeDir) {
+  const linked = [];
+  const absMain = path.resolve(mainRepoDir);
+  const absWt = path.resolve(worktreeDir);
+  if (absMain === absWt) return linked;
+
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  for (const depName of DEFAULT_DEP_LINK_DIRS) {
+    const srcDep = path.join(absMain, depName);
+    const dstDep = path.join(absWt, depName);
+    if (!fs.existsSync(srcDep) || fs.existsSync(dstDep)) continue;
+    try {
+      const srcStat = fs.statSync(srcDep);
+      if (!srcStat.isDirectory()) continue;
+      // Never auto-link git-tracked folders!
+      if (runGit(absMain, ['ls-files', '--error-unmatch', '--', depName], 3000).ok) continue;
+      fs.symlinkSync(srcDep, dstDep, linkType);
+      linked.push(depName);
+    } catch {
+      // Non-fatal if OS blocks symlink/junction or destination already exists
+    }
+  }
+  return linked;
+}
+
+function cleanupLinkedWorktreeDeps(worktreeDir) {
+  const absWt = path.resolve(worktreeDir);
+  for (const depName of DEFAULT_DEP_LINK_DIRS) {
+    const p = path.join(absWt, depName);
+    try {
+      const st = fs.lstatSync(p);
+      if (st.isSymbolicLink()) {
+        fs.rmSync(p, { recursive: false, force: true });
+      }
+    } catch {
+      // ignore missing/non-link
+    }
   }
 }
 
@@ -76,6 +154,7 @@ export function evaluateWorkerScopeFence({ repoDir, baseSha, headSha = 'HEAD', a
       if (rel.startsWith('"') && rel.endsWith('"')) rel = rel.slice(1, -1);
       rel = normalizePosix(rel).toLowerCase();
       if (line.startsWith('?? ') && rel.startsWith('.stackpowers/runs/')) return false;
+      if (isAutoLinkedDepEntry(absRepo, line)) return false;
       return true;
     });
 
@@ -304,6 +383,7 @@ export function prepareWorktreeLocked({
   worktreeRoot = null,
   reset = false,
   dryRun = false,
+  autoLinkDeps = true,
 } = {}) {
   const { absRepo, absGraph, gitLockPath } = resolveGraphAndLedgerPaths(repoDir, graphPath);
   if (!fs.existsSync(absGraph)) {
@@ -360,6 +440,7 @@ export function prepareWorktreeLocked({
 
     const wtExists = fs.existsSync(wtRes.worktreePath) && fs.existsSync(path.join(wtRes.worktreePath, '.git'));
     if (wtExists && reset) {
+      cleanupLinkedWorktreeDeps(wtRes.worktreePath);
       runGit(absRepo, ['worktree', 'remove', '--force', '--', wtRes.worktreePath]);
       runGit(absRepo, ['worktree', 'prune']);
     }
@@ -376,6 +457,8 @@ export function prepareWorktreeLocked({
         return { ok: false, exitCode: 1, error: `git worktree add failed for "${taskId}": ${addRes.stderr}` };
       }
     }
+
+    const linkedDeps = autoLinkDeps ? linkWorktreeDependencies(absRepo, wtRes.worktreePath) : [];
 
     const effectiveBaseSha = reset || !node.base_sha ? resolvedBaseSha : node.base_sha;
     updateJsonAtomicSync(absGraph, (latest) => {
@@ -396,6 +479,7 @@ export function prepareWorktreeLocked({
       worktree: wtRes.worktreePath,
       branch: branchCheck.value,
       base_sha: effectiveBaseSha,
+      linked_deps: linkedDeps,
       reused: wtExists && !reset,
     };
   });
@@ -406,6 +490,7 @@ function removeWorktreeLocked(absRepo, gitLockPath, wtPath) {
   return withFileLockSync(gitLockPath, () => {
     const absWt = path.resolve(wtPath);
     if (fs.existsSync(absWt)) {
+      cleanupLinkedWorktreeDeps(absWt);
       const rmRes = runGit(absRepo, ['worktree', 'remove', '--force', '--', absWt]);
       if (!rmRes.ok && fs.existsSync(absWt)) {
         try {
@@ -558,6 +643,7 @@ export function prepareSwarm({
       worktreeRoot,
       reset,
       dryRun,
+      autoLinkDeps: profiles.defaults?.auto_link_deps !== false,
     });
     if (!wtRes.ok) return wtRes;
 
@@ -903,6 +989,7 @@ export async function execSwarmTask({
     worktreeRoot,
     reset,
     dryRun,
+    autoLinkDeps: profiles.defaults?.auto_link_deps !== false,
   });
   if (!wtRes.ok) return wtRes;
   const wtPath = wtRes.worktree;
