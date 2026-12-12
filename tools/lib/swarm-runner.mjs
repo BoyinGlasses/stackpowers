@@ -8,6 +8,7 @@ import { compileBrief } from './context-compiler.mjs';
 import { isDeferredWorkPath, normalizePosix, pathMatchesAllowed } from './diff-core.mjs';
 import {
   executeDispatch,
+  killProcessTree,
   loadLayeredProfiles,
   parseReviewVerdictFromText,
   recordDispatchEvent,
@@ -17,7 +18,14 @@ import {
 import { checkFreshness, resolveGitHead, validateReceipt } from './evidence.mjs';
 import { checkPremiseLoop } from './gate.mjs';
 import { postMergeAudit, resolveAuthority, shipStack } from './integration.mjs';
-import { readNdjsonSafe, sanitizeSecrets, updateJsonAtomicSync, withFileLockSync, writeFileAtomicSync } from './store-lock.mjs';
+import {
+  isProcessAlive,
+  readNdjsonSafe,
+  sanitizeSecrets,
+  updateJsonAtomicSync,
+  withFileLockSync,
+  writeFileAtomicSync,
+} from './store-lock.mjs';
 import { computeReadyQueue, transitionTask, validateTaskGraph } from './task-graph.mjs';
 import { runVerifier } from './verifier-runner.mjs';
 
@@ -302,8 +310,9 @@ function resolveGraphAndLedgerPaths(repoDir, graphPath) {
   const runsDir = path.join(spDir, 'runs');
   const ledgerPath = path.join(runsDir, 'dispatch-ledger.jsonl');
   const briefsDir = path.join(runsDir, 'briefs');
+  const liveDir = path.join(runsDir, 'live');
   const gitLockPath = path.join(runsDir, 'git-worktree.lock');
-  return { absRepo, absGraph, spDir, runsDir, ledgerPath, briefsDir, gitLockPath };
+  return { absRepo, absGraph, spDir, runsDir, ledgerPath, briefsDir, liveDir, gitLockPath };
 }
 
 function loadControlPlaneContract(absRepo, graph, node) {
@@ -358,6 +367,15 @@ function countTaskAttempts(ledgerPath, taskId, role = 'worker-owner') {
   return count;
 }
 
+function extractHandoffNotesFromText(text) {
+  const raw = String(text || '');
+  const match = raw.match(/(?:^|\n)#{1,3}\s*Handoff Notes?\s*:?\s*\r?\n([\s\S]*?)(?=\n#{1,3}\s|$)/i);
+  if (!match || !isNonEmptyString(match[1])) return null;
+  const cleaned = sanitizeSecrets(match[1].replace(/\r?\n+/g, ' ').replace(/\s+/g, ' ').trim());
+  if (!cleaned) return null;
+  return cleaned.length > 500 ? `${cleaned.slice(0, 497)}...` : cleaned;
+}
+
 function getLastFailureSummary(ledgerPath, taskId) {
   const { records } = readNdjsonSafe(ledgerPath);
   for (let i = records.length - 1; i >= 0; i--) {
@@ -366,6 +384,7 @@ function getLastFailureSummary(ledgerPath, taskId) {
       r &&
       r.task_id === taskId &&
       (r.kind === 'T0_GATE_FAIL' ||
+        r.kind === 'WORKER_CANCELED' ||
         (r.kind === 'REVIEW_VERDICT' && r.refs?.verdict === 'FAIL') ||
         (r.kind === 'DISPATCH_RESULT' && !['ok', 'infra_failed'].includes(r.status)))
     ) {
@@ -521,6 +540,7 @@ function buildWorkerBriefText({ taskId, contract, graph, ledgerPath, failureSumm
     `- Work strictly inside this worktree on branch "${branch}".`,
     '- Modify ONLY files within Files to Read / allowed_paths. NEVER edit .stackpowers/ control files.',
     '- Commit your verified changes cleanly to git (clean working tree, new HEAD commit) before finishing.',
+    '- Optionally end your reply with a brief `## Handoff Notes` section (<=500 chars) listing exported symbols or interfaces for downstream tasks.',
   ].join('\n');
   return `${baseText}\n${footer}\n`;
 }
@@ -568,7 +588,7 @@ export function prepareSwarm({
   dryRun = false,
   capabilities = null,
 } = {}) {
-  const { absRepo, absGraph, ledgerPath, briefsDir } = resolveGraphAndLedgerPaths(repoDir, graphPath);
+  const { absRepo, absGraph, ledgerPath, briefsDir, liveDir } = resolveGraphAndLedgerPaths(repoDir, graphPath);
   if (!fs.existsSync(absGraph)) {
     return { ok: false, exitCode: 2, error: `Task graph not found: ${absGraph}` };
   }
@@ -724,7 +744,7 @@ export async function execSwarmTask({
   const idCheck = validateTaskIdSlug(taskId);
   if (!idCheck.ok) return { ok: false, exitCode: 2, error: idCheck.error };
 
-  const { absRepo, absGraph, ledgerPath, briefsDir } = resolveGraphAndLedgerPaths(repoDir, graphPath);
+  const { absRepo, absGraph, ledgerPath, briefsDir, liveDir } = resolveGraphAndLedgerPaths(repoDir, graphPath);
   if (!fs.existsSync(absGraph)) {
     return { ok: false, exitCode: 2, error: `Task graph not found: ${absGraph}` };
   }
@@ -829,6 +849,7 @@ export async function execSwarmTask({
       briefPath,
       briefText: reviewBrief,
       ledgerPath: dryRun ? null : ledgerPath,
+      liveStatusPath: dryRun ? null : path.join(liveDir, `${taskId}.json`),
       attempt,
       attemptKind: attempt > 1 ? 'retry' : 'primary',
       mockHandler,
@@ -1058,6 +1079,7 @@ export async function execSwarmTask({
     briefPath,
     briefText,
     ledgerPath,
+    liveStatusPath: path.join(liveDir, `${taskId}.json`),
     attempt,
     attemptKind: attempt > 1 ? 'retry' : 'primary',
     mockHandler,
@@ -1221,6 +1243,23 @@ export async function execSwarmTask({
     },
   });
 
+  const handoffNote = extractHandoffNotesFromText(dispatchRes.final_message);
+  if (handoffNote) {
+    recordDispatchEvent(ledgerPath, {
+      kind: 'WORKER_NOTE',
+      graph_id: graph.graph_id,
+      task_id: taskId,
+      dispatch_id: dispatchRes.dispatch_id,
+      role: 'worker-owner',
+      tier: effectiveTier,
+      actor: actorRes.actor_id,
+      harness: actorRes.actor.harness,
+      model: actorRes.actor.model || null,
+      status: 'ok',
+      summary: handoffNote,
+    });
+  }
+
   return {
     ok: true,
     exitCode: 0,
@@ -1230,6 +1269,7 @@ export async function execSwarmTask({
     t0_gate: 'PASS',
     evidence_ref: relReceipt,
     changed_files: fence.changed_files,
+    handoff_note: handoffNote,
     next_command: `node bin/sp.mjs swarm exec --graph ${JSON.stringify(absGraph)} --task ${taskId} --role reviewer${reviewerSpec ? ` --reviewer ${JSON.stringify(reviewerSpec)}` : ''} --repo ${JSON.stringify(absRepo)} --json`,
     dispatch: dispatchRes,
   };
@@ -1385,8 +1425,38 @@ export async function runSwarm({
   };
 }
 
+function readLiveWorkers(liveDir) {
+  const byTask = {};
+  if (!liveDir || !fs.existsSync(liveDir)) return byTask;
+  try {
+    for (const name of fs.readdirSync(liveDir)) {
+      if (!name.endsWith('.json')) continue;
+      const fullPath = path.join(liveDir, name);
+      try {
+        const doc = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
+        if (doc && typeof doc.task_id === 'string') {
+          const alive = Number.isInteger(doc.pid) && doc.pid > 0 ? isProcessAlive(doc.pid) : false;
+          byTask[doc.task_id] = {
+            ...doc,
+            alive,
+            live_elapsed_ms:
+              alive && doc.started_at
+                ? Math.max(0, Date.now() - Date.parse(doc.started_at))
+                : doc.elapsed_ms ?? 0,
+          };
+        }
+      } catch {
+        // ignore partial/corrupt live status file
+      }
+    }
+  } catch {
+    // ignore missing liveDir
+  }
+  return byTask;
+}
+
 export function getSwarmStatus({ repoDir, graphPath = null, limit = 15 } = {}) {
-  const { absRepo, absGraph, ledgerPath } = resolveGraphAndLedgerPaths(repoDir, graphPath);
+  const { absRepo, absGraph, ledgerPath, liveDir } = resolveGraphAndLedgerPaths(repoDir, graphPath);
   if (!fs.existsSync(absGraph)) {
     return { ok: false, exitCode: 2, error: `Task graph not found: ${absGraph}` };
   }
@@ -1394,15 +1464,11 @@ export function getSwarmStatus({ repoDir, graphPath = null, limit = 15 } = {}) {
   const { records, corruptLines, lastSeq } = readNdjsonSafe(ledgerPath);
   const tail = records.slice(-Math.max(1, Number(limit) || 15));
   const budget = generateBudgetReport({ ledgerRecords: records });
+  const liveWorkers = readLiveWorkers(liveDir);
 
-  return {
-    ok: true,
-    exitCode: 0,
-    graph_id: graph.graph_id,
-    graph_revision: graph.graph_revision ?? 0,
-    held: Boolean(graph.hold?.active),
-    hold: graph.hold || null,
-    nodes: (graph.nodes || []).map((n) => ({
+  const nodes = (graph.nodes || []).map((n) => {
+    const live = liveWorkers[n.id] || null;
+    return {
       id: n.id,
       title: n.title,
       state: n.state,
@@ -1412,11 +1478,205 @@ export function getSwarmStatus({ repoDir, graphPath = null, limit = 15 } = {}) {
       worktree_exists: Boolean(n.worktree && fs.existsSync(n.worktree)),
       evidence_ref: n.evidence_ref,
       depends_on: n.depends_on,
+      live,
+    };
+  });
+
+  return {
+    ok: true,
+    exitCode: 0,
+    graph_id: graph.graph_id,
+    graph_revision: graph.graph_revision ?? 0,
+    held: Boolean(graph.hold?.active),
+    hold: graph.hold || null,
+    nodes,
+    live_workers: liveWorkers,
+    board_rows: nodes.map((n) => ({
+      id: n.id,
+      state: n.state,
+      owner: n.owner || '-',
+      harness: n.live?.harness || '-',
+      model: n.live?.model || '-',
+      turns: n.live ? `${n.live.turns ?? 0}/${n.live.max_turns ?? '-'}` : '-',
+      elapsed_sec: n.live ? Math.round((n.live.live_elapsed_ms || 0) / 1000) : null,
+      live_status: n.live ? (n.live.alive ? 'running' : n.live.status || 'idle') : 'idle',
+      last_event: n.live?.last_event || '-',
+      deps: Array.isArray(n.depends_on) && n.depends_on.length > 0 ? n.depends_on.join(',') : '-',
     })),
     board_last_seq: lastSeq,
     board_corrupt_lines: corruptLines,
     recent_events: tail,
     budget,
+  };
+}
+
+export function cancelSwarmTask({
+  repoDir,
+  graphPath = null,
+  taskId,
+  reason = 'Canceled by orchestrator',
+  dryRun = false,
+} = {}) {
+  const idCheck = validateTaskIdSlug(taskId);
+  if (!idCheck.ok) return { ok: false, exitCode: 2, error: idCheck.error };
+
+  const { absRepo, absGraph, ledgerPath, liveDir } = resolveGraphAndLedgerPaths(repoDir, graphPath);
+  if (!fs.existsSync(absGraph)) {
+    return { ok: false, exitCode: 2, error: `Task graph not found: ${absGraph}` };
+  }
+  const graph = JSON.parse(fs.readFileSync(absGraph, 'utf8'));
+  const node = graph.nodes?.find((n) => n && n.id === taskId);
+  if (!node) return { ok: false, exitCode: 2, error: `Task node "${taskId}" not found` };
+
+  const livePath = path.join(liveDir, `${taskId}.json`);
+  let liveDoc = null;
+  if (fs.existsSync(livePath)) {
+    try {
+      liveDoc = JSON.parse(fs.readFileSync(livePath, 'utf8'));
+    } catch {
+      liveDoc = null;
+    }
+  }
+  const pidKilled = liveDoc && Number.isInteger(liveDoc.pid) && liveDoc.pid > 0 && isProcessAlive(liveDoc.pid)
+    ? liveDoc.pid
+    : null;
+
+  if (dryRun) {
+    return {
+      ok: true,
+      dry_run: true,
+      task_id: taskId,
+      previous_state: node.state,
+      target_state: ['RUNNING', 'VERIFYING', 'READY'].includes(node.state) ? 'NEEDS_FIX' : node.state,
+      would_kill_pid: pidKilled,
+      reason,
+    };
+  }
+
+  if (pidKilled) {
+    killProcessTree(pidKilled);
+  }
+  if (liveDoc) {
+    try {
+      writeFileAtomicSync(
+        livePath,
+        `${JSON.stringify(
+          {
+            ...liveDoc,
+            pid: null,
+            status: 'canceled',
+            last_event: 'canceled',
+            updated_at: new Date().toISOString(),
+            finished_at: new Date().toISOString(),
+          },
+          null,
+          2,
+        )}\n`,
+      );
+    } catch {
+      // non-fatal
+    }
+  }
+
+  let nextState = node.state;
+  if (['RUNNING', 'VERIFYING', 'READY'].includes(node.state)) {
+    const trans = transitionTask({
+      graphPath: absGraph,
+      id: taskId,
+      to: 'NEEDS_FIX',
+      owner: node.owner,
+      branch: node.branch,
+      worktree: node.worktree,
+      repoDir: absRepo,
+      reason: `Canceled: ${reason}`,
+    });
+    if (!trans.ok) return { ok: false, exitCode: 1, task_id: taskId, error: trans.error };
+    nextState = 'NEEDS_FIX';
+  }
+
+  recordDispatchEvent(ledgerPath, {
+    kind: 'WORKER_CANCELED',
+    graph_id: graph.graph_id,
+    task_id: taskId,
+    role: 'orchestrator',
+    tier: 'T3',
+    actor: 'orchestrator',
+    status: 'failed',
+    summary: `Canceled task ${taskId}: ${reason}`,
+    refs: { killed_pid: pidKilled, previous_state: node.state, next_state: nextState },
+  });
+
+  return {
+    ok: true,
+    exitCode: 0,
+    task_id: taskId,
+    killed_pid: pidKilled,
+    previous_state: node.state,
+    state: nextState,
+    reason,
+  };
+}
+
+export function steerSwarmTask({
+  repoDir,
+  graphPath = null,
+  taskId,
+  note,
+  cancelActive = true,
+  dryRun = false,
+} = {}) {
+  const idCheck = validateTaskIdSlug(taskId);
+  if (!idCheck.ok) return { ok: false, exitCode: 2, error: idCheck.error };
+  if (!isNonEmptyString(note)) {
+    return { ok: false, exitCode: 2, error: 'steerSwarmTask requires a non-empty --note "<instruction>"' };
+  }
+
+  const { absRepo, absGraph, ledgerPath } = resolveGraphAndLedgerPaths(repoDir, graphPath);
+  if (!fs.existsSync(absGraph)) {
+    return { ok: false, exitCode: 2, error: `Task graph not found: ${absGraph}` };
+  }
+  const graph = JSON.parse(fs.readFileSync(absGraph, 'utf8'));
+  const node = graph.nodes?.find((n) => n && n.id === taskId);
+  if (!node) return { ok: false, exitCode: 2, error: `Task node "${taskId}" not found` };
+
+  const cleanNote = sanitizeSecrets(note.trim()).slice(0, 600);
+  if (dryRun) {
+    return {
+      ok: true,
+      dry_run: true,
+      task_id: taskId,
+      state: node.state,
+      cancel_active: Boolean(cancelActive),
+      note: cleanNote,
+    };
+  }
+
+  let cancelRes = null;
+  if (cancelActive && ['RUNNING', 'VERIFYING'].includes(node.state)) {
+    cancelRes = cancelSwarmTask({ repoDir: absRepo, graphPath: absGraph, taskId, reason: `Steered: ${cleanNote}` });
+    if (!cancelRes.ok) return cancelRes;
+  }
+
+  const ev = recordDispatchEvent(ledgerPath, {
+    kind: 'NOTE',
+    graph_id: graph.graph_id,
+    task_id: taskId,
+    role: 'orchestrator',
+    tier: 'T3',
+    actor: 'orchestrator',
+    summary: cleanNote,
+    refs: { steer: true },
+  });
+
+  return {
+    ok: true,
+    exitCode: 0,
+    task_id: taskId,
+    state: cancelRes ? cancelRes.state : node.state,
+    canceled: Boolean(cancelRes),
+    killed_pid: cancelRes?.killed_pid || null,
+    note: cleanNote,
+    ledger_seq: ev?.seq || null,
   };
 }
 
