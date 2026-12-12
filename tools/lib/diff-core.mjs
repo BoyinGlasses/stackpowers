@@ -287,16 +287,129 @@ export function globToRegex(pattern) {
   return new RegExp(`^${body}$`);
 }
 
-export function pathMatchesAllowed(filePath, allowedPatterns) {
+export function pathMatchesAllowed(filePath, allowedPatterns, { caseInsensitive = process.platform === 'win32' } = {}) {
   const norm = normalizePosix(filePath);
+  const cmp = caseInsensitive ? norm.toLowerCase() : norm;
   return allowedPatterns.some((pat) => {
     const p = normalizePosix(pat);
     if (!p) return false;
-    if (norm === p) return true;
-    if (p.endsWith('/') && norm.startsWith(p)) return true;
-    if (!p.includes('*') && norm.startsWith(`${p}/`)) return true;
-    return globToRegex(p).test(norm);
+    const pCmp = caseInsensitive ? p.toLowerCase() : p;
+    if (cmp === pCmp) return true;
+    if (pCmp.endsWith('/') && cmp.startsWith(pCmp)) return true;
+    if (!pCmp.includes('*') && cmp.startsWith(`${pCmp}/`)) return true;
+    return globToRegex(pCmp).test(cmp);
   });
+}
+
+export function evaluateWorkerScopeFence({ repoDir, baseSha, headSha = 'HEAD', allowedPaths = [] } = {}) {
+  const violations = [];
+  if (!repoDir || typeof repoDir !== 'string') {
+    return { ok: false, violations: [{ code: 'INVALID_REPO_DIR', message: 'Missing repoDir' }], changed_files: [] };
+  }
+  const absRepo = path.resolve(repoDir);
+
+  // 1. Require clean worktree (ignoring ONLY .stackpowers/runs/** runtime state)
+  let statusOut = '';
+  try {
+    statusOut = execFileSync('git', ['-C', absRepo, 'status', '--porcelain', '-uall'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 5000,
+      shell: false,
+    });
+  } catch (err) {
+    return { ok: false, violations: [{ code: 'GIT_STATUS_FAILED', message: err.message }], changed_files: [] };
+  }
+
+  const dirtyFiles = statusOut
+    .split(/\r?\n/)
+    .map((l) => l.replace(/\r$/, ''))
+    .filter(Boolean)
+    .filter((line) => {
+      let rel = line.slice(3).trim();
+      if (rel.startsWith('"') && rel.endsWith('"')) rel = rel.slice(1, -1);
+      rel = normalizePosix(rel).toLowerCase();
+      if (line.startsWith('?? ') && rel.startsWith('.stackpowers/runs/')) return false;
+      return true;
+    });
+
+  if (dirtyFiles.length > 0) {
+    violations.push({
+      code: 'DIRTY_WORKTREE',
+      files: dirtyFiles,
+      message: `Worker left ${dirtyFiles.length} uncommitted file(s) in worktree`,
+    });
+  }
+
+  // 2. Inspect committed diff entries (<baseSha>..<headSha>) with --raw -z to catch symlinks & control-plane tampering
+  const changedFiles = [];
+  if (typeof baseSha === 'string' && baseSha.trim() && !baseSha.trim().startsWith('-') && !String(headSha).trim().startsWith('-')) {
+    let rawDiff = '';
+    try {
+      rawDiff = execFileSync('git', ['-C', absRepo, 'diff', '--raw', '-z', `${baseSha.trim()}..${String(headSha).trim()}`], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 10000,
+        shell: false,
+      });
+    } catch (err) {
+      return { ok: false, violations: [{ code: 'GIT_DIFF_FAILED', message: err.message }], changed_files: [] };
+    }
+
+    const tokens = rawDiff.split('\0');
+    let i = 0;
+    while (i < tokens.length) {
+      const meta = tokens[i++];
+      if (!meta || !meta.startsWith(':')) continue;
+      const parts = meta.slice(1).split(' ');
+      const oldMode = parts[0] || '';
+      const newMode = parts[1] || '';
+      const status = parts[4] || '';
+      const file1 = tokens[i++];
+      let file2 = null;
+      if (status.startsWith('R') || status.startsWith('C')) {
+        file2 = tokens[i++];
+      }
+      const touched = [file1, file2].filter(Boolean).map((f) => normalizePosix(f));
+      for (const rel of touched) {
+        if (!changedFiles.includes(rel)) changedFiles.push(rel);
+        const lower = rel.toLowerCase();
+
+        if (oldMode === '120000' || newMode === '120000') {
+          violations.push({
+            code: 'SYMLINK_FORBIDDEN',
+            path: rel,
+            message: `Worker diff introduces or modifies symlink: ${rel}`,
+          });
+        }
+        if ((lower === '.stackpowers' || lower.startsWith('.stackpowers/')) && !isDeferredWorkPath(rel)) {
+          violations.push({
+            code: 'CONTROL_PLANE_TAMPERING',
+            path: rel,
+            message: `Worker commit is forbidden from modifying control-plane file: ${rel}`,
+          });
+          continue;
+        }
+        if (Array.isArray(allowedPaths) && allowedPaths.length > 0 && !isDeferredWorkPath(rel)) {
+          if (!pathMatchesAllowed(rel, allowedPaths)) {
+            violations.push({
+              code: 'OUT_OF_SCOPE_EDIT',
+              path: rel,
+              allowed_paths: allowedPaths,
+              message: `Worker modified "${rel}" outside allowed_paths`,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    ok: violations.length === 0,
+    violations,
+    changed_files: changedFiles,
+    dirty_files: dirtyFiles,
+  };
 }
 
 export function resolveGitWorktreeRoot(dir) {
