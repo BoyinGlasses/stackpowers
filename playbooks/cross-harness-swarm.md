@@ -1,0 +1,66 @@
+# Cross-Harness Swarm Playbook
+
+Coordinate parallel, reasoning-tiered cross-harness execution (**Hourglass Reasoning**) using pure-CLI dispatch (`sp swarm`), external git worktrees, locked atomic DAG state, `T0` pre-review gates, `0`-token stall watchdogs, and independent read-only review (`E03`, `E05`, `E09`, `E10`, `E11`, `E21`).
+
+## Applicability & Skip Rules
+- **When:** Multi-slice `orchestrated` or `product-engineering` work where disjoint slices benefit from parallel `T1/T2` ephemeral CLI workers (`opencode`, `codex`) paired with `T0` verification and `T3/T4` independent read-only review.
+- **Minimum Rigor:** `orchestrated` (or `engineered` for multi-slice feature programs).
+- **Skip when:** Single-slice `direct`/`verified` tasks (`E01`), read-only routes (`E15`), or uniform mechanical multi-file edits better served by 1 tested `T0` codemod (`E30`).
+
+## Roles & Authority
+- **Primary Roles:** [Orchestrator](../roles/orchestrator.md) (`T3/T4` framing, DAG slicing, escalation), [Worker/Owner](../roles/worker-owner.md) (`T1/T2` ephemeral slice execution inside isolated external worktrees), [Verifier](../roles/verifier.md) (`T0` Scope Fence + `sp verify run`), [Reviewer](../roles/reviewer.md) (`T3/T4` strict read-only independent review), and [Integration](../roles/integration.md) (`sp swarm merge` delegating to `shipStack`).
+- **Hard Boundaries:**
+  - `orchestrator-no-worker-code`: Orchestrator never modifies product files in the main repo while worker worktrees are active (`hooks/gate-hook.mjs`).
+  - Worker commits touching `.stackpowers/**` (except `.stackpowers/deferred-work.md`) or symlinks (`120000`) fail `T0` immediately before review.
+  - `E05` independence: `reviewer` actors and `fallback_chains` exclude any actor in `contractOwners ∪ node.owner_history ∪ {orchestrator}` when `independent_required === true`.
+  - User `~/.stackpowers/profiles.json` security ceilings (`allowed_harnesses`, `max_turns_cap`, `timeout_sec_cap`, `enforce_read_only`) always dominate untrusted repo `.stackpowers/profiles.json`.
+
+## Conditional Steps
+1. **Preflight & profile health (`sp swarm doctor`):**
+   ```bash
+   node bin/sp.mjs swarm doctor --repo <dir> --json
+   ```
+   - Inspect 3-state `dispatch_capabilities` (`absent | binary-only | live-smoke-verified`) and direct Windows executable resolution (no `cmd.exe /d /c` wrapping). Pass `--live` to verify live read-only `codex` execution explicitly (`E10`).
+2. **Frame contract & disjoint slice DAG:**
+   - Create `.stackpowers/contract.json` (`sp contract init`) and `.stackpowers/task-graph.json` with disjoint `allowed_paths[]` and shell-free `verifier_driver` or `verify_spec: { command, args[] }` per node.
+3. **Prepare external worktrees & compiled `<=4KB` briefs (`sp swarm prepare`):**
+   ```bash
+   node bin/sp.mjs swarm prepare --graph .stackpowers/task-graph.json --repo <dir> --json
+   ```
+   - Worktrees are created outside the main repo (`<tmpdir>/sp-worktrees/<repo-hash>/<task-id>`) so main repo `git status` remains clean (`E07`).
+   - Pilot-first default: graphs with `>=3` nodes and `0` accepted slices prepare 1 root slice first unless `--no-pilot` is explicitly passed.
+4. **Execute workers & reviewers (Choose Host Mode):**
+   - **Mode A — Event-Driven Copycat `/swarm` (Antigravity / hosts with reactive background tasks):**
+     Launch `N` parallel background commands (`sp swarm exec --task <id> --role worker-owner`). Each process runs `opencode.exe`/`codex` directly with `stall_timeout_sec`, `max_turns`, and `timeout_sec` watchdogs (`0` token), executes `T0` gates (`RUNNING -> VERIFYING`), updates locked `task-graph.json` + `.stackpowers/runs/dispatch-ledger.jsonl`, and exits to wake the orchestrator immediately. On `T0` green, invoke:
+     ```bash
+     node bin/sp.mjs swarm exec --graph .stackpowers/task-graph.json --task <id> --role reviewer --repo <dir> --json
+     ```
+   - **Mode B — Headless `Promise.race` Loop (Any terminal, Claude Code, Codex CLI, CI):**
+     ```bash
+     node bin/sp.mjs swarm run --graph .stackpowers/task-graph.json --max-concurrency 3 --repo <dir> --json
+     ```
+     Refills freed slots immediately as slices complete, retries failed slices with fresh compiled briefs, and routes repeated failures through `gate.mjs:checkPremiseLoop` (`E03` -> `NEEDS_DECISION`).
+5. **Inspect board & ledger cost (`sp swarm status` & `sp budget report --ledger`):**
+   ```bash
+   node bin/sp.mjs swarm status --graph .stackpowers/task-graph.json --repo <dir> --json
+   node bin/sp.mjs budget report --ledger .stackpowers/runs/dispatch-ledger.jsonl --json
+   ```
+   - Missing cost telemetry stays `"unavailable"` alongside `observed_partial_cost_usd` and `missing_cost_actors[]` (`E10`/`E11`).
+6. **Topological integration (`sp swarm merge`):**
+   ```bash
+   node bin/sp.mjs swarm merge --graph .stackpowers/task-graph.json --repo <dir> --dry-run --json
+   ```
+   - Delegates gating to `integration.mjs:shipStack`, merges via `--no-ff` only when `contract.authority`/`endpoint` allows `merged` (`E13`), runs `postMergeAudit`, transitions `MERGED`, and removes external worktrees cleanly.
+
+## Scope & Non-Duplication Boundaries
+- General DAG/ownership rules live in [orchestrate-program](../skills/orchestrate-program/SKILL.md) and [Program Orchestration Route](route-program-orchestration.md); tier policy lives in [Model & Reasoning Routing](model-routing.md); shipping authority lives in [Ship PR Stack](ship-pr-stack.md).
+- Log out-of-scope discoveries to `.stackpowers/deferred-work.md` ([deferred-work.md](../templates/deferred-work.md), `E25`).
+
+## Exit Criteria & Evidence
+- Valid locked `.stackpowers/task-graph.json`, commit-bound `PASS` receipts inside each worktree's `.stackpowers/runs/`, independent read-only review `PASS` verdicts (`E05`), clean main repo (`E07`), and honest ledger accounting (`E11`).
+- **Stop:** Terminate at `contract.endpoint` (`E13`).
+
+## Canonical References
+- [Orchestrate Program](../skills/orchestrate-program/SKILL.md), [Execution Routing](execution-routing.md), [Model & Reasoning Routing](model-routing.md), [Program Orchestration Route](route-program-orchestration.md), [Ship PR Stack](ship-pr-stack.md)
+- [Profiles Schema](../schemas/profiles.schema.json), [Dispatch Record Schema](../schemas/dispatch-record.schema.json), [Task Graph Schema](../schemas/task-graph.schema.json), [Cross-Host Adapter Matrix](../adapters/MATRIX.md)
+- Deterministic CLI modules: `tools/lib/store-lock.mjs`, `tools/lib/dispatch.mjs`, `tools/lib/swarm-runner.mjs`
