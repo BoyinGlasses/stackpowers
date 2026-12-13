@@ -503,7 +503,7 @@ async function main() {
       });
       emit(res, jsonMode, [
         res.ok
-          ? `contract init: id=${res.contract.id} route=${res.route} rigor=${res.rigor} saved=${res.saved} duration=${res.duration_ms}ms${res.contract_file ? ` file=${res.contract_file}` : ''}`
+          ? `contract init: id=${res.contract.id} route=${res.route} rigor=${res.rigor} endpoint=${res.contract.endpoint} write_allowed=${res.contract.authority.allow_write} saved=${res.saved} duration=${res.duration_ms}ms${res.contract_file ? ` file=${res.contract_file}` : ''}`
           : `Error: ${res.error}`,
         ...(res.hint ? [`Hint: ${res.hint}`] : []),
       ]);

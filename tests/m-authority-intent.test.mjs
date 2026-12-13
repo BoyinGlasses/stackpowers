@@ -201,3 +201,85 @@ test('descriptive clauses and nested goals do not become independent directives'
   assert.equal(standalone.authority.allow_merge, false);
   assert.equal(standalone.clarification_needed, true);
 });
+
+test('active no-merge survives dry run, attempted init and alternate output, byte for byte', async (t) => {
+  const repo = fixture(t);
+  const before = cli(repo, 'Get this PR ready to merge', { dry: false });
+  const bytes = fs.readFileSync(before.contract_file);
+  const preview = cli(repo, 'Merge this PR');
+  assert.equal(preview.saved, false);
+  assert.equal(preview.clarification_needed, true);
+  assert.ok(preview.ambiguity_reasons.some((reason) => /E13.*merge-ready/.test(reason)));
+  assert.equal(preview.contract.authority.allow_merge, false);
+  assert.equal(preview.contract.authority.allow_deploy, false);
+  const pre = routePreflight({ prompt: 'Merge this PR', repoDir: repo, skipHostProbe: true });
+  assert.equal(pre.endpoint, preview.contract.endpoint);
+  assert.equal(pre.authority.allow_merge, false);
+  for (const extra of [[], ['--out', 'alternate.json']]) {
+    const blocked = cli(repo, 'Merge this PR', { dry: false, status: 2, extra });
+    assert.equal(blocked.saved, false);
+    assert.match(blocked.error, /E13.*merge-ready/);
+    assert.deepEqual(fs.readFileSync(before.contract_file), bytes);
+    assert.equal(fs.existsSync(path.join(repo, 'alternate.json')), false);
+  }
+  const { merge } = await decisions(fixture(t), preview.contract);
+  assert.equal(merge?.permissionDecision, 'deny');
+  assert.match(merge.permissionDecisionReason, /E13|E15/);
+  assert.deepEqual(fs.readFileSync(before.contract_file), bytes);
+});
+
+test('read-only and ambiguous intake never creates or replaces task state', (t) => {
+  const repo = fixture(t);
+  for (const prompt of ['Review this plugin', 'Chỉ phân tích cách sửa lỗi', 'Plan the fix']) {
+    const review = cli(repo, prompt, { dry: false });
+    assert.equal(review.saved, false);
+    assert.equal(review.contract.authority.allow_write, false);
+    assert.match(review.hint, /no active contract/i);
+    assert.deepEqual(fs.readdirSync(repo), []);
+  }
+  const active = cli(repo, 'Fix the bug in src/parser.js', { dry: false });
+  const before = fs.readFileSync(active.contract_file);
+  for (const prompt of ['Review this plugin', 'feature performance']) {
+    const review = cli(repo, prompt, { dry: false });
+    assert.equal(review.saved, false);
+    assert.deepEqual(fs.readFileSync(active.contract_file), before);
+  }
+});
+
+test('read-only and malformed active contracts retain their boundary and original bytes', (t) => {
+  const repo = fixture(t);
+  const file = installFixture(repo, { endpoint: 'review', authority: 'read-only' });
+  for (const data of [fs.readFileSync(file, 'utf8'), '{', '{}', 'null', '[]']) {
+    fs.writeFileSync(file, data);
+    const res = initContract({ prompt: 'Fix the bug in src/parser.js', repoDir: repo });
+    assert.equal(res.exitCode, 2);
+    assert.equal(res.saved, false);
+    assert.equal(res.clarification_needed, true);
+    assert.equal(res.contract.authority.allow_write, false);
+    assert.equal(fs.readFileSync(file, 'utf8'), data);
+  }
+});
+
+test('new IDs bind the full request; reinitialization cannot silently replace a contract', (t) => {
+  const repo = fixture(t);
+  const prefix = 'Fix the quote escaping in the entire CSV export chain for ';
+  const preview = (goal) => initContract({ prompt: prefix + goal, repoDir: repo, dryRun: true }).contract.id;
+  assert.notEqual(preview('exports'), preview('imports'));
+  assert.equal(preview('exports'), preview('exports'));
+  const init = (prompt) => initContract({ prompt, id: 'my-contract', repoDir: repo });
+  const initial = init(prefix + 'exports');
+  assert.equal(initial.saved, true);
+  const before = fs.readFileSync(initial.contract_file);
+  for (const prompt of [prefix + 'exports', prefix + 'imports']) {
+    const retry = init(prompt);
+    assert.equal(retry.exitCode, 2);
+    assert.equal(retry.saved, false);
+    assert.deepEqual(fs.readFileSync(initial.contract_file), before);
+  }
+  const another = fixture(t);
+  const existing = path.join(another, 'custom.json');
+  fs.writeFileSync(existing, 'user data');
+  const collision = initContract({ prompt: prefix + 'imports', repoDir: another, outPath: existing });
+  assert.equal(collision.exitCode, 2);
+  assert.equal(fs.readFileSync(existing, 'utf8'), 'user data');
+});

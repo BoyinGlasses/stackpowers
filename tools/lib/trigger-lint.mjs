@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { endpointRank, resolveAuthority } from './authority.mjs';
 
 const STOPWORDS = new Set([
   'a', 'an', 'and', 'are', 'as', 'at', 'be', 'based', 'by', 'for', 'from',
@@ -982,6 +983,34 @@ function requestDecision(text) {
   return { endpoint, authority, prepare };
 }
 
+// An existing contract is a limit, not a source of new grants. Lost or
+// unreadable limits must not be treated like a fresh workspace.
+function boundToActiveContract(request, repoDir) {
+  if (!repoDir) return request;
+  let contract;
+  try {
+    contract = JSON.parse(fs.readFileSync(path.join(repoDir, '.stackpowers', 'contract.json'), 'utf8'));
+  } catch (error) {
+    if (error.code === 'ENOENT') return request;
+  }
+  if (contract?.active === false) return request;
+  const limit = resolveAuthority({ contract });
+  const ceiling = limit.ok && limit.contract_authority;
+  if (ceiling && (!request.authority.allow_write || endpointRank(request.endpoint) <= endpointRank(ceiling))) {
+    return { ...request, active: true };
+  }
+  const conflict = ceiling
+    ? `E13: Active contract permits at most ${ceiling}, not ${request.endpoint}. Revise the authorized boundary first.`
+    : 'E13: Active contract is invalid or unreadable. Restore a valid authorization boundary first.';
+  return {
+    active: true,
+    conflict,
+    endpoint: request.authority.allow_write ? 'explain' : request.endpoint,
+    authority: { allow_write: false, allow_merge: false, allow_deploy: false },
+    reason: conflict,
+  };
+}
+
 export function routePreflight({ prompt = '', repoDir = null, rootDir = null, host = null, skipHostProbe = false } = {}) {
   const text = String(prompt || '').trim();
   const lower = text.toLowerCase();
@@ -1070,7 +1099,8 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
     };
   }
 
-  const { endpoint, authority, reason, prepare } = requestDecision(text);
+  const decision = boundToActiveContract(requestDecision(text), repoDir);
+  const { endpoint, authority, reason, prepare } = decision;
   const writeAllowed = authority.allow_write;
   if (reason) {
     clarificationNeeded = true;
@@ -1196,6 +1226,8 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
     route,
     rigor,
     authority,
+    ...(decision.active ? { active_contract: true } : {}),
+    ...(decision.conflict ? { authority_conflict: decision.conflict } : {}),
     write_allowed: writeAllowed,
     write_boundary: writeBoundary,
     endpoint,
