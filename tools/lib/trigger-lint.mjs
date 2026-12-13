@@ -835,7 +835,8 @@ function awaitsApproval(text) {
 function requestDecision(text) {
   const lower = text.toLowerCase()
     .replace(/[\u2018\u2019]/g, "'")
-    .replace(/`{3}[\s\S]*?`{3}|`[^`\n]*`|"[^"\n]*"|“[^”\n]*”|(?<!\w)'[^'\n]*'(?!\w)|^\s*>[^\n]*/gm, ' <quoted> ');
+    // Hide quoted instructions, but retain a quoted object for prohibitions such as do not modify `auth.js`.
+    .replace(/`{3}[\s\S]*?`{3}|`[^`\n]*`|"[^"\n]*"|“[^”\n]*”|(?<!\w)'[^'\n]*'(?!\w)|^\s*>[^\n]*/gm, ' "quoted" ');
   const folded = foldDiacritics(lower);
   const {
     readOnlyExplainStart, viExplainStart, isReviewRequest, viReviewRequest,

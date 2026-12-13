@@ -158,6 +158,18 @@ test('quoted actions, status questions, bare keywords and prohibitions convey no
   }
 });
 
+test('quoted filenames retain a prohibition without interpreting quoted text as a request', (t) => {
+  const repo = fixture(t);
+  for (const target of ['`auth.js`', '"config.json"', "'auth.js'", '“src/parser.js”']) {
+    const result = cli(repo, 'Fix bug in function that ignores errors and do not modify ' + target, { dry: false });
+    assert.equal(result.saved, false, target);
+    assert.equal(result.clarification_needed, true, target);
+    assert.equal(result.contract.authority.allow_write, false, target);
+    assert.equal(result.contract.scope.forbidden_writes, true, target);
+    assert.deepEqual(fs.readdirSync(repo), []);
+  }
+});
+
 test('contradictory instructions need clarification and remain bounded', () => {
   for (const prompt of [
     'Only review this PR and fix the crash',
