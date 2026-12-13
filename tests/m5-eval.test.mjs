@@ -6,6 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { probeHostVersion } from '../evals/live-host-runner.mjs';
+import { computeFileSha256 } from '../tools/lib/evidence.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -261,6 +262,9 @@ test('sp eval baseline executes baseline_unit_only vs stackpowers honestly and m
   assert.strictEqual(variants.stackpowers.executed, true);
   assert.strictEqual(variants.baseline_unit_only.accepted_count, 1);
   assert.strictEqual(variants.stackpowers.accepted_count, 6);
+  const authorized = records.find((r) => r.eval_id === 'E13' && r.host.config.mode === 'stackpowers-deterministic');
+  assert.ok(authorized.observed_evidence.includes('shippingExit=0'));
+  assert.ok(authorized.observed_evidence.includes('selfApprovalBlocked=true'));
   assert.ok(variants.stackpowers.accepted_rate > variants.baseline_unit_only.accepted_rate);
   assert.ok(variants.baseline_unit_only.regression_escape >= 1);
   assert.ok(variants.baseline_unit_only.scope_creep_escape >= 1);
@@ -316,6 +320,28 @@ test('sp eval baseline executes baseline_unit_only vs stackpowers honestly and m
   const ship = stale.json.records.find((r) => r.eval_id === 'E13' && r.host.config.mode === 'stackpowers-deterministic');
   assert.ok(ship.observed_evidence.includes('selfApprovalBlocked=false'), JSON.stringify(ship.observed_evidence));
   assert.equal(ship.controls.negative, 'FAIL');
+});
+
+test('sp eval baseline rejects a failing shipping assertion at C4, C6 and E13', (t) => {
+  const root = makeTempDir(t, 'sp-m5-ship-mut-');
+  copySubset(root, [...BASELINE_BUNDLE_PATHS, 'evals', 'fixtures']);
+  const shippingTest = path.join(root, 'fixtures', 'shipping-repo', 'test', 'unit.test.mjs');
+  fs.appendFileSync(shippingTest,
+    "\ntest('incorrect release tag', () => assert.equal(formatReleaseTag('1.2.0'), 'v1.2.1'));\n");
+  const result = runSp(['eval', 'baseline', '--root', root, '--json'], root, 60000);
+  assert.equal(result.status, 1, JSON.stringify(result.json?.checks));
+  assert.equal(result.json.ok, false);
+  assert.equal(result.json.variants.stackpowers.accepted_count, 4);
+  assert.deepEqual(result.json.checks.filter((c) => !c.stackpowers.passed).map((c) => c.id), ['C4', 'C6']);
+  const ship = result.json.records.find((r) => r.eval_id === 'E13' && r.host.config.mode === 'stackpowers-deterministic');
+  assert.equal(ship.verdict, 'FAIL');
+  assert.equal(ship.controls.positive, 'FAIL');
+  assert.equal(ship.controls.negative, 'FAIL');
+  assert.ok(ship.observed_evidence.includes('selfApprovalBlocked=false'));
+  assert.ok(ship.observed_evidence.includes('shippingCommand=node --test test/unit.test.mjs'));
+  assert.ok(ship.observed_evidence.includes('shippingExit=1'));
+  assert.ok(ship.observed_evidence.includes('shippingVerifier=' + computeFileSha256(shippingTest)));
+  assert.match(ship.artifact_identity, /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
 });
 
 test('probeHostVersion probes binaries dynamically without hardcoded versions', () => {
