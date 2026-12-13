@@ -978,9 +978,12 @@ function requestDecision(text) {
   const afterCheck = !readEndpoint && rest.length === 1 &&
     /^(?:if|when) (?:the )?(?:tests?|checks?|build|ci|suite|pipeline) (?:pass|passes|succeeds?|is green|are green)\.\s+/.test(folded) &&
     directive(stripPrefix(rest[0])) === 'edit';
-  const afterAside = !informationalList && /^(?:inspect|check|diagnose)\b/.test(lead) &&
-    !/\b(?:how|whether|why|if|to|plan)\b/.test(lead) &&
-    /\s\([^()]+\)\s+(?:please )?(?:fix|repair) (?:it|this)$/.test(lead);
+  // Parentheses are not consent. Accept only a single affirmative check
+  // status; an unknown or conditional aside stays part of the inspection.
+  const aside = !informationalList && !rest.length &&
+    /^(?:inspect|check|diagnose)\s+[^()]+ \(([^()]+)\)\s+(?:please )?(?:fix|repair) (?:it|this)$/.exec(lead);
+  const afterAside = aside && !/\b(?:how|whether|why|if|to|plan)\b/.test(lead) &&
+    /^(?:now that )?(?:the )?(?:tests?|checks?|build|ci|suite|pipeline) (?:pass|passes|passed|succeeds?|succeeded|is green|are green)$/.test(aside[1]);
   if ((afterCheck || afterAside) && !awaitsApproval(folded)) actions.add('edit');
   const prepare = actions.has('prepare');
   const merge = actions.has('merge');

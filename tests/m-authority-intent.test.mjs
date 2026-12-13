@@ -190,6 +190,25 @@ test('removing a prohibition cannot promote adjacent words into a new directive'
   assert.equal(preview('Merge PR, but do not merge').authority.allow_write, false);
 });
 
+test('inspection asides require a completed check, not pending approval or unknown context', (t) => {
+  const repo = fixture(t);
+  for (const status of [
+    'approval still pending', 'waiting for owner sign-off', 'unless the user declines',
+    'status unknown', 'chờ duyệt', 'now that tests pass subject to approval',
+    'pending approval) (now that tests pass',
+  ]) {
+    const prompt = 'Inspect the draft (' + status + ') fix it';
+    const result = cli(repo, prompt);
+    assert.equal(result.contract.authority.allow_write, false, prompt);
+    assert.equal(result.contract.scope.forbidden_writes, true, prompt);
+    assert.equal(result.contract.endpoint, 'explain', prompt);
+  }
+  const ready = cli(repo, 'Inspect the draft (now that checks are green) repair it');
+  assert.equal(ready.contract.authority.allow_write, true);
+  assert.equal(ready.contract.authority.allow_merge, false);
+  assert.deepEqual(fs.readdirSync(repo), []);
+});
+
 test('context, future consent and quoted instructions never become independent edits', () => {
   for (const prompt of [
     'If I approve. Refactor auth module',
