@@ -180,6 +180,40 @@ test('E07: equal bytes from a different driver or contract are not the same proo
   assert.equal(checkFreshness({ ...proof, verifierPath: path.join(repoDir, 'missing.mjs') }).fresh, false);
 });
 
+test('E07: file command arguments must match in both directions, including no arguments', (t) => {
+  const { repoDir, contract, receipt } = committedProof(t);
+  const plain = { ...contract, verification: { strategy: 'cli', driver: 'node verify.mjs' } };
+  const list = { ...plain, verification: { ...plain.verification, driver: 'node verify.mjs --list' } };
+  const result = runVerifier({ repoDir, contract: list, driverPath: 'verify.mjs', driverArgs: ['--list'] });
+  assert.equal(result.verdict, 'PASS');
+  assert.deepEqual(result.receipt.verifier, receipt.verifier);
+  assert.equal(result.receipt.command, receipt.command + ' --list');
+  assert.equal(checkFreshness({ repoDir, contract: plain, receipt }).fresh, true);
+  assert.equal(checkFreshness({ repoDir, contract: list, receipt: result.receipt }).fresh, true);
+  assert.equal(checkFreshness({ repoDir, contract: list, receipt }).fresh, false, 'missing argument');
+
+  const contractPath = path.join(repoDir, 'contract.json');
+  const receiptPath = path.join(repoDir, 'receipt.json');
+  writeJson(contractPath, plain);
+  writeJson(receiptPath, result.receipt);
+  const gate = runSp(['gate', 'evaluate', '--contract', contractPath, '--repo', repoDir, '--receipt', receiptPath, '--json']);
+  assert.equal(gate.status, 1, gate.stderr || gate.stdout);
+  assert.ok(gate.json.violations.some((v) => v.code === 'E07_STALE_EVIDENCE' && v.field === 'verifier.command'));
+});
+
+test('E07: file command binds executable and script while allowing a leading dot slash', (t) => {
+  const { repoDir, contract, receipt } = committedProof(t);
+  const fresh = (command) => checkFreshness({
+    repoDir,
+    contract: { ...contract, verification: { strategy: 'cli', driver: 'node verify.mjs' } },
+    receipt: { ...receipt, command },
+  }).fresh;
+  assert.equal(fresh('node ./verify.mjs'), true);
+  assert.equal(fresh('python verify.mjs'), false);
+  assert.equal(fresh('node twin.mjs'), false);
+  assert.equal(fresh('node --test verify.mjs'), false);
+});
+
 test('E07: node --test must recheck the exact declared test file even for older receipts', (t) => {
   const { repoDir, receipt, contract } = committedProof(t);
   const driver = 'node --test verify.mjs';
