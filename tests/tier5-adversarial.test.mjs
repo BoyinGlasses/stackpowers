@@ -519,7 +519,7 @@ test('Tier5 F3: transitionTask catches cross-branch receipt spoofing, trunk drif
   assert.equal(missingWtRes.exitCode, 1);
   assert.match(missingWtRes.error || '', /worktree.*does not exist/i);
 
-  // E. Positive control: real linked worktree on branch rebased on main succeeds through MERGED
+  // E. A linked branch must land on main, even when its worktree is up to date.
   const wtDir = makeTempDir(t, 'sp-t5-wt3-');
   fs.rmSync(wtDir, { recursive: true, force: true });
   t.after(() => {
@@ -562,7 +562,7 @@ test('Tier5 F3: transitionTask catches cross-branch receipt spoofing, trunk drif
     'utf8',
   );
   for (const to of ['ACCEPTED', 'MERGE_READY', 'MERGED']) {
-    const okStep = runSp([
+    const step = () => runSp([
       'task',
       'transition',
       '--graph',
@@ -579,6 +579,15 @@ test('Tier5 F3: transitionTask catches cross-branch receipt spoofing, trunk drif
       path.join(repoDir, '.stackpowers', 'ci-pass.json'),
       '--json',
     ]);
+    if (to === 'MERGED') {
+      const premature = step();
+      assert.equal(premature.status, 1, premature.stdout);
+      assert.match(premature.json.error, /not included.*main/i);
+      assert.equal(JSON.parse(fs.readFileSync(wtGraphPath, 'utf8')).nodes[0].state, 'MERGE_READY');
+      execFileSync('git', ['-C', repoDir, 'merge', '--ff-only', 'feat/wt-clean'], { stdio: 'ignore' });
+      assert.equal(gitHead(repoDir), wtSha);
+    }
+    const okStep = step();
     assert.equal(okStep.status, 0, `Expected ${to} in linked worktree to succeed: ${okStep.stdout}`);
   }
 });

@@ -426,8 +426,8 @@ test('reconcileGraph and CLI sp task/graph subcommands handle missing defaults, 
   assert.equal(blockedMerge.status, 1);
   assert.equal(readJson(graphPath).nodes[0].state, 'MERGE_READY');
 
-  // Passing CI + fresh receipt succeeds
-  const okMerge = runSp([
+  // Green CI proves readiness, not that feat/base has landed.
+  const recordMerge = () => runSp([
     'task',
     'transition',
     '--graph',
@@ -444,6 +444,14 @@ test('reconcileGraph and CLI sp task/graph subcommands handle missing defaults, 
     repoDir,
     '--json',
   ]);
+  const premature = recordMerge();
+  assert.equal(premature.status, 1, premature.stdout);
+  assert.match(premature.json.error, /not included.*main/i);
+  assert.equal(readJson(graphPath).nodes[0].state, 'MERGE_READY');
+
+  execFileSync('git', ['-C', repoDir, 'checkout', 'main'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', repoDir, 'merge', '--ff-only', 'feat/base'], { stdio: 'ignore' });
+  const okMerge = recordMerge();
   assert.equal(okMerge.status, 0, okMerge.stdout);
   assert.equal(readJson(graphPath).nodes[0].state, 'MERGED');
 });

@@ -71,15 +71,8 @@ function extractCiSha(obj) {
 }
 
 function shasMatch(actual, expected) {
-  if (!isNonEmptyString(actual) || !isNonEmptyString(expected)) return false;
-  const a = actual.trim().toLowerCase();
-  const e = expected.trim().toLowerCase();
-  if (a === e) return true;
-  const hexRe = /^[0-9a-f]{7,64}$/;
-  if (hexRe.test(a) && hexRe.test(e)) {
-    return e.startsWith(a) || a.startsWith(e);
-  }
-  return false;
+  return isNonEmptyString(actual) && isNonEmptyString(expected)
+    && actual.trim().toLowerCase() === expected.trim().toLowerCase();
 }
 
 export function evaluateCiStatus(ciData, { expectedSha = null } = {}) {
@@ -142,7 +135,7 @@ export function evaluateCiStatus(ciData, { expectedSha = null } = {}) {
       const name = String(item.name || item.check || item.id || 'unnamed-check');
       const rawState = item.status ?? item.conclusion ?? item.state ?? null;
       const st = normalizeCheckStatus(rawState);
-      normalizedChecks.push({ name, status: st || 'unknown' });
+      normalizedChecks.push({ name, status: st || 'unknown', ...(item.workflow ? { workflow: item.workflow } : {}) });
       if (st === 'fail') failedChecks.push(name);
       else if (st === 'pending') pendingChecks.push(name);
       else if (st === 'pass') passedChecks.push(name);
@@ -306,7 +299,7 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
     'view',
     target,
     '--json',
-    'number,url,state,headRefOid,baseRefName,mergeStateStatus,reviewDecision,statusCheckRollup',
+    'number,url,state,isDraft,headRefOid,baseRefName,mergeStateStatus,reviewDecision,statusCheckRollup',
   ]);
   if (!rawRes.ok) {
     return {
@@ -328,37 +321,44 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
   }
 
   const headRefOid = isNonEmptyString(prData?.headRefOid) ? prData.headRefOid.trim() : null;
+  if (!headRefOid) {
+    return { ok: false, blocked: true, error: 'Blocked (E10): GitHub PR headRefOid is unavailable.' };
+  }
   const rollup = Array.isArray(prData?.statusCheckRollup) ? prData.statusCheckRollup : [];
 
-  // Group rollup runs by check name to distinguish flaky reruns (failed earlier, passed on latest) from real failures
-  const byName = new Map();
+  // gh identifies a job by its workflow, run URL and name. A display name
+  // alone can suggest a retry, but cannot supersede another job's result.
+  const byRun = new Map();
   for (const item of rollup) {
-    if (!item || typeof item !== 'object') continue;
-    const name = String(item.name || item.context || 'unnamed-check');
-    const rawState = item.conclusion || item.status || item.state || 'unknown';
-    const norm = String(item.status || '').toUpperCase() === 'IN_PROGRESS' || String(item.status || '').toUpperCase() === 'QUEUED'
+    const name = item?.name || item?.context;
+    if (!isNonEmptyString(name)) {
+      return { ok: false, blocked: true, error: 'Blocked (E10): missing GitHub check name or status context.' };
+    }
+    const commitOid = item.commit?.oid ?? extractCiSha(item).value ?? headRefOid;
+    const workflow = item.workflowName || '';
+    const runUrl = String(item.detailsUrl || '').match(/^(https?:\/\/[^/]+\/[^/]+\/[^/]+\/actions\/runs\/\d+)(?:\/|$)/i)?.[1];
+    const key = JSON.stringify([item.__typename, workflow, name, commitOid, runUrl || item.detailsUrl || item.targetUrl]);
+    const status = normalizeCheckStatus(item.status) === 'pending'
       ? 'pending'
-      : normalizeCheckStatus(rawState) || 'unknown';
-    const ts = item.completedAt || item.startedAt || '';
-    const commitOid = item.commit?.oid || headRefOid;
-    if (!byName.has(name)) byName.set(name, []);
-    byName.get(name).push({ name, status: norm, ts, head_sha: commitOid });
+      : normalizeCheckStatus(item.conclusion || item.state || item.status) || 'unknown';
+    const check = { name, status, head_sha: commitOid, ...(workflow ? { workflow } : {}) };
+    if (!byRun.has(key)) byRun.set(key, []);
+    byRun.get(key).push({ check, runUrl, start: Date.parse(item.startedAt), end: Date.parse(item.completedAt) });
   }
 
   const synthesizedChecks = [];
   const flakyReruns = [];
-  for (const [name, runs] of byName.entries()) {
-    runs.sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
-    const latest = runs[runs.length - 1];
-    const hadEarlierFail = runs.slice(0, -1).some((r) => r.status === 'fail');
-    if (hadEarlierFail && latest.status === 'pass') {
-      flakyReruns.push(name);
-    }
-    synthesizedChecks.push({
-      name,
-      status: latest.status,
-      ...(latest.head_sha ? { head_sha: latest.head_sha } : {}),
-    });
+  for (const runs of byRun.values()) {
+    runs.sort((a, b) => a.end - b.end);
+    const latest = runs.at(-1);
+    const prior = runs.slice(0, -1);
+    const recovered = latest.check.status === 'pass' &&
+      prior.some((r) => r.check.status === 'fail' && r.end < latest.end);
+    if (recovered) flakyReruns.push(latest.check.name);
+    const verifiedRetry = recovered && latest.runUrl && latest.start <= latest.end &&
+      prior.every((r) => ['pass', 'fail'].includes(r.check.status) && r.end < latest.start);
+    if (verifiedRetry) synthesizedChecks.push(latest.check);
+    else synthesizedChecks.push(...runs.map((r) => r.check));
   }
 
   let unresolvedThreads = 'unavailable';
@@ -398,13 +398,7 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
     }
   }
 
-  const overallStatus =
-    synthesizedChecks.length > 0
-      ? undefined
-      : String(prData?.mergeStateStatus || '').toUpperCase() === 'CLEAN'
-        ? 'pass'
-        : 'unavailable';
-
+  // A clean merge state says nothing about which checks actually ran.
   return {
     ok: true,
     blocked: false,
@@ -412,6 +406,7 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
       number: prData?.number ?? null,
       url: prData?.url ?? null,
       state: prData?.state ?? null,
+      is_draft: prData?.isDraft === true,
       head_ref_oid: headRefOid,
       base_ref_name: prData?.baseRefName ?? null,
       merge_state_status: prData?.mergeStateStatus ?? null,
@@ -421,7 +416,6 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
     },
     ciData: {
       ...(headRefOid ? { head_sha: headRefOid } : {}),
-      ...(overallStatus ? { status: overallStatus } : {}),
       checks: synthesizedChecks,
     },
   };
@@ -671,7 +665,7 @@ export function checkIntegration({
   const resolvedReceipt = receiptLoaded.data;
 
   let livePrReport = null;
-  let effectiveCiInput = ciData;
+  let liveCiData = null;
   if (pr !== null && pr !== undefined && String(pr).trim() !== '') {
     const probed = probeGithubPr(pr, { repoDir: absRepo, ghBin });
     if (!probed.ok) {
@@ -686,16 +680,10 @@ export function checkIntegration({
       };
     }
     livePrReport = probed.pr;
-    if (effectiveCiInput === null || effectiveCiInput === undefined) {
-      if (!isNonEmptyString(ciPath)) {
-        effectiveCiInput = probed.ciData;
-      }
-    }
+    liveCiData = probed.ciData;
   }
 
-  const ciLoaded = effectiveCiInput !== null && effectiveCiInput !== undefined
-    ? parseCiReport(effectiveCiInput, effectiveBaseDir)
-    : parseCiReport(ciPath, effectiveBaseDir);
+  const ciLoaded = parseCiReport(ciData ?? ciPath, effectiveBaseDir);
   if (!ciLoaded.ok) {
     return {
       ok: false,
@@ -925,20 +913,35 @@ export function checkIntegration({
         `Stale remote PR head (E07): GitHub PR #${livePrReport.number || pr} headRefOid (${livePrReport.head_ref_oid.slice(0, 8)}) does not match local target (${resolvedPrSha.slice(0, 8)}).`,
       );
     }
+    const state = String(livePrReport.state || 'UNKNOWN').toUpperCase();
+    const mergeState = String(livePrReport.merge_state_status || 'UNKNOWN').toUpperCase();
+    const review = String(livePrReport.review_decision || '').toUpperCase();
+    if (state !== 'OPEN') {
+      if (state === 'CLOSED' || state === 'MERGED') hasHardFailure = true;
+      else hasWaitOrBlock = true;
+      blockers.push(`GitHub PR state is ${state}; only OPEN pull requests can be ready.`);
+    }
+    if (livePrReport.is_draft || mergeState !== 'CLEAN') {
+      if (mergeState === 'DIRTY') hasHardFailure = true;
+      else hasWaitOrBlock = true;
+      blockers.push(`GitHub PR is not mergeable: ${livePrReport.is_draft ? 'DRAFT' : mergeState}.`);
+    }
     if (typeof livePrReport.unresolved_threads === 'number' && livePrReport.unresolved_threads > 0) {
       hasHardFailure = true;
       blockers.push(`Unresolved GitHub PR review thread(s): ${livePrReport.unresolved_threads} open thread(s) must be resolved or rebutted.`);
     } else if (livePrReport.unresolved_threads === 'unavailable') {
-      warnings.push(
-        'REVIEW_THREADS_UNAVAILABLE: GitHub reviewThreads count could not be queried via GraphQL; verify review threads manually (E10).',
-      );
+      hasWaitOrBlock = true;
+      const message = 'REVIEW_THREADS_UNAVAILABLE: GitHub reviewThreads could not be verified (E10).';
+      warnings.push(message);
+      blockers.push(message);
     }
-    if (String(livePrReport.review_decision || '').toUpperCase() === 'CHANGES_REQUESTED') {
-      hasHardFailure = true;
-      blockers.push('GitHub PR reviewDecision is CHANGES_REQUESTED; address requested changes before shipping.');
+    if (review && review !== 'APPROVED') {
+      if (review === 'CHANGES_REQUESTED') hasHardFailure = true;
+      else hasWaitOrBlock = true;
+      blockers.push(`GitHub PR reviewDecision is ${review}; resolve required reviews before shipping.`);
     }
     if (livePrReport.flaky_reruns.length > 0) {
-      warnings.push(`CI_FLAKE_RERUN_DETECTED: checks [${livePrReport.flaky_reruns.join(', ')}] failed earlier and passed on rerun.`);
+      warnings.push(`CI_FLAKE_RERUN_DETECTED: failure followed by success for [${livePrReport.flaky_reruns.join(', ')}]; ambiguous attempts stay separate.`);
     }
   }
 
@@ -949,9 +952,14 @@ export function checkIntegration({
     isNonEmptyString(ciPath) ||
     Boolean(pr !== null && pr !== undefined && String(pr).trim() !== '') ||
     (typeof resolvedContract?.verification === 'object' && resolvedContract?.verification?.require_ci === true);
-  const ciEval = ciLoaded.ciData !== null
-    ? evaluateCiStatus(ciLoaded.ciData, { expectedSha: resolvedPrSha })
-    : ciLoaded.evaluation;
+  // A file may supplement a live probe, never replace or certify it.
+  const reports = livePrReport ? [liveCiData] : [];
+  if (!livePrReport || ciData != null || isNonEmptyString(ciPath)) reports.push(ciLoaded.ciData);
+  const evaluations = reports.map((data) => evaluateCiStatus(data, { expectedSha: resolvedPrSha }));
+  const ciEval = evaluations.find((e) => e.ci_status === 'fail')
+    ?? evaluations.find((e) => e.ci_status === 'unavailable')
+    ?? evaluations.find((e) => e.ci_status === 'pending')
+    ?? evaluations[0];
   let ciStatus = ciEval.ci_status;
   const ciPassed = ciEval.ci_passed;
   if (ciStatus === 'fail') {
@@ -1018,8 +1026,9 @@ export function checkIntegration({
     has_remote: hasRemote,
     ci_passed: ciPassed,
     ci_status: ciStatus,
-    ci_checks: ciEval.checks,
-    ...(ciEval.ci_sha_fresh !== undefined ? { ci_sha_fresh: ciEval.ci_sha_fresh } : {}),
+    ci_checks: evaluations.flatMap((e) => e.checks),
+    ...(evaluations.some((e) => e.ci_sha_fresh !== undefined)
+      ? { ci_sha_fresh: !evaluations.some((e) => e.ci_sha_fresh === false) } : {}),
     receipt_valid: receiptValid,
     receipt_fresh: receiptFresh,
     self_approval: selfApproval,
