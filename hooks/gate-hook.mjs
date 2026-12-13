@@ -2,10 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isReadOnlyContract, isMergeAuthorized } from '../tools/lib/authority.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 
-const READ_ONLY_ENDPOINTS = new Set(['explain', 'plan', 'review']);
 const VERIFIED_ENDPOINTS = new Set(['implement-and-verify', 'accepted', 'merge-ready', 'merged', 'deployed']);
 const NON_CONTINUABLE_STOP_REASONS = new Set([
   'ERROR',
@@ -150,11 +150,6 @@ function extractTargetWritePaths(args, baseDir) {
     }
   }
   return paths;
-}
-
-function isDeferredWorkFile(absPath, repoRoot) {
-  const rel = path.relative(repoRoot, absPath).replace(/\\/g, '/');
-  return rel === '.stackpowers/deferred-work.md' || rel === 'deferred-work.md';
 }
 
 function resolveLinkedWorktreeMainRoot(worktreeDir) {
@@ -894,25 +889,6 @@ export function findLatestReceiptPath(repoDir) {
   return scored[0]?.filePath ?? null;
 }
 
-function isReadOnlyContract(contract) {
-  if (READ_ONLY_ENDPOINTS.has(String(contract?.endpoint || '').trim())) return true;
-  if (typeof contract?.authority === 'string' && READ_ONLY_ENDPOINTS.has(contract.authority.trim())) return true;
-  if (contract?.authority?.allow_write === false) return true;
-  if (contract?.scope?.forbidden_writes === true) return true;
-  return false;
-}
-
-function isMergeAuthorized(contract) {
-  if (typeof contract?.authority === 'object' && contract.authority !== null) {
-    return contract.authority.allow_merge === true;
-  }
-  if (typeof contract?.authority === 'string') {
-    const norm = contract.authority.trim();
-    return norm === 'merged' || norm === 'deployed';
-  }
-  return false;
-}
-
 export function formatAllowVerdict(host, eventName) {
   if (host === 'agy' && (eventName === 'PreToolUse' || eventName === 'Stop')) {
     return { decision: 'allow' };
@@ -1056,16 +1032,12 @@ export async function evaluateGateHook({
       const mode = rawMode === 'warn' || contractMode === 'warn' ? 'warn' : 'block';
 
       if (isReadOnlyContract(contract)) {
-        const allExemptDeferred =
-          writeTargets.length > 0 && writeTargets.every((p) => isDeferredWorkFile(p, repoRoot));
-        if (!allExemptDeferred) {
-          return formatHookVerdict({
-            host,
-            eventName,
-            mode,
-            reason: `E15: Active contract "${contract.id || 'current'}" is read-only (endpoint=${contract.endpoint}); file modification via ${toolName || 'write tool'} is forbidden.`,
-          });
-        }
+        return formatHookVerdict({
+          host,
+          eventName,
+          mode,
+          reason: `E15: Active contract "${contract.id || 'current'}" is read-only (endpoint=${contract.endpoint}); file modification via ${toolName || 'write tool'} is forbidden.`,
+        });
       }
 
       // E09 orchestrator-no-worker-code: block direct product edits in main repoRoot while active worker worktrees own slices

@@ -87,6 +87,21 @@ for (const host of ['claude', 'agy', 'codex']) {
   });
 }
 
+test('PreToolUse respects the same contract ceilings as integration', async (t) => {
+  const { cwd, contract } = fixture(t);
+  const check = (input) => evaluateGateHook({ host: 'claude', cwd, eventName: 'PreToolUse', input, env: {} });
+  for (const authority of ['none', 'read-only']) {
+    contract('accepted', { authority });
+    denied('claude', await check(fileWrite('claude', 'note')), /E15/);
+  }
+  const merge = { tool_name: 'Bash', tool_input: { command: 'git merge topic' } };
+  const authority = { allow_write: true, allow_merge: true };
+  contract('merge-ready', { authority });
+  denied('claude', await check(merge), /E13/);
+  contract('merged', { authority });
+  denied('claude', await check(merge), /missing evidence receipt/i);
+});
+
 test('OpenCode: warning is advisory, never an explicit tool grant', async (t) => {
   const { cwd, contract } = fixture(t);
   contract('review');

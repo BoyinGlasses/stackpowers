@@ -34,7 +34,7 @@ test('Codex-only package runs native hook fixtures without Claude bootstrap', as
   const state = path.join(workspace, '.stackpowers');
   fs.mkdirSync(state, { recursive: true });
   const write = (name, data) => fs.writeFileSync(path.join(state, name), JSON.stringify(data));
-  const contract = (endpoint) => write('contract.json', { id: 'codex-test', endpoint, active: true });
+  const contract = (endpoint, extra = {}) => write('contract.json', { id: 'codex-test', endpoint, active: true, ...extra });
   function run(event, fields = {}, mode = '') {
     const [group] = hooks[event];
     if (event === 'PreToolUse') assert.match(fields.tool_name, matcher);
@@ -73,11 +73,13 @@ test('Codex-only package runs native hook fixtures without Claude bootstrap', as
   await t.test('patch paths include move destinations, deletions and large payloads', () => {
     contract('review');
     const deferred = '*** Add File: .stackpowers/deferred-work.md\n+later';
-    assert.deepEqual(patch(deferred), {});
+    denied(patch(deferred), /E15/);
     denied(patch(deferred + '\n*** Delete File: src/a.js'), /E15/);
     denied(patch('*** Update File: deferred-work.md\n*** Move to: src/a.js\n@@\n-a\n+b'), /E15/);
     denied(patch('*** Add File: src/b.js\n+' + 'x'.repeat(300000)), /E15/);
     denied(run('PreToolUse', { tool_name: 'mcp__fs__apply_edits', tool_input: { edits: [{ path: 'b' }] } }), /E15/);
+    contract('implement-and-verify', { authority: { allow_write: true }, scope: { allowed_paths: ['.stackpowers/deferred-work.md'] } });
+    assert.deepEqual(patch(deferred), {});
   });
   await t.test('patch text is not a shell; active worker boundaries apply', () => {
     contract('implement-and-verify');
@@ -85,7 +87,10 @@ test('Codex-only package runs native hook fixtures without Claude bootstrap', as
     assert.deepEqual(patch(body), {});
     write('task-graph.json', { nodes: [{ state: 'RUNNING', worktree: 'worker' }] });
     denied(patch(body), /E09/);
-    assert.deepEqual(patch('*** Add File: worker/file\n+ok'), {});
+    const workerPatch = '*** Add File: worker/file\n+ok';
+    assert.deepEqual(patch(workerPatch), {});
+    denied(patch(workerPatch + '\n*** Delete File: src/a.js'), /E09/);
+    denied(patch('*** Update File: worker/file\n*** Move to: src/a.js\n@@\n-a\n+b'), /E09/);
     write('task-graph.json', { nodes: [] });
   });
   await t.test('Stop continues once; honest BLOCKED or continuation stops cleanly', () => {
