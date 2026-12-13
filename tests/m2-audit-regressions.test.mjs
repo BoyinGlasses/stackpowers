@@ -186,6 +186,8 @@ test('P0-2a/b: dirty tree stamps working-tree receipt, fails git-commit freshnes
 });
 
 test('P0-2c/d: post-commit scope review and gate evaluate auto-diff HEAD~1..HEAD when flags omitted', (t) => {
+  const contract = makeFullContract();
+  contract.verification.driver = 'test/csv.test.mjs';
   const repo = makeTempGitRepo(t, (dir) => {
     fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
     fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
@@ -194,10 +196,9 @@ test('P0-2c/d: post-commit scope review and gate evaluate auto-diff HEAD~1..HEAD
       path.join(dir, 'test', 'csv.test.mjs'),
       "import assert from 'node:assert/strict';\nimport { fmt } from '../src/csv.mjs';\nassert.equal(fmt('a'), 'a');\nassert.equal(fmt('b'), 'b');\n",
     );
-    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(makeFullContract(), null, 2));
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2));
     fs.writeFileSync(path.join(dir, '.stackpowers', 'runs', 'verify.log'), 'PASS\n');
   });
-  const contract = makeFullContract();
   const contractPath = path.join(repo, '.stackpowers', 'contract.json');
 
   // 1. Clean authorized commit -> both scope review and gate evaluate pass with omitted diff flags
@@ -215,7 +216,7 @@ test('P0-2c/d: post-commit scope review and gate evaluate auto-diff HEAD~1..HEAD
         contractRevision: contract.revision,
         artifactIdentity: cleanHead,
         verifierId: 'v1',
-        verifierRevision: '1',
+        verifierPath: path.join(repo, 'test', 'csv.test.mjs'),
         scenario: 'clean-commit',
         properties: ['csv'],
         command: 'node test/csv.test.mjs',
@@ -256,7 +257,7 @@ test('P0-2c/d: post-commit scope review and gate evaluate auto-diff HEAD~1..HEAD
         contractRevision: contract.revision,
         artifactIdentity: badHead,
         verifierId: 'v1',
-        verifierRevision: '1',
+        verifierPath: path.join(repo, 'test', 'csv.test.mjs'),
         scenario: 'bad-commit',
         properties: ['csv'],
         command: 'node test/csv.test.mjs',

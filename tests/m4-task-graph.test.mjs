@@ -68,6 +68,12 @@ function makeTempGitRepo(t, setupFn, prefix = 'sp-m4-tg-git-') {
   return dir;
 }
 
+function seedUnitVerifier(dir) {
+  for (const folder of ['src', 'test']) {
+    fs.cpSync(path.join(MULTI_TASK_FIXTURE, folder), path.join(dir, folder), { recursive: true });
+  }
+}
+
 function readJson(p) {
   return JSON.parse(fs.readFileSync(p, 'utf8'));
 }
@@ -114,6 +120,7 @@ test('validateTaskGraph validates multi-task-repo positive fixture and rejects c
 
 test('computeReadyQueue and transitionTask enforce dependency gating, jumps, and full 4-node DAG lifecycle (E09)', (t) => {
   const repoDir = makeTempGitRepo(t, (dir) => {
+    seedUnitVerifier(dir);
     fs.mkdirSync(path.join(dir, '.stackpowers', 'runs'), { recursive: true });
     fs.writeFileSync(path.join(dir, '.stackpowers', 'runs', 'verify.log'), 'PASS\n', 'utf8');
     const contract = readJson(path.join(MULTI_TASK_FIXTURE, 'contract.json'));
@@ -130,10 +137,10 @@ test('computeReadyQueue and transitionTask enforce dependency gating, jumps, and
     contractRevision: 1,
     repoDir,
     verifierId: 'v-ind',
-    verifierRevision: '1.0.0',
+    verifierPath: path.join(repoDir, 'test', 'unit.test.mjs'),
     scenario: 'dag-lifecycle',
     properties: ['dag'],
-    command: 'node --test',
+    command: 'node --test test/unit.test.mjs',
     exitStatus: 0,
     expected: 'pass',
     observed: 'pass',
@@ -208,6 +215,7 @@ test('computeReadyQueue and transitionTask enforce dependency gating, jumps, and
 
 test('invalidateDownstream propagates transitively, blocks MERGE_READY/MERGED, and clears upon fresh re-verification (E27)', (t) => {
   const repoDir = makeTempGitRepo(t, (dir) => {
+    seedUnitVerifier(dir);
     fs.mkdirSync(path.join(dir, '.stackpowers', 'runs', 'b'), { recursive: true });
     fs.writeFileSync(path.join(dir, '.stackpowers', 'runs', 'b', 'verify.log'), 'PASS\n', 'utf8');
     fs.writeFileSync(
@@ -225,10 +233,10 @@ test('invalidateDownstream propagates transitively, blocks MERGE_READY/MERGED, a
     contractRevision: 1,
     repoDir,
     verifierId: 'v-ind',
-    verifierRevision: '1.0.0',
+    verifierPath: path.join(repoDir, 'test', 'unit.test.mjs'),
     scenario: 'reverify-b',
     properties: ['left-transform'],
-    command: 'node --test',
+    command: 'node --test test/unit.test.mjs',
     exitStatus: 0,
     expected: 'pass',
     observed: 'pass',
@@ -333,6 +341,7 @@ test('detectWaitVsStall distinguishes WAITING from STALLED tasks (E26)', () => {
 
 test('reconcileGraph and CLI sp task/graph subcommands handle missing defaults, contract/evidence resolution, and human output', (t) => {
   const repoDir = makeTempGitRepo(t, (dir) => {
+    seedUnitVerifier(dir);
     fs.mkdirSync(path.join(dir, '.stackpowers', 'runs', 'r1'), { recursive: true });
     fs.writeFileSync(path.join(dir, '.stackpowers', 'runs', 'r1', 'verify.log'), 'PASS\n', 'utf8');
     const contract = readJson(path.join(MULTI_TASK_FIXTURE, 'contract.json'));
@@ -359,10 +368,10 @@ test('reconcileGraph and CLI sp task/graph subcommands handle missing defaults, 
     contractRevision: 1,
     repoDir,
     verifierId: 'v-ind',
-    verifierRevision: '1.0.0',
+    verifierPath: path.join(repoDir, 'test', 'unit.test.mjs'),
     scenario: 'merge-base',
     properties: ['base'],
-    command: 'node --test',
+    command: 'node --test test/unit.test.mjs',
     exitStatus: 0,
     expected: 'pass',
     observed: 'pass',

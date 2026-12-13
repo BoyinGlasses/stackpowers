@@ -679,6 +679,7 @@ test('regression E13/E07/E32: resolveAuthority contradictions, prHead without re
 test('P1-1: missing trunk ref fails closed, ship endpoints require receipt, and stale CI commit SHA is rejected', (t) => {
   const repoDir = makeTempGitRepo(t, (dir) => {
     fs.writeFileSync(path.join(dir, 'index.mjs'), 'export const v = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(dir, 'verify.mjs'), "import assert from 'node:assert/strict';\nimport { v } from './index.mjs';\nassert.equal(v, 2);\n");
     fs.mkdirSync(path.join(dir, '.stackpowers', 'runs'), { recursive: true });
     fs.writeFileSync(path.join(dir, '.stackpowers', 'runs', 'verify.log'), 'PASS\n', 'utf8');
   });
@@ -698,10 +699,10 @@ test('P1-1: missing trunk ref fails closed, ship endpoints require receipt, and 
     contractRevision: contract.revision,
     repoDir,
     verifierId: 'v1',
-    verifierRevision: '1.0.0',
+    verifierPath: path.join(repoDir, 'verify.mjs'),
     scenario: 'p1-1',
     properties: ['p1'],
-    command: 'node --test',
+    command: 'node verify.mjs',
     exitStatus: 0,
     expected: 'pass',
     observed: 'pass',
