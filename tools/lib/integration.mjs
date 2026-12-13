@@ -4,18 +4,9 @@ import { execFileSync } from 'node:child_process';
 import { checkFreshness, resolveContractOwner, resolveContractOwners, resolveGitHead, validateReceipt } from './evidence.mjs';
 import { normalizeWorktreeKey } from './task-graph.mjs';
 
-export const ENDPOINT_ORDER = [
-  'explain',
-  'plan',
-  'review',
-  'implement-and-verify',
-  'accepted',
-  'merge-ready',
-  'merged',
-  'deployed',
-];
+import { ENDPOINT_ORDER, endpointRank, resolveAuthority } from './authority.mjs';
+export { ENDPOINT_ORDER, endpointRank, resolveAuthority, resolveAllowedEndpoint } from './authority.mjs';
 
-const ENDPOINT_RANK = new Map(ENDPOINT_ORDER.map((ep, idx) => [ep, idx]));
 const RECEIPT_REQUIRED_ENDPOINTS = new Set(['merge-ready', 'merged', 'deployed']);
 
 const PASS_STATUSES = new Set(['pass', 'passing', 'passed', 'success', 'succeeded', 'ok', 'green']);
@@ -39,20 +30,6 @@ function isNonEmptyString(val) {
   return typeof val === 'string' && val.trim().length > 0;
 }
 
-export function endpointRank(endpoint) {
-  if (!isNonEmptyString(endpoint)) return -1;
-  const idx = ENDPOINT_RANK.get(endpoint.trim());
-  return idx === undefined ? -1 : idx;
-}
-
-function minEndpoint(a, b) {
-  const ra = endpointRank(a);
-  const rb = endpointRank(b);
-  if (ra < 0) return b;
-  if (rb < 0) return a;
-  return ra <= rb ? a : b;
-}
-
 function runGit(repoDir, args) {
   try {
     const stdout = execFileSync('git', ['-C', path.resolve(repoDir), ...args], {
@@ -71,110 +48,6 @@ function runGit(repoDir, args) {
     };
   }
 }
-
-export function resolveAuthority({ authority = null, contract = null } = {}) {
-  let explicitCap = null;
-  if (authority !== null && authority !== undefined) {
-    if (typeof authority !== 'string' || endpointRank(authority) < 0) {
-      return {
-        ok: false,
-        error: `Invalid --authority "${authority}": expected one of ${ENDPOINT_ORDER.join('|')}`,
-        allowed_endpoint: null,
-      };
-    }
-    const trimmedAuth = authority.trim();
-    explicitCap = trimmedAuth === 'implement-and-verify' ? 'accepted' : trimmedAuth;
-  }
-
-  let contractCap = null;
-  if (contract && typeof contract === 'object') {
-    let endpointCap = null;
-    if (isNonEmptyString(contract.endpoint) && endpointRank(contract.endpoint) >= 0) {
-      const ep = contract.endpoint.trim();
-      const hasExplicitMergeObj =
-        typeof contract.authority === 'object' &&
-        contract.authority !== null &&
-        !Array.isArray(contract.authority) &&
-        contract.authority.allow_merge === true &&
-        contract.authority.allow_write !== false;
-      if ((ep === 'implement-and-verify' || ep === 'accepted') && hasExplicitMergeObj) {
-        endpointCap = 'merged';
-      } else {
-        endpointCap = ep === 'implement-and-verify' ? 'accepted' : ep;
-      }
-    }
-
-    let authObjCap = null;
-    if (contract.authority !== undefined && contract.authority !== null) {
-      if (typeof contract.authority === 'string') {
-        const authStr = contract.authority.trim();
-        if (!authStr) {
-          return {
-            ok: false,
-            error: `Invalid contract.authority "${contract.authority}": expected one of ${ENDPOINT_ORDER.join('|')}|read-only|none`,
-            allowed_endpoint: null,
-          };
-        }
-        const authLower = authStr.toLowerCase();
-        if (endpointRank(authStr) >= 0) {
-          authObjCap = authStr === 'implement-and-verify' ? 'accepted' : authStr;
-        } else if (authLower === 'read-only' || authLower === 'readonly') {
-          authObjCap = 'review';
-        } else if (authLower === 'none') {
-          authObjCap = 'explain';
-        } else {
-          return {
-            ok: false,
-            error: `Invalid contract.authority "${contract.authority}": expected one of ${ENDPOINT_ORDER.join('|')}|read-only|none`,
-            allowed_endpoint: null,
-          };
-        }
-      } else if (typeof contract.authority === 'object' && !Array.isArray(contract.authority)) {
-        const a = contract.authority;
-        if (a.allow_deploy === true && a.allow_merge === true && a.allow_write !== false) {
-          authObjCap = 'deployed';
-        } else if (a.allow_merge === true && a.allow_write !== false) {
-          authObjCap = 'merged';
-        } else if (a.allow_write === true) {
-          authObjCap = 'merge-ready';
-        } else {
-          authObjCap = 'review';
-        }
-      } else {
-        return {
-          ok: false,
-          error: 'Invalid contract.authority: expected string or authority object',
-          allowed_endpoint: null,
-        };
-      }
-    }
-
-    if (endpointCap && authObjCap) {
-      contractCap = minEndpoint(endpointCap, authObjCap);
-    } else {
-      contractCap = endpointCap || authObjCap;
-    }
-  }
-
-  let allowedEndpoint = 'merge-ready';
-  if (explicitCap && contractCap) {
-    allowedEndpoint = minEndpoint(explicitCap, contractCap);
-  } else if (explicitCap) {
-    allowedEndpoint = explicitCap;
-  } else if (contractCap) {
-    allowedEndpoint = contractCap;
-  }
-
-  return {
-    ok: true,
-    error: null,
-    allowed_endpoint: allowedEndpoint,
-    explicit_authority: explicitCap,
-    contract_authority: contractCap,
-  };
-}
-
-export const resolveAllowedEndpoint = resolveAuthority;
 
 function normalizeCheckStatus(raw) {
   if (!isNonEmptyString(raw)) return null;
