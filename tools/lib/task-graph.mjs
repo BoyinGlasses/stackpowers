@@ -1333,6 +1333,11 @@ export function transitionTask({
         { blockers: intRes.blockers, integration: intRes },
       );
     }
+    // Readiness tests trunk -> feature. Recording MERGED requires the reverse,
+    // in the integration repository, even when the task has its own worktree.
+    if (to === 'MERGED' && !isCommitAncestor(repoDir || effectiveRepoDir, branchSha, effectiveTrunk)) {
+      return reject(1, `E32: Task "${id}" head is not included in trunk "${effectiveTrunk}".`);
+    }
   }
 
   // All checks passed -> apply mutation and persist

@@ -1425,7 +1425,7 @@ describe('Tier 3 — Pairwise Cross-Feature Integration Tests', () => {
     assert.equal(readyCheck.status, 0, readyCheck.stdout);
     assert.equal(readyCheck.json?.ready, true);
 
-    const mergeTrans = runSp(
+    const recordMerge = () => runSp(
       [
         'task',
         'transition',
@@ -1445,6 +1445,16 @@ describe('Tier 3 — Pairwise Cross-Feature Integration Tests', () => {
       ],
       { cwd: tmpRepo }
     );
+    const premature = recordMerge();
+    assertSpExecuted(premature, 'T3-15 reverse inclusion');
+    assert.equal(premature.status, 1, premature.stdout);
+    assert.match(premature.json.error, /not included.*main/i);
+    assert.equal(readJson(graphPath).nodes[0].state, 'MERGE_READY');
+
+    assert.equal(runCmd('git', ['checkout', 'main'], { cwd: tmpRepo }).status, 0);
+    assert.equal(runCmd('git', ['merge', '--ff-only', 'feat/task-1'], { cwd: tmpRepo }).status, 0);
+    assert.equal(gitHeadSha(tmpRepo), rebasedSha);
+    const mergeTrans = recordMerge();
     assertSpExecuted(mergeTrans, 'T3-15 merge transition');
     assert.equal(mergeTrans.status, 0, mergeTrans.stdout);
     assert.equal(mergeTrans.json?.state || readJson(graphPath).nodes[0].state, 'MERGED');
