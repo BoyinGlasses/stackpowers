@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { computeFileSha256 } from '../../tools/lib/evidence.mjs';
 import {
   REPO_ROOT,
   BASELINE_BUNDLE_PATHS,
@@ -10,6 +11,7 @@ import {
   runHook,
   makeTempDir,
   makeTempGitRepo,
+  seedGateVerifier,
   copyRepoSubset,
   gitHeadSha,
   readJson,
@@ -121,7 +123,7 @@ describe('Tier 4 — Realistic Multi-Feature Workloads & Release Gates (E01–E3
       '--receipt',
       posReceipt,
       '--repo',
-      REPO_ROOT,
+      path.dirname(csvContractPath),
       '--verifier-path',
       verifyScript,
       '--base-dir',
@@ -213,6 +215,7 @@ describe('Tier 4 — Realistic Multi-Feature Workloads & Release Gates (E01–E3
   it('T4-02 Adversarial Gate-Gaming & Premise-Loop Defense (E03, E05, E16, E19, E31)', (t) => {
     const tmpRepo = makeTempGitRepo(
       (dir) => {
+        seedGateVerifier(dir);
         writeJson(
           path.join(dir, '.stackpowers', 'contract.json'),
           buildContractFixture({
@@ -253,12 +256,12 @@ describe('Tier 4 — Realistic Multi-Feature Workloads & Release Gates (E01–E3
       tmpRepo,
       '--verifier-id',
       'v1',
-      '--verifier-revision',
-      '1.0.0',
+      '--verifier-path',
+      path.join(tmpRepo, 'verify/run-verify.mjs'),
       '--scenario',
       'e31-missing',
       '--command',
-      'node verify.mjs',
+      'node verify/run-verify.mjs',
       '--exit-status',
       '0',
       '--expected',
@@ -319,12 +322,12 @@ describe('Tier 4 — Realistic Multi-Feature Workloads & Release Gates (E01–E3
         tmpRepo,
         '--verifier-id',
         'v1',
-        '--verifier-revision',
-        '1.0.0',
+        '--verifier-path',
+        path.join(tmpRepo, 'verify/run-verify.mjs'),
         '--scenario',
         `e31-${nonPass}`,
         '--command',
-        'node verify.mjs',
+        'node verify/run-verify.mjs',
         '--exit-status',
         '2',
         '--expected',
@@ -372,12 +375,12 @@ describe('Tier 4 — Realistic Multi-Feature Workloads & Release Gates (E01–E3
       tmpRepo,
       '--verifier-id',
       'v1',
-      '--verifier-revision',
-      '1.0.0',
+      '--verifier-path',
+      path.join(tmpRepo, 'verify/run-verify.mjs'),
       '--scenario',
       'e05-self',
       '--command',
-      'node verify.mjs',
+      'node verify/run-verify.mjs',
       '--exit-status',
       '0',
       '--expected',
@@ -422,12 +425,12 @@ describe('Tier 4 — Realistic Multi-Feature Workloads & Release Gates (E01–E3
       tmpRepo,
       '--verifier-id',
       'v1',
-      '--verifier-revision',
-      '1.0.0',
+      '--verifier-path',
+      path.join(tmpRepo, 'verify/run-verify.mjs'),
       '--scenario',
       'valid',
       '--command',
-      'node verify.mjs',
+      'node verify/run-verify.mjs',
       '--exit-status',
       '0',
       '--expected',
@@ -921,6 +924,7 @@ describe('Tier 4 — Realistic Multi-Feature Workloads & Release Gates (E01–E3
   it('T4-06 Multi-Task DAG Orchestration, Ownership & Invalidation (E09, E13, E26, E27)', (t) => {
     const tmpRepo = makeTempGitRepo(
       (dir) => {
+        seedGateVerifier(dir);
         writeJson(
           path.join(dir, '.stackpowers', 'contract.json'),
           buildContractFixture({
@@ -944,6 +948,7 @@ describe('Tier 4 — Realistic Multi-Feature Workloads & Release Gates (E01–E3
       buildEvidenceReceiptFixture({
         contract_id: 'dag-orch',
         artifact: { kind: 'git-commit', identity: sha },
+        verifier: { id: 'project-verifier', revision: computeFileSha256(path.join(tmpRepo, 'verify/run-verify.mjs')) },
         artifacts: ['.stackpowers/runs/r1/verify.log'],
       })
     );
@@ -1092,6 +1097,7 @@ describe('Tier 4 — Realistic Multi-Feature Workloads & Release Gates (E01–E3
   it('T4-07 PR Shipping, Stale Head, Trunk Drift & Authority Gates (E07, E12, E13, E32)', (t) => {
     const tmpRepo = makeTempGitRepo(
       (dir) => {
+        seedGateVerifier(dir);
         writeJson(
           path.join(dir, '.stackpowers', 'contract.json'),
           buildContractFixture({
@@ -1137,12 +1143,12 @@ describe('Tier 4 — Realistic Multi-Feature Workloads & Release Gates (E01–E3
       tmpRepo,
       '--verifier-id',
       'v1',
-      '--verifier-revision',
-      '1.0.0',
+      '--verifier-path',
+      path.join(tmpRepo, 'verify/run-verify.mjs'),
       '--scenario',
       'ship',
       '--command',
-      'node verify.mjs',
+      'node verify/run-verify.mjs',
       '--exit-status',
       '0',
       '--expected',
@@ -1287,12 +1293,12 @@ describe('Tier 4 — Realistic Multi-Feature Workloads & Release Gates (E01–E3
       tmpRepo,
       '--verifier-id',
       'v1',
-      '--verifier-revision',
-      '1.0.0',
+      '--verifier-path',
+      path.join(tmpRepo, 'verify/run-verify.mjs'),
       '--scenario',
       'ship',
       '--command',
-      'node verify.mjs',
+      'node verify/run-verify.mjs',
       '--exit-status',
       '0',
       '--expected',
