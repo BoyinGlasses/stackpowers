@@ -26,7 +26,7 @@ import {
   withFileLockSync,
   writeFileAtomicSync,
 } from './store-lock.mjs';
-import { computeReadyQueue, transitionTask, validateTaskGraph } from './task-graph.mjs';
+import { appendDecisionLog, computeReadyQueue, transitionTask, validateTaskGraph } from './task-graph.mjs';
 import { runVerifier } from './verifier-runner.mjs';
 
 const TASK_ID_SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -389,6 +389,52 @@ function getLastFailureSummary(ledgerPath, taskId) {
   return null;
 }
 
+function claimBlocked(taskId, error = 'Task is already running or the worker claim has changed') {
+  return { ok: false, exitCode: 1, status: 'BLOCKED', code: 'WORKER_CLAIM_BLOCKED', task_id: taskId, error };
+}
+
+function ownsClaim(node, claim) {
+  return node?.state === 'RUNNING' && node.owner === claim.actor && node.branch === claim.node.branch &&
+    node.worker_dispatch_id === claim.id;
+}
+
+// Validate against the locked graph, not the snapshot read before another
+// caller could claim this task. Never hold a graph lock during dispatch.
+function moveWorker(claim, to, reason, evidenceRef = null) {
+  const { graphPath, graphId, repoDir, node, actor, id } = claim;
+  const starting = to === 'RUNNING';
+  let transition;
+  try {
+    updateJsonAtomicSync(graphPath, (latest) => {
+      const current = latest.nodes.find((n) => n.id === node.id);
+      if (latest.graph_id !== graphId || !current || (starting
+        ? current.state === 'RUNNING' || JSON.stringify(current) !== JSON.stringify(node)
+        : !ownsClaim(current, claim))) {
+        throw new Error('Worker claim is busy or stale');
+      }
+      transition = transitionTask({
+        graph: latest, dryRun: true, id: node.id, owner: actor, to, reason, evidenceRef,
+        baseDir: repoDir, repoDir: starting ? null : repoDir,
+      });
+      if (!transition.ok) throw new Error(transition.error);
+      const target = transition.node;
+      if (starting) {
+        target.worker_dispatch_id = id;
+        target.evidence_ref = null;
+        target.owner_history = [...new Set([...(Array.isArray(target.owner_history) ? target.owner_history : []), actor])];
+      } else {
+        delete target.worker_dispatch_id;
+      }
+      return transition.graph;
+    });
+  } catch (err) {
+    return claimBlocked(node.id, err.message);
+  }
+  appendDecisionLog({ repoDir, graphPath, graphId, taskId: node.id, actor,
+    action: `TRANSITION_${transition.previous_state}_TO_${to}`, detail: reason });
+  return { ok: true };
+}
+
 export function prepareWorktreeLocked({
   repoDir,
   graphPath,
@@ -398,6 +444,7 @@ export function prepareWorktreeLocked({
   reset = false,
   dryRun = false,
   autoLinkDeps = true,
+  claim = null,
 } = {}) {
   const { absRepo, absGraph, gitLockPath } = resolveGraphAndLedgerPaths(repoDir, graphPath);
   if (!fs.existsSync(absGraph)) {
@@ -416,6 +463,7 @@ export function prepareWorktreeLocked({
 
     const node = graph.nodes.find((n) => n && n.id === taskId);
     if (!node) return { ok: false, exitCode: 2, error: `Task node "${taskId}" not found` };
+    if (claim ? !ownsClaim(node, claim) : node.state === 'RUNNING') return claimBlocked(taskId);
 
     const wtRes = resolveExternalWorktreePath(absRepo, taskId, worktreeRoot);
     if (!wtRes.ok) return { ok: false, exitCode: 2, error: wtRes.error };
@@ -475,8 +523,9 @@ export function prepareWorktreeLocked({
     const linkedDeps = autoLinkDeps ? linkWorktreeDependencies(absRepo, wtRes.worktreePath) : [];
 
     const effectiveBaseSha = reset || !node.base_sha ? resolvedBaseSha : node.base_sha;
-    updateJsonAtomicSync(absGraph, (latest) => {
+    const registered = updateJsonAtomicSync(absGraph, (latest) => {
       const target = latest.nodes?.find((n) => n && n.id === taskId);
+      if (claim && !ownsClaim(target, claim)) return latest;
       if (target) {
         target.worktree = wtRes.worktreePath;
         target.base_sha = effectiveBaseSha;
@@ -485,6 +534,7 @@ export function prepareWorktreeLocked({
       latest.updated_at = new Date().toISOString();
       return latest;
     });
+    if (claim && !ownsClaim(registered.nodes.find((n) => n.id === taskId), claim)) return claimBlocked(taskId);
 
     return {
       ok: true,
@@ -1005,20 +1055,33 @@ export async function execSwarmTask({
   });
   if (!actorRes.ok) return { ...actorRes, task_id: taskId };
 
-  const wtRes = prepareWorktreeLocked({
-    repoDir: absRepo,
-    graphPath: absGraph,
-    taskId,
-    worktreeRoot,
-    reset,
-    dryRun,
-    autoLinkDeps: profiles.defaults?.auto_link_deps !== false,
-  });
-  if (!wtRes.ok) return wtRes;
+  const attempt = countTaskAttempts(ledgerPath, taskId, 'worker-owner') + 1;
+  const claim = {
+    id: `dsp-${taskId}-a${attempt}-${crypto.randomBytes(8).toString('hex')}`,
+    graphPath: absGraph, graphId: graph.graph_id, repoDir: absRepo, node, actor: actorRes.actor_id,
+  };
+  if (!dryRun) {
+    const started = moveWorker(claim, 'RUNNING', `Claimed by ${claim.actor} attempt=${attempt}`);
+    if (!started.ok) return started;
+  }
+  const preparationFailed = (failure) => {
+    if (dryRun) return failure;
+    const released = moveWorker(claim, 'NEEDS_FIX', failure.error);
+    return released.ok ? failure : released;
+  };
+  let wtRes;
+  try {
+    wtRes = prepareWorktreeLocked({
+      repoDir: absRepo, graphPath: absGraph, taskId, claim: dryRun ? null : claim,
+      worktreeRoot, reset, dryRun, autoLinkDeps: profiles.defaults?.auto_link_deps !== false,
+    });
+  } catch (err) {
+    return preparationFailed(claimBlocked(taskId, err.message));
+  }
+  if (!wtRes.ok) return preparationFailed(wtRes);
   const wtPath = wtRes.worktree;
   const baseSha = wtRes.base_sha;
 
-  const attempt = countTaskAttempts(ledgerPath, taskId, 'worker-owner') + 1;
   const failureSummary = getLastFailureSummary(ledgerPath, taskId);
   const briefText = buildWorkerBriefText({
     taskId,
@@ -1045,33 +1108,15 @@ export async function execSwarmTask({
     };
   }
 
-  writeFileAtomicSync(briefPath, briefText);
-
-  // Move node into RUNNING (record owner_history so E05 reviewer check knows every past worker)
-  if (node.state !== 'RUNNING') {
-    const startTrans = transitionTask({
-      graphPath: absGraph,
-      id: taskId,
-      to: 'RUNNING',
-      owner: actorRes.actor_id,
-      branch: node.branch,
-      worktree: wtPath,
-      repoDir: absRepo,
-      reason: `Dispatched worker ${actorRes.actor_id} attempt=${attempt}`,
-    });
-    if (!startTrans.ok) return { ok: false, exitCode: 1, task_id: taskId, error: startTrans.error };
+  try {
+    writeFileAtomicSync(briefPath, briefText);
+  } catch (err) {
+    return preparationFailed(claimBlocked(taskId, err.message));
   }
-  updateJsonAtomicSync(absGraph, (latest) => {
-    const target = latest.nodes?.find((n) => n && n.id === taskId);
-    if (target) {
-      const hist = Array.isArray(target.owner_history) ? [...target.owner_history] : [];
-      if (!hist.includes(actorRes.actor_id)) hist.push(actorRes.actor_id);
-      target.owner_history = hist;
-    }
-    return latest;
-  });
-
+  const readClaim = () => JSON.parse(fs.readFileSync(absGraph, 'utf8')).nodes.find((n) => n.id === taskId);
+  if (!ownsClaim(readClaim(), claim)) return claimBlocked(taskId);
   const dispatchRes = await executeDispatch({
+    dispatchId: claim.id,
     graphId: graph.graph_id,
     taskId,
     role: 'worker-owner',
@@ -1114,17 +1159,7 @@ export async function execSwarmTask({
     };
   }
 
-  // Always transition RUNNING -> VERIFYING before T0 gate checks (task-graph.mjs ALLOWED_TRANSITIONS)
-  transitionTask({
-    graphPath: absGraph,
-    id: taskId,
-    to: 'VERIFYING',
-    owner: actorRes.actor_id,
-    branch: node.branch,
-    worktree: wtPath,
-    repoDir: absRepo,
-    reason: `Worker exited (${dispatchRes.status}); running T0 pre-review gate`,
-  });
+  if (!ownsClaim(readClaim(), claim)) return claimBlocked(taskId);
 
   // Fail helper routing through gate.mjs:checkPremiseLoop (E03)
   const handleT0Failure = (errorCode, summaryText) => {
@@ -1159,16 +1194,8 @@ export async function execSwarmTask({
       });
     }
 
-    transitionTask({
-      graphPath: absGraph,
-      id: taskId,
-      to: nextState,
-      owner: actorRes.actor_id,
-      branch: node.branch,
-      worktree: wtPath,
-      repoDir: absRepo,
-      reason: premiseRes.blocked ? premiseRes.message : `${errorCode}: ${summaryText}`,
-    });
+    const failed = moveWorker(claim, nextState, premiseRes.blocked ? premiseRes.message : `${errorCode}: ${summaryText}`);
+    if (!failed.ok) return failed;
 
     return {
       ok: false,
@@ -1216,8 +1243,9 @@ export async function execSwarmTask({
     );
   }
 
-  const relReceipt = `.stackpowers/runs/receipt-${taskId}.json`;
-  const absReceipt = path.join(wtPath, '.stackpowers', 'runs', `receipt-${taskId}.json`);
+  // runVerifier writes verify.log beside the receipt, so isolate both by attempt.
+  const relReceipt = `.stackpowers/runs/${claim.id}/receipt.json`;
+  const absReceipt = path.join(wtPath, relReceipt);
   const verifyRes = runVerifier({
     driverPath,
     verifySpec,
@@ -1237,16 +1265,9 @@ export async function execSwarmTask({
     );
   }
 
-  // Persist relative evidence_ref on the node (staying in VERIFYING until reviewer runs)
-  updateJsonAtomicSync(absGraph, (latest) => {
-    const target = latest.nodes?.find((n) => n && n.id === taskId);
-    if (target) {
-      target.evidence_ref = relReceipt;
-      target.updated_at = new Date().toISOString();
-    }
-    latest.updated_at = new Date().toISOString();
-    return latest;
-  });
+  // Publish the receipt and open review together, only for the same attempt.
+  const verified = moveWorker(claim, 'VERIFYING', 'Worker passed T0; awaiting independent review', relReceipt);
+  if (!verified.ok) return verified;
 
   recordDispatchEvent(ledgerPath, {
     kind: 'T0_GATE_PASS',

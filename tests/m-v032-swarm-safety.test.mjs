@@ -177,3 +177,73 @@ test('scope: overlapping globs admit an existing path only in the intersection',
   assert.equal(review.verdict, 'FAIL');
   assert.equal(read().nodes[0].state, 'NEEDS_FIX');
 });
+
+test('claim: a pre-existing RUNNING task stays untouched, even if its owner looks familiar', async (t) => {
+  const { options, task, save, read } = fixture(t);
+  for (const owner of ['other', 'writer']) {
+    task.state = 'RUNNING';
+    task.owner = owner;
+    save();
+    let calls = 0;
+    const result = await execSwarmTask({ ...options, mockHandler: () => { calls++; return { status: 'ok' }; } });
+    assert.equal(calls, 0);
+    assert.equal(result.status, 'BLOCKED');
+    assert.deepEqual(read().nodes[0], task);
+    assert.equal(fs.existsSync(options.worktreeRoot), false);
+  }
+});
+
+test('claim: a second caller at a worker barrier cannot dispatch the same slice', async (t) => {
+  const { options, read } = fixture(t);
+  let release, entered, calls = 0;
+  const barrier = new Promise((resolve) => { release = resolve; });
+  const started = new Promise((resolve) => { entered = resolve; });
+  const first = execSwarmTask({ ...options, mockHandler: async (ctx) => {
+    calls++;
+    entered();
+    await barrier;
+    return writeTotal(ctx);
+  } });
+  await Promise.race([started, first.then((r) => assert.fail(JSON.stringify(r)))]);
+  let second;
+  try {
+    second = await execSwarmTask({ ...options, mockHandler: () => { calls++; return { status: 'ok' }; } });
+  } finally {
+    release();
+  }
+  const result = await first;
+  assert.equal(calls, 1);
+  assert.equal(second.status, 'BLOCKED');
+  assert.equal(result.t0_gate, 'PASS', JSON.stringify(result));
+  assert.equal(read().nodes[0].state, 'VERIFYING');
+});
+
+test('claim: a superseded result cannot overwrite the next attempt by the same owner', async (t) => {
+  const { options, read } = fixture(t);
+  const result = await execSwarmTask({ ...options, mockHandler: (ctx) => {
+    const graph = read();
+    graph.nodes[0].worker_dispatch_id = 'replacement';
+    fs.writeFileSync(options.graphPath, JSON.stringify(graph));
+    return writeTotal(ctx);
+  } });
+  assert.equal(result.ok, false);
+  assert.equal(read().nodes[0].state, 'RUNNING');
+  assert.equal(read().nodes[0].evidence_ref, null);
+});
+
+test('claim: a failed preparation leaves the task retryable', async (t) => {
+  const { options, read } = fixture(t);
+  const first = await execSwarmTask({ ...options, worktreeRoot: options.repoDir, mockHandler: writeTotal });
+  assert.equal(first.ok, false);
+  assert.notEqual(read().nodes[0].state, 'RUNNING');
+  const retry = await execSwarmTask({ ...options, mockHandler: writeTotal });
+  assert.equal(retry.t0_gate, 'PASS', JSON.stringify(retry));
+});
+
+test('claim: a filesystem preparation error cannot strand a RUNNING lease', async (t) => {
+  const { options, read } = fixture(t);
+  const failed = await execSwarmTask({ ...options, worktreeRoot: options.userProfilePath, mockHandler: writeTotal });
+  assert.equal(failed.ok, false);
+  assert.equal(read().nodes[0].state, 'NEEDS_FIX');
+  assert.equal(read().nodes[0].worker_dispatch_id, undefined);
+});
