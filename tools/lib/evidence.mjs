@@ -135,6 +135,8 @@ export function isIgnorableUntrackedStateLine(porcelainLine, repoDir = null) {
   }
   // Outside .stackpowers/, tracked modifications are ALWAYS dirty; only untracked CLI I/O artifacts are ignored.
   if (!raw.startsWith('?? ')) return false;
+  // swarm-runner writes this one ledger in the integration repo, not the worker.
+  if (raw === '?? .stackpowers/runs/dispatch-ledger.jsonl') return true;
   const base = path.posix.basename(lower);
   if (/\.(?:diff|patch|log)$/.test(base)) return true;
   if (

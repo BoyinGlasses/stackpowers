@@ -4,7 +4,20 @@ import path from 'node:path';
 import test from 'node:test';
 import { copyRepoSubset, makeTempDir, runSp, writeJson } from './e2e/_helpers.mjs';
 import { runVerifier } from '../tools/lib/verifier-runner.mjs';
-import { checkFreshness } from '../tools/lib/evidence.mjs';
+import { checkFreshness, isIgnorableUntrackedStateLine } from '../tools/lib/evidence.mjs';
+
+test('E07: only the exact untracked swarm dispatch ledger is control-plane state', () => {
+  const ledger = '.stackpowers/runs/dispatch-ledger.jsonl';
+  assert.equal(isIgnorableUntrackedStateLine('?? ' + ledger), true);
+  for (const line of [
+    ' M ' + ledger, 'M  ' + ledger, 'A  ' + ledger, ' D ' + ledger,
+    '?? .stackpowers/runs/unrelated.jsonl', '?? nested/' + ledger,
+    '?? .stackpowers/runs/../runs/dispatch-ledger.jsonl',
+    '?? .stackpowers/runs/Dispatch-Ledger.jsonl', '?? ' + ledger + '.jsonl',
+  ]) {
+    assert.equal(isIgnorableUntrackedStateLine(line), false, line);
+  }
+});
 
 function feature(id, command, args = []) {
   return { id, driver: { command, runtime: 'node', args } };
