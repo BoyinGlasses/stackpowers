@@ -816,7 +816,8 @@ function directive(clause) {
   if (/^(?:orchestrate|coordinate)\s+\S/.test(clause)) return 'coordinate';
   if (/^(?:run (?:an? |the )?eval|evaluate (?:skill|agent|workflow)|benchmark skill|hillclimb)\b/.test(clause)) return 'evaluate';
   if (/^run\b.*\b(?:overnight|unattended|autonomous loop)\b/.test(clause)) return 'run';
-  if (/^(?:fix|implement|add|change|edit|refactor|build|write|update|patch|modify|create|remove|delete|repair|maintain|redesign|design|simplify|clean up|restructure|rename|extract|optimize|speed up|make(?! sure\b)|mechanical (?:codemod )?rename|sua|chinh sua|thay doi|cap nhat|them|tao|trien khai|xay dung|toi uu|tang toc|xoa|viet code)\s+\S/.test(clause)) return 'edit';
+  if (/^(?:implement|add|build|create|them|tao|trien khai|xay dung)\s+\S/.test(clause)) return 'feature';
+  if (/^(?:fix|change|edit|refactor|write|update|patch|modify|remove|delete|repair|maintain|redesign|design|simplify|clean up|restructure|rename|extract|optimize|speed up|make(?! sure\b)|mechanical (?:codemod )?rename|sua|chinh sua|thay doi|cap nhat|toi uu|tang toc|xoa|viet code)\s+\S/.test(clause)) return 'edit';
   return null;
 }
 
@@ -980,7 +981,7 @@ function requestDecision(text) {
   else if (allowMerge) endpoint = 'merged';
   else if (prepare || actions.has('coordinate')) endpoint = 'merge-ready';
   else if (actions.has('evaluate')) endpoint = 'accepted';
-  return { endpoint, authority, prepare };
+  return { endpoint, authority, prepare, createsFeature: actions.has('feature') };
 }
 
 // An existing contract is a limit, not a source of new grants. Lost or
@@ -1107,6 +1108,11 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
     ambiguityReasons.push(reason);
   }
 
+  const search = /\b(?:search|filter|tim\s+kiem|truy\s+van)\b/.test(folded);
+  const performanceRequest = /\b(fast|faster|slow|latency|throughput|memory|optimize|speed\s+up|perf|performance)\b/.test(lower) ||
+    /\b(nhanh(?:\s+hon)?|toi\s+uu(?:\s+hoa)?|cham|do\s+tre|hieu\s+nang|tang\s+toc)\b/.test(folded);
+  const speedConstraint = search && performanceRequest && decision.createsFeature;
+
   // Recommendations can change proof obligations, never permission.
   if (!writeAllowed) {
     route = endpoint === 'review' ? 'review-only' : 'investigation';
@@ -1139,17 +1145,9 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
     route = 'verifier-maintenance';
     rigor = 'verified';
     writeBoundary = 'harness-and-feature-map-only';
-  } else if (
-    /\b(fast|faster|slow|latency|throughput|memory|optimize|speed\s+up|perf|performance)\b/.test(lower) ||
-    /\b(nhanh(?:\s+hon)?|toi\s+uu(?:\s+hoa)?|cham|do\s+tre|hieu\s+nang|tang\s+toc)\b/.test(folded)
-  ) {
+  } else if (performanceRequest && !speedConstraint) {
     route = 'performance';
     rigor = 'engineered';
-    const hasMetric = /(?:\b\d+(?:\.\d+)?\s*(?:(?:ms|s|sec|mb|gb|kb|rps|qps|x)\b|%)|\b(?:p95|p99|baseline|benchmark)\b)/.test(lower);
-    if (!hasMetric) {
-      clarificationNeeded = true;
-      ambiguityReasons.push('E18: Performance request lacks target metric, threshold, or representative workload/baseline');
-    }
   } else if (
     /\b(refactor|simplify|clean\s+up|restructure|rename|extract)\b/.test(lower) &&
     (() => {
@@ -1169,6 +1167,15 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
   } else {
     route = 'feature';
     rigor = /\b(trivial|tiny|small\s+note|comment)\b/.test(lower) ? 'direct' : 'verified';
+  }
+
+  if (route === 'performance' || speedConstraint) {
+    if (speedConstraint) notes.push('E18: Speed is a quality constraint on the search feature, not a separate optimization project.');
+    const hasMetric = /(?:\b\d+(?:\.\d+)?\s*(?:(?:ms|s|sec|mb|gb|kb|rps|qps|x)\b|%)|\b(?:p95|p99|baseline|benchmark)\b)/.test(lower);
+    if (!hasMetric) {
+      clarificationNeeded = true;
+      ambiguityReasons.push('E18: Performance request lacks target metric, threshold, or representative workload/baseline');
+    }
   }
 
   // Rigor escalation for architectural redesign, stakeholder traceability, and access control (E29 guarded)
@@ -1202,12 +1209,12 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
   }
 
   // Context-sensitive routing (E28): search/filter depends on repo context
-  if (/\b(search|filter)\b/.test(lower) || /\b(tim\s+kiem|truy\s+van)\b/.test(folded)) {
+  if (search) {
     if (repoContext.signals.includes('access-control') || repoContext.signals.includes('database')) {
       if (rigor === 'direct' || rigor === 'verified') rigor = 'engineered';
       notes.push(`E28: Escalated rigor to engineered due to repo signals [${repoContext.signals.join(', ')}]`);
     } else {
-      notes.push('E28: In-memory/UI scope detected; do not invent external search infrastructure without demonstrated need.');
+      notes.push('E28: Inspect the current UI/data source first. No demonstrated need for new search infrastructure.');
     }
   }
 
@@ -1226,6 +1233,7 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
     route,
     rigor,
     authority,
+    ...(speedConstraint ? { quality_constraints: ['performance'] } : {}),
     ...(decision.active ? { active_contract: true } : {}),
     ...(decision.conflict ? { authority_conflict: decision.conflict } : {}),
     write_allowed: writeAllowed,

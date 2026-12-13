@@ -283,3 +283,46 @@ test('new IDs bind the full request; reinitialization cannot silently replace a 
   assert.equal(collision.exitCode, 2);
   assert.equal(fs.readFileSync(existing, 'utf8'), 'user data');
 });
+
+test('E28: the same search feature keeps its goal and changes proof with context', (t) => {
+  const query = 'minh dang muon trien khai chuc nang truy van du lieu nhanh thong qua 1 thanh tim kiem';
+  for (const [kind, rigor] of [['plain', 'verified'], ['db-acl', 'engineered']]) {
+    const repo = fixture(t);
+    const pkg = kind === 'plain'
+      ? { name: 'plain-ui', version: '1.0.0' }
+      : { name: 'db-app', dependencies: { pg: '^8.0.0', jsonwebtoken: '^9.0.0' } };
+    fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify(pkg));
+    if (kind === 'db-acl') {
+      fs.mkdirSync(path.join(repo, 'src'));
+      fs.writeFileSync(path.join(repo, 'src', 'auth-acl.mjs'), 'export const acl = true;\n');
+    }
+    for (const prompt of [query, 'Add a fast search bar']) {
+      const pre = routePreflight({ prompt, repoDir: repo, skipHostProbe: true });
+      const result = cli(repo, prompt);
+      assert.equal(result.contract.intent, prompt);
+      assert.equal(result.contract.route, 'feature');
+      assert.equal(result.contract.rigor, rigor);
+      assert.equal(result.contract.endpoint, 'implement-and-verify');
+      assert.equal(result.contract.authority.allow_write, true);
+      assert.equal(result.contract.authority.allow_merge, false);
+      assert.equal(result.clarification_needed, true);
+      assert.ok(result.ambiguity_reasons.some((reason) => /E18/.test(reason)));
+      assert.deepEqual(pre.quality_constraints, ['performance']);
+      assert.match(result.contract.acceptance.join(' '), /workload.*baseline/i);
+      assert.doesNotMatch(result.contract.acceptance.join(' '), /\b\d+\s*(ms|rps|qps)\b|redis|elasticsearch/i);
+      assert.ok(pre.notes.some((note) => /E28/.test(note)));
+      if (kind === 'db-acl') {
+        assert.ok(pre.repo_context.signals.includes('database'));
+        assert.ok(pre.repo_context.signals.includes('access-control'));
+      }
+    }
+    const analysis = cli(repo, 'Chỉ phân tích cách thêm thanh tìm kiếm nhanh, chưa sửa code');
+    assert.equal(analysis.contract.endpoint, 'explain');
+    assert.equal(analysis.contract.authority.allow_write, false);
+    assert.equal(analysis.contract.scope.forbidden_writes, true);
+    const result = cli(repo, 'Optimize the slow search query against a 50ms baseline');
+    assert.equal(result.contract.route, 'performance');
+    assert.equal(result.clarification_needed, false);
+    assert.equal(fs.existsSync(path.join(repo, '.stackpowers')), false);
+  }
+});

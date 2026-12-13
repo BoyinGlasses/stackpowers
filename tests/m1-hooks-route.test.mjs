@@ -376,14 +376,20 @@ test('P1-2, P2-2, P2-3: plan endpoint, Vietnamese routing, opencode/cursor hones
     assert.equal(res.write_allowed, true, `Expected write_allowed=true for "${prompt}"`);
   }
 
-  // 2. Vietnamese support: E18 vague perf (canonical handoff prompt), E28 search/query, E15 read-only
+  // 2. A speed constraint on a new feature is not an optimization task.
   const canonicalVn = routePreflight({
     prompt: 'minh dang muon trien khai chuc nang truy van du lieu nhanh thong qua 1 thanh tim kiem',
   });
-  assert.equal(canonicalVn.route, 'performance');
+  assert.equal(canonicalVn.route, 'feature');
+  assert.deepEqual(canonicalVn.quality_constraints, ['performance']);
   assert.equal(canonicalVn.clarification_needed, true);
   assert.ok(canonicalVn.ambiguity_reasons.some((r) => r.includes('E18')));
   assert.ok(canonicalVn.notes.some((n) => n.includes('E28')));
+
+  const vnPerf = routePreflight({ prompt: 'Tối ưu truy vấn tìm kiếm hiện tại đang chậm' });
+  assert.equal(vnPerf.route, 'performance');
+  assert.equal(vnPerf.clarification_needed, true);
+  assert.ok(vnPerf.ambiguity_reasons.some((r) => r.includes('E18')));
 
   const vnPerfWithMetric = routePreflight({ prompt: 'Tối ưu truy vấn tìm kiếm dưới 50ms' });
   assert.equal(vnPerfWithMetric.route, 'performance');

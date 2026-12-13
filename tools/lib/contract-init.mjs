@@ -92,6 +92,9 @@ export function initContract({
       readOnly
         ? `Deliver accurate ${endpoint} output grounded in repository evidence with zero product writes (E15)`
         : `Real product path satisfies "${cleanPrompt}" and passes fresh HEAD verification (E06, E07)`,
+      ...(preflight.quality_constraints?.includes('performance')
+        ? ['Record the representative search workload and measured baseline before claiming that the speed constraint is met (E18).']
+        : []),
     ],
     verification: {
       strategy: readOnly ? 'read-only-evidence' : 'cli',
