@@ -1,48 +1,63 @@
 # Release and Packaging
 
-Stackpowers packages both a self-validated cross-host unified bundle and clean per-host bundles using pure Node.js (`>=20`) ESM without external packaging dependencies.
+Stackpowers runs on Node.js 20+ with no runtime dependencies. **Staging** builds directories for installers and local tests. **Publication** builds seven downloadable archives from one verified commit. The two checksum files describe different bytes and are not interchangeable.
 
-## Release Packager (`tools/package-release.mjs`)
+## Staging bundles
 
-Invoke the release packager via:
-
-```bash
-node tools/package-release.mjs --out <dir> [--root <dir>] [--version <ver>] [--host <all|unified|claude|agy|codex|opencode|cursor>] [--verify-hosts] [--json] [--help]
+```sh
+node tools/package-release.mjs --out <staging-dir> [--root <source>] [--version <x.y.z>] [--host <all|unified|claude|agy|codex|opencode|cursor>] [--verify-hosts] [--json]
 ```
 
-### Generated Artifacts
+Use a fresh directory. The default is `<source>/dist`. A successful preflight permits replacement of the packager's `unified/`, `hosts/`, `release-manifest.json` and `SHA256SUMS.txt` targets, including targets left by another host selection. Never point it at an existing release.
 
-1. **Unified Bundle (`<out>/unified/`):**
-   - Contains the complete distributable plugin (`LICENSE`, `UPSTREAM.md`, `README.md`, `CHANGELOG.md`, `package.json`, `plugin.json`, `hooks.json`, `.claude-plugin/`, `.codex-plugin/`, `.agents/`, `.opencode/`, `index.js`, `hooks/`, `rules/`, `skills/`, `playbooks/`, `principles/`, `lenses/`, `roles/`, `adapters/`, `integrations/`, `docs/`, `registry/`, `schemas/`, `templates/`, `bin/`, `tools/`, `assets/`, `evals/`, and `fixtures/`), excluding `.git/`, `.stackpowers/`, `dist/`, `node_modules/`, and `tests/`.
-   - Because `evals/` and `fixtures/` are bundled, `node <unified>/bin/sp.mjs eval list|run|baseline --json` works standalone.
-   - Self-validated via `node bin/sp.mjs validate --root <bundleDir> --strict --json` (`0` errors, `0` warnings).
-2. **Clean Per-Host Bundles (`<out>/hosts/{claude,agy,codex,opencode,cursor}/`):**
-   - Lean host-specific bundles omitting `evals/`, `fixtures/`, foreign-host manifests/hooks, and foreign `adapters/<other>/` guides (retaining `adapters/MATRIX.md` + the matching `adapters/<host>/` directory and filtering staged `registry/capabilities.json` accordingly). Invoking `sp eval` inside a lean `hosts/*` bundle returns `exit 2` (`BLOCKED`).
-   - **Claude (`hosts/claude/`):** Retains `package.json` (`"type": "module"` without OpenCode's `"main"` field) plus `hooks/session-start.mjs` and `hooks/gate-hook.mjs` while excluding `.claude-plugin/marketplace.json` and foreign-host files, passing both `sp validate --strict` and `claude plugin validate --profile directory --strict --json` with `0` errors and `0` warnings.
-   - **Antigravity (`hosts/agy/`):** Excludes co-hosted Claude `hooks/hooks.json` (while preserving `hooks/session-start.mjs` and `hooks/gate-hook.mjs` invoked by root `hooks.json`), passing both `sp validate --strict` and `agy plugin validate --strict --json` with `0` errors and `0` warnings.
-   - **Codex (`hosts/codex/`):** Preserves `.codex-plugin/plugin.json` (`"hooks": "./hooks/codex-hooks.json"`, `"skills": "./skills/"`) and `.agents/plugins/marketplace.json`, passing `sp validate --strict` with `0` errors and `0` warnings.
-   - **OpenCode (`hosts/opencode/`):** Preserves `package.json` (including `"main"`), `index.js`, and `.opencode/plugins/stackpowers.js` (`unverified-live`), passing `sp validate --strict` with `0` errors and `0` warnings.
-   - **Cursor (`hosts/cursor/`):** Generates `.cursor-plugin/plugin.json` and `.cursor/rules/stackpowers.mdc` (`alwaysApply: true`), marked `unverified-live` (`static-packaged`; live CLI runtime `unsupported` per `E10`), passing `sp validate --strict` with `0` errors and `0` warnings.
-3. **Integrity & Metadata Outputs:**
-   - `SHA256SUMS.txt`: Deterministic SHA-256 checksums for generated bundle files.
-   - `release-manifest.json`: Version (`0.2.1`), git revision, artifact paths, and honest per-host validation statuses (`claude` `manifest-and-hook-validated`, `agy`/`codex` `live-tested`, `opencode`/`cursor` `unverified-live`).
+- `package.json` owns the version. `--version` asserts the expected value; it cannot relabel a bundle. A mismatch or failed strict source validation exits 1 **before** output is created or replaced. Usage errors exit 2. Fix the source manifests and retry; do not patch staged files.
+- Strict validation compares the registry, Antigravity, Claude (including its marketplace entry), Codex and generated Cursor versions to each bundle's package. OpenCode uses `package.json` directly. The Codex marketplace points to the local plugin without its own version.
+- The JSON CLI response includes absolute paths for local callers. The on-disk manifest uses paths relative to the output directory. It records the checkout revision when available, not proof of a clean build. Staging checksums cover every selected file plus the staging manifest, in sorted POSIX path order. They do not cover downloads.
+- `--verify-hosts` runs the Claude and Antigravity native strict validators plus structural checks for the other hosts. The legacy `liveValidation` field records these validator results. `liveSession: "not-run"` means **no model session**. Historical transcripts do not qualify the current revision.
 
-## Strict Validation & Pre-Release Gates
+### Bundle layout
 
-Before publishing or tagging a release:
-1. Run `node bin/sp.mjs validate --strict --json` -> must exit `0` (`valid: true`, `errors: []`, `warnings: []`).
-   - Enforces strictly 2-key `SKILL.md` frontmatter (`name`, `description`), zero `FORBIDDEN_ROOT_RULE_FILE`, zero `E22_TRIGGER_OVERLAP`, zero `E23_BROKEN_MD_LINK` across all bundle markdown files, complete [UPSTREAM.md](../UPSTREAM.md) provenance (40-char SHAs, MIT notices, no `TBD`/`TODO`), and full `registry/capabilities.json` coverage.
-2. Run `node bin/sp.mjs eval run --tier all --json` and `node bin/sp.mjs eval baseline --json` -> all 32 `E01`–`E32` scenarios pass (`failed === 0`) with literal `"unavailable"` for unmeasured telemetry (`evals/README.md`, [eval-result.schema.json](../schemas/eval-result.schema.json)).
-3. Run the release packager (`tools/package-release.mjs --out <dir> --verify-hosts --json`), verify `unified/` and every `hosts/*` bundle with `sp validate --root <bundleDir> --strict --json`, and validate `hosts/claude` and `hosts/agy` with native `claude` and `agy` strict validators.
+The unified bundle includes all host adapters, manifests, hooks, documentation, `evals/` and `fixtures/`. Run `node bin/sp.mjs eval list --json` inside it to check the standalone catalog. Lean host bundles retain the matching guide and `adapters/MATRIX.md` with a filtered registry. They omit test fixtures and evaluations, so `sp eval list`, `run` and `baseline` return `BLOCKED` (exit 2) there. All bundles exclude the source checkout's Git metadata, project state, tests, dependencies and prior builds.
 
-## Link Safety in Packaged Bundles
+| Profile | Host-specific contents and checks |
+|---|---|
+| Claude | `.claude-plugin/plugin.json`, `hooks/hooks.json`, session and gate scripts. No Claude marketplace or OpenCode main. Validate with `claude plugin validate --profile directory --strict --json <bundle>`. |
+| Antigravity | `plugin.json`, `hooks.json`, rules, session and gate scripts. No Claude hook manifest. Validate with `agy plugin validate --strict --json <bundle>`. |
+| Codex | `.codex-plugin/plugin.json` points to `./skills/` and `./hooks/codex-hooks.json`. Keep `.agents/plugins/marketplace.json` and `hooks/gate-hook.mjs`. Strict checks require the native PreToolUse/Stop handlers, not the Claude bootstrap. |
+| OpenCode | Keep `package.json` main, `index.js`, the plugin under `.opencode/plugins/` and its gate script. Node ESM import only. |
+| Cursor | Generate `.cursor-plugin/plugin.json` and `.cursor/rules/stackpowers.mdc` with `alwaysApply: true`. Static packaging only. |
 
-`sp validate` scans all `.md` files present in a bundle for broken relative markdown links (`E23_BROKEN_MD_LINK`). Because `unified/` excludes `tests/` and lean per-host bundles (`hosts/*`) additionally exclude `evals/`, `fixtures/`, foreign-host manifests/hooks, foreign `adapters/<other>/` directories, and `.claude-plugin/marketplace.json` (in `hosts/claude/`), shared markdown files (`README.md`, `UPSTREAM.md`, `CHANGELOG.md`, `docs/*.md`, `adapters/MATRIX.md`, `skills/`, `playbooks/`, `principles/`, `lenses/`, `roles/`) must cite those excluded or host-specific paths in inline code backticks rather than relative markdown links.
+Shared Markdown must use inline code for omitted paths such as `tests/`, host-specific guides or `evals/`. Relative links must resolve inside each shipped bundle.
 
-## Related Documentation
+## Publication checklist
+
+1. Use a clean checkout at the reviewed commit. Verify the intended repository, branch, SHA, independent review, required checks, version, changelog, and absence of an existing tag or release. Do not use a prior staging directory as a release source.
+2. Run the following on the exact candidate. Repeat against the landed commit if integration changed the SHA. Failures, blocked checks, stale receipts or missing mandatory proof stay unresolved.
+
+```sh
+npm test
+node bin/sp.mjs validate --strict --json
+node bin/sp.mjs eval run --tier all --json
+node bin/sp.mjs eval baseline --json
+```
+
+Require the full test suite (including Tier 5), strict validation with zero errors and warnings, all E01–E32 scenarios and their regression controls, and the measured guardrail baseline. Keep unmeasured telemetry `"unavailable"`. Review [provenance](../UPSTREAM.md), registry coverage, two-key skill frontmatter, trigger overlap and link safety before tagging.
+
+3. On the verified release commit on `main`, run the maintainer helper. Supply its full 40-character SHA, the stable package version without `v` and a **nonexistent** directory outside the checkout under an existing parent. This requires Git, current libarchive tar with ZIP and `--mtime` support (`tar` on Windows/macOS, `bsdtar` on Linux), and the Claude and Antigravity plugin validators. Missing tools are blockers, not live passes.
+
+```sh
+node tools/archive-release.mjs --commit <full-sha> --version <x.y.z> --out <new-dir>
+```
+
+The helper stages a fresh Git snapshot, runs strict host checks, normalizes file order and timestamps, and writes the plugin contents at each archive root. It extracts each archive into a fresh directory, compares its canonical file digest with staging and runs the extracted CLI's strict validator. It neither tags nor publishes.
+
+4. Inspect the nine output files: `stackpowers-v<x.y.z>-{agy,claude,codex,cursor,opencode,unified}.zip`, `stackpowers-v<x.y.z>-unified.tar.gz`, `release-manifest.json`, and `SHA256SUMS.txt`. The manifest binds each archive's SHA-256, profile, extracted file count and content digest to the source commit. The checksum file covers **all seven archives plus the manifest**, excluding itself.
+5. Publish only with authorization and no pre-existing tag or release. Verify the public, non-prerelease URL and resolved tag commit. Re-download all nine files to a new directory, compare the checksum list to the local one, recompute each listed hash and recheck the manifest version and SHA. A local build alone is not a shipped release.
+
+## Related documentation
 
 - [Architecture](architecture.md)
-- [CLI Reference](cli-reference.md)
-- [Host Compatibility](host-compatibility.md)
-- [Release Notes Template](../templates/release-notes.md)
-- [CHANGELOG](../CHANGELOG.md)
+- [CLI reference](cli-reference.md)
+- [Host compatibility](host-compatibility.md)
+- [Release notes template](../templates/release-notes.md)
+- [Changelog](../CHANGELOG.md)

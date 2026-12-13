@@ -123,13 +123,13 @@ Stackpowers pairs 9 progressive-disclosure skills with 28 playbooks (`playbooks/
 
 ## Host support
 
-Manifest files alone do not prove runtime compatibility, and `BLOCKED` never counts as `PASS`. Stackpowers separates live-tested hosts from manifest-and-hook-validated, static-packaged (`unverified-live`), and unsupported environments. All hooks and `sp` commands execute directly on Node.js (`>=20`) to avoid Windows `bash`/`python3`/`jq` failures.
+The table below describes **historical host coverage**, not a live run of the current release. A manifest validator or fixture can check installation and hook behavior without calling a model. `BLOCKED` never counts as `PASS`.
 
 | Host | Status | Packaging files | Verified notes | Guide |
 |---|---|---|---|---|
 | Claude Code (`claude`) | `manifest-and-hook-validated` (`2.1.325`) | `.claude-plugin/{plugin,marketplace}.json`, `hooks/hooks.json`, `hooks/session-start.mjs` | `claude plugin validate --profile directory --strict --json .` exits `0` (`0` errors, `0` warnings) and `hooks/session-start.mjs` emits `hookSpecificOutput`-only payload. Live LLM session in `evals/transcripts/claude-session.json` recorded `verdict: "BLOCKED"` due to `401 authentication_failed` (`BLOCKED != PASS`), awaiting an authenticated isolated rerun. | `adapters/claude/README.md` |
 | Antigravity (`agy`) | `live-tested` (`1.5.24`) | `plugin.json`, `hooks.json`, `rules/stackpowers.md`, `hooks/session-start.mjs` | `agy plugin validate --json .` exits `0` (`0` errors). Co-hosted Claude `hooks/hooks.json` produces 1 warning at repo root under `--strict`; the `hosts/agy` release bundle excludes it and passes `--strict` with `0` warnings. | `adapters/agy/README.md` |
-| Codex CLI (`codex`) | `live-tested` (`0.172.0`) | `.codex-plugin/plugin.json`, `.agents/plugins/marketplace.json` | `codex exec` runs live; `"hooks": "./hooks/codex-hooks.json"` selects local PreToolUse/Stop gates (fixture-tested, not live-verified). `multi_agent` is deprecated and `codex plugin list` timed out locally (`>60s`). | `adapters/codex/README.md` |
+| Codex CLI (`codex`) | `live-tested` (`0.172.0`) | `.codex-plugin/plugin.json`, `.agents/plugins/marketplace.json` | A previous `codex exec` session ran; `"hooks": "./hooks/codex-hooks.json"` selects local PreToolUse/Stop gates (fixture-tested, not live-verified for this release). `multi_agent` is deprecated and `codex plugin list` timed out locally (`>60s`). | `adapters/codex/README.md` |
 | OpenCode (`opencode`) | `unverified-live` | `package.json`, `index.js`, `.opencode/plugins/stackpowers.js` | Dual V1/V2 ESM exports pass local Node unit tests. `opencode-cli.exe` is absent in the test environment; semantic routing returns exit `2` (`BLOCKED`). | `adapters/opencode/README.md` |
 | Cursor (`cursor`) | `unverified-live` (`static-packaged`; live CLI `unsupported`) | `.cursor-plugin/plugin.json`, `.cursor/rules/stackpowers.mdc` | `hosts/cursor` stages static plugin & `.mdc` rule; `route-preflight` reports `unsupported` and `budget route` exits `2` (`BLOCKED`) until live Cursor transcripts exist. | `adapters/cursor/README.md` |
 
@@ -159,13 +159,13 @@ node bin/sp.mjs eval baseline --json
 
 ### Release packaging
 
-Build a self-validated `unified/` package (bundling `evals/` and `fixtures/` so `sp eval` works standalone) plus lean per-host bundles (`hosts/claude`, `hosts/agy`, `hosts/codex`, `hosts/opencode`, `hosts/cursor`, each passing strict `sp validate` with `0` broken links and returning `exit 2` `BLOCKED` for unbundled `sp eval`), `SHA256SUMS.txt`, and `release-manifest.json`:
+Stage the unified bundle (including `evals/` and `fixtures/`) and lean per-host bundles. Choose a fresh directory: staging replaces any previous packager outputs there. The native validators do not start model sessions.
 
 ```bash
-node tools/package-release.mjs --out dist --verify-hosts --json
+node tools/package-release.mjs --out ../stackpowers-stage --verify-hosts --json
 ```
 
-See [docs/release-and-packaging.md](docs/release-and-packaging.md) for pre-release gates and bundle layout.
+For publication, use [the release checklist](docs/release-and-packaging.md#publication-checklist). The maintainer helper builds seven archives from a pinned commit. Its `SHA256SUMS.txt` covers the downloads and release manifest, not the individual staging files.
 
 ## Documentation
 
