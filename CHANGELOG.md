@@ -2,6 +2,36 @@
 
 All notable changes to Stackpowers are documented in this file.
 
+## [0.3.2] - 2026-12-13
+
+Stackpowers now distinguishes preparing a change from having permission to land it. The same task limits guide contract creation, tool hooks and integration checks. This patch also tightens which observations count as proof and ties downloadable bundles to a source commit.
+
+### Task permissions and hooks
+
+- English and Vietnamese intake distinguish analysis, planning, review, implementation and merge preparation. A request to prepare a PR permits preparation, not a merge or deployment. Inspect `contract.authority` and `contract.scope` with `node bin/sp.mjs contract init --prompt "Get this PR ready to merge" --dry-run --json` before acting.
+- Read-only proposals do not create files. Initialization preserves an active contract, including when a different output path is supplied. New generated IDs include a digest of the full request to distinguish similar prompts.
+- Codex loads its own `PreToolUse` and `Stop` handlers instead of the Claude bootstrap. Native hooks read complete events and use the tool's working directory when needed. A linked worktree can inherit the main checkout's contract. Warnings do not grant permission.
+
+### Verification, integration and workers
+
+- A shared verifier must observe each requested property. A passing run of one driver cannot establish coverage for a different invocation. Commit-bound evidence needs a candidate head and the matching declared verifier, including the exact test file for a single-file `node --test` command.
+- A green local CI report cannot override a failing live check. PR checks distinguish workflows, runs and candidate heads; missing or pending checks do not prove readiness. Graph reconciliation checks whether the landed commit reached the intended target.
+- Workers must satisfy both the contract and the task's write scope. An explicit empty task scope allows no edits. Claims identify a specific attempt, so a superseded result cannot replace a newer one. Reviewer excerpts and conflicting verdicts cannot substitute for a clear final decision.
+- Swarm merge retains worker receipts and referenced artifacts before cleanup. A conflicting destination blocks cleanup rather than replacing existing proof.
+
+### Packaging and compatibility
+
+- `package.json` owns the version. `package-release.mjs --version` now checks the requested value before touching output. Keep the manifests and registry in sync instead of relabeling a staging directory.
+- The maintainer archive helper builds five host ZIPs plus unified ZIP and tar.gz files from a pinned commit. It verifies extracted contents and records the source SHA and archive hashes in `release-manifest.json`. Use the downloadable `SHA256SUMS.txt` to verify the seven archives and manifest, not the files inside them.
+- The plugin remains Node.js 20+ ESM with no external runtime dependencies. No automatic task-state migration runs. Review active grants before changing them; regenerate stale receipts against the intended commit and verifier. For a manual Codex upgrade, refresh the plugin and review both hooks in Settings.
+- The full catalog covers 163 entries and 18 CLI command groups. `npm test` runs unit, E2E and Tier 5 files serially to limit peak memory without changing test selection.
+
+### Verification scope and limitations
+
+The regression suite covers bilingual permission previews, hook payloads, missing or changed verifiers, contradictory CI, competing worker claims and archive extraction. Host verification checks Claude and Antigravity manifests with their native validators, Codex hook structure, OpenCode imports and static Cursor packaging. These checks do not run model sessions or certify a live forge. Historical transcripts are not evidence for this revision.
+
+This is a patch in the 0.3.x series, not a claim that the remaining roadmap or live comparative evaluations are complete. MIT license; see `LICENSE` and `UPSTREAM.md` for attribution.
+
 ## [0.3.1] - 2026-12-12
 
 Swarm scaling, orchestrator quota-saving, live observability, and pre-ship security hardening release building on the `v0.3.0` Pure-CLI Cross-Harness Swarm control plane.
