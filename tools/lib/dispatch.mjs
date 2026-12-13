@@ -647,42 +647,36 @@ export function parseReviewVerdictFromText(text) {
   const raw = String(text || '').trim();
   if (!raw) return { verdict: 'INCONCLUSIVE', blockers: [], summary: 'Empty reviewer output' };
 
-  // 1. Try fenced JSON block or raw JSON object
-  const jsonBlocks = [];
-  for (const m of raw.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)) {
-    jsonBlocks.push(m[1].trim());
-  }
-  if (raw.startsWith('{') && raw.endsWith('}')) jsonBlocks.push(raw);
-
-  for (const block of jsonBlocks) {
+  // The review brief asks for a terminal JSON decision. Keep standalone
+  // legacy markers, but never approve quoted, ambiguous or partial output.
+  const unknown = { verdict: 'INCONCLUSIVE', blockers: [], summary: raw.slice(0, 300) };
+  const marker = raw.match(/(?:^|\n)[ \t]*VERDICT[ \t]*[:=][ \t]*(PASS|FAIL|INCONCLUSIVE|BLOCKED)$/i);
+  let decision;
+  if (marker) {
+    decision = { verdict: marker[1] };
+  } else {
+    const fence = raw.match(/(?:^|\n)[ \t]*```(?:json)?\s*([\s\S]*?)```$/i);
     try {
-      const parsed = JSON.parse(block);
-      if (parsed && typeof parsed === 'object' && typeof parsed.verdict === 'string') {
-        const v = parsed.verdict.trim().toUpperCase();
-        if (['PASS', 'FAIL', 'INCONCLUSIVE', 'BLOCKED'].includes(v)) {
-          return {
-            verdict: v,
-            blockers: Array.isArray(parsed.blockers) ? parsed.blockers : [],
-            summary: typeof parsed.summary === 'string' ? parsed.summary : raw.slice(0, 300),
-          };
-        }
-      }
+      decision = JSON.parse(fence ? fence[1] : raw);
     } catch {
-      // continue
+      return unknown;
     }
   }
-
-  // 2. Try explicit VERDICT: PASS|FAIL|INCONCLUSIVE|BLOCKED marker
-  const marker = raw.match(/\bVERDICT\s*[:=]\s*(PASS|FAIL|INCONCLUSIVE|BLOCKED)\b/i);
-  if (marker) {
-    return {
-      verdict: marker[1].toUpperCase(),
-      blockers: [],
-      summary: raw.slice(0, 300),
-    };
+  if (typeof decision?.verdict !== 'string') return unknown;
+  const verdict = decision.verdict.trim().toUpperCase();
+  if (!['PASS', 'FAIL', 'INCONCLUSIVE', 'BLOCKED'].includes(verdict)) return unknown;
+  const { blockers = [], summary } = decision;
+  if (verdict === 'PASS') {
+    const declarations = raw.match(/"verdict"\s*:|\bVERDICT\s*[:=]/gi);
+    if (declarations?.length !== 1 || !Array.isArray(blockers) || blockers.length) {
+      return { ...unknown, blockers: Array.isArray(blockers) ? blockers : [] };
+    }
   }
-
-  return { verdict: 'INCONCLUSIVE', blockers: [], summary: raw.slice(0, 300) };
+  return {
+    verdict,
+    blockers: Array.isArray(blockers) ? blockers : [],
+    summary: typeof summary === 'string' ? summary : unknown.summary,
+  };
 }
 
 export function recordDispatchEvent(ledgerPath, event) {
@@ -971,6 +965,8 @@ function spawnMonitoredCli({
       if (lineRemainder.trim()) processJsonLine(lineRemainder.trim());
       const durationMs = Math.max(0, Date.now() - startedAt);
       const combinedErr = `${infraErrorDetail || ''}\n${stderrBuf}`.trim();
+      const message = sanitizeSecrets(finalMessage || stdoutBuf.slice(-1000));
+      const truncated = message.length > 3000 || (!finalMessage && stdoutBuf.length > 1000);
 
       let status = 'ok';
       if (spawnErr) {
@@ -990,7 +986,7 @@ function spawnMonitoredCli({
         tokens_in: toStrictPositiveOrUnavailable(tokensIn),
         tokens_out: toStrictPositiveOrUnavailable(tokensOut),
         cost_usd: toStrictPositiveOrUnavailable(costUsd),
-        final_message: sanitizeSecrets(finalMessage || stdoutBuf.slice(-1000)).slice(0, 3000),
+        final_message: truncated ? message.slice(0, 2980) + '\n[truncated]' : message,
         stderr_excerpt: sanitizeSecrets(combinedErr).slice(0, 1000),
         error: spawnErr ? spawnErr.message : infraErrorDetail || null,
       });
