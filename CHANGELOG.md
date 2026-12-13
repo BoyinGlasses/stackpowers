@@ -8,14 +8,14 @@ Stackpowers now distinguishes preparing a change from having permission to land 
 
 ### Task permissions and hooks
 
-- English and Vietnamese intake distinguish analysis, planning, review, implementation and merge preparation. A request to prepare a PR permits preparation, not a merge or deployment. Inspect `contract.authority` and `contract.scope` with `node bin/sp.mjs contract init --prompt "Get this PR ready to merge" --dry-run --json` before acting.
+- English and Vietnamese intake distinguish analysis, planning, review, implementation and merge preparation. A request to prepare a PR permits preparation, not a merge or deployment. List items under a read-only heading stay read-only. A merge or deployment that still needs consent does not grant permission to act. Inspect `contract.authority` and `contract.scope` with `node bin/sp.mjs contract init --prompt "Get this PR ready to merge" --dry-run --json` before acting.
 - Read-only proposals do not create files. Initialization preserves an active contract, including when a different output path is supplied. New generated IDs include a digest of the full request to distinguish similar prompts.
-- Codex loads its own `PreToolUse` and `Stop` handlers instead of the Claude bootstrap. Native hooks read complete events and use the tool's working directory when needed. A linked worktree can inherit the main checkout's contract. Warnings do not grant permission.
+- Codex loads its own `PreToolUse` and `Stop` handlers instead of the Claude bootstrap. Native hooks read complete events and use the tool's working directory when needed. A linked worktree can inherit the main checkout's contract. For edits across workspaces, the hook checks the event, tool directory and each destination. A local warning or disabled policy cannot override a block from another workspace.
 
 ### Verification, integration and workers
 
-- A shared verifier must observe each requested property. A passing run of one driver cannot establish coverage for a different invocation. Commit-bound evidence needs a candidate head and the matching declared verifier, including the exact test file for a single-file `node --test` command.
-- A green local CI report cannot override a failing live check. PR checks distinguish workflows, runs and candidate heads; missing or pending checks do not prove readiness. Graph reconciliation checks whether the landed commit reached the intended target.
+- A shared verifier must observe each requested property. A passing run of one driver cannot establish coverage for a different invocation. Commit-bound evidence needs a candidate head and the matching declared verifier, including the exact test file for a single-file `node --test` command. For declared script commands, the runtime and arguments must also match the receipt.
+- A green local CI report cannot override a failing live check. PR checks distinguish workflows, runs and candidate heads; missing or pending checks do not prove readiness. Live checks require the PR base to match the requested trunk. A partial page of review threads can reveal an open issue but cannot prove every thread is resolved. Graph reconciliation checks whether the landed commit reached the intended target.
 - Workers must satisfy both the contract and the task's write scope. An explicit empty task scope allows no edits. Claims identify a specific attempt, so a superseded result cannot replace a newer one. Reviewer excerpts and conflicting verdicts cannot substitute for a clear final decision.
 - Swarm merge retains worker receipts and referenced artifacts before cleanup. A conflicting destination blocks cleanup rather than replacing existing proof.
 
