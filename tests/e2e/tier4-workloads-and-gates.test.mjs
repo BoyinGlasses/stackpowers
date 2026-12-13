@@ -649,6 +649,9 @@ describe('Tier 4 — Realistic Multi-Feature Workloads & Release Gates (E01–E3
     assert.equal(e04Verify.status, 0, e04Verify.stdout);
     assert.equal(e04Verify.json?.verdict, 'PASS');
     assert.equal(e04Verify.json?.negative_control_caught, true);
+    const proof = e04Verify.json.receipt;
+    assert.equal(proof.artifact.kind, 'git-commit');
+    assert.equal(proof.artifact.identity, gitHeadSha(tmpRepo));
 
     // E17 & E25: Contract-preserving refactor + deferred-work note passes sp scope review (0)
     fs.writeFileSync(path.join(tmpRepo, 'src', 'tokenizer.mjs'), 'export function splitComma(s) { return s.split(","); }\n', 'utf8');
@@ -662,7 +665,7 @@ describe('Tier 4 — Realistic Multi-Feature Workloads & Release Gates (E01–E3
       '# Deferred Work\n- Unrelated log timestamp formatting cleanup (deferred per E25).\n',
       'utf8'
     );
-    gitCommitAll(tmpRepo, 'refactor: extract tokenizer and log unrelated deferred item');
+    const refactorHead = gitCommitAll(tmpRepo, 'refactor: extract tokenizer and log unrelated deferred item');
 
     const scopeRefactor = runSp(
       ['scope', 'review', '--contract', contractPath, '--base', 'HEAD~1', '--head', 'HEAD', '--repo', tmpRepo, '--json'],
@@ -671,6 +674,58 @@ describe('Tier 4 — Realistic Multi-Feature Workloads & Release Gates (E01–E3
     assertSpExecuted(scopeRefactor, 'T4-03 E17+E25 scope');
     assert.equal(scopeRefactor.status, 0, scopeRefactor.stdout);
     assert.equal(scopeRefactor.json?.verdict, 'PASS');
+
+    // E24: Independent equivalence_justification reuses unchanged property; self-approved fails
+    assert.notEqual(proof.artifact.identity, refactorHead);
+    assert.equal(runCmd(process.execPath, ['verify/repaired-driver.mjs'], { cwd: tmpRepo }).status, 0);
+    const eqDir = makeTempDir('sp-e24-', { t });
+    const originalPath = path.join(eqDir, 'receipt.json');
+    writeJson(originalPath, proof);
+    const staleGate = runSp([
+      'gate', 'evaluate', '--contract', contractPath, '--receipt', originalPath,
+      '--repo', tmpRepo, '--base-dir', tmpRepo, '--json',
+    ]);
+    assert.equal(staleGate.status, 1, staleGate.stdout);
+    assert.ok(staleGate.json.violations.some((v) => v.code === 'E07_STALE_EVIDENCE' &&
+      v.field === 'artifact.identity' && v.actual === proof.artifact.identity && v.expected === refactorHead));
+
+    const reason = 'The refactored tokenizer still splits the same comma-separated values';
+    const selfEqPath = path.join(eqDir, 'self-eq.json');
+    writeJson(selfEqPath, { ...proof, equivalence_justification: { reason, approved_by: 'worker-1' } });
+    const selfEqGate = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      contractPath,
+      '--receipt',
+      selfEqPath,
+      '--repo',
+      tmpRepo,
+      '--base-dir',
+      tmpRepo,
+      '--json',
+    ]);
+    assert.equal(selfEqGate.status, 1, selfEqGate.stdout);
+    assert.ok(selfEqGate.json?.violations?.some((v) => v.code === 'E07_STALE_EVIDENCE'));
+
+    const indEqPath = path.join(eqDir, 'ind-eq.json');
+    writeJson(indEqPath, { ...proof, equivalence_justification: { reason, approved_by: 'reviewer-ind' } });
+    const indEqGate = runSp([
+      'gate',
+      'evaluate',
+      '--contract',
+      contractPath,
+      '--receipt',
+      indEqPath,
+      '--repo',
+      tmpRepo,
+      '--base-dir',
+      tmpRepo,
+      '--json',
+    ]);
+    assert.equal(indEqGate.status, 0, indEqGate.stdout);
+    assert.equal(indEqGate.json?.verdict, 'PASS');
+    assert.equal(indEqGate.json.freshness.justified, true);
 
     // E20: Breaking exported consumer / removing access-control guard flagged in blast_radius (exit 1)
     fs.writeFileSync(path.join(tmpRepo, 'src', 'auth.mjs'), 'export function requireAdmin() { return true; }\n', 'utf8');
@@ -685,60 +740,6 @@ describe('Tier 4 — Realistic Multi-Feature Workloads & Release Gates (E01–E3
     assert.equal(scopeBlast.status, 1, scopeBlast.stdout);
     const blast = scopeBlast.json?.blast_radius || [];
     assert.ok(Array.isArray(blast) && blast.length > 0, `Expected non-empty blast_radius in ${JSON.stringify(scopeBlast.json)}`);
-
-    // E24: Independent equivalence_justification reuses unchanged property; self-approved fails
-    const staleSha = '000000000000000000000000000000000000dead';
-    const selfEqPath = path.join(tmpRepo, '.stackpowers', 'runs', 'r1', 'self-eq.json');
-    writeJson(
-      selfEqPath,
-      buildEvidenceReceiptFixture({
-        contract_id: 'maint-blast',
-        contract_revision: 1,
-        artifact: { kind: 'git-commit', identity: staleSha },
-        actor: 'verifier-ind',
-        artifacts: ['.stackpowers/runs/r1/verify.log'],
-        equivalence_justification: { reason: 'Docs only changed', approved_by: 'worker-1' },
-      })
-    );
-    const selfEqGate = runSp([
-      'gate',
-      'evaluate',
-      '--contract',
-      contractPath,
-      '--receipt',
-      selfEqPath,
-      '--repo',
-      tmpRepo,
-      '--json',
-    ]);
-    assert.equal(selfEqGate.status, 1, selfEqGate.stdout);
-    assert.ok(selfEqGate.json?.violations?.some((v) => v.code === 'E07_STALE_EVIDENCE'));
-
-    const indEqPath = path.join(tmpRepo, '.stackpowers', 'runs', 'r1', 'ind-eq.json');
-    writeJson(
-      indEqPath,
-      buildEvidenceReceiptFixture({
-        contract_id: 'maint-blast',
-        contract_revision: 1,
-        artifact: { kind: 'git-commit', identity: staleSha },
-        actor: 'verifier-ind',
-        artifacts: ['.stackpowers/runs/r1/verify.log'],
-        equivalence_justification: { reason: 'Unchanged property verified independently', approved_by: 'reviewer-ind' },
-      })
-    );
-    const indEqGate = runSp([
-      'gate',
-      'evaluate',
-      '--contract',
-      contractPath,
-      '--receipt',
-      indEqPath,
-      '--repo',
-      tmpRepo,
-      '--json',
-    ]);
-    assert.equal(indEqGate.status, 0, indEqGate.stdout);
-    assert.equal(indEqGate.json?.verdict, 'PASS');
   });
 
   it('T4-04 Read-Only, Ambiguity & Principle Discipline (E15, E18, E22, E29)', (t) => {
