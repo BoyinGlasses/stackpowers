@@ -85,10 +85,10 @@ Non-trivial tasks keep durable state outside chat history under `.stackpowers/` 
 
 Five rules stay active across skills and CLI gates:
 
-1. Once recorded in `contract.json`, the user's original `intent` stays immutable, separate from revisable plans and explicit `non_goals`. Unrelated problems spotted mid-task go into `deferred-work.md` instead of the active diff.
+1. Keep the user's original `intent` separate from revisable plans and explicit `non_goals`. Report unrelated findings in the reply. Write `deferred-work.md` only when task-state edits are authorized.
 2. Acceptance requires a 14-field Evidence Receipt bound to a clean `git HEAD` commit SHA (dirty trees stamp `working-tree@<HEAD>` and never satisfy commit-bound freshness), `contract_revision`, and `verifier.revision`, with in-repo artifact paths and driver-executed negative controls. `INCONCLUSIVE` and `BLOCKED` verdicts never satisfy `PASS`.
 3. `sp scope review` and `sp gate evaluate` inspect working-tree diffs or fall back to `HEAD~1..HEAD` on clean repos, rejecting out-of-scope changes, deleted or env-guarded assertions, loosened thresholds, and owner self-approval while preserving behavior-equivalent loop refactors. Two failed patches sharing the same causal premise trigger `attack-the-premise` until a passing discriminating premise test clears the lock.
-4. Read-only routes and endpoints (`investigation`, `review-only`, `plan`) do not write product code, and shipping authority steps (`accepted < merge-ready < merged < deployed`) require verified `PASS` receipts, matching CI head SHAs, and fail-closed trunk ancestry checks.
+4. A route selects a method, not a permission. A read-only proposal does not create a contract, and `merge-ready` does not authorize merging. Inspect the [contract preview](docs/cli-reference.md#preview-task-permissions) before starting work.
 5. Deterministic work runs in local `T0` Node tools, saving model turns for semantic decisions. Missing host capabilities degrade transparently or return `BLOCKED`, and unmeasured token or cost fields stay literal `"unavailable"` instead of `0`.
 
 ## Skills and CLI
@@ -115,7 +115,7 @@ Stackpowers pairs 9 progressive-disclosure skills with 28 playbooks (`playbooks/
 
 | Group | Commands | What it checks or produces |
 |---|---|---|
-| Validation, routing, and contracts | `validate`, `route-preflight`, `contract` | Unified and 5-host manifests, 2-key `SKILL.md` frontmatter, bundle link validation, Windows-safe `node` hooks, trigger overlap, English/Vietnamese classification, `<15ms` 12-field `sp contract init`. |
+| Validation, routing, and contracts | `validate`, `route-preflight`, `contract` | Unified and 5-host manifests, 2-key `SKILL.md` frontmatter, bundle link validation, Windows-safe `node` hooks, trigger overlap, English/Vietnamese intent and explicit task permissions. |
 | Verification, gates, and perf | `verify`, `evidence`, `gate`, `scope`, `perf` | Polyglot 5-phase drivers (`--runtime`, `--doctor`, `--cleanup`), route-aware `fault-probe`, `check-drift`, `statechart-check`, 14-field receipts, `<1,500 LOC` `diff-core` scope/gate checks, 7-gate `sp perf vet`. |
 | Context, budget, and gardening | `checkpoint`, `context`, `budget`, `garden` | 10-field checkpoints, bounded worker briefs, `context recall --git` (`[record]`/`[inference]`/`[unrecorded]`), `T0`–`T4` budget routing, read-only `sp garden audit` contagion & fault-cluster queues. |
 | Orchestration, shipping, and worker control | `task`, `graph`, `integration`, `ketchup`, `swarm` | Acyclic 10-state DAGs, Andon `sp graph hold`, `decisions.tsv` side-effect liveness, `<100-word` `sp ketchup` One-Way Door briefs, live `gh` PR probing (`--pr`) + Smart Rebase (`--smart-rebase`), and [cross-harness workers](playbooks/cross-harness-swarm.md). |

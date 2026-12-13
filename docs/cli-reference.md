@@ -22,7 +22,7 @@ Pass `--json` (before or after the command/subcommand; boolean flags never consu
 |---|---|---|---|
 | `validate` | `[--root <dir>] [--strict] [--json]` | Validate unified or single-host manifests (`claude`, `agy`, `codex`, `opencode`, `cursor`), release version consistency with `package.json`, 2-key `SKILL.md` frontmatter, bundle relative markdown links (`E23`), `node`-only hooks, schemas, templates, trigger overlap (`E22`), and `registry/capabilities.json`. | [manifest-validator.mjs](../tools/lib/manifest-validator.mjs) |
 | `route-preflight` | `--prompt <text> [--repo <dir>] [--root <dir>] [--host <name>] [--json]` | Run deterministic lexical trigger lint, route/rigor/endpoint classification (including read-only `endpoint: "plan"` and Vietnamese keywords), ambiguity flags (`E18`), and host capability probes (`E10`). | [trigger-lint.mjs](../tools/lib/trigger-lint.mjs) |
-| `contract` | `init --prompt <text> [--repo <dir>] [--id <id>] [--owner <name>] [--out <path>] [--dry-run] [--json]` | Scaffold a valid 12-field `.stackpowers/contract.json` from `routePreflight` in `<15ms` with zero LLM boilerplate tokens. | [contract-init.mjs](../tools/lib/contract-init.mjs) |
+| `contract` | `init --prompt <text> [--repo <dir>] [--id <id>] [--owner <name>] [--host <name>] [--out <path>] [--dry-run] [--json]` | Preview task permissions or create a new contract. An existing contract is never replaced. | [contract-init.mjs](../tools/lib/contract-init.mjs) |
 | `evidence` | `create`, `validate`, `check-freshness` (`--receipt`, `--contract`, `--repo`, `--head`, `--verifier-path`, `--verifier-rev`, `--dry-run`) | Create and validate 14-field Evidence Receipts and enforce git `HEAD` SHA, clean-tree vs `git-commit` freshness, `contract_revision`, and `verifier.revision` (`E07`). | [evidence.mjs](../tools/lib/evidence.mjs) |
 | `gate` | `evaluate --contract <path> --receipt <path> [--repo <dir>] [--diff-base <ref>] [--diff <path>] [--history <path>] [--approved-by <actor>] [--json]` | Reject `INCONCLUSIVE`/`BLOCKED` verdicts (`E31`), detect owner self-approval and polyglot test/threshold/guard weakening via [diff-core.mjs](../tools/lib/diff-core.mjs) (`E05`, `E20`), and enforce 2-fail `attack-the-premise` locks (`E03`). | [gate.mjs](../tools/lib/gate.mjs) |
 | `scope` | `review --contract <path> [--base <ref>] [--head <ref>] [--repo <dir>] [--diff <path>] [--json]` | Audit git diffs via [diff-core.mjs](../tools/lib/diff-core.mjs) for Missing/Extra/Misunderstood heuristics, out-of-scope paths, threshold weakening, and consumer arity blast radius (`E02`). | [scope-diff.mjs](../tools/lib/scope-diff.mjs) |
@@ -38,6 +38,25 @@ Pass `--json` (before or after the command/subcommand; boolean flags never consu
 | `ketchup` | `[--repo <dir>] [--contract <path>] [--checkpoint <path>] [--graph <path>] [--receipt <path>] [--out <path>] [--dry-run] [--json]` | Emit a `<100-word` operator catch-up brief with evidence artifact paths and pending **One-Way Doors** awaiting human sign-off. | [ketchup.mjs](../tools/lib/ketchup.mjs) |
 | `eval` | `list`, `run [--tier <all\|structural\|M0..M6>] [--filter <id>] [--dry-run]`, `baseline [--dry-run]`, `ablate-prose [--dry-run]` | Execute `E01`–`E32` deterministic control suites, `T0` guardrail baseline comparisons, and 3-arm `/no-prose` token/coverage ablations ([prose-ablation.mjs](../tools/lib/prose-ablation.mjs)). | [eval-runner.mjs](../tools/lib/eval-runner.mjs) |
 | `swarm` | `doctor`, `configure`, `explore`, `prepare`, `exec`, `run`, `status`, `cancel`, `steer`, `merge` | Inspect capabilities and coordinate [cross-harness workers](../playbooks/cross-harness-swarm.md). A live probe or dispatch can use model quota. Checking status does not grant merge permission. | [swarm-runner.mjs](../tools/lib/swarm-runner.mjs) |
+
+## Preview task permissions
+
+Run these previews from a checkout with no active contract. They do not save files:
+
+```sh
+node bin/sp.mjs contract init --prompt "Chỉ phân tích cách thêm thanh tìm kiếm nhanh, chưa sửa code" --repo . --dry-run --json
+node bin/sp.mjs contract init --prompt "Get this PR ready to merge" --repo . --dry-run --json
+```
+
+The first request returns `contract.endpoint: "explain"` with writes disabled. The second returns `"merge-ready"` with preparation allowed but `allow_merge: false` and `allow_deploy: false`. Inspect `contract.authority`, `contract.scope`, `clarification_needed` and any `hint` before acting. A route name alone grants nothing.
+
+Read-only requests return a proposal with `saved: false` even without `--dry-run`. For a new writable task, confirm the allowed paths before saving. If an active contract is found, inspect it and obtain approval for any revision. Changing `--out` does not bypass the active task.
+
+## Reading verification and integration results
+
+- A successful driver run proves only the properties it actually checked. If a declared verifier changed or cannot be located, restore the intended verifier or rerun it against the current commit; do not relabel an old receipt.
+- With `integration check --pr`, the live checks and any supplied `--ci` report must agree on the candidate head. A clean merge state is not CI evidence. Pending or missing checks are not a pass.
+- `MERGE_READY` is not `MERGED`. Reconcile the landed commit against the actual target branch, not the presence or absence of a worker branch.
 
 ## Core JSON Schemas (`schemas/`)
 

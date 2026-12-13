@@ -18,7 +18,7 @@ When a host lacks a capability (such as background wakeups, parallel subagents, 
 
 | Layer | Components | Responsibility |
 |---|---|---|
-| **1. Bootstrap & Lifecycle Hooks** | Host manifests (`plugin.json`, `.claude-plugin/`, `.codex-plugin/`, `package.json`), `hooks/session-start.mjs`, opt-in `hooks/gate-hook.mjs` (`PreToolUse` & `Stop`), `rules/stackpowers.md`, [using-stackpowers](../skills/using-stackpowers/SKILL.md) | Inject the compact adaptive entrypoint once per session, exit in `<10ms` (`{}`) with zero ceremony when no `.stackpowers/contract.json` is active, and hard-block dirty/stale/unauthorized commits or stops when a contract is active. |
+| **1. Bootstrap & Lifecycle Hooks** | Host manifests, session entrypoints, `hooks/gate-hook.mjs`, [using-stackpowers](../skills/using-stackpowers/SKILL.md) | Use the [host's native decisions](host-compatibility.md#native-gate-decisions) where supported. With no active contract, a valid event leaves permission decisions to the host. Advisory warnings are not approvals. |
 | **2. Capability & Knowledge** | 9 core skills (`skills/`), 28 playbooks (`playbooks/`), 20 principles + [policies.md](../principles/policies.md), 9 review lenses (`lenses/`), 7 logical roles (`roles/`), [registry/capabilities.json](../registry/capabilities.json) | Progressive-disclosure engineering methods, crisp leaf principles with Decision-Delta Citation, review lenses, authority rules, and machine-readable catalog metadata (`SKILL.md` YAML frontmatter strictly `name` + `description`). |
 | **3. Deterministic `T0` Engine** | [bin/sp.mjs](../bin/sp.mjs) and its zero-dependency modules under `tools/lib/` | Zero-dep CLI enforcement for manifest validation, `sp contract init`, unified `<1,500 LOC` `diff-core.mjs`, polyglot 5-phase `sp verify run` & route-aware `sp verify fault-probe`, `sp verify statechart-check`, `sp garden audit`, `sp perf vet`, `sp ketchup`, live `gh` PR probing + Smart Rebase, Andon `sp graph hold`, [cross-harness orchestration](../playbooks/cross-harness-swarm.md), and `E01`–`E32` + `/no-prose` evals. |
 | **4. Adapter & Integration** | [adapters/MATRIX.md](../adapters/MATRIX.md), per-host guides (`adapters/`), and 7 optional guides (`integrations/`) | Honest cross-host capability mapping across `claude`, `agy`, `codex`, `opencode`, and `cursor`, plus optional forge/browser/DB/tracker integrations. |
@@ -36,6 +36,10 @@ When a host lacks a capability (such as background wakeups, parallel subagents, 
 Stackpowers keeps durable task state outside chat context in a repository's `.stackpowers/` directory:
 - **Durable / shareable artifacts:** `contract.json` ([contract.schema.json](../schemas/contract.schema.json)), `feature-map.json` ([feature-map.json](../templates/feature-map.json)), `checkpoint.json` / `checkpoint.md` ([checkpoint.schema.json](../schemas/checkpoint.schema.json)), `task-graph.json` ([task-graph.schema.json](../schemas/task-graph.schema.json)), and `deferred-work.md` ([deferred-work.md](../templates/deferred-work.md)).
 - **Ephemeral run artifacts (`.gitignore`d):** `.stackpowers/runs/` stores per-run receipts, verifier logs, and temporary run outputs without polluting committed git history.
+
+[Contract lookup](../tools/lib/contract-root.mjs) walks up from the working directory to the repository boundary. A linked worktree without a local contract can inherit the main checkout's contract. A separate nested repository does not inherit its parent's policy. A malformed contract is not permission to start a new task.
+
+[Authority checks](../tools/lib/authority.mjs) distinguish a requested endpoint from the permissions a contract grants. Check both before dispatch. If the requested action exceeds the active task, resolve the conflict with the owner instead of reinitializing the contract or passing a broader CLI flag.
 
 ## Related Documentation
 
