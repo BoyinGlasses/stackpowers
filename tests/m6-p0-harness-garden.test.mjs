@@ -91,7 +91,7 @@ test('M2: gate-hook fast-exits in <10ms without contract.json and hard-blocks/wa
   assert.equal(pushDenied.hookSpecificOutput?.permissionDecision, 'deny');
   assert.match(pushDenied.hookSpecificOutput?.permissionDecisionReason || '', /Missing evidence receipt/i);
 
-  // SP_GATE_HOOK_MODE=warn downgrades hard-block to warning allow
+  // A warning must leave the host's permission decision untouched.
   const pushWarn = await evaluateGateHook({
     cwd: activeRepo,
     eventName: 'PreToolUse',
@@ -99,7 +99,8 @@ test('M2: gate-hook fast-exits in <10ms without contract.json and hard-blocks/wa
     host: 'claude',
     env: { SP_GATE_HOOK_MODE: 'warn' },
   });
-  assert.equal(pushWarn.hookSpecificOutput?.permissionDecision, 'allow');
+  assert.equal(pushWarn.hookSpecificOutput?.hookEventName, 'PreToolUse');
+  assert.equal(Object.hasOwn(pushWarn.hookSpecificOutput, 'permissionDecision'), false);
   assert.match(pushWarn.hookSpecificOutput?.additionalContext || '', /Gate Warning/);
 
   // Unauthorized gh pr merge blocked by E13 on Antigravity real toolCall protojson

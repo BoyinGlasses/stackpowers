@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { evaluateGateHook } from '../hooks/gate-hook.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const gate = path.join(root, 'hooks', 'gate-hook.mjs');
@@ -66,4 +67,34 @@ for (const host of ['claude', 'agy', 'codex']) {
     assert.deepEqual(write(large), neutral);
     assert.equal(fs.existsSync(path.join(cwd, 'note.txt')), false);
   });
+
+  test(host + ': warning returns context without overriding the native permission policy', (t) => {
+    const { cwd, contract } = fixture(t);
+    const event = fileWrite(host, 'note');
+    contract('review');
+    const result = invoke(host, 'PreToolUse', cwd, event, 'warn');
+    contract('review', { gate_hook_mode: 'warn' });
+    assert.deepEqual(invoke(host, 'PreToolUse', cwd, event), result);
+    if (host === 'agy') {
+      // AGY requires allow to defer to its normal policy. auto_approve would grant.
+      assert.deepEqual(result, { decision: 'allow', reason: result.reason });
+      assert.match(result.reason, /Gate Warning.*E15/);
+    } else {
+      const context = result.hookSpecificOutput?.additionalContext;
+      assert.match(context, /Gate Warning.*E15/);
+      assert.deepEqual(result, { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: context } });
+    }
+  });
 }
+
+test('OpenCode: warning is advisory, never an explicit tool grant', async (t) => {
+  const { cwd, contract } = fixture(t);
+  contract('review');
+  const event = { cwd, host: 'opencode', eventName: 'PreToolUse', input: { tool: 'write', args: { filePath: 'note.txt' } } };
+  const block = await evaluateGateHook({ ...event, env: {} });
+  assert.equal(block.blocked, true);
+  assert.equal(block.allow, false);
+  const warn = await evaluateGateHook({ ...event, env: { SP_GATE_HOOK_MODE: 'warn' } });
+  assert.match(warn.warning, /Gate Warning.*E15/);
+  assert.deepEqual(warn, { blocked: false, warning: warn.warning });
+});

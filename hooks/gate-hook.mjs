@@ -925,10 +925,11 @@ function formatHookVerdict({ host, eventName, mode, reason }) {
   if (mode === 'warn') {
     const warnMsg = `[Stackpowers Gate Warning] ${reason}`;
     if (host === 'opencode') {
-      return { allow: true, blocked: false, warning: warnMsg };
+      return { blocked: false, warning: warnMsg };
     }
     if (host === 'agy') {
       if (eventName === 'PreToolUse' || eventName === 'Stop') {
+        // Antigravity delegates to native policy on allow; auto_approve would grant.
         return { decision: 'allow', reason: warnMsg };
       }
       return { decision: '', reason: warnMsg };
@@ -937,7 +938,6 @@ function formatHookVerdict({ host, eventName, mode, reason }) {
       return {
         hookSpecificOutput: {
           hookEventName: 'PreToolUse',
-          ...(host === 'codex' ? {} : { permissionDecision: 'allow' }),
           additionalContext: warnMsg,
         },
       };
