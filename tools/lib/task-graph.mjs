@@ -1356,6 +1356,10 @@ export function transitionTask({
   node.owner = nextOwner ?? null;
   node.branch = nextBranch;
   node.worktree = nextWorktree ?? null;
+  if (to === 'MERGED') {
+    node.merged_into = effectiveTrunk;
+    node.merged_sha = branchSha;
+  }
   if (isNonEmptyString(evidenceRef)) {
     node.evidence_ref = evidenceRef.trim();
   }
@@ -1420,6 +1424,9 @@ export function reconcileGraph(graph, { repoDir = null, baseDir = null } = {}) {
 
   for (const node of graph.nodes) {
     const nodeIssues = [];
+    if (node.state === 'MERGED' && !absRepo) {
+      nodeIssues.push({ code: 'EVIDENCE_STALE', message: 'Cannot verify target inclusion without a repository.' });
+    }
     let nodeRepoDir = absRepo;
     if (isNonEmptyString(node.worktree) && ACTIVE_BRANCH_STATES.has(node.state)) {
       const wtAbs = path.isAbsolute(node.worktree.trim())
@@ -1536,18 +1543,14 @@ export function reconcileGraph(graph, { repoDir = null, baseDir = null } = {}) {
 
             if (absRepo && nodeRepoDir && !(isNonEmptyString(node.branch) && !branchSha && node.state !== 'MERGED')) {
               let effectiveHeadSha = branchSha;
-              if (node.state === 'MERGED' && !branchSha) {
-                const receiptIdentity = isNonEmptyString(rLoaded.data?.artifact?.identity)
-                  ? rLoaded.data.artifact.identity.trim()
-                  : '';
-                if (/^[0-9a-f]{7,64}$/i.test(receiptIdentity)) {
-                  const targetTrunk = isNonEmptyString(graph.integration_branch)
-                    ? graph.integration_branch.trim()
-                    : null;
-                  const mergedRef = targetTrunk && resolveGitRefSha(nodeRepoDir, targetTrunk) ? targetTrunk : 'HEAD';
-                  if (isCommitAncestor(nodeRepoDir, receiptIdentity, mergedRef)) {
-                    effectiveHeadSha = receiptIdentity;
-                  }
+              if (node.state === 'MERGED') {
+                // Older graphs only have the source branch or the receipt. Never
+                // substitute the checkout for an unknown or missing target.
+                const target = node.merged_into ?? graph.integration_branch ?? 'main';
+                effectiveHeadSha = node.merged_sha ?? branchSha ?? rLoaded.data.artifact.identity;
+                if (!/^[0-9a-f]{7,64}$/i.test(effectiveHeadSha) ||
+                    !isCommitAncestor(nodeRepoDir, effectiveHeadSha, target)) {
+                  nodeIssues.push({ code: 'EVIDENCE_STALE', message: `Merged head is not included in trunk "${target}".` });
                 }
               }
               const fresh = checkFreshness({
