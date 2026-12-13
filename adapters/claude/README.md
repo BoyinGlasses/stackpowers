@@ -12,6 +12,10 @@
 - [`hooks/session-start.mjs`](../../hooks/session-start.mjs) — Emits **only** `hookSpecificOutput` (`hookEventName: "SessionStart"`, `additionalContext`) to avoid Claude Code's duplicate `additional_context` bug.
 - [`skills/using-stackpowers/SKILL.md`](../../skills/using-stackpowers/SKILL.md) — Adaptive router loaded cleanly without custom YAML frontmatter fields.
 
+## Local lifecycle gates
+
+`PreToolUse` reports a denial in `hookSpecificOutput.permissionDecision`. A warning supplies only context, leaving Claude Code to enforce its own permissions. `Stop` can request one continuation when a writable task lacks evidence. See [native gate decisions](../../docs/host-compatibility.md#native-gate-decisions).
+
 ## 8-Area Capability Mapping (`05-catalog-and-packaging.md`)
 
 | Area | Claude Code (`claude`) Behavior | Verified Scope & Caveats |
@@ -23,7 +27,7 @@
 | **5. Checkpoints & Compaction (`checkpoint`)** | `SessionStart` `compact` re-injects bootstrap context; durable 10-field state saved via `sp checkpoint` & `sp context`. | Always run `sp checkpoint reconcile --strict` after compaction or worker replacement (`E08`). |
 | **6. Runtime Verification (`verification`)** | Local Node `>=20` ESM `sp verify run`, `sp gate evaluate`, `sp scope review`, and `node --test`. | Avoid bare `bash`, `python3`, `jq`, or `bun` on Windows (`System32\bash.exe` WSL stub, broken Store `python3` alias). |
 | **7. CI / PR Authorization (`ci`)** | Local `git` and `gh` CLI when authenticated (`sp route-preflight` probes `git` and `gh`). | Remote GitHub/GitLab forge PR/CI integration remains unverified offline; never advance `accepted` -> `merge-ready` -> `merged` -> `deployed` without explicit authority and current head checks (`E13`). |
-| **8. Events / Wakeups (`wakeup`)** | Session-scoped `SessionStart` hook only. | `background_wake_daemon: false`; `sp route-preflight` sets `clarification_needed: true` for unattended/overnight loops (`E10`). |
+| **8. Events / Wakeups (`wakeup`)** | Session-scoped `SessionStart`, `PreToolUse` and `Stop` hooks. | `background_wake_daemon: false`; `sp route-preflight` sets `clarification_needed: true` for unattended/overnight loops (`E10`). |
 
 ## Windows & `E10` Fallback Notes
 - All hooks and deterministic CLI tools execute directly via `node` (`>=20`, tested on `v26.8.1`), eliminating Windows `bash`/`python3`/`jq` traps.
