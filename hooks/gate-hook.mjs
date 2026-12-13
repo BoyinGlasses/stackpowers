@@ -2,11 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isReadOnlyContract, isMergeAuthorized, resolveAuthority } from '../tools/lib/authority.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 
-const READ_ONLY_ENDPOINTS = new Set(['explain', 'plan', 'review']);
-const VERIFIED_ENDPOINTS = new Set(['implement-and-verify', 'accepted', 'merge-ready', 'merged', 'deployed']);
 const NON_CONTINUABLE_STOP_REASONS = new Set([
   'ERROR',
   'USER_CANCELED',
@@ -137,7 +136,7 @@ function isFileWriteToolName(toolName) {
 
 function extractTargetWritePaths(args, baseDir) {
   const paths = [];
-  for (const key of ['file_path', 'filePath', 'path', 'Path', 'TargetFile', 'target_file']) {
+  for (const key of ['file_path', 'filePath', 'path', 'Path', 'TargetFile', 'target_file', 'notebook_path', 'notebookPath']) {
     if (typeof args?.[key] === 'string' && args[key].trim()) {
       paths.push(path.resolve(baseDir, args[key].trim()));
     }
@@ -150,11 +149,6 @@ function extractTargetWritePaths(args, baseDir) {
     }
   }
   return paths;
-}
-
-function isDeferredWorkFile(absPath, repoRoot) {
-  const rel = path.relative(repoRoot, absPath).replace(/\\/g, '/');
-  return rel === '.stackpowers/deferred-work.md' || rel === 'deferred-work.md';
 }
 
 function resolveLinkedWorktreeMainRoot(worktreeDir) {
@@ -462,31 +456,6 @@ function parseEventFlag(argv) {
     if (argv[i].startsWith('--event=')) return argv[i].slice('--event='.length);
   }
   return null;
-}
-
-function readStdinJsonSync() {
-  if (process.stdin.isTTY) return {};
-  try {
-    const chunks = [];
-    const buf = Buffer.alloc(4096);
-    while (true) {
-      let bytesRead = 0;
-      try {
-        bytesRead = fs.readSync(0, buf, 0, buf.length, null);
-      } catch (err) {
-        if (err && (err.code === 'EAGAIN' || err.code === 'EOF')) break;
-        break;
-      }
-      if (bytesRead <= 0) break;
-      chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
-      if (chunks.length > 64) break;
-    }
-    if (chunks.length === 0) return {};
-    const raw = Buffer.concat(chunks).toString('utf8').trim();
-    return raw ? JSON.parse(raw) : {};
-  } catch {
-    return {};
-  }
 }
 
 const RECEIPT_FILE_RE = /(?:receipt|evidence).*\.json$/i;
@@ -919,25 +888,6 @@ export function findLatestReceiptPath(repoDir) {
   return scored[0]?.filePath ?? null;
 }
 
-function isReadOnlyContract(contract) {
-  if (READ_ONLY_ENDPOINTS.has(String(contract?.endpoint || '').trim())) return true;
-  if (typeof contract?.authority === 'string' && READ_ONLY_ENDPOINTS.has(contract.authority.trim())) return true;
-  if (contract?.authority?.allow_write === false) return true;
-  if (contract?.scope?.forbidden_writes === true) return true;
-  return false;
-}
-
-function isMergeAuthorized(contract) {
-  if (typeof contract?.authority === 'object' && contract.authority !== null) {
-    return contract.authority.allow_merge === true;
-  }
-  if (typeof contract?.authority === 'string') {
-    const norm = contract.authority.trim();
-    return norm === 'merged' || norm === 'deployed';
-  }
-  return false;
-}
-
 export function formatAllowVerdict(host, eventName) {
   if (host === 'agy' && (eventName === 'PreToolUse' || eventName === 'Stop')) {
     return { decision: 'allow' };
@@ -950,10 +900,11 @@ function formatHookVerdict({ host, eventName, mode, reason }) {
   if (mode === 'warn') {
     const warnMsg = `[Stackpowers Gate Warning] ${reason}`;
     if (host === 'opencode') {
-      return { allow: true, blocked: false, warning: warnMsg };
+      return { blocked: false, warning: warnMsg };
     }
     if (host === 'agy') {
       if (eventName === 'PreToolUse' || eventName === 'Stop') {
+        // Antigravity delegates to native policy on allow; auto_approve would grant.
         return { decision: 'allow', reason: warnMsg };
       }
       return { decision: '', reason: warnMsg };
@@ -962,7 +913,6 @@ function formatHookVerdict({ host, eventName, mode, reason }) {
       return {
         hookSpecificOutput: {
           hookEventName: 'PreToolUse',
-          ...(host === 'codex' ? {} : { permissionDecision: 'allow' }),
           additionalContext: warnMsg,
         },
       };
@@ -1001,14 +951,14 @@ function formatHookVerdict({ host, eventName, mode, reason }) {
 function loadActiveContract(repoRoot) {
   if (!repoRoot) return null;
   const contractPath = path.join(repoRoot, '.stackpowers', 'contract.json');
-  if (!fs.existsSync(contractPath)) return null;
-  try {
-    const contract = JSON.parse(fs.readFileSync(contractPath, 'utf8'));
-    if (!contract || typeof contract !== 'object' || contract.active === false) return null;
-    return { contract, repoRoot };
-  } catch {
-    return null;
+  const contract = JSON.parse(fs.readFileSync(contractPath, 'utf8'));
+  if (contract?.active === false) return null;
+  // Endpoint-only and legacy authority-only contracts are still supported.
+  // A file found but unreadable or incomplete is not an absent policy.
+  if ((!contract?.endpoint && !contract?.authority) || !resolveAuthority({ contract }).ok) {
+    throw new Error('Invalid contract authority');
   }
+  return { contract, repoRoot };
 }
 
 export async function evaluateGateHook({
@@ -1018,38 +968,60 @@ export async function evaluateGateHook({
   host = 'claude',
   env = process.env,
 } = {}) {
-  const allowPayload = formatAllowVerdict(host, eventName);
-  const effectiveCwd = extractHookCwd(input, cwd);
   const rawMode = String(env.SP_GATE_HOOK_MODE || '').trim().toLowerCase();
-  if (rawMode === 'off' || rawMode === '0' || rawMode === 'disabled') {
-    return allowPayload;
+  if (rawMode === 'off' || rawMode === '0' || rawMode === 'disabled' ||
+      (eventName === 'Stop' && shouldBypassStopGate(host, input))) {
+    return formatAllowVerdict(host, eventName);
   }
+  try {
+    const effectiveCwd = extractHookCwd(input, cwd);
+    return await evaluateEvent({ effectiveCwd, eventName, input, host, rawMode });
+  } catch {
+    // OpenCode calls the evaluator directly; CLI hosts need the same safe verdict.
+    return formatHookVerdict({
+      host, eventName, mode: rawMode,
+      reason: 'E15/E31: Unable to evaluate the gate. Check .stackpowers/contract.json and the hook context.',
+    });
+  }
+}
+
+async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode }) {
+  const allowPayload = formatAllowVerdict(host, eventName);
+  const baseContractHit = loadActiveContract(findContractRepoRoot(effectiveCwd));
+  const invalidInput = () => {
+    const mode = String(baseContractHit?.contract.gate_hook_mode || '').trim().toLowerCase();
+    if (mode === 'off') return allowPayload;
+    return formatHookVerdict({
+      host, eventName, mode: mode === 'warn' ? mode : rawMode,
+      reason: 'E15/E31: Invalid hook input. Retry with a complete event and tool context.',
+    });
+  };
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return invalidInput();
 
   if (eventName === 'PreToolUse') {
     const { toolName, args } = host === 'codex' ? nativeCodexTool(input) : extractHookToolAndArgs(input);
     const commandEntries = [];
+    const toolCwd = args.cwd ?? args.Cwd;
+    const entryCwd = typeof toolCwd === 'string' && toolCwd.trim() ? path.resolve(effectiveCwd, toolCwd.trim()) : effectiveCwd;
     for (const key of ['command', 'CommandLine', 'commandLine', 'cmd']) {
       if (typeof args?.[key] === 'string' && args[key].trim()) {
-        const entryCwd = typeof args?.cwd === 'string' && args.cwd.trim() ? path.resolve(effectiveCwd, args.cwd.trim()) : effectiveCwd;
         commandEntries.push({ command: args[key].trim(), cwd: entryCwd });
         break;
       }
     }
     for (const verifyKey of ['verify', 'verify_cmd']) {
       if (typeof args?.[verifyKey] === 'string' && args[verifyKey].trim()) {
-        const entryCwd = typeof args?.cwd === 'string' && args.cwd.trim() ? path.resolve(effectiveCwd, args.cwd.trim()) : effectiveCwd;
         commandEntries.push({ command: args[verifyKey].trim(), cwd: entryCwd });
       }
     }
     if (Array.isArray(args?.commands)) {
-      const topBatchCwd = typeof args?.cwd === 'string' && args.cwd.trim() ? path.resolve(effectiveCwd, args.cwd.trim()) : effectiveCwd;
       for (const item of args.commands) {
         if (typeof item === 'string' && item.trim()) {
-          commandEntries.push({ command: item.trim(), cwd: topBatchCwd });
+          commandEntries.push({ command: item.trim(), cwd: entryCwd });
         } else if (item && typeof item === 'object') {
           const c = item.command ?? item.cmd;
           if (typeof c === 'string' && c.trim()) {
-            const icwd = typeof item.cwd === 'string' && item.cwd.trim() ? path.resolve(topBatchCwd, item.cwd.trim()) : topBatchCwd;
+            const icwd = typeof item.cwd === 'string' && item.cwd.trim() ? path.resolve(entryCwd, item.cwd.trim()) : entryCwd;
             commandEntries.push({ command: c.trim(), cwd: icwd });
           }
         }
@@ -1057,20 +1029,22 @@ export async function evaluateGateHook({
     }
 
     const isWriteTool = isFileWriteToolName(toolName);
-    const baseContractHit = loadActiveContract(findContractRepoRoot(effectiveCwd));
-
-    // Fast <5ms zero-ceremony exit when no active contract exists in cwd/ancestors and command does not hop directories
-    const mayHopDirectory = commandEntries.some((e) => /\b(?:cd|chdir|set-location|push-location|sl)\b|-C\b|--work-tree/i.test(e.command));
-    if (!baseContractHit && !mayHopDirectory) {
-      if (!isWriteTool) return allowPayload;
-      const writeTargets = extractTargetWritePaths(args, effectiveCwd);
-      const targetHit = writeTargets.map((p) => loadActiveContract(findContractRepoRoot(path.dirname(p)))).find(Boolean);
-      if (!targetHit) return allowPayload;
+    const writeTargets = isWriteTool ? extractTargetWritePaths(args, entryCwd) : [];
+    // Command-only events are a supported legacy shape. A named shell still
+    // needs a command and a file mutation needs an identifiable target.
+    if ((!toolName && commandEntries.length === 0) ||
+        (/^(?:bash|powershell|run_command)$/i.test(toolName) && commandEntries.length === 0) ||
+        (isWriteTool && writeTargets.length === 0)) {
+      return invalidInput();
     }
+
+    const mayHopDirectory = commandEntries.some((e) =>
+      e.cwd !== effectiveCwd || /\b(?:cd|chdir|set-location|push-location|sl)\b|-C\b|--work-tree/i.test(e.command),
+    );
+    if (!baseContractHit && !mayHopDirectory && !isWriteTool) return allowPayload;
 
     // 1. E15 Read-only contract check on direct file-mutating tools
     if (isWriteTool) {
-      const writeTargets = extractTargetWritePaths(args, effectiveCwd);
       const hit =
         baseContractHit ||
         writeTargets.map((p) => loadActiveContract(findContractRepoRoot(path.dirname(p)))).find(Boolean);
@@ -1081,16 +1055,12 @@ export async function evaluateGateHook({
       const mode = rawMode === 'warn' || contractMode === 'warn' ? 'warn' : 'block';
 
       if (isReadOnlyContract(contract)) {
-        const allExemptDeferred =
-          writeTargets.length > 0 && writeTargets.every((p) => isDeferredWorkFile(p, repoRoot));
-        if (!allExemptDeferred) {
-          return formatHookVerdict({
-            host,
-            eventName,
-            mode,
-            reason: `E15: Active contract "${contract.id || 'current'}" is read-only (endpoint=${contract.endpoint}); file modification via ${toolName || 'write tool'} is forbidden.`,
-          });
-        }
+        return formatHookVerdict({
+          host,
+          eventName,
+          mode,
+          reason: `E15: Active contract "${contract.id || 'current'}" is read-only (endpoint=${contract.endpoint}); file modification via ${toolName || 'write tool'} is forbidden.`,
+        });
       }
 
       // E09 orchestrator-no-worker-code: block direct product edits in main repoRoot while active worker worktrees own slices
@@ -1257,15 +1227,13 @@ export async function evaluateGateHook({
   }
 
   if (eventName === 'Stop') {
-    if (shouldBypassStopGate(host, input)) return allowPayload;
-    const hit = loadActiveContract(findContractRepoRoot(effectiveCwd));
-    if (!hit) return allowPayload;
-    const { contract, repoRoot } = hit;
+    if (!baseContractHit) return allowPayload;
+    const { contract, repoRoot } = baseContractHit;
     const contractMode = String(contract.gate_hook_mode || '').trim().toLowerCase();
     if (contractMode === 'off') return allowPayload;
     const mode = rawMode === 'warn' || contractMode === 'warn' ? 'warn' : 'block';
 
-    if (isReadOnlyContract(contract) || !VERIFIED_ENDPOINTS.has(contract.endpoint)) {
+    if (isReadOnlyContract(contract)) {
       return allowPayload;
     }
 
@@ -1335,42 +1303,34 @@ export async function evaluateGateHook({
   return allowPayload;
 }
 
-// The legacy synchronous reader truncates at ~256 KiB. Native patches
-// can exceed that size; consume stdin through EOF before evaluating.
-async function readCodexInput() {
-  if (process.stdin.isTTY) return {};
-  let raw = '';
-  process.stdin.setEncoding('utf8');
-  for await (const chunk of process.stdin) raw += chunk;
+// All hosts can send large events. Decode UTF-8 across chunks and read to EOF.
+async function readHookInput() {
+  if (process.stdin.isTTY) return null;
   try {
+    let raw = '';
+    process.stdin.setEncoding('utf8');
+    for await (const chunk of process.stdin) raw += chunk;
     return JSON.parse(raw);
   } catch {
-    return {};
+    return null;
   }
 }
 
 export async function main(argv = process.argv, env = process.env) {
   const host = detectHost(argv, env);
-  const input = host === 'codex' ? await readCodexInput() : readStdinJsonSync();
+  const input = await readHookInput();
   const eventName =
     parseEventFlag(argv) ||
     input?.hook_event_name ||
     input?.hookEventName ||
-    input?.event ||
-    'Stop';
-
-  try {
-    const payload = await evaluateGateHook({
-      cwd: process.cwd(),
-      eventName,
-      input,
-      host,
-      env,
-    });
-    writeAndExit(payload);
-  } catch {
-    writeAndExit(formatAllowVerdict(host, eventName));
+    input?.event;
+  if (eventName !== 'PreToolUse' && eventName !== 'Stop') {
+    process.stderr.write('Stackpowers: missing or unsupported hook event.\n');
+    process.exitCode = 2;
+    return;
   }
+
+  writeAndExit(await evaluateGateHook({ eventName, input, host, env }));
 }
 
 const isDirectExecution =

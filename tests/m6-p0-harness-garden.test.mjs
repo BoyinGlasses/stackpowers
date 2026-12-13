@@ -91,7 +91,7 @@ test('M2: gate-hook fast-exits in <10ms without contract.json and hard-blocks/wa
   assert.equal(pushDenied.hookSpecificOutput?.permissionDecision, 'deny');
   assert.match(pushDenied.hookSpecificOutput?.permissionDecisionReason || '', /Missing evidence receipt/i);
 
-  // SP_GATE_HOOK_MODE=warn downgrades hard-block to warning allow
+  // A warning must leave the host's permission decision untouched.
   const pushWarn = await evaluateGateHook({
     cwd: activeRepo,
     eventName: 'PreToolUse',
@@ -99,7 +99,8 @@ test('M2: gate-hook fast-exits in <10ms without contract.json and hard-blocks/wa
     host: 'claude',
     env: { SP_GATE_HOOK_MODE: 'warn' },
   });
-  assert.equal(pushWarn.hookSpecificOutput?.permissionDecision, 'allow');
+  assert.equal(pushWarn.hookSpecificOutput?.hookEventName, 'PreToolUse');
+  assert.equal(Object.hasOwn(pushWarn.hookSpecificOutput, 'permissionDecision'), false);
   assert.match(pushWarn.hookSpecificOutput?.additionalContext || '', /Gate Warning/);
 
   // Unauthorized gh pr merge blocked by E13 on Antigravity real toolCall protojson
@@ -204,7 +205,7 @@ test('M2: gate-hook enforces E15 write-tool blocks, quoted-arg safety, subdirect
   execFileSync('git', ['add', '-A'], { cwd: subRepo, stdio: 'ignore' });
   execFileSync('git', ['commit', '-m', 'chore: init subrepo'], { cwd: subRepo, stdio: 'ignore' });
 
-  // 1. Read-only review contract blocks Edit/write_file/MCP apply_edits (E15), but allows .stackpowers/deferred-work.md (E25)
+  // 1. Read-only review forbids state writes as well as product writes (E15/E25).
   fs.writeFileSync(
     path.join(subRepo, '.stackpowers', 'contract.json'),
     JSON.stringify(
@@ -248,6 +249,18 @@ test('M2: gate-hook enforces E15 write-tool blocks, quoted-arg safety, subdirect
   assert.equal(agyMcpWriteDenied.decision, 'deny');
   assert.match(agyMcpWriteDenied.reason || '', /E15/);
 
+  const deferredDenied = await evaluateGateHook({
+    cwd: subRepo,
+    eventName: 'PreToolUse',
+    input: { tool_name: 'Write', tool_input: { file_path: '.stackpowers/deferred-work.md', content: '- DW-1' } },
+    host: 'claude',
+  });
+  assert.equal(deferredDenied.hookSpecificOutput?.permissionDecision, 'deny');
+  assert.match(deferredDenied.hookSpecificOutput.permissionDecisionReason, /E15/);
+
+  fs.writeFileSync(path.join(subRepo, '.stackpowers', 'contract.json'), JSON.stringify(
+    sampleContract({ scope: { allowed_paths: ['.stackpowers/deferred-work.md'] } }),
+  ));
   const deferredAllowed = await evaluateGateHook({
     cwd: subRepo,
     eventName: 'PreToolUse',
