@@ -457,7 +457,7 @@ async function main() {
         process.exit(2);
       }
       const rootDir = requireNonEmptyFlag(flags, 'root', jsonMode, 'route-preflight') || DEFAULT_ROOT;
-      const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'route-preflight');
+      const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'route-preflight') || process.cwd();
       const host = requireNonEmptyFlag(flags, 'host', jsonMode, 'route-preflight');
       const res = routePreflight({ prompt: flags.prompt, repoDir, rootDir, host });
       emit(res, jsonMode, [

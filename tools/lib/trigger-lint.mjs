@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { endpointRank, resolveAuthority } from './authority.mjs';
+import { findContractRepoRoot } from './contract-root.mjs';
 
 const STOPWORDS = new Set([
   'a', 'an', 'and', 'are', 'as', 'at', 'be', 'based', 'by', 'for', 'from',
@@ -990,9 +991,11 @@ function boundToActiveContract(request, repoDir) {
   if (!repoDir) return request;
   let contract;
   try {
-    contract = JSON.parse(fs.readFileSync(path.join(repoDir, '.stackpowers', 'contract.json'), 'utf8'));
-  } catch (error) {
-    if (error.code === 'ENOENT') return request;
+    const root = findContractRepoRoot(repoDir);
+    if (!root) return request;
+    contract = JSON.parse(fs.readFileSync(path.join(root, '.stackpowers', 'contract.json'), 'utf8'));
+  } catch {
+    // Ambiguous repository metadata or a vanished contract cannot authorize a new task.
   }
   if (contract?.active === false) return request;
   const limit = resolveAuthority({ contract });

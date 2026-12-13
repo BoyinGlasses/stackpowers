@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { evaluateGateHook } from '../hooks/gate-hook.mjs';
+import { evaluateGateHook, findContractRepoRoot } from '../hooks/gate-hook.mjs';
 import { resolveAuthority } from '../tools/lib/integration.mjs';
 import { initContract } from '../tools/lib/contract-init.mjs';
 import { routePreflight } from '../tools/lib/trigger-lint.mjs';
@@ -282,6 +282,62 @@ test('new IDs bind the full request; reinitialization cannot silently replace a 
   const collision = initContract({ prompt: prefix + 'imports', repoDir: another, outPath: existing });
   assert.equal(collision.exitCode, 2);
   assert.equal(fs.readFileSync(existing, 'utf8'), 'user data');
+});
+
+for (const kind of ['nested', 'linked']) {
+  test('an active review remains read-only from a ' + kind + ' repo path', (t) => {
+    const parent = fixture(t);
+    const child = kind === 'nested' ? path.join(parent, 'src') : fixture(t);
+    fs.mkdirSync(child, { recursive: true });
+    if (kind === 'linked') {
+      // Model a linked Git directory, without executing Git or using the caller's repository.
+      const gitDir = path.join(parent, '.git', 'worktrees', 'linked');
+      fs.mkdirSync(gitDir, { recursive: true });
+      fs.writeFileSync(path.join(child, '.git'), 'gitdir: ' + gitDir + '\n');
+      fs.writeFileSync(path.join(gitDir, 'commondir'), '../..\n');
+    }
+    const file = installFixture(parent, cli(parent, 'Review this plugin').contract);
+    const before = fs.readFileSync(file);
+    assert.equal(findContractRepoRoot(child), parent);
+    const prompt = 'Fix the bug in src/parser.js';
+    const preview = cli(child, prompt);
+    assert.equal(preview.contract.authority.allow_write, false);
+    assert.equal(preview.clarification_needed, true);
+    assert.equal(routePreflight({ prompt, repoDir: child, skipHostProbe: true }).write_allowed, false);
+    const attempt = cli(child, prompt, { dry: false, status: 2 });
+    assert.equal(attempt.saved, false);
+    assert.equal(fs.existsSync(path.join(child, '.stackpowers')), false);
+    assert.deepEqual(fs.readFileSync(file), before);
+  });
+}
+
+test('uncertain repository metadata cannot authorize a new task; a separate repo stays independent', (t) => {
+  const repo = fixture(t);
+  installFixture(repo, { endpoint: 'review', authority: 'read-only' });
+  const child = path.join(repo, 'project');
+  fs.mkdirSync(child);
+  const prompt = 'Fix the bug in src/parser.js';
+  const metadata = path.join(child, '.git');
+  fs.writeFileSync(metadata, 'unreadable link');
+  const blocked = initContract({ repoDir: child, prompt });
+  assert.equal(blocked.saved, false);
+  assert.equal(blocked.exitCode, 2);
+  assert.equal(blocked.contract.authority.allow_write, false);
+  fs.unlinkSync(metadata);
+  fs.mkdirSync(metadata);
+  const fresh = initContract({ repoDir: child, prompt, dryRun: true });
+  assert.equal(fresh.contract.authority.allow_write, true);
+  assert.equal(fresh.clarification_needed, false);
+});
+
+test('route-preflight without --repo respects the current active task', (t) => {
+  const repo = fixture(t);
+  installFixture(repo, { endpoint: 'review', authority: 'read-only' });
+  const res = spawnSync(process.execPath, [
+    sp, 'route-preflight', '--prompt', 'Fix the bug in src/parser.js', '--json',
+  ], { cwd: repo, encoding: 'utf8', timeout: 15000 });
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(JSON.parse(res.stdout).write_allowed, false);
 });
 
 test('E28: the same search feature keeps its goal and changes proof with context', (t) => {
