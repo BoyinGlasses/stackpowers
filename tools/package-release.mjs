@@ -58,7 +58,7 @@ function usageText() {
     '  --out <dir>        Output directory for staged bundles (default: <root>/dist)',
     '  --version <ver>    Require this exact package.json version before staging',
     '  --host <target>    Target bundle: all|unified|claude|agy|codex|opencode|cursor (default: all)',
-    '  --verify-hosts     Run live claude/agy strict plugin validators and OpenCode ESM check',
+    '  --verify-hosts     Check host manifests and OpenCode import; no live model sessions',
     '  --json             Emit structured JSON output',
     '  --help, -h         Show this help message and exit 0',
   ].join('\n');
@@ -413,51 +413,6 @@ function readGitCommit(rootDir) {
   }
 }
 
-function readSupportStatuses(rootDir) {
-  const statuses = {
-    claude: 'manifest-and-hook-validated',
-    agy: 'live-tested',
-    codex: 'live-tested',
-    opencode: 'unverified-live',
-    cursor: 'unsupported',
-  };
-  const matrixPath = path.join(rootDir, 'adapters', 'MATRIX.md');
-  if (fs.existsSync(matrixPath)) {
-    const text = fs.readFileSync(matrixPath, 'utf8');
-    if (/\*\*OpenCode[^|]*\|\s*[^|]*\|\s*`([^`]+)`/i.test(text)) {
-      statuses.opencode = RegExp.$1;
-    }
-    if (/\*\*Cursor[^|]*\|\s*[^|]*\|\s*`([^`]+)`/i.test(text)) {
-      statuses.cursor = RegExp.$1;
-    }
-    for (const [label, key] of [
-      ['Claude Code', 'claude'],
-      ['Antigravity', 'agy'],
-      ['Codex CLI', 'codex'],
-    ]) {
-      const re = new RegExp(`\\*\\*${label}[^|]*\\|\\s*[^|]*\\|\\s*\`([^\`]+)\``, 'i');
-      const m = text.match(re);
-      if (m) statuses[key] = m[1];
-    }
-  }
-
-  // E10 honesty guard: never emit live-tested for a host whose recorded live session was BLOCKED/FAIL
-  const summaryPath = path.join(rootDir, 'evals', 'transcripts', 'summary.json');
-  if (fs.existsSync(summaryPath)) {
-    try {
-      const summary = JSON.parse(fs.readFileSync(summaryPath, 'utf8'));
-      const claudeVerdict = summary?.hosts?.claude?.verdict;
-      if (claudeVerdict && claudeVerdict !== 'PASS' && statuses.claude === 'live-tested') {
-        statuses.claude = 'manifest-and-hook-validated';
-      }
-    } catch {
-      // Ignore unreadable summary and keep MATRIX.md / default status
-    }
-  }
-
-  return statuses;
-}
-
 function resolveHostBinary(name) {
   const candidates = [];
   if (process.platform === 'win32') {
@@ -493,7 +448,7 @@ function runHostVerifier(host, hostDir) {
     if (!parsed?.success || errors.length > 0 || warnings.length > 0 || findings.length > 0) {
       throw new Error(`Claude plugin validate failed: ${stdout}`);
     }
-    return { ok: true, validator: bin, findingsCount: 0 };
+    return { ok: true, validator: 'claude', findingsCount: 0 };
   }
 
   if (host === 'agy') {
@@ -514,7 +469,7 @@ function runHostVerifier(host, hostDir) {
     if (findings.length > 0) {
       throw new Error(`Antigravity plugin validate reported findings: ${stdout}`);
     }
-    return { ok: true, validator: bin, findingsCount: 0 };
+    return { ok: true, validator: 'agy', findingsCount: 0 };
   }
 
   if (host === 'opencode') {
@@ -700,7 +655,6 @@ export function packageRelease({
     };
   }
 
-  const supportStatuses = readSupportStatuses(resolvedRoot);
   const hostsMeta = {};
   const stagers = {
     claude: stageClaudeBundle,
@@ -741,7 +695,9 @@ export function packageRelease({
       staged: true,
       dir: hostDir,
       relDir: `hosts/${h}`,
-      supportStatus: supportStatuses[h] || 'unknown',
+      // Historical CLI compatibility label, not a live-session result for this build.
+      supportStatus: h === 'claude' ? 'manifest-and-hook-validated' : 'unverified-live',
+      liveSession: 'not-run',
       fileCount: stats.fileCount,
       digest: stats.digest,
     };
@@ -768,16 +724,20 @@ export function packageRelease({
     (unifiedInfo ? unifiedInfo.fileCount : 0) +
     Object.values(hostsMeta).reduce((acc, item) => acc + (item.staged ? item.fileCount : 0), 0);
 
+  // Preserve absolute paths in the local API response, never in distributed metadata.
+  const portable = (info) => ({ ...info, dir: info.relDir });
+  const portableHosts = Object.fromEntries(Object.entries(hostsMeta).map(([key, info]) =>
+    [key, { ...portable(info), supportStatus: info.liveValidation ? info.supportStatus : 'unverified-live' }]));
   const manifest = {
     name: pkg.name || 'stackpowers',
     version: resolvedVersion,
     source_commit: readGitCommit(resolvedRoot),
-    bundleDir,
-    outDir: resolvedOut,
-    unified: unifiedInfo,
-    hosts: hostsMeta,
-    checksumsFile,
-    manifestFile,
+    bundleDir: unifiedInfo?.relDir ?? null,
+    outDir: '.',
+    unified: unifiedInfo && portable(unifiedInfo),
+    hosts: portableHosts,
+    checksumsFile: path.basename(checksumsFile),
+    manifestFile: path.basename(manifestFile),
     stagedFileCount: stagedFilesCount,
     fileCount: stagedFilesCount + 1,
   };

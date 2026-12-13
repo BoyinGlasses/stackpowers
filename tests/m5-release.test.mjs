@@ -244,6 +244,10 @@ test('Positive release packaging with spaced --out path and --verify-hosts passe
   assert.equal(fs.existsSync(path.join(outDir, 'hosts', 'cursor', '.cursor', 'rules', 'stackpowers.mdc')), true);
   assert.equal(manifest.hosts?.claude?.liveValidation?.ok, true);
   assert.equal(manifest.hosts?.agy?.liveValidation?.ok, true);
+  for (const info of Object.values(manifest.hosts)) {
+    assert.equal(info.liveSession, 'not-run');
+    assert.doesNotMatch(info.liveValidation.validator, /[\\/:]/, 'must not publish a local binary path');
+  }
 });
 
 test('Release packager produces deterministic SHA256SUMS.txt and release-manifest.json across repeat runs and supports --host filters', (t) => {
@@ -320,6 +324,28 @@ test('E23: strict validation rejects drift in each versioned manifest before sta
   assert.equal(fs.existsSync(out), false);
   fs.writeFileSync(path.join(root, 'package.json'), '{}');
   assert.ok(validate().json?.errors.some((e) => e.file === 'package.json' && e.code === 'INVALID_PACKAGE_VERSION'));
+});
+
+test('E23: the on-disk manifest is portable and never claims a live session', (t) => {
+  const baseTmp = makeTempDir(t, 'sp-m5-portable-');
+  const out = path.join(baseTmp, 'fresh');
+  const result = runNode(PACKAGER_CLI, ['--out', out, '--json']);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const manifest = JSON.parse(fs.readFileSync(result.json.manifestFile, 'utf8'));
+  assert.equal(manifest.source_commit, execFileSync('git', ['rev-parse', 'HEAD'], { cwd: REPO_ROOT, encoding: 'utf8' }).trim());
+  assert.equal(result.json.bundleDir, path.join(out, 'unified'), 'local CLI paths remain usable');
+  assert.equal(manifest.bundleDir, 'unified');
+  assert.equal(manifest.outDir, '.');
+  assert.equal(manifest.manifestFile, 'release-manifest.json');
+  assert.equal(manifest.checksumsFile, 'SHA256SUMS.txt');
+  assert.equal(manifest.unified.dir, 'unified');
+  for (const [host, info] of Object.entries(manifest.hosts)) {
+    assert.equal(info.dir, 'hosts/' + host);
+    assert.equal(result.json.hosts[host].dir, path.join(out, 'hosts', host));
+    assert.notEqual(info.supportStatus, 'live-tested');
+    assert.equal(info.liveSession, 'not-run');
+    assert.equal('liveValidation' in info, false);
+  }
 });
 
 test('Negative control T2-F18-04: incomplete --root missing schemas/ and skills/using-stackpowers/ exits 1 without creating outDir', (t) => {
