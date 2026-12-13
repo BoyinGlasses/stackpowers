@@ -484,14 +484,23 @@ function verifierMismatches({ receipt, contract, repoDir, verifierPath, verifier
   const declared = isNonEmptyString(driver) ? driver.trim() : null;
   const base = repoDir || process.cwd();
   const explicit = isNonEmptyString(verifierPath) ? path.resolve(base, verifierPath) : null;
-  const invocation = /^(?:node|python3?|go run|sh|pwsh)\s+((?!-)\S+)(?:\s+(.+))?$/.exec(declared || '');
+  const scriptCommand = /^(node|python3?|go run|sh|pwsh)\s+((?!-)\S+)(?:\s+(.+))?$/;
+  const invocation = scriptCommand.exec(declared || '');
   const testFile = /^node\s+--test\s+(.+)$/s.exec(declared || '')?.[1];
   if (testFile && !/^(?!-)[\w./\\:-]+$/.test(testFile)) {
     issues.push({ field: 'verifier.command', expected: driver, actual: receipt?.command, message: 'Cannot bind one verifier revision to an ambiguous test selection' });
     return issues;
   }
-  const file = testFile || invocation?.[1] || (declared && (!/\s/.test(declared) || path.isAbsolute(declared)) ? declared : null);
-  if (driver != null && (!file || testFile || invocation?.[2]) && (!declared || declared !== receipt?.command)) {
+  const file = testFile || invocation?.[2] || (declared && (!/\s/.test(declared) || path.isAbsolute(declared)) ? declared : null);
+  // The digest authenticates the script, not the runtime or its arguments.
+  // Normalize only a leading ./ on the script; an empty argument list is binding.
+  const observed = invocation && scriptCommand.exec(receipt?.command || '');
+  const matchesCommand = invocation
+    ? observed && invocation[1] === observed[1] &&
+      invocation[2].replace(/^\.\//, '') === observed[2].replace(/^\.\//, '') &&
+      invocation[3] === observed[3]
+    : declared && declared === receipt?.command;
+  if (driver != null && (!file || testFile || invocation) && !matchesCommand) {
     issues.push({ field: 'verifier.command', expected: driver, actual: receipt?.command, message: 'Declared verification command does not match the receipt' });
   }
   const recorded = receipt?.verifier?.path;
