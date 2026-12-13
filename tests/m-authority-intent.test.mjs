@@ -190,6 +190,22 @@ test('removing a prohibition cannot promote adjacent words into a new directive'
   assert.equal(preview('Merge PR, but do not merge').authority.allow_write, false);
 });
 
+test('context, future consent and quoted instructions never become independent edits', () => {
+  for (const prompt of [
+    'If I approve. Refactor auth module',
+    'If tests pass, refactor auth module',
+    'If tests pass. Merge this PR',
+    'Inspect how to format foo() fix it',
+    'Inspect the handler (after I approve) fix it',
+    'Inspect the handler (now that tests pass) "fix it"',
+    'Inspect the handler (do not edit files) fix it',
+  ]) {
+    const pre = routePreflight({ prompt, skipHostProbe: true });
+    assert.equal(pre.write_allowed, false, prompt);
+    assert.equal(pre.authority.allow_merge, false, prompt);
+  }
+});
+
 test('contradictory instructions need clarification and remain bounded', () => {
   for (const prompt of [
     'Only review this PR and fix the crash',

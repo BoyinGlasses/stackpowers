@@ -973,6 +973,15 @@ function requestDecision(text) {
       if (action && (!unmasked || unmasked.has(action))) actions.add(action);
     }
   }
+  // A separate local imperative can follow a test/build status sentence
+  // or an inspection aside. Neither construction delegates remote actions.
+  const afterCheck = !readEndpoint && rest.length === 1 &&
+    /^(?:if|when) (?:the )?(?:tests?|checks?|build|ci|suite|pipeline) (?:pass|passes|succeeds?|is green|are green)\.\s+/.test(folded) &&
+    directive(stripPrefix(rest[0])) === 'edit';
+  const afterAside = !informationalList && /^(?:inspect|check|diagnose)\b/.test(lead) &&
+    !/\b(?:how|whether|why|if|to|plan)\b/.test(lead) &&
+    /\s\([^()]+\)\s+(?:please )?(?:fix|repair) (?:it|this)$/.test(lead);
+  if ((afterCheck || afterAside) && !awaitsApproval(folded)) actions.add('edit');
   const prepare = actions.has('prepare');
   const merge = actions.has('merge');
   const deploy = actions.has('deploy');
@@ -1003,12 +1012,17 @@ function requestDecision(text) {
   const allowDeploy = allowMerge && deploy && !deployForbidden;
   const authority = { allow_write: allowWrite, allow_merge: allowMerge, allow_deploy: allowDeploy };
   if (!allowWrite) {
-    const endpoint = readEndpoint || 'explain';
+    // Read-only goals may follow context or a leading prohibition. Resolving
+    // them here cannot turn a conditional or an embedded request into a grant.
+    const trailingReview = hasReadOnlyProhibition && rest.some((part) => isReviewRequest.test(part) || viReviewRequest.test(part));
+    const trailingExplanation = /^(?:if|when)\b/.test(lead) && rest.some((part) =>
+      readOnlyExplainStart.test(part) || viExplainStart.test(part));
+    const endpoint = readEndpoint || (trailingReview ? 'review' : 'explain');
     let reason = null;
     if (pendingApproval) reason = 'E13: Approval is still pending. Confirm authorization before taking action.';
     else if (conflict) reason = 'E15/E13: Contradictory instructions; clarify the authorized action before changes.';
     else if (deploy && !merge) reason = 'E13: Deployment does not imply permission to merge. Clarify the integration boundary.';
-    else if (!readEndpoint && !hasReadOnlyProhibition && !noAction) reason = 'E15: No clear change request. Confirm the action and scope.';
+    else if (!readEndpoint && !trailingExplanation && !hasReadOnlyProhibition && !noAction) reason = 'E15: No clear change request. Confirm the action and scope.';
     return { endpoint, authority, reason };
   }
 
