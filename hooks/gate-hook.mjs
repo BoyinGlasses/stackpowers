@@ -66,15 +66,16 @@ export function detectHost(argv = process.argv, env = process.env) {
   return 'claude';
 }
 
-function extractHookCwd(input, fallbackCwd) {
+function extractHookCwd(input, eventName) {
   for (const key of ['cwd', 'directory', 'workspacePath']) {
     const val = input?.[key];
     if (typeof val === 'string' && val.trim()) return path.resolve(val.trim());
   }
-  if (Array.isArray(input?.workspacePaths) && typeof input.workspacePaths[0] === 'string' && input.workspacePaths[0].trim()) {
+  if (Array.isArray(input?.workspacePaths) && (eventName === 'Stop' || input.workspacePaths.length === 1) &&
+      typeof input.workspacePaths[0] === 'string' && input.workspacePaths[0].trim()) {
     return path.resolve(input.workspacePaths[0].trim());
   }
-  return path.resolve(fallbackCwd || process.cwd());
+  return null;
 }
 
 function unwrapMcpMetaTool(toolName, rawArgs) {
@@ -125,7 +126,7 @@ function nativeCodexTool(input) {
     const header = /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/.exec(line);
     if (header) edits.push({ path: header[1].trim() });
   }
-  return { toolName: tool.toolName, args: { edits } };
+  return { toolName: tool.toolName, args: { edits, cwd: tool.args.cwd ?? tool.args.Cwd } };
 }
 
 function isFileWriteToolName(toolName) {
@@ -922,7 +923,7 @@ function loadActiveContract(repoRoot) {
 }
 
 export async function evaluateGateHook({
-  cwd = process.cwd(),
+  cwd,
   eventName = 'Stop',
   input = {},
   host = 'claude',
@@ -934,8 +935,14 @@ export async function evaluateGateHook({
     return formatAllowVerdict(host, eventName);
   }
   try {
-    const effectiveCwd = extractHookCwd(input, cwd);
-    return await evaluateEvent({ effectiveCwd, eventName, input, host, rawMode });
+    const eventCwd = extractHookCwd(input, eventName);
+    const tool = eventName === 'PreToolUse' ? (host === 'codex' ? nativeCodexTool(input) : extractHookToolAndArgs(input)) : null;
+    const toolCwd = tool?.args.cwd ?? tool?.args.Cwd;
+    const absoluteToolCwd = typeof toolCwd === 'string' && path.isAbsolute(toolCwd.trim()) ? toolCwd.trim() : null;
+    // An explicit host context is a ceiling; the CLI launch directory is only a fallback.
+    const effectiveCwd = eventCwd || path.resolve(cwd || absoluteToolCwd || process.cwd());
+    const ambiguous = !eventCwd && !absoluteToolCwd && Array.isArray(input?.workspacePaths) && input.workspacePaths.length > 1;
+    return await evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, tool, ambiguous });
   } catch {
     // OpenCode calls the evaluator directly; CLI hosts need the same safe verdict.
     return formatHookVerdict({
@@ -945,11 +952,11 @@ export async function evaluateGateHook({
   }
 }
 
-async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode }) {
+async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, tool, ambiguous }) {
   const allowPayload = formatAllowVerdict(host, eventName);
   const baseContractHit = loadActiveContract(findContractRepoRoot(effectiveCwd));
-  const invalidInput = () => {
-    const mode = String(baseContractHit?.contract.gate_hook_mode || '').trim().toLowerCase();
+  const invalidInput = (policy = baseContractHit) => {
+    const mode = String(policy?.contract.gate_hook_mode || '').trim().toLowerCase();
     if (mode === 'off') return allowPayload;
     return formatHookVerdict({
       host, eventName, mode: mode === 'warn' ? mode : rawMode,
@@ -959,7 +966,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode }) 
   if (!input || typeof input !== 'object' || Array.isArray(input)) return invalidInput();
 
   if (eventName === 'PreToolUse') {
-    const { toolName, args } = host === 'codex' ? nativeCodexTool(input) : extractHookToolAndArgs(input);
+    const { toolName, args } = tool;
     const commandEntries = [];
     const toolCwd = args.cwd ?? args.Cwd;
     const entryCwd = typeof toolCwd === 'string' && toolCwd.trim() ? path.resolve(effectiveCwd, toolCwd.trim()) : effectiveCwd;
@@ -990,6 +997,12 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode }) 
 
     const isWriteTool = isFileWriteToolName(toolName);
     const writeTargets = isWriteTool ? extractTargetWritePaths(args, entryCwd) : [];
+    // MultiEdit may share one outer file. Per-file lists must identify every target.
+    if (isWriteTool && Array.isArray(args.edits) &&
+        (!/^MultiEdit$/i.test(toolName) || !args.file_path?.trim()) &&
+        args.edits.some(edit => typeof edit?.path !== 'string' || !edit.path.trim())) {
+      return invalidInput(null);
+    }
     // Command-only events are a supported legacy shape. A named shell still
     // needs a command and a file mutation needs an identifiable target.
     if ((!toolName && commandEntries.length === 0) ||
@@ -1001,25 +1014,39 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode }) 
     const mayHopDirectory = commandEntries.some((e) =>
       e.cwd !== effectiveCwd || /\b(?:cd|chdir|set-location|push-location|sl)\b|-C\b|--work-tree/i.test(e.command),
     );
-    if (!baseContractHit && !mayHopDirectory && !isWriteTool) return allowPayload;
+    if (!baseContractHit && !mayHopDirectory && !isWriteTool && !ambiguous) return allowPayload;
 
-    // 1. E15 Read-only contract check on direct file-mutating tools
-    if (isWriteTool) {
-      const hit =
-        baseContractHit ||
-        writeTargets.map((p) => loadActiveContract(findContractRepoRoot(path.dirname(p)))).find(Boolean);
-      if (!hit) return allowPayload;
+    const shell = analyzeShellCommands(commandEntries);
+    if (!isWriteTool && !shell.hasShellMutation) return allowPayload;
+    if (ambiguous) return invalidInput(null);
+
+    // Intersect the event, tool and destination ceilings. Only the operator's
+    // global override applies to all roots; local warnings must come last.
+    const policies = new Map();
+    if (baseContractHit) policies.set(baseContractHit.repoRoot, baseContractHit);
+    const dirs = new Set([entryCwd, ...writeTargets.map(p => path.dirname(p)), ...shell.candidateDirs]);
+    dirs.delete(effectiveCwd);
+    const rootByDir = new Map([[effectiveCwd, baseContractHit?.repoRoot]]);
+    for (const dir of dirs) {
+      const root = findContractRepoRoot(dir);
+      rootByDir.set(dir, root);
+      if (root && !policies.has(root)) {
+        const hit = loadActiveContract(root);
+        if (hit) policies.set(root, hit);
+      }
+    }
+    const policyMode = hit => String(hit.contract.gate_hook_mode || '').trim().toLowerCase();
+    const active = [...policies.values()].filter(hit => policyMode(hit) !== 'off');
+    active.sort((a, b) => Number(policyMode(a) === 'warn') - Number(policyMode(b) === 'warn'));
+
+    for (const hit of active) {
       const { contract, repoRoot } = hit;
-      const contractMode = String(contract.gate_hook_mode || '').trim().toLowerCase();
-      if (contractMode === 'off') return allowPayload;
-      const mode = rawMode === 'warn' || contractMode === 'warn' ? 'warn' : 'block';
-
+      const mode = rawMode === 'warn' || policyMode(hit) === 'warn' ? 'warn' : 'block';
       if (isReadOnlyContract(contract)) {
+        const operation = isWriteTool ? 'file modification via ' + toolName : 'mutating shell commands';
         return formatHookVerdict({
-          host,
-          eventName,
-          mode,
-          reason: `E15: Active contract "${contract.id || 'current'}" is read-only (endpoint=${contract.endpoint}); file modification via ${toolName || 'write tool'} is forbidden.`,
+          host, eventName, mode,
+          reason: `E15: Active contract "${contract.id || 'current'}" is read-only (endpoint=${contract.endpoint}); ${operation} forbidden.`,
         });
       }
 
@@ -1060,127 +1087,77 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode }) 
           }
         }
       }
-      if (commandEntries.length === 0) return allowPayload;
-    }
 
-    if (commandEntries.length === 0) return allowPayload;
+      // A receipt belongs only to its own workspace. Apply origin and tool
+      // ceilings as well, without replaying an action against sibling roots.
+      for (const act of shell.actions) {
+        if (hit !== baseContractHit && repoRoot !== rootByDir.get(entryCwd) && repoRoot !== rootByDir.get(act.dir)) continue;
+        const isMergeCmd = act.kind === 'merge';
+        const isPushCmd = act.kind === 'push';
 
-    const shellAnalysis = analyzeShellCommands(commandEntries);
-
-    // Check read-only E15 shell mutations across active repo roots
-    const candidateHits = new Map();
-    if (baseContractHit) candidateHits.set(baseContractHit.repoRoot, baseContractHit);
-    for (const dir of shellAnalysis.candidateDirs) {
-      const root = findContractRepoRoot(dir);
-      if (root && !candidateHits.has(root)) {
-        const loaded = loadActiveContract(root);
-        if (loaded) candidateHits.set(root, loaded);
-      }
-    }
-    if (candidateHits.size === 0) return allowPayload;
-
-    if (shellAnalysis.hasShellMutation && shellAnalysis.actions.length === 0) {
-      for (const { contract } of candidateHits.values()) {
-        const contractMode = String(contract.gate_hook_mode || '').trim().toLowerCase();
-        if (contractMode === 'off') continue;
-        const mode = rawMode === 'warn' || contractMode === 'warn' ? 'warn' : 'block';
-        if (isReadOnlyContract(contract)) {
+        if (isMergeCmd && !isMergeAuthorized(contract)) {
           return formatHookVerdict({
             host,
             eventName,
             mode,
-            reason: `E15: Active contract "${contract.id || 'current'}" is read-only (endpoint=${contract.endpoint}); mutating shell commands are forbidden.`,
+            reason: `E13: Merge command blocked — active contract "${contract.id || 'current'}" does not authorize merge (allow_merge !== true).`,
           });
         }
-      }
-    }
 
-    if (shellAnalysis.actions.length === 0) return allowPayload;
+        const requiresGatePass = isPushCmd || isMergeCmd;
+        if (!requiresGatePass) continue;
+        const { evaluateGate } = await import('../tools/lib/gate.mjs');
 
-    const { evaluateGate } = await import('../tools/lib/gate.mjs');
+        if (isMergeCmd) {
+          const dagMerge = evaluateDagWaveMerge({ act, repoRoot, contract, evaluateGate });
+          if (dagMerge.handled) {
+            if (dagMerge.ok) continue;
+            return formatHookVerdict({
+              host,
+              eventName,
+              mode,
+              reason: dagMerge.reason,
+            });
+          }
+        }
 
-    for (const act of shellAnalysis.actions) {
-      const actRoot = findContractRepoRoot(act.dir);
-      const hit = (actRoot && candidateHits.get(actRoot)) || loadActiveContract(actRoot) || baseContractHit;
-      if (!hit) continue;
-      const { contract, repoRoot } = hit;
-      const contractMode = String(contract.gate_hook_mode || '').trim().toLowerCase();
-      if (contractMode === 'off') continue;
-      const mode = rawMode === 'warn' || contractMode === 'warn' ? 'warn' : 'block';
-
-      if (isReadOnlyContract(contract)) {
-        return formatHookVerdict({
-          host,
-          eventName,
-          mode,
-          reason: `E15: Active contract "${contract.id || 'current'}" is read-only (endpoint=${contract.endpoint}); git commit/push/merge is forbidden.`,
-        });
-      }
-
-      const isMergeCmd = act.kind === 'merge';
-      const isPushCmd = act.kind === 'push';
-
-      if (isMergeCmd && !isMergeAuthorized(contract)) {
-        return formatHookVerdict({
-          host,
-          eventName,
-          mode,
-          reason: `E13: Merge command blocked — active contract "${contract.id || 'current'}" does not authorize merge (allow_merge !== true).`,
-        });
-      }
-
-      const requiresGatePass = isPushCmd || isMergeCmd;
-      if (!requiresGatePass) continue;
-
-      if (isMergeCmd) {
-        const dagMerge = evaluateDagWaveMerge({ act, repoRoot, contract, evaluateGate });
-        if (dagMerge.handled) {
-          if (dagMerge.ok) continue;
+        const receiptPath = findLatestReceiptPath(repoRoot);
+        if (!receiptPath) {
           return formatHookVerdict({
             host,
             eventName,
             mode,
-            reason: dagMerge.reason,
+            reason: `E07/E31: Missing evidence receipt for active contract "${contract.id}". Run "node bin/sp.mjs verify run --contract .stackpowers/contract.json --out .stackpowers/receipt.json --json" before ${isMergeCmd ? 'merging' : 'pushing'}.`,
           });
         }
-      }
 
-      const receiptPath = findLatestReceiptPath(repoRoot);
-      if (!receiptPath) {
-        return formatHookVerdict({
-          host,
-          eventName,
-          mode,
-          reason: `E07/E31: Missing evidence receipt for active contract "${contract.id}". Run "node bin/sp.mjs verify run --contract .stackpowers/contract.json --out .stackpowers/receipt.json --json" before ${isMergeCmd ? 'merging' : 'pushing'}.`,
-        });
-      }
+        let receipt;
+        try {
+          receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+        } catch {
+          return formatHookVerdict({
+            host,
+            eventName,
+            mode,
+            reason: `Evidence receipt at ${receiptPath} is unreadable JSON.`,
+          });
+        }
 
-      let receipt;
-      try {
-        receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
-      } catch {
-        return formatHookVerdict({
-          host,
-          eventName,
-          mode,
-          reason: `Evidence receipt at ${receiptPath} is unreadable JSON.`,
+        const gateRes = evaluateGate({
+          contract,
+          receipt,
+          repoDir: repoRoot,
+          baseDir: resolveReceiptBaseDir(receiptPath, repoRoot),
         });
-      }
-
-      const gateRes = evaluateGate({
-        contract,
-        receipt,
-        repoDir: repoRoot,
-        baseDir: resolveReceiptBaseDir(receiptPath, repoRoot),
-      });
-      if (gateRes.verdict !== 'PASS') {
-        const codes = (gateRes.violations || []).map((v) => v.code).join(', ') || gateRes.verdict;
-        return formatHookVerdict({
-          host,
-          eventName,
-          mode,
-          reason: `Gate evaluation ${gateRes.verdict} (${codes}) on active contract "${contract.id}". Re-verify current HEAD via "node bin/sp.mjs gate evaluate --contract .stackpowers/contract.json --receipt ${path.relative(repoRoot, receiptPath).replace(/\\/g, '/')} --repo . --json".`,
-        });
+        if (gateRes.verdict !== 'PASS') {
+          const codes = (gateRes.violations || []).map((v) => v.code).join(', ') || gateRes.verdict;
+          return formatHookVerdict({
+            host,
+            eventName,
+            mode,
+            reason: `Gate evaluation ${gateRes.verdict} (${codes}) on active contract "${contract.id}". Re-verify current HEAD via "node bin/sp.mjs gate evaluate --contract .stackpowers/contract.json --receipt ${path.relative(repoRoot, receiptPath).replace(/\\/g, '/')} --repo . --json".`,
+          });
+        }
       }
     }
     return allowPayload;

@@ -191,3 +191,98 @@ test('OpenCode: warning is advisory, never an explicit tool grant', async (t) =>
   assert.match(warn.warning, /Gate Warning.*E15/);
   assert.deepEqual(warn, { blocked: false, warning: warn.warning });
 });
+
+test('composite writes require every destination policy, regardless of order', (t) => {
+  const launcher = fixture(t);
+  const left = fixture(t);
+  const right = fixture(t);
+  const targets = [left, right].map(({ cwd }) => path.join(cwd, 'note.txt'));
+  const check = (paths) => invoke('codex', 'PreToolUse', launcher.cwd, {
+    tool_name: 'apply_patch',
+    tool_input: { command: ['*** Begin Patch', ...paths.map(p => '*** Add File: ' + p + '\n+note'), '*** End Patch'].join('\n') },
+  });
+  right.contract('review');
+  for (const mode of [null, 'warn', 'off']) {
+    if (mode) left.contract('review', { gate_hook_mode: mode });
+    else left.contract('accepted');
+    for (const order of [targets, [...targets].reverse()]) denied('codex', check(order), /E15/);
+  }
+  left.contract('accepted');
+  right.contract('accepted');
+  assert.deepEqual(check(targets), {});
+  fs.writeFileSync(right.contractFile, '{}');
+  denied('codex', check(targets), /contract\.json/);
+  for (const file of targets) assert.equal(fs.existsSync(file), false);
+});
+
+test('event and tool workspace ceilings apply alongside absolute target policies', async (t) => {
+  const base = fixture(t);
+  const tool = fixture(t);
+  const target = fixture(t);
+  const write = () => evaluateGateHook({
+    eventName: 'PreToolUse', host: 'agy', cwd: base.cwd, env: {},
+    input: { toolCall: { name: 'write_file', args: { Cwd: tool.cwd, Path: path.join(target.cwd, 'note.txt') } } },
+  });
+  for (const scope of [base, tool, target]) {
+    for (const workspace of [base, tool, target]) workspace.contract('accepted');
+    assert.deepEqual(await write(), { decision: 'allow' });
+    scope.contract('review');
+    denied('agy', await write(), /E15/);
+  }
+  for (const mode of ['warn', 'off']) {
+    base.contract('review', { gate_hook_mode: mode });
+    denied('agy', await write(), /E15/);
+  }
+  target.contract('accepted');
+  fs.writeFileSync(path.join(target.cwd, '.stackpowers', 'task-graph.json'), JSON.stringify({
+    nodes: [{ state: 'RUNNING', worktree: 'worker' }],
+  }));
+  denied('agy', await write(), /E09/);
+});
+
+test('a partial edit list cannot silently omit an ambiguous destination', async (t) => {
+  const { cwd, contract } = fixture(t);
+  contract('accepted');
+  const check = (edits) => evaluateGateHook({
+    host: 'claude', eventName: 'PreToolUse', cwd, env: {},
+    input: { tool_name: 'apply_edits', tool_input: { edits } },
+  });
+  const note = { path: 'note.txt' };
+  assert.deepEqual(await check([note]), {});
+  for (const missing of [null, {}, { path: ' ' }]) denied('claude', await check([note, missing]), /invalid hook input/i);
+});
+
+test('a composite event keeps blocking policies ahead of advisory ones', async (t) => {
+  const source = fixture(t);
+  const project = fixture(t);
+  const check = () => evaluateGateHook({
+    host: 'opencode', eventName: 'PreToolUse', cwd: source.cwd, env: {},
+    input: { tool: 'Bash', args: { cwd: project.cwd, command: 'git commit -m note' } },
+  });
+  project.contract('accepted');
+  source.contract('review');
+  assert.equal((await check()).blocked, true);
+  source.contract('review', { gate_hook_mode: 'warn' });
+  assert.match((await check()).warning, /E15/);
+  project.contract('review');
+  assert.equal((await check()).blocked, true);
+  source.contract('review', { gate_hook_mode: 'off' });
+  assert.equal((await check()).blocked, true);
+});
+
+test('tool and event directories outrank the hook launcher, not each other', (t) => {
+  const launcher = fixture(t);
+  const target = fixture(t);
+  launcher.contract('review');
+  target.contract('accepted');
+  const edit = { tool_name: 'MultiEdit', tool_input: { cwd: target.cwd, file_path: 'note.txt', edits: [{ old_string: 'a', new_string: 'b' }] } };
+  const check = event => invoke('claude', 'PreToolUse', launcher.cwd, event);
+  assert.deepEqual(check(edit), {});
+  denied('claude', check({ ...edit, cwd: launcher.cwd }), /E15/);
+  const write = fileWrite('claude', 'note');
+  denied('claude', check({ ...write, workspacePaths: [target.cwd, launcher.cwd] }), /invalid hook input/i);
+  assert.deepEqual(check({ ...write, workspacePaths: [target.cwd, launcher.cwd], cwd: target.cwd }), {});
+  const patch = fileWrite('codex', 'note');
+  patch.tool_input.cwd = launcher.cwd;
+  denied('codex', invoke('codex', 'PreToolUse', target.cwd, { ...patch, cwd: target.cwd }), /E15/);
+});
