@@ -26,7 +26,7 @@ import {
   withFileLockSync,
   writeFileAtomicSync,
 } from './store-lock.mjs';
-import { appendDecisionLog, computeReadyQueue, transitionTask, validateTaskGraph } from './task-graph.mjs';
+import { appendDecisionLog, computeReadyQueue, reconcileGraph, transitionTask, validateTaskGraph } from './task-graph.mjs';
 import { runVerifier } from './verifier-runner.mjs';
 
 const TASK_ID_SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -552,16 +552,13 @@ export function prepareWorktreeLocked({
 function removeWorktreeLocked(absRepo, gitLockPath, wtPath) {
   if (!isNonEmptyString(wtPath)) return { ok: true };
   return withFileLockSync(gitLockPath, () => {
-    const absWt = path.resolve(wtPath);
+    const absWt = path.resolve(absRepo, wtPath);
     if (fs.existsSync(absWt)) {
       cleanupLinkedWorktreeDeps(absWt);
       const rmRes = runGit(absRepo, ['worktree', 'remove', '--force', '--', absWt]);
       if (!rmRes.ok && fs.existsSync(absWt)) {
-        try {
-          fs.rmSync(absWt, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 });
-        } catch {
-          // ignore secondary cleanup error
-        }
+        // Git declining removal is not permission to delete an arbitrary directory.
+        return { ok: false, error: rmRes.stderr };
       }
     }
     runGit(absRepo, ['worktree', 'prune']);
@@ -1797,6 +1794,55 @@ export function steerSwarmTask({
   };
 }
 
+// MERGED nodes resolve proof from the integration repository. Keep receipt
+// bytes and relative references intact; never replace evidence from another run.
+function retainWorkerEvidence(repoDir, node, expectedSha) {
+  const dest = fs.realpathSync(repoDir);
+  const source = node.worktree ? fs.realpathSync(path.resolve(repoDir, node.worktree)) : dest;
+  if (node.worktree && isInsideDir(source, dest)) throw new Error('Expected a separate worker worktree');
+  const runs = source === dest ? source : path.join(source, '.stackpowers', 'runs');
+  function sourceFile(ref) {
+    const file = path.resolve(source, ref);
+    if ((source !== dest && path.isAbsolute(ref)) || !isInsideDir(file, runs) ||
+        !isInsideDir(fs.realpathSync(file), runs) || !fs.lstatSync(file).isFile()) {
+      throw new Error('Cannot retain proof outside the worktree run store');
+    }
+    return file;
+  }
+  const receipt = JSON.parse(fs.readFileSync(sourceFile(node.evidence_ref), 'utf8'));
+  if (!expectedSha || receipt.artifact?.identity !== expectedSha || !validateReceipt(receipt, { baseDir: source }).pass_eligible) {
+    throw new Error('Missing valid PASS proof for the exact slice commit');
+  }
+  if (source === dest) return receipt;
+
+  // Publish referenced files first. Only a verified receipt can make this
+  // copy discoverable by reconciliation after the source worktree disappears.
+  for (const ref of new Set([...receipt.artifacts, node.evidence_ref])) {
+    const from = sourceFile(ref);
+    const to = path.resolve(dest, ref);
+    if (!isInsideDir(to, path.join(dest, '.stackpowers', 'runs'))) throw new Error('Invalid proof destination');
+    let dir = dest;
+    for (const segment of path.relative(dest, path.dirname(to)).split(path.sep)) {
+      dir = path.join(dir, segment);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir);
+      if (!fs.lstatSync(dir).isDirectory()) throw new Error('Invalid proof destination directory');
+    }
+    try {
+      fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL);
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+    }
+    if (!fs.lstatSync(to).isFile() || !fs.readFileSync(from).equals(fs.readFileSync(to))) {
+      throw new Error(`Conflicting proof file: ${ref}`);
+    }
+  }
+  const retained = JSON.parse(fs.readFileSync(path.resolve(dest, node.evidence_ref), 'utf8'));
+  if (!validateReceipt(retained, { baseDir: dest }).pass_eligible || JSON.stringify(retained) !== JSON.stringify(receipt)) {
+    throw new Error('Retained proof did not validate');
+  }
+  return retained;
+}
+
 export function mergeSwarm({
   repoDir,
   graphPath = null,
@@ -1869,6 +1915,16 @@ export function mergeSwarm({
     };
   }
 
+  // shipStack skips historical nodes for readiness. A resumed merge still
+  // needs durable proof for the slices it would report as already landed.
+  const historical = graph.nodes.filter((node) => node.state === 'MERGED');
+  if (historical.length) {
+    const prior = reconcileGraph({ ...graph, nodes: historical }, { repoDir: absRepo });
+    if (!prior.reconciled) {
+      return { ok: false, exitCode: 1, status: 'BLOCKED', code: 'MERGED_EVIDENCE_INVALID',
+        drifts: prior.drifts, error: 'Cannot confirm previously merged slices' };
+    }
+  }
   const orderedIds = Array.isArray(shipRes.order) ? shipRes.order : graph.nodes.map((n) => n.id);
   const mergeCandidates = orderedIds
     .map((id) => graph.nodes.find((n) => n && n.id === id))
@@ -1893,7 +1949,14 @@ export function mergeSwarm({
   for (const node of mergeCandidates) {
     const wtPath = node.worktree;
     const nodeBranchSha = runGit(absRepo, ['rev-parse', '--verify', '--quiet', `refs/heads/${node.branch}`]).stdout;
-    const mergeRes = runGit(absRepo, ['merge', '--no-ff', '--no-edit', node.branch]);
+    let receiptObj;
+    try {
+      receiptObj = retainWorkerEvidence(absRepo, node, nodeBranchSha);
+    } catch (err) {
+      return { ok: false, exitCode: 1, status: 'BLOCKED', code: 'EVIDENCE_RETENTION_FAILED',
+        blocked_task: node.id, merged, error: err.message };
+    }
+    const mergeRes = runGit(absRepo, ['merge', '--no-ff', '--no-edit', nodeBranchSha]);
     if (!mergeRes.ok) {
       runGit(absRepo, ['merge', '--abort']);
       return {
@@ -1911,9 +1974,13 @@ export function mergeSwarm({
     const auditRes = postMergeAudit({
       repoDir: absRepo,
       trunk: branchCheck.value,
-      mergedSha: nodeBranchSha,
+      mergeSha: nodeBranchSha,
+      receipt: receiptObj,
+      contract: contractRes.contract,
+      owner: node.owner,
+      ownerHistory: node.owner_history,
     });
-    if (!auditRes.ok) {
+    if (!auditRes.ok || auditRes.target_sha !== nodeBranchSha) {
       return {
         ok: false,
         exitCode: 1,
@@ -1925,8 +1992,6 @@ export function mergeSwarm({
     }
 
     // Transition ACCEPTED -> MERGE_READY -> MERGED cleanly per ALLOWED_TRANSITIONS, then clear worktree & remove cleanly
-    const recPath = wtPath && node.evidence_ref ? path.resolve(wtPath, node.evidence_ref) : null;
-    const receiptObj = recPath && fs.existsSync(recPath) ? JSON.parse(fs.readFileSync(recPath, 'utf8')) : null;
     if (node.state === 'ACCEPTED') {
       const promoteRes = transitionTask({
         graphPath: absGraph,
@@ -1981,15 +2046,19 @@ export function mergeSwarm({
     }
 
     if (cleanupWorktrees && wtPath) {
+      const removed = removeWorktreeLocked(absRepo, gitLockPath, wtPath);
+      if (!removed.ok) {
+        return { ok: false, exitCode: 1, status: 'BLOCKED', code: 'WORKTREE_CLEANUP_FAILED',
+          blocked_task: node.id, merged, error: removed.error };
+      }
       updateJsonAtomicSync(absGraph, (latest) => {
         const target = latest.nodes?.find((n) => n && n.id === node.id);
-        if (target) {
+        if (target?.state === 'MERGED' && target.worktree === wtPath && target.evidence_ref === node.evidence_ref) {
           target.worktree = null;
           target.updated_at = new Date().toISOString();
         }
         return latest;
       });
-      removeWorktreeLocked(absRepo, gitLockPath, wtPath);
     }
 
     recordDispatchEvent(ledgerPath, {

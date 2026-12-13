@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { evaluateWorkerScopeFence, execSwarmTask, prepareSwarm } from '../tools/lib/swarm-runner.mjs';
+import { evaluateWorkerScopeFence, execSwarmTask, mergeSwarm, prepareSwarm } from '../tools/lib/swarm-runner.mjs';
+import { reconcileGraph } from '../tools/lib/task-graph.mjs';
 import { executeDispatch, parseReviewVerdictFromText } from '../tools/lib/dispatch.mjs';
 
 const approved = '{"verdict":"PASS","blockers":[],"summary":"Totals reconcile"}';
@@ -76,9 +77,12 @@ function fixture(t) {
   fs.writeFileSync(path.join(repoDir, 'src/total.txt'), '0\n');
   fs.writeFileSync(path.join(repoDir, 'src/tax.txt'), '3\n');
   fs.writeFileSync(path.join(repoDir, 'verify.mjs'), [
-    "import { readFileSync } from 'node:fs';",
+    "import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';",
     "if (readFileSync('src/total.txt', 'utf8').trim() !== '42') process.exit(1);",
-    'console.log(JSON.stringify({ verdict: "PASS" }));',
+    "mkdirSync('.stackpowers/runs', { recursive: true });",
+    "const file = '.stackpowers/runs/total-check.txt';",
+    "writeFileSync(file, 'Total: 42');",
+    'console.log(JSON.stringify({ verdict: "PASS", artifacts: [file] }));',
   ].join('\n'));
   git(repoDir, 'add', 'src', 'verify.mjs');
   git(repoDir, 'commit', '-qm', 'init');
@@ -246,4 +250,70 @@ test('claim: a filesystem preparation error cannot strand a RUNNING lease', asyn
   assert.equal(failed.ok, false);
   assert.equal(read().nodes[0].state, 'NEEDS_FIX');
   assert.equal(read().nodes[0].worker_dispatch_id, undefined);
+});
+
+async function verifiedInvoice(t) {
+  const { options, read } = fixture(t);
+  const worker = await execSwarmTask({ ...options, mockHandler: writeTotal });
+  assert.equal(worker.t0_gate, 'PASS', JSON.stringify(worker));
+  const review = await execSwarmTask({ ...options, role: 'reviewer',
+    mockHandler: () => ({ status: 'ok', final_message: approved }) });
+  assert.equal(review.state, 'ACCEPTED', JSON.stringify(review));
+  const node = read().nodes[0];
+  const proof = fs.readFileSync(path.resolve(node.worktree, node.evidence_ref));
+  const receipt = JSON.parse(proof);
+  assert.equal(receipt.artifacts.length, 2);
+  return { options, read, node, receipt, proof };
+}
+
+test('proof: merge and cleanup preserve the verified slice and every referenced file', async (t) => {
+  const { options, read, node, receipt, proof } = await verifiedInvoice(t);
+  const files = receipt.artifacts.map((name) => fs.readFileSync(path.resolve(node.worktree, name)));
+  const merged = mergeSwarm({ ...options, authority: 'merged' });
+  assert.equal(merged.ok, true, JSON.stringify(merged));
+  assert.equal(merged.merged[0].merged_sha, receipt.artifact.identity);
+  assert.equal(fs.existsSync(node.worktree), false);
+  const graph = read();
+  assert.equal(graph.nodes[0].worktree, null);
+  const report = reconcileGraph(graph, options);
+  assert.equal(report.reconciled, true, JSON.stringify(report.drifts));
+  assert.deepEqual(fs.readFileSync(path.resolve(options.repoDir, graph.nodes[0].evidence_ref)), proof);
+  assert.equal(mergeSwarm({ ...options, authority: 'merged', dryRun: true }).ok, true);
+  for (const [i, name] of receipt.artifacts.entries()) {
+    assert.deepEqual(fs.readFileSync(path.resolve(options.repoDir, name)), files[i]);
+  }
+  const log = path.resolve(options.repoDir, receipt.artifacts[0]);
+  fs.renameSync(log, log + '.missing');
+  const stale = reconcileGraph(read(), options);
+  assert.equal(stale.reconciled, false);
+  assert.ok(stale.drifts.some((drift) => drift.code === 'EVIDENCE_INVALID'));
+  assert.equal(mergeSwarm({ ...options, authority: 'merged', dryRun: true }).code, 'MERGED_EVIDENCE_INVALID');
+});
+
+test('proof: a destination conflict holds cleanup without overwriting either copy', async (t) => {
+  const { options, read, node, receipt, proof } = await verifiedInvoice(t);
+  const conflict = path.resolve(options.repoDir, receipt.artifacts[1]);
+  fs.mkdirSync(path.dirname(conflict), { recursive: true });
+  fs.writeFileSync(conflict, 'Other run');
+  const result = mergeSwarm({ ...options, authority: 'merged' });
+  assert.equal(result.ok, false);
+  assert.equal(result.status, 'BLOCKED');
+  assert.equal(result.code, 'EVIDENCE_RETENTION_FAILED');
+  assert.equal(git(options.repoDir, 'show', 'main:src/total.txt'), '0');
+  assert.equal(read().nodes[0].worktree, node.worktree);
+  assert.equal(fs.readFileSync(conflict, 'utf8'), 'Other run');
+  assert.deepEqual(fs.readFileSync(path.resolve(node.worktree, node.evidence_ref)), proof);
+  assert.equal(reconcileGraph(read(), options).reconciled, true);
+});
+
+test('proof: a resumed merge cannot certify a historical node without its proof', (t) => {
+  const { options, task, save } = fixture(t);
+  Object.assign(task, { state: 'MERGED', owner: 'writer', branch: 'main',
+    evidence_ref: '.stackpowers/runs/missing-receipt.json' });
+  save();
+  const result = mergeSwarm({ ...options, authority: 'merged' });
+  assert.equal(result.ok, false);
+  assert.equal(result.status, 'BLOCKED');
+  assert.equal(result.code, 'MERGED_EVIDENCE_INVALID');
+  assert.ok(result.drifts.some((drift) => drift.code === 'EVIDENCE_MISSING'));
 });
