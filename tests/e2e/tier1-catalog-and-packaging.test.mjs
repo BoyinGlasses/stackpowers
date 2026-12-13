@@ -10,6 +10,7 @@ import {
   writeJson,
   makeTempDir,
   makeTempGitRepo,
+  seedGateVerifier,
   runCmd,
   runSp,
   runHook,
@@ -514,17 +515,19 @@ describe('Tier 1 — F15: Deterministic Tools & sp CLI (bin/sp.mjs)', () => {
   it('T1-F15-02 all 13 sp CLI command groups emit structured --json and are genuinely implemented', (t) => {
     const repo = makeTempGitRepo(
       (dir) => {
+        seedGateVerifier(dir, 'verify.mjs');
         fs.writeFileSync(path.join(dir, 'app.js'), 'export const x = 1;\n', 'utf8');
         fs.writeFileSync(path.join(dir, 'verify.log'), 'PASS: ok\n', 'utf8');
       },
       { t }
     );
     const head = gitHeadSha(repo);
+    assert.equal(runCmd(process.execPath, ['verify.mjs'], { cwd: repo }).status, 0);
     const contractPath = path.join(repo, '.stackpowers', 'contract.json');
     writeJson(
       contractPath,
       buildContractFixture({
-        verification: { strategy: 'cli', driver: 'node -e "process.exit(0)"', independent_required: false },
+        verification: { strategy: 'cli', driver: 'node verify.mjs', independent_required: false },
       })
     );
     const receiptPath = path.join(repo, '.stackpowers', 'receipt.json');
@@ -552,8 +555,8 @@ describe('Tier 1 — F15: Deterministic Tools & sp CLI (bin/sp.mjs)', () => {
       head,
       '--verifier-id',
       'project-verifier',
-      '--verifier-rev',
-      '1.0.0',
+      '--verifier-path',
+      path.join(repo, 'verify.mjs'),
       '--scenario',
       'csv-e2e',
       '--command',
@@ -636,11 +639,13 @@ describe('Tier 1 — F15: Deterministic Tools & sp CLI (bin/sp.mjs)', () => {
   it('T1-F15-03 non---json mode emits human-readable summary lines with status and paths', (t) => {
     const repo = makeTempGitRepo(
       (dir) => {
+        seedGateVerifier(dir);
         fs.writeFileSync(path.join(dir, 'verify.log'), 'ok\n', 'utf8');
       },
       { t }
     );
     const head = gitHeadSha(repo);
+    assert.equal(runCmd(process.execPath, ['verify/run-verify.mjs'], { cwd: repo }).status, 0);
     const contractPath = path.join(repo, 'contract.json');
     const receiptPath = path.join(repo, 'receipt.json');
     writeJson(contractPath, buildContractFixture());
@@ -658,12 +663,12 @@ describe('Tier 1 — F15: Deterministic Tools & sp CLI (bin/sp.mjs)', () => {
       head,
       '--verifier-id',
       'project-verifier',
-      '--verifier-rev',
-      '1.0.0',
+      '--verifier-path',
+      path.join(repo, 'verify/run-verify.mjs'),
       '--scenario',
       'human-mode',
       '--command',
-      'node verify.mjs',
+      'node verify/run-verify.mjs',
       '--exit-status',
       '0',
       '--expected',

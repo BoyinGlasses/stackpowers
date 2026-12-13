@@ -1591,6 +1591,7 @@ describe('Tier 3 — Pairwise Cross-Feature Integration Tests', () => {
   it('T3-20 (F05 + F10) enforces contract endpoint & authority boundaries at integration check (E13)', (t) => {
     const tmpRepo = makeTempGitRepo(
       (dir) => {
+        seedGateVerifier(dir);
         writeJson(
           path.join(dir, '.stackpowers', 'contract.json'),
           buildContractFixture({
@@ -1614,6 +1615,7 @@ describe('Tier 3 — Pairwise Cross-Feature Integration Tests', () => {
     );
 
     const sha = gitHeadSha(tmpRepo);
+    assert.equal(runCmd(process.execPath, ['verify/run-verify.mjs'], { cwd: tmpRepo }).status, 0);
     const contractPath = path.join(tmpRepo, '.stackpowers', 'contract.json');
     const receiptPath = path.join(tmpRepo, '.stackpowers', 'runs', 'r1', 'receipt.json');
     const ciPassPath = path.join(tmpRepo, '.stackpowers', 'ci-pass.json');
@@ -1629,12 +1631,12 @@ describe('Tier 3 — Pairwise Cross-Feature Integration Tests', () => {
       tmpRepo,
       '--verifier-id',
       'v1',
-      '--verifier-revision',
-      '1.0.0',
+      '--verifier-path',
+      path.join(tmpRepo, 'verify/run-verify.mjs'),
       '--scenario',
       'e13',
       '--command',
-      'node verify.mjs',
+      'node verify/run-verify.mjs',
       '--exit-status',
       '0',
       '--expected',

@@ -305,6 +305,17 @@ test('sp eval baseline executes baseline_unit_only vs stackpowers honestly and m
   const mutBaseRes = runSp(['eval', 'baseline', '--root', tmpBase, '--json'], tmpBase, 60000);
   assert.equal(mutBaseRes.status, 0, mutBaseRes.stdout + mutBaseRes.stderr);
   assert.strictEqual(mutBaseRes.json?.variants?.baseline_unit_only?.accepted_count, 0);
+
+  // A stale verifier must not masquerade as an independent-approval rejection.
+  const contractPath = path.join(tmpBase, 'fixtures', 'shipping-repo', 'contract.json');
+  const contract = JSON.parse(fs.readFileSync(contractPath, 'utf8'));
+  contract.verification.driver = 'node --test test/other.test.mjs';
+  fs.writeFileSync(contractPath, JSON.stringify(contract), 'utf8');
+  const stale = runSp(['eval', 'baseline', '--root', tmpBase, '--json'], tmpBase, 60000);
+  assert.equal(stale.status, 1, stale.stderr || stale.stdout);
+  const ship = stale.json.records.find((r) => r.eval_id === 'E13' && r.host.config.mode === 'stackpowers-deterministic');
+  assert.ok(ship.observed_evidence.includes('selfApprovalBlocked=false'), JSON.stringify(ship.observed_evidence));
+  assert.equal(ship.controls.negative, 'FAIL');
 });
 
 test('probeHostVersion probes binaries dynamically without hardcoded versions', () => {
