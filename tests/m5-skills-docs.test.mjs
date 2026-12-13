@@ -182,6 +182,10 @@ test('E23: published counts and CLI rows match the catalog and built-in help', (
   const architecture = read('docs/architecture.md');
   const cli = read('docs/cli-reference.md');
   const registry = JSON.parse(read('registry/capabilities.json'));
+  const catalogTools = new Set(registry.capabilities.filter((entry) => entry.kind === 'tool').map((entry) => entry.path));
+  const shippedTools = ['bin', 'tools', 'tools/lib'].flatMap((dir) =>
+    fs.readdirSync(path.join(REPO_ROOT, dir)).filter((name) => name.endsWith('.mjs')).map((name) => dir + '/' + name));
+  assert.deepEqual(shippedTools.filter((file) => !catalogTools.has(file)), [], 'Unregistered tool modules');
   const playbooks = listMarkdownFilesRecursive(path.join(REPO_ROOT, 'playbooks')).length;
   const groups = new Set([...execFileSync(process.execPath, [SP_CLI, '--help'], { encoding: 'utf8' }).matchAll(/^  ([a-z-]+)\b/gm)].map((m) => m[1]));
   const documented = [...cli.matchAll(/^\| `([a-z-]+)` \|/gm)].map((m) => m[1]);

@@ -1761,6 +1761,28 @@
       "activation_cues": ["sp contract init", "zero-boilerplate contract"]
     },
     {
+      "id": "authority",
+      "kind": "tool",
+      "path": "tools/lib/authority.mjs",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["endpoint ceiling", "read-only contract", "merge authorization"]
+    },
+    {
+      "id": "contract-root",
+      "kind": "tool",
+      "path": "tools/lib/contract-root.mjs",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["active contract lookup", "linked worktree", "repository boundary"]
+    },
+    {
       "id": "perf-vet",
       "kind": "tool",
       "path": "tools/lib/perf-vet.mjs",
