@@ -157,6 +157,13 @@ export function gitHeadSha(dir) {
   return res.stdout.trim();
 }
 
+// Gate fixtures exercise receipt binding, not a generated application's own test suite.
+export function seedGateVerifier(dir, relative = 'verify/run-verify.mjs') {
+  const file = path.join(dir, relative);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, "import { execFileSync } from 'node:child_process';\nexecFileSync('git', ['rev-parse', '--verify', 'HEAD']);\n", { flag: 'wx' });
+}
+
 export function makeTempGitRepo(seedFn, opts = {}) {
   const dir = makeTempDir(opts.prefix || 'sp-e2e-repo-', opts);
   let init = runCmd('git', ['init', '-b', 'main'], { cwd: dir });

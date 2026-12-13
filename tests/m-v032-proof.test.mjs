@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { copyRepoSubset, makeTempDir, runSp, writeJson } from './e2e/_helpers.mjs';
+import { buildContractFixture, copyRepoSubset, makeTempDir, makeTempGitRepo, runCmd, runSp, writeJson } from './e2e/_helpers.mjs';
 import { runVerifier } from '../tools/lib/verifier-runner.mjs';
 import { checkFreshness, isIgnorableUntrackedStateLine } from '../tools/lib/evidence.mjs';
 
@@ -118,4 +118,84 @@ test('E07: a commit claim needs a candidate HEAD even with independent equivalen
     assert.equal(res.json.fresh, false);
     assert.ok(res.json.mismatches.some((m) => m.field === 'artifact.head'));
   }
+});
+
+function committedProof(t) {
+  // The verifier is deliberately ignored: a dirty-tree rejection must not mask driver drift.
+  const repoDir = makeTempGitRepo((dir) => {
+    fs.writeFileSync(path.join(dir, '.gitignore'), '*.mjs\n');
+    for (const name of ['verify.mjs', 'twin.mjs']) {
+      fs.writeFileSync(path.join(dir, name), 'console.log(JSON.stringify({verdict:"PASS"}));\n');
+    }
+  }, { t });
+  const contract = buildContractFixture({ verification: { strategy: 'cli', driver: 'verify.mjs' } });
+  const result = runVerifier({ repoDir, contract, driverPath: 'verify.mjs' });
+  assert.equal(result.verdict, 'PASS');
+  assert.equal(result.receipt.artifact.kind, 'git-commit');
+  const proof = { repoDir, receipt: result.receipt, contract };
+  assert.equal(checkFreshness(proof).fresh, true);
+  return proof;
+}
+
+test('E07: gate and freshness check the declared verifier bytes, with no optional flags', (t) => {
+  const proof = committedProof(t);
+  const { repoDir, receipt, contract } = proof;
+  const receiptPath = path.join(repoDir, 'receipt.json');
+  const contractPath = path.join(repoDir, 'contract.json');
+  writeJson(receiptPath, receipt);
+  writeJson(contractPath, contract);
+  const gate = () => runSp(['gate', 'evaluate', '--contract', contractPath, '--repo', repoDir, '--receipt', receiptPath, '--json']);
+  assert.equal(gate().json.verdict, 'PASS');
+  const verifierPath = path.join(repoDir, 'verify.mjs');
+  fs.appendFileSync(verifierPath, 'process.exitCode = 1;\n');
+  assert.equal(checkFreshness({ ...proof, verifierPath }).fresh, false, 'explicit path control');
+  const res = gate();
+  assert.equal(res.status, 1, res.stderr || res.stdout);
+  assert.ok(res.json.violations.some((v) => v.code === 'E07_STALE_EVIDENCE' && v.field === 'verifier.revision'));
+  assert.equal(checkFreshness({ ...proof, verifierRevision: receipt.verifier.revision }).fresh, false);
+});
+
+test('E07: missing declared files cannot be justified, defaulted or overridden', (t) => {
+  const proof = committedProof(t);
+  const verifierPath = path.join(proof.repoDir, 'verify.mjs');
+  fs.unlinkSync(verifierPath);
+  proof.receipt.equivalence_justification = { reason: 'Docs only', approved_by: 'reviewer' };
+  for (const opts of [{}, { verifierPath }, { verifierRevision: proof.receipt.verifier.revision }]) {
+    const res = checkFreshness({ ...proof, ...opts });
+    assert.equal(res.fresh, false, JSON.stringify(opts));
+    assert.ok(res.mismatches.some((m) => m.field === 'verifier.path'));
+  }
+  fs.mkdirSync(verifierPath);
+  assert.equal(checkFreshness({ ...proof, verifierPath }).fresh, false, 'directory is not a verifier');
+});
+
+test('E07: equal bytes from a different driver or contract are not the same proof', (t) => {
+  const proof = committedProof(t);
+  const { contract, repoDir } = proof;
+  const declared = (driver) => ({ ...contract, verification: { strategy: 'cli', driver } });
+  assert.equal(checkFreshness({ ...proof, contract: { ...contract, id: 'other' } }).fresh, false);
+  assert.equal(checkFreshness({ ...proof, contract: declared('node ./verify.mjs') }).fresh, true);
+  assert.equal(checkFreshness({ ...proof, contract: declared('twin.mjs') }).fresh, false);
+  assert.equal(checkFreshness({ ...proof, verifierPath: path.join(repoDir, 'twin.mjs') }).fresh, false);
+  assert.equal(checkFreshness({ ...proof, verifierPath: path.join(repoDir, 'missing.mjs') }).fresh, false);
+});
+
+test('E07: node --test must recheck the exact declared test file even for older receipts', (t) => {
+  const { repoDir, receipt, contract } = committedProof(t);
+  const driver = 'node --test verify.mjs';
+  const res = runCmd(process.execPath, ['--test', 'verify.mjs'], { cwd: repoDir });
+  assert.equal(res.status, 0, res.stderr || res.stdout);
+  // Before path metadata was added a receipt could only bind a test by command + digest.
+  const { id, revision } = receipt.verifier;
+  const freshness = (command) => checkFreshness({
+    repoDir,
+    contract: { ...contract, verification: { strategy: 'cli', driver: command } },
+    receipt: { ...receipt, command, verifier: { id, revision } },
+  });
+  assert.equal(freshness(driver).fresh, true);
+  fs.appendFileSync(path.join(repoDir, 'verify.mjs'), 'process.exitCode = 1;\n');
+  assert.equal(freshness(driver).fresh, false, 'matching command cannot excuse changed test bytes');
+  fs.unlinkSync(path.join(repoDir, 'verify.mjs'));
+  assert.equal(freshness(driver).fresh, false, 'missing test');
+  assert.equal(freshness('node --test twin.mjs missing.mjs').fresh, false, 'one digest cannot cover two test files');
 });

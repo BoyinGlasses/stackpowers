@@ -8,6 +8,7 @@ import {
   runCmd,
   makeTempDir,
   makeTempGitRepo,
+  seedGateVerifier,
   gitHeadSha,
   readJson,
   writeJson,
@@ -512,6 +513,7 @@ describe('Tier 2 — F07: Implementation & Gate-Gaming Rejection', () => {
   it('T2-F07-01 triggers attack-the-premise block after 2 same-premise FAILs and clears on premise_test (E03)', (t) => {
     const tmpRepo = makeTempGitRepo(
       (dir) => {
+        seedGateVerifier(dir);
         fs.mkdirSync(path.join(dir, '.stackpowers', 'runs', 'r1'), { recursive: true });
         fs.writeFileSync(path.join(dir, '.stackpowers', 'runs', 'r1', 'verify.log'), 'PASS\n', 'utf8');
         writeJson(
@@ -534,10 +536,12 @@ describe('Tier 2 — F07: Implementation & Gate-Gaming Rejection', () => {
       '1',
       '--verifier-id',
       'csv-cli',
+      '--verifier-path',
+      path.join(tmpRepo, 'verify/run-verify.mjs'),
       '--scenario',
       'same-premise-loop',
       '--command',
-      'node verify.mjs',
+      'node verify/run-verify.mjs',
       '--exit-status',
       '0',
       '--expected',

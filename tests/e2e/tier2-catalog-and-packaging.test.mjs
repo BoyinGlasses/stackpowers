@@ -10,6 +10,7 @@ import {
   writeJson,
   makeTempDir,
   makeTempGitRepo,
+  seedGateVerifier,
   copyRepoSubset,
   runCmd,
   runSp,
@@ -321,6 +322,7 @@ describe('Tier 2 — F14: Logical Roles negative & boundary controls', () => {
     assertBaselineExists('roles', 'T2-F14-02');
     const repo = makeTempGitRepo(
       (dir) => {
+        seedGateVerifier(dir, 'verify.mjs');
         fs.writeFileSync(path.join(dir, 'app.test.mjs'), 'assert.equal(actual, 42);\n', 'utf8');
         fs.writeFileSync(path.join(dir, 'verify.log'), 'ok\n', 'utf8');
       },
@@ -359,8 +361,8 @@ describe('Tier 2 — F14: Logical Roles negative & boundary controls', () => {
       head,
       '--verifier-id',
       'project-verifier',
-      '--verifier-rev',
-      '1.0.0',
+      '--verifier-path',
+      path.join(repo, 'verify.mjs'),
       '--scenario',
       'self-approval',
       '--command',
@@ -554,6 +556,7 @@ describe('Tier 2 — F15: Deterministic Tools & sp CLI negative & boundary contr
     const artifactAbs = path.join(spacedRepo, artifactRel);
     fs.mkdirSync(path.dirname(artifactAbs), { recursive: true });
     fs.writeFileSync(artifactAbs, 'PASS\n', 'utf8');
+    seedGateVerifier(spacedRepo);
     assert.equal(runCmd('git', ['add', '-A'], { cwd: spacedRepo }).status, 0);
     assert.equal(runCmd('git', ['commit', '-m', 'chore: spaced repo'], { cwd: spacedRepo }).status, 0);
 
@@ -575,12 +578,12 @@ describe('Tier 2 — F15: Deterministic Tools & sp CLI negative & boundary contr
       head,
       '--verifier-id',
       'project-verifier',
-      '--verifier-rev',
-      '1.0.0',
+      '--verifier-path',
+      path.join(spacedRepo, 'verify/run-verify.mjs'),
       '--scenario',
       'spaced-paths',
       '--command',
-      'node verify.mjs',
+      'node verify/run-verify.mjs',
       '--exit-status',
       '0',
       '--expected',

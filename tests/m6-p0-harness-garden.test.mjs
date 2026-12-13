@@ -69,6 +69,7 @@ test('M2: gate-hook fast-exits in <10ms without contract.json and hard-blocks/wa
     fs.mkdirSync(path.join(dir, '.stackpowers', 'runs'), { recursive: true });
     fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
     fs.writeFileSync(path.join(dir, 'src', 'app.mjs'), 'export const ok = true;\n', 'utf8');
+    fs.writeFileSync(path.join(dir, 'verify.mjs'), "import assert from 'node:assert/strict';\nimport { ok } from './src/app.mjs';\nassert.equal(ok, true);\n");
     fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(sampleContract(), null, 2), 'utf8');
   });
 
@@ -129,6 +130,7 @@ test('M2: gate-hook fast-exits in <10ms without contract.json and hard-blocks/wa
     contractRevision: 1,
     repoDir: activeRepo,
     verifierId: 'v1',
+    verifierPath: path.join(activeRepo, 'verify.mjs'),
     scenario: 'env-down',
     properties: ['cli'],
     environment: 'node',
@@ -159,6 +161,7 @@ test('M2: gate-hook fast-exits in <10ms without contract.json and hard-blocks/wa
     artifactIdentity: headSha,
     repoDir: activeRepo,
     verifierId: 'v1',
+    verifierPath: path.join(activeRepo, 'verify.mjs'),
     scenario: 'pass',
     properties: ['cli'],
     environment: 'node',
