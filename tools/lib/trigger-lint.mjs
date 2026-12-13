@@ -822,6 +822,16 @@ function directive(clause) {
   return null;
 }
 
+// Future consent cannot be represented by an unconditional grant in a contract.
+function awaitsApproval(text) {
+  if (/\b(?:sau khi|khi|neu|cho|doi)\s+(?:anh|em|minh|toi|ban)\s+(?:da\s+)?(?:duyet|xac nhan|dong y|cho phep|chap thuan)\b/.test(text)) return true;
+  const conditions = text.split(/\b(?:after|once|when|if|until|pending|subject to|wait for|as soon as)\s+/);
+  return conditions.slice(1).some((part) =>
+    /^(?:i|we|the owner|the reviewer)(?:'ve| have| has)?\s+(?:approved?|confirm(?:ed)?|authorized?|sign(?:ed)? off|say yes|give the go-ahead)\b/.test(part) ||
+    /^(?:my |our |your |explicit )?(?:approval|confirmation|permission|sign-off)\b/.test(part) ||
+    /^(?:it's |it is |(?:the |this )?pr is )?(?:approved|confirmed)\b/.test(part));
+}
+
 function requestDecision(text) {
   const lower = text.toLowerCase()
     .replace(/[\u2018\u2019]/g, "'")
@@ -854,7 +864,10 @@ function requestDecision(text) {
   // "Review and fix" is two requests. "Explain how to add and remove" is
   // one. Do not promote a quoted, reported or embedded action into a grant.
   const nested = readEndpoint && /\b(?:how|whether|which|that(?! (?:pr|diff|file)\b)|if|to|cach|de|lieu|neu)\b/.test(lead);
-  if (readEndpoint || actions.size > 0 || viReadOnlyProhibition.test(lead)) {
+  // In "Plan: add X and update Y", both items belong to the plan.
+  // A colon in a drive path, URL or file:line is not a list heading.
+  const informationalList = readEndpoint && /[:：](?=\s|$|[a-z])/.test(lead);
+  if (!informationalList && (readEndpoint || actions.size > 0 || viReadOnlyProhibition.test(lead))) {
     for (const part of rest) {
       if (nested && !/^(?:please|kindly|hay|vui long)\b/.test(part)) continue;
       const action = directive(stripPrefix(part));
@@ -960,20 +973,27 @@ function requestDecision(text) {
   const mergeForbidden = (HAS_ANY_NEG_OR_RO_CUE && getHeavyRouteRegexes().MERGE_FORBIDDEN_RE.test(prohibitionText)) ||
     /\b(?:khong|chua|dung)\s+(?:duoc\s+)?(?:merge|gop|hop nhat)\b/.test(folded);
   const deployForbidden = /\b(?:do not|don't|dont|no|never|without|khong|chua|dung)\s+(?:duoc\s+)?deploy(?:ing)?\b/.test(folded);
+  const noAction = [first, ...rest].some((part) => {
+    const clause = stripPrefix(part);
+    return /(?:^|\(\s*)(?:(?:i'm |i am |i was )?(?:just|only) asking|(?:just|only) a question|take no action|no action(?:s)?(?: needed| required)?|do nothing|(?:do not|don't|dont) (?:take (?:any )?action|do anything))\b/.test(clause) ||
+      /(?:^|\(\s*)(?:(?:anh |em |minh |toi )?chi hoi|dung lam gi|khong (?:can )?(?:lam gi|thuc hien gi|hanh dong))\b/.test(clause);
+  });
+  const pendingApproval = (merge || deploy) && awaitsApproval(folded);
   const requestedWrite = actions.size > 0;
   const readLimit = hasReadOnlyProhibition || (readEndpoint && only);
   const conflict = (readLimit && (hasMutatingAction || requestedWrite)) || (only && prepare && merge) ||
     (merge && mergeForbidden) || (deploy && deployForbidden);
-  const allowWrite = requestedWrite && !readLimit && !conflict && (!deploy || merge);
+  const allowWrite = requestedWrite && !noAction && !pendingApproval && !readLimit && !conflict && (!deploy || merge);
   const allowMerge = allowWrite && merge && !mergeForbidden;
   const allowDeploy = allowMerge && deploy && !deployForbidden;
   const authority = { allow_write: allowWrite, allow_merge: allowMerge, allow_deploy: allowDeploy };
   if (!allowWrite) {
     const endpoint = readEndpoint || 'explain';
     let reason = null;
-    if (conflict) reason = 'E15/E13: Contradictory instructions; clarify the authorized action before changes.';
+    if (pendingApproval) reason = 'E13: Approval is still pending. Confirm authorization before taking action.';
+    else if (conflict) reason = 'E15/E13: Contradictory instructions; clarify the authorized action before changes.';
     else if (deploy && !merge) reason = 'E13: Deployment does not imply permission to merge. Clarify the integration boundary.';
-    else if (!readEndpoint && !hasReadOnlyProhibition) reason = 'E15: No clear change request. Confirm the action and scope.';
+    else if (!readEndpoint && !hasReadOnlyProhibition && !noAction) reason = 'E15: No clear change request. Confirm the action and scope.';
     return { endpoint, authority, reason };
   }
 
