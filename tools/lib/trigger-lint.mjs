@@ -844,8 +844,9 @@ function requestDecision(text) {
   } = getFastRouteRegexes();
 
   const stripPrefix = (part) => part.trim().replace(/^(?:(?:please|kindly|can you|could you|would you|will you|help me(?: to)?|i want(?: you)? to|hay|vui long|giup (?:minh|toi|anh)|(?:minh|toi|anh) (?:dang )?muon(?: ban| em)?|ban|em)\s+)+/, '');
-  const [first = '', ...rest] = folded.split(/(?:[,;!?\n]|[.](?=\s|$)|\b(?:and(?:\s+then)?|then|also|va|roi|sau\s+do|dong\s+thoi)\b)\s*/)
+  const clauses = (value) => value.split(/(?:[,;!?\n]|[.](?=\s|$)|\b(?:and(?:\s+then)?|then|also|va|roi|sau\s+do|dong\s+thoi)\b)\s*/)
     .filter((part) => part.trim());
+  const [first = '', ...rest] = clauses(folded);
   const original = stripPrefix(first);
   const lead = original.replace(/^(?:just|only|chi)\s+/, '');
   const plan = PLAN_LEAD_RE.test(lead) || viPlanLead.test(lead) || /^(?:plan|ke hoach)\b/.test(lead);
@@ -868,16 +869,6 @@ function requestDecision(text) {
   // In "Plan: add X and update Y", both items belong to the plan.
   // A colon in a drive path, URL or file:line is not a list heading.
   const informationalList = readEndpoint && /[:：](?=\s|$|[a-z])/.test(lead);
-  if (!informationalList && (readEndpoint || actions.size > 0 || viReadOnlyProhibition.test(lead))) {
-    for (const part of rest) {
-      if (nested && !/^(?:please|kindly|hay|vui long)\b/.test(part)) continue;
-      const action = directive(stripPrefix(part));
-      if (action) actions.add(action);
-    }
-  }
-  const prepare = actions.has('prepare');
-  const merge = actions.has('merge');
-  const deploy = actions.has('deploy');
 
   const HAS_ANY_NEG_OR_RO_CUE =
     /\b(?:not|never|cannot|without|no|zero|untouched|read[- ]only|dont|wont|khong|dung|chua|chi\s+doc)|n't|\b(?:refus|forbid|prohibit|disallow|refrain|avoid)/i.test(
@@ -964,6 +955,27 @@ function requestDecision(text) {
           .replace(/\bmerge[- ]ready\b/g, ' ');
       })()
     : lower.replace(/\bmerge[- ]ready\b/g, ' ');
+  // A comma inside "do not push, deploy, and edit" separates prohibited
+  // verbs, not new requests. A mask can remove grants, never introduce one.
+  if (!informationalList && (readEndpoint || actions.size > 0 || viReadOnlyProhibition.test(lead))) {
+    const continuation = (part) => {
+      const clause = stripPrefix(part);
+      // An independent ", and edit" can share a stated PR object.
+      if (clause === 'edit' && /\b(?:pr|pull request)\b/.test(lead) && /,\s*and(?:\s+also)?\s+edit$/.test(folded)) return 'edit';
+      return directive(clause);
+    };
+    const unmasked = HAS_ANY_NEG_OR_RO_CUE
+      ? new Set(clauses(foldDiacritics(strippedNegations)).slice(1).map(continuation))
+      : null;
+    for (const part of rest) {
+      if (nested && !/^(?:please|kindly|hay|vui long)\b/.test(part)) continue;
+      const action = continuation(part);
+      if (action && (!unmasked || unmasked.has(action))) actions.add(action);
+    }
+  }
+  const prepare = actions.has('prepare');
+  const merge = actions.has('merge');
+  const deploy = actions.has('deploy');
   const actionScanText = plan
     ? strippedNegations.replace(PLAN_LEAD_RE, ' ')
     : strippedNegations;
@@ -982,8 +994,10 @@ function requestDecision(text) {
   const pendingApproval = (merge || deploy) && awaitsApproval(folded);
   const requestedWrite = actions.size > 0;
   const readLimit = hasReadOnlyProhibition || (readEndpoint && only);
-  const conflict = (readLimit && (hasMutatingAction || requestedWrite)) || (only && prepare && merge) ||
-    (merge && mergeForbidden) || (deploy && deployForbidden);
+  // Preparation can stop at review without editing or landing the PR.
+  const requiresWrite = requestedWrite && !(prepare && actions.size === 1 && hasReadOnlyProhibition);
+  const conflict = (readLimit && (hasMutatingAction || requiresWrite)) || (only && prepare && merge) ||
+    (merge && mergeForbidden && !prepare) || (deploy && deployForbidden);
   const allowWrite = requestedWrite && !noAction && !pendingApproval && !readLimit && !conflict && (!deploy || merge);
   const allowMerge = allowWrite && merge && !mergeForbidden;
   const allowDeploy = allowMerge && deploy && !deployForbidden;

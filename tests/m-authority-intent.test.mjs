@@ -170,6 +170,26 @@ test('quoted filenames retain a prohibition without interpreting quoted text as 
   }
 });
 
+test('removing a prohibition cannot promote adjacent words into a new directive', () => {
+  for (const prompt of [
+    'Explain PR, do not push merge PR',
+    'Explain PR, do not push, deploy, and edit',
+    'Explain PR, do not push and edit files',
+    'Explain PR, do not edit, and edit',
+    'Edit',
+  ]) {
+    const pre = routePreflight({ prompt, skipHostProbe: true });
+    assert.equal(pre.write_allowed, false, prompt);
+    assert.equal(pre.authority.allow_merge, false, prompt);
+  }
+  const preview = (prompt) => initContract({ prompt, dryRun: true }).contract;
+  const prepare = preview('Prepare PR for branch that fails and do not merge, then merge PR');
+  assert.equal(prepare.endpoint, 'merge-ready');
+  assert.equal(prepare.authority.allow_merge, false);
+  assert.equal(prepare.authority.allow_deploy, false);
+  assert.equal(preview('Merge PR, but do not merge').authority.allow_write, false);
+});
+
 test('contradictory instructions need clarification and remain bounded', () => {
   for (const prompt of [
     'Only review this PR and fix the crash',
