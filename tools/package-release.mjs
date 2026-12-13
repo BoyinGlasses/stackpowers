@@ -371,7 +371,7 @@ function collectFilesWithSha256(baseDir, filterFn = null) {
   return results;
 }
 
-function computeBundleDigest(bundleDir) {
+export function computeBundleDigest(bundleDir) {
   const files = collectFilesWithSha256(bundleDir);
   const canonical = files.map((f) => `${f.sha256}  ${f.relPath}\n`).join('');
   const digest = crypto.createHash('sha256').update(canonical).digest('hex');

@@ -258,6 +258,7 @@ test('registry/capabilities.json and UPSTREAM.md register all M5 capabilities cl
     ['route-workflow-eval', 'playbook', 'playbooks/route-workflow-eval.md'],
     ['eval-runner', 'tool', 'tools/lib/eval-runner.mjs'],
     ['package-release', 'tool', 'tools/package-release.mjs'],
+    ['archive-release', 'tool', 'tools/archive-release.mjs'],
   ];
 
   for (const [id, kind, relPath] of expectedM5) {

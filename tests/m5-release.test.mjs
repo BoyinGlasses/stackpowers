@@ -348,6 +348,91 @@ test('E23: the on-disk manifest is portable and never claims a live session', (t
   }
 });
 
+test('release archives pin an exact checkout, survive extraction and checksum all download assets', (t) => {
+  assert.ok(fs.existsSync(path.join(REPO_ROOT, 'tools', 'archive-release.mjs')), 'missing exact-SHA archive command');
+  const tmp = makeTempDir(t, 'sp-m5-archive ');
+  const root = path.join(tmp, 'fixture');
+  const out = path.join(tmp, 'publication');
+  copyBundleTree(root);
+  for (const item of ['evals', 'fixtures', '.gitattributes']) {
+    fs.cpSync(path.join(REPO_ROOT, item), path.join(root, item), { recursive: true });
+  }
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: 'pipe' }).trim();
+  fs.writeFileSync(path.join(root, '.gitignore'), 'tools/local-only.txt\n');
+  git('init', '-q');
+  git('add', '--', '.');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'test: capture release fixture');
+  const commit = git('rev-parse', 'HEAD');
+  const read = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
+  const { version } = read(path.join(root, 'package.json'));
+  const cli = path.join(root, 'tools', 'archive-release.mjs');
+  fs.writeFileSync(path.join(root, 'tools', 'local-only.txt'), 'not committed');
+  const build = (sha, ver) => runNode(cli, ['--out', out, '--commit', sha, '--version', ver], root);
+  assert.match(build('0'.repeat(40), version).stderr, /commit.*HEAD/);
+  assert.match(build(commit, '0.0.0').stderr, /version.*package.json/);
+  assert.equal(fs.existsSync(out), false);
+
+  const dirty = path.join(root, 'uncommitted.txt');
+  fs.writeFileSync(dirty, 'must not ship');
+  assert.match(build(commit, version).stderr, /must be clean/);
+  assert.equal(fs.existsSync(out), false);
+  fs.unlinkSync(dirty);
+  const result = build(commit, version);
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  const names = ['agy', 'claude', 'codex', 'cursor', 'opencode', 'unified']
+    .map((host) => `stackpowers-v${version}-${host}.zip`);
+  names.push(`stackpowers-v${version}-unified.tar.gz`);
+  assert.deepEqual(fs.readdirSync(out).sort(), [...names, 'release-manifest.json', 'SHA256SUMS.txt'].sort());
+  const manifest = read(path.join(out, 'release-manifest.json'));
+  assert.equal(manifest.source_commit, commit);
+  assert.equal(manifest.version, version);
+  assert.equal(manifest.liveSession, 'not-run');
+  assert.equal(JSON.stringify(manifest).includes('\\\\'), false, 'local paths are not public metadata');
+  assert.deepEqual(Object.keys(manifest.archives).sort(), [...names].sort());
+  const sums = [...names, 'release-manifest.json'].sort().map((name) => {
+    const sha = crypto.createHash('sha256').update(fs.readFileSync(path.join(out, name))).digest('hex');
+    if (name !== 'release-manifest.json') assert.equal(manifest.archives[name].sha256, sha);
+    return `${sha}  ${name}\n`;
+  }).join('');
+  assert.equal(fs.readFileSync(path.join(out, 'SHA256SUMS.txt'), 'utf8'), sums);
+  assert.match(build(commit, version).stderr, /already exists/);
+  assert.equal(fs.readFileSync(path.join(out, 'SHA256SUMS.txt'), 'utf8'), sums);
+  for (const name of names) {
+    const dir = path.join(tmp, name + '-extracted');
+    fs.mkdirSync(dir);
+    execFileSync(process.platform === 'linux' ? 'bsdtar' : 'tar', ['-xf', path.join(out, name), '-C', dir]);
+    const profile = name.split('-')[2].split('.')[0];
+    assert.equal(read(path.join(dir, 'package.json')).version, version);
+    assert.equal(read(path.join(dir, 'registry/capabilities.json')).version, version);
+    const manifests = {
+      claude: '.claude-plugin/plugin.json', agy: 'plugin.json',
+      codex: '.codex-plugin/plugin.json', cursor: '.cursor-plugin/plugin.json',
+    };
+    for (const [host, file] of Object.entries(manifests)) {
+      const expected = profile === host || (profile === 'unified' && host !== 'cursor');
+      assert.equal(fs.existsSync(path.join(dir, file)), expected, name + ': ' + file);
+      if (expected) assert.equal(read(path.join(dir, file)).version, version);
+    }
+    if (profile === 'unified') {
+      assert.equal(read(path.join(dir, '.claude-plugin/marketplace.json')).plugins[0].version, version);
+    }
+    if (profile === 'codex' || profile === 'unified') {
+      for (const file of ['.codex-plugin/plugin.json', 'hooks/codex-hooks.json', 'hooks/gate-hook.mjs']) {
+        assert.deepEqual(fs.readFileSync(path.join(dir, file)), fs.readFileSync(path.join(root, file)));
+      }
+    }
+    const files = listFilesRecursivePosix(dir);
+    assert.equal(files.includes('tools/local-only.txt'), false);
+    assert.equal(files.length, manifest.archives[name].fileCount);
+    const canonical = files.map((rel) => {
+      const sha = crypto.createHash('sha256').update(fs.readFileSync(path.join(dir, rel))).digest('hex');
+      return `${sha}  ${rel}\n`;
+    }).join('');
+    assert.equal(crypto.createHash('sha256').update(canonical).digest('hex'), manifest.archives[name].digest);
+    assert.equal(manifest.archives[name].profile, profile);
+  }
+});
+
 test('Negative control T2-F18-04: incomplete --root missing schemas/ and skills/using-stackpowers/ exits 1 without creating outDir', (t) => {
   const baseTmp = makeTempDir(t, 'sp-m5-neg-');
   const brokenRoot = path.join(baseTmp, 'broken-root');

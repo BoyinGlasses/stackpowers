@@ -1595,6 +1595,17 @@
       ]
     },
     {
+      "id": "archive-release",
+      "kind": "tool",
+      "path": "tools/archive-release.mjs",
+      "routes": ["pr-finishing", "workflow-eval"],
+      "rigor_min": "verified",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["archive-release", "downloadable archives", "release provenance"]
+    },
+    {
       "id": "diff-core",
       "kind": "tool",
       "path": "tools/lib/diff-core.mjs",
