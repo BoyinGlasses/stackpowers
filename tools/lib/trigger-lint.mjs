@@ -835,7 +835,8 @@ function awaitsApproval(text) {
 function requestDecision(text) {
   const lower = text.toLowerCase()
     .replace(/[\u2018\u2019]/g, "'")
-    .replace(/`{3}[\s\S]*?`{3}|`[^`\n]*`|"[^"\n]*"|“[^”\n]*”|(?<!\w)'[^'\n]*'(?!\w)|^\s*>[^\n]*/gm, ' <quoted> ');
+    // Hide quoted instructions, but retain a quoted object for prohibitions such as do not modify `auth.js`.
+    .replace(/`{3}[\s\S]*?`{3}|`[^`\n]*`|"[^"\n]*"|“[^”\n]*”|(?<!\w)'[^'\n]*'(?!\w)|^\s*>[^\n]*/gm, ' "quoted" ');
   const folded = foldDiacritics(lower);
   const {
     readOnlyExplainStart, viExplainStart, isReviewRequest, viReviewRequest,
@@ -843,8 +844,9 @@ function requestDecision(text) {
   } = getFastRouteRegexes();
 
   const stripPrefix = (part) => part.trim().replace(/^(?:(?:please|kindly|can you|could you|would you|will you|help me(?: to)?|i want(?: you)? to|hay|vui long|giup (?:minh|toi|anh)|(?:minh|toi|anh) (?:dang )?muon(?: ban| em)?|ban|em)\s+)+/, '');
-  const [first = '', ...rest] = folded.split(/(?:[,;!?\n]|[.](?=\s|$)|\b(?:and(?:\s+then)?|then|also|va|roi|sau\s+do|dong\s+thoi)\b)\s*/)
+  const clauses = (value) => value.split(/(?:[,;!?\n]|[.](?=\s|$)|\b(?:and(?:\s+then)?|then|also|va|roi|sau\s+do|dong\s+thoi)\b)\s*/)
     .filter((part) => part.trim());
+  const [first = '', ...rest] = clauses(folded);
   const original = stripPrefix(first);
   const lead = original.replace(/^(?:just|only|chi)\s+/, '');
   const plan = PLAN_LEAD_RE.test(lead) || viPlanLead.test(lead) || /^(?:plan|ke hoach)\b/.test(lead);
@@ -867,16 +869,6 @@ function requestDecision(text) {
   // In "Plan: add X and update Y", both items belong to the plan.
   // A colon in a drive path, URL or file:line is not a list heading.
   const informationalList = readEndpoint && /[:：](?=\s|$|[a-z])/.test(lead);
-  if (!informationalList && (readEndpoint || actions.size > 0 || viReadOnlyProhibition.test(lead))) {
-    for (const part of rest) {
-      if (nested && !/^(?:please|kindly|hay|vui long)\b/.test(part)) continue;
-      const action = directive(stripPrefix(part));
-      if (action) actions.add(action);
-    }
-  }
-  const prepare = actions.has('prepare');
-  const merge = actions.has('merge');
-  const deploy = actions.has('deploy');
 
   const HAS_ANY_NEG_OR_RO_CUE =
     /\b(?:not|never|cannot|without|no|zero|untouched|read[- ]only|dont|wont|khong|dung|chua|chi\s+doc)|n't|\b(?:refus|forbid|prohibit|disallow|refrain|avoid)/i.test(
@@ -963,6 +955,36 @@ function requestDecision(text) {
           .replace(/\bmerge[- ]ready\b/g, ' ');
       })()
     : lower.replace(/\bmerge[- ]ready\b/g, ' ');
+  // A comma inside "do not push, deploy, and edit" separates prohibited
+  // verbs, not new requests. A mask can remove grants, never introduce one.
+  if (!informationalList && (readEndpoint || actions.size > 0 || viReadOnlyProhibition.test(lead))) {
+    const continuation = (part) => {
+      const clause = stripPrefix(part);
+      // An independent ", and edit" can share a stated PR object.
+      if (clause === 'edit' && /\b(?:pr|pull request)\b/.test(lead) && /,\s*and(?:\s+also)?\s+edit$/.test(folded)) return 'edit';
+      return directive(clause);
+    };
+    const unmasked = HAS_ANY_NEG_OR_RO_CUE
+      ? new Set(clauses(foldDiacritics(strippedNegations)).slice(1).map(continuation))
+      : null;
+    for (const part of rest) {
+      if (nested && !/^(?:please|kindly|hay|vui long)\b/.test(part)) continue;
+      const action = continuation(part);
+      if (action && (!unmasked || unmasked.has(action))) actions.add(action);
+    }
+  }
+  // A separate local imperative can follow a test/build status sentence
+  // or an inspection aside. Neither construction delegates remote actions.
+  const afterCheck = !readEndpoint && rest.length === 1 &&
+    /^(?:if|when) (?:the )?(?:tests?|checks?|build|ci|suite|pipeline) (?:pass|passes|succeeds?|is green|are green)\.\s+/.test(folded) &&
+    directive(stripPrefix(rest[0])) === 'edit';
+  const afterAside = !informationalList && /^(?:inspect|check|diagnose)\b/.test(lead) &&
+    !/\b(?:how|whether|why|if|to|plan)\b/.test(lead) &&
+    /\s\([^()]+\)\s+(?:please )?(?:fix|repair) (?:it|this)$/.test(lead);
+  if ((afterCheck || afterAside) && !awaitsApproval(folded)) actions.add('edit');
+  const prepare = actions.has('prepare');
+  const merge = actions.has('merge');
+  const deploy = actions.has('deploy');
   const actionScanText = plan
     ? strippedNegations.replace(PLAN_LEAD_RE, ' ')
     : strippedNegations;
@@ -981,19 +1003,26 @@ function requestDecision(text) {
   const pendingApproval = (merge || deploy) && awaitsApproval(folded);
   const requestedWrite = actions.size > 0;
   const readLimit = hasReadOnlyProhibition || (readEndpoint && only);
-  const conflict = (readLimit && (hasMutatingAction || requestedWrite)) || (only && prepare && merge) ||
-    (merge && mergeForbidden) || (deploy && deployForbidden);
+  // Preparation can stop at review without editing or landing the PR.
+  const requiresWrite = requestedWrite && !(prepare && actions.size === 1 && hasReadOnlyProhibition);
+  const conflict = (readLimit && (hasMutatingAction || requiresWrite)) || (only && prepare && merge) ||
+    (merge && mergeForbidden && !prepare) || (deploy && deployForbidden);
   const allowWrite = requestedWrite && !noAction && !pendingApproval && !readLimit && !conflict && (!deploy || merge);
   const allowMerge = allowWrite && merge && !mergeForbidden;
   const allowDeploy = allowMerge && deploy && !deployForbidden;
   const authority = { allow_write: allowWrite, allow_merge: allowMerge, allow_deploy: allowDeploy };
   if (!allowWrite) {
-    const endpoint = readEndpoint || 'explain';
+    // Read-only goals may follow context or a leading prohibition. Resolving
+    // them here cannot turn a conditional or an embedded request into a grant.
+    const trailingReview = hasReadOnlyProhibition && rest.some((part) => isReviewRequest.test(part) || viReviewRequest.test(part));
+    const trailingExplanation = /^(?:if|when)\b/.test(lead) && rest.some((part) =>
+      readOnlyExplainStart.test(part) || viExplainStart.test(part));
+    const endpoint = readEndpoint || (trailingReview ? 'review' : 'explain');
     let reason = null;
     if (pendingApproval) reason = 'E13: Approval is still pending. Confirm authorization before taking action.';
     else if (conflict) reason = 'E15/E13: Contradictory instructions; clarify the authorized action before changes.';
     else if (deploy && !merge) reason = 'E13: Deployment does not imply permission to merge. Clarify the integration boundary.';
-    else if (!readEndpoint && !hasReadOnlyProhibition && !noAction) reason = 'E15: No clear change request. Confirm the action and scope.';
+    else if (!readEndpoint && !trailingExplanation && !hasReadOnlyProhibition && !noAction) reason = 'E15: No clear change request. Confirm the action and scope.';
     return { endpoint, authority, reason };
   }
 

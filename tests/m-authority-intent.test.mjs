@@ -158,6 +158,54 @@ test('quoted actions, status questions, bare keywords and prohibitions convey no
   }
 });
 
+test('quoted filenames retain a prohibition without interpreting quoted text as a request', (t) => {
+  const repo = fixture(t);
+  for (const target of ['`auth.js`', '"config.json"', "'auth.js'", '“src/parser.js”']) {
+    const result = cli(repo, 'Fix bug in function that ignores errors and do not modify ' + target, { dry: false });
+    assert.equal(result.saved, false, target);
+    assert.equal(result.clarification_needed, true, target);
+    assert.equal(result.contract.authority.allow_write, false, target);
+    assert.equal(result.contract.scope.forbidden_writes, true, target);
+    assert.deepEqual(fs.readdirSync(repo), []);
+  }
+});
+
+test('removing a prohibition cannot promote adjacent words into a new directive', () => {
+  for (const prompt of [
+    'Explain PR, do not push merge PR',
+    'Explain PR, do not push, deploy, and edit',
+    'Explain PR, do not push and edit files',
+    'Explain PR, do not edit, and edit',
+    'Edit',
+  ]) {
+    const pre = routePreflight({ prompt, skipHostProbe: true });
+    assert.equal(pre.write_allowed, false, prompt);
+    assert.equal(pre.authority.allow_merge, false, prompt);
+  }
+  const preview = (prompt) => initContract({ prompt, dryRun: true }).contract;
+  const prepare = preview('Prepare PR for branch that fails and do not merge, then merge PR');
+  assert.equal(prepare.endpoint, 'merge-ready');
+  assert.equal(prepare.authority.allow_merge, false);
+  assert.equal(prepare.authority.allow_deploy, false);
+  assert.equal(preview('Merge PR, but do not merge').authority.allow_write, false);
+});
+
+test('context, future consent and quoted instructions never become independent edits', () => {
+  for (const prompt of [
+    'If I approve. Refactor auth module',
+    'If tests pass, refactor auth module',
+    'If tests pass. Merge this PR',
+    'Inspect how to format foo() fix it',
+    'Inspect the handler (after I approve) fix it',
+    'Inspect the handler (now that tests pass) "fix it"',
+    'Inspect the handler (do not edit files) fix it',
+  ]) {
+    const pre = routePreflight({ prompt, skipHostProbe: true });
+    assert.equal(pre.write_allowed, false, prompt);
+    assert.equal(pre.authority.allow_merge, false, prompt);
+  }
+});
+
 test('contradictory instructions need clarification and remain bounded', () => {
   for (const prompt of [
     'Only review this PR and fix the crash',
