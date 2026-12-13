@@ -135,7 +135,7 @@ export function evaluateCiStatus(ciData, { expectedSha = null } = {}) {
       const name = String(item.name || item.check || item.id || 'unnamed-check');
       const rawState = item.status ?? item.conclusion ?? item.state ?? null;
       const st = normalizeCheckStatus(rawState);
-      normalizedChecks.push({ name, status: st || 'unknown' });
+      normalizedChecks.push({ name, status: st || 'unknown', ...(item.workflow ? { workflow: item.workflow } : {}) });
       if (st === 'fail') failedChecks.push(name);
       else if (st === 'pending') pendingChecks.push(name);
       else if (st === 'pass') passedChecks.push(name);
@@ -326,35 +326,39 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
   }
   const rollup = Array.isArray(prData?.statusCheckRollup) ? prData.statusCheckRollup : [];
 
-  // Group rollup runs by check name to distinguish flaky reruns (failed earlier, passed on latest) from real failures
-  const byName = new Map();
+  // gh identifies a job by its workflow, run URL and name. A display name
+  // alone can suggest a retry, but cannot supersede another job's result.
+  const byRun = new Map();
   for (const item of rollup) {
-    if (!item || typeof item !== 'object') continue;
-    const name = String(item.name || item.context || 'unnamed-check');
-    const rawState = item.conclusion || item.status || item.state || 'unknown';
-    const norm = String(item.status || '').toUpperCase() === 'IN_PROGRESS' || String(item.status || '').toUpperCase() === 'QUEUED'
-      ? 'pending'
-      : normalizeCheckStatus(rawState) || 'unknown';
-    const ts = item.completedAt || item.startedAt || '';
+    const name = item?.name || item?.context;
+    if (!isNonEmptyString(name)) {
+      return { ok: false, blocked: true, error: 'Blocked (E10): missing GitHub check name or status context.' };
+    }
     const commitOid = item.commit?.oid ?? extractCiSha(item).value ?? headRefOid;
-    if (!byName.has(name)) byName.set(name, []);
-    byName.get(name).push({ name, status: norm, ts, head_sha: commitOid });
+    const workflow = item.workflowName || '';
+    const runUrl = String(item.detailsUrl || '').match(/^(https?:\/\/[^/]+\/[^/]+\/[^/]+\/actions\/runs\/\d+)(?:\/|$)/i)?.[1];
+    const key = JSON.stringify([item.__typename, workflow, name, commitOid, runUrl || item.detailsUrl || item.targetUrl]);
+    const status = normalizeCheckStatus(item.status) === 'pending'
+      ? 'pending'
+      : normalizeCheckStatus(item.conclusion || item.state || item.status) || 'unknown';
+    const check = { name, status, head_sha: commitOid, ...(workflow ? { workflow } : {}) };
+    if (!byRun.has(key)) byRun.set(key, []);
+    byRun.get(key).push({ check, runUrl, start: Date.parse(item.startedAt), end: Date.parse(item.completedAt) });
   }
 
   const synthesizedChecks = [];
   const flakyReruns = [];
-  for (const [name, runs] of byName.entries()) {
-    runs.sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
-    const latest = runs[runs.length - 1];
-    const hadEarlierFail = runs.slice(0, -1).some((r) => r.status === 'fail');
-    if (hadEarlierFail && latest.status === 'pass') {
-      flakyReruns.push(name);
-    }
-    synthesizedChecks.push({
-      name,
-      status: latest.status,
-      ...(latest.head_sha ? { head_sha: latest.head_sha } : {}),
-    });
+  for (const runs of byRun.values()) {
+    runs.sort((a, b) => a.end - b.end);
+    const latest = runs.at(-1);
+    const prior = runs.slice(0, -1);
+    const recovered = latest.check.status === 'pass' &&
+      prior.some((r) => r.check.status === 'fail' && r.end < latest.end);
+    if (recovered) flakyReruns.push(latest.check.name);
+    const verifiedRetry = recovered && latest.runUrl && latest.start <= latest.end &&
+      prior.every((r) => ['pass', 'fail'].includes(r.check.status) && r.end < latest.start);
+    if (verifiedRetry) synthesizedChecks.push(latest.check);
+    else synthesizedChecks.push(...runs.map((r) => r.check));
   }
 
   let unresolvedThreads = 'unavailable';
@@ -937,7 +941,7 @@ export function checkIntegration({
       blockers.push(`GitHub PR reviewDecision is ${review}; resolve required reviews before shipping.`);
     }
     if (livePrReport.flaky_reruns.length > 0) {
-      warnings.push(`CI_FLAKE_RERUN_DETECTED: checks [${livePrReport.flaky_reruns.join(', ')}] failed earlier and passed on rerun.`);
+      warnings.push(`CI_FLAKE_RERUN_DETECTED: failure followed by success for [${livePrReport.flaky_reruns.join(', ')}]; ambiguous attempts stay separate.`);
     }
   }
 

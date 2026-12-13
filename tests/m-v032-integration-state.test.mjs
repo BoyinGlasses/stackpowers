@@ -203,3 +203,51 @@ test('a live PR and every declared check identity need the exact candidate head'
   const valid = check({ statusCheckRollup: [{ ...greenCheck, commit: { oid: head } }] });
   assert.equal(valid.ready, true, JSON.stringify(valid.blockers));
 });
+
+const failedCheck = {
+  ...greenCheck, conclusion: 'FAILURE',
+  startedAt: '2026-01-01T00:00:00Z', completedAt: '2026-01-01T00:01:00Z',
+  detailsUrl: 'https://github.com/example/project/actions/runs/44/job/111',
+};
+
+test('same-name jobs from different workflows, runs or heads cannot erase a failure', (t) => {
+  const { check } = makePr(t);
+  for (const different of [
+    { workflowName: 'Release' },
+    { detailsUrl: 'https://github.com/example/project/actions/runs/55/job/111' },
+    { commit: { oid: '0'.repeat(40) } },
+    { __typename: 'StatusContext', name: undefined, context: 'test', state: 'FAILURE' },
+  ]) {
+    const result = check({ statusCheckRollup: [{ ...failedCheck, ...different }, greenCheck] });
+    assert.equal(result.ready, false, JSON.stringify(different));
+    assert.equal(result.ci_status, 'fail');
+    assert.deepEqual(result.live_pr.flaky_reruns, []);
+    assert.equal(result.ci_checks.length, 2);
+  }
+});
+
+test('ambiguous order, overlapping jobs, missing identity and incomplete status cannot grant readiness', (t) => {
+  const { check } = makePr(t);
+  for (const statusCheckRollup of [
+    [{ ...failedCheck, completedAt: greenCheck.completedAt }, greenCheck],
+    [{ ...failedCheck, completedAt: '2026-01-01T00:04:30Z' }, greenCheck],
+    [{ ...failedCheck, detailsUrl: '' }, { ...greenCheck, detailsUrl: '' }],
+    [{ ...failedCheck, conclusion: '', status: 'QUEUED' }, greenCheck],
+    [{ ...greenCheck, name: '' }],
+    [null, greenCheck],
+  ]) {
+    assert.equal(check({ statusCheckRollup }).ready, false, JSON.stringify(statusCheckRollup));
+  }
+});
+
+test('a verified rerun stays diagnostic and a successful status context remains eligible', (t) => {
+  const { check } = makePr(t);
+  const result = check({ statusCheckRollup: [
+    greenCheck, failedCheck, { __typename: 'StatusContext', context: 'style', state: 'SUCCESS' },
+  ] });
+  assert.equal(result.ready, true, JSON.stringify(result.blockers));
+  assert.equal(result.ci_passed, true);
+  assert.equal(result.ci_checks.length, 2);
+  assert.deepEqual(result.live_pr.flaky_reruns, ['test']);
+  assert.ok(result.warnings.some((w) => /CI_FLAKE_RERUN_DETECTED/.test(w)));
+});
