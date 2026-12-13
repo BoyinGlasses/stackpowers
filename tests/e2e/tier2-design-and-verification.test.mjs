@@ -400,7 +400,10 @@ describe('Tier 2 — F06: Verification & Gate Integrity Negative Controls', () =
         fs.writeFileSync(path.join(dir, 'app.mjs'), 'export const v = 1;\n', 'utf8');
         writeJson(
           path.join(dir, '.stackpowers', 'contract.json'),
-          buildContractFixture({ id: 'task-f06-neg-5', revision: 1 })
+          buildContractFixture({
+            id: 'task-f06-neg-5', revision: 1,
+            verification: { strategy: 'cli', driver: 'node verify/check.mjs', independent_required: true },
+          })
         );
       },
       { t }
@@ -446,11 +449,14 @@ describe('Tier 2 — F06: Verification & Gate Integrity Negative Controls', () =
     ]);
     assertSpExecuted(createRes, 'T2-F06-05 create');
     assert.equal(createRes.status, 0);
+    const current = runSp(['evidence', 'check-freshness', '--contract', contractPath, '--receipt', receiptPath, '--repo', tmpRepo, '--json']);
+    assert.equal(current.status, 0, current.stderr || current.stdout);
+    assert.equal(current.json.fresh, true);
 
     // Advance HEAD, bump contract revision to 2, and mutate verifier script
     fs.writeFileSync(path.join(tmpRepo, 'app.mjs'), 'export const v = 2;\n', 'utf8');
     fs.writeFileSync(verifierPath, 'console.log("verifier v2 mutated");\n', 'utf8');
-    writeJson(contractPath, buildContractFixture({ id: 'task-f06-neg-5', revision: 2 }));
+    writeJson(contractPath, { ...readJson(contractPath), revision: 2 });
     assert.equal(runCmd('git', ['add', 'app.mjs', 'verify/check.mjs'], { cwd: tmpRepo }).status, 0);
     assert.equal(runCmd('git', ['commit', '-m', 'feat: commit 2 invalidating old receipt and verifier'], { cwd: tmpRepo }).status, 0);
 
@@ -792,7 +798,10 @@ describe('Tier 2 — F08: Scope Review, Test Weakening & Blast Radius', () => {
         );
         writeJson(
           path.join(dir, '.stackpowers', 'contract.json'),
-          buildContractFixture({ id: 'task-f08-neg-2', revision: 1 })
+          buildContractFixture({
+            id: 'task-f08-neg-2', revision: 1,
+            verification: { strategy: 'cli', driver: 'node --test test/csv.test.mjs', independent_required: true },
+          })
         );
       },
       { t }
@@ -808,6 +817,7 @@ describe('Tier 2 — F08: Scope Review, Test Weakening & Blast Radius', () => {
 
     const contractPath = path.join(tmpRepo, '.stackpowers', 'contract.json');
     const receiptPath = path.join(tmpRepo, '.stackpowers', 'runs', 'r1', 'receipt.json');
+    assert.equal(runCmd(process.execPath, ['--test', 'test/csv.test.mjs'], { cwd: tmpRepo }).status, 0);
     const createRes = runSp([
       'evidence',
       'create',
@@ -817,10 +827,12 @@ describe('Tier 2 — F08: Scope Review, Test Weakening & Blast Radius', () => {
       '1',
       '--verifier-id',
       'v1',
+      '--verifier-path',
+      path.join(tmpRepo, 'test/csv.test.mjs'),
       '--scenario',
       'weakening-check',
       '--command',
-      'node --test',
+      'node --test test/csv.test.mjs',
       '--exit-status',
       '0',
       '--expected',
@@ -897,7 +909,10 @@ describe('Tier 2 — F08: Scope Review, Test Weakening & Blast Radius', () => {
         fs.writeFileSync(path.join(dir, 'test', 'perf.test.mjs'), 'const max_ms = 100;\n', 'utf8');
         writeJson(
           path.join(dir, '.stackpowers', 'contract.json'),
-          buildContractFixture({ id: 'task-f08-neg-3', revision: 1 })
+          buildContractFixture({
+            id: 'task-f08-neg-3', revision: 1,
+            verification: { strategy: 'cli', driver: 'node --test test/perf.test.mjs', independent_required: true },
+          })
         );
       },
       { t }
@@ -909,6 +924,7 @@ describe('Tier 2 — F08: Scope Review, Test Weakening & Blast Radius', () => {
 
     const contractPath = path.join(tmpRepo, '.stackpowers', 'contract.json');
     const receiptPath = path.join(tmpRepo, '.stackpowers', 'runs', 'r1', 'receipt.json');
+    assert.equal(runCmd(process.execPath, ['--test', 'test/perf.test.mjs'], { cwd: tmpRepo }).status, 0);
     const createRes = runSp([
       'evidence',
       'create',
@@ -918,10 +934,12 @@ describe('Tier 2 — F08: Scope Review, Test Weakening & Blast Radius', () => {
       '1',
       '--verifier-id',
       'v1',
+      '--verifier-path',
+      path.join(tmpRepo, 'test/perf.test.mjs'),
       '--scenario',
       'threshold-relax',
       '--command',
-      'node --test',
+      'node --test test/perf.test.mjs',
       '--exit-status',
       '0',
       '--expected',

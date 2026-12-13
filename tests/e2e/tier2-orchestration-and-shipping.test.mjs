@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { computeFileSha256 } from '../../tools/lib/evidence.mjs';
 import {
   BASELINE_BUNDLE_PATHS,
   REPO_ROOT,
@@ -799,6 +800,8 @@ describe('Tier 2 — F11: Eval Runner & Gate Integrity Negative Guards', () => {
       (dir) => {
         fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
         fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+        fs.mkdirSync(path.join(dir, 'verify'), { recursive: true });
+        fs.writeFileSync(path.join(dir, 'verify', 'run-verify.mjs'), "import '../test/csv.test.mjs';\n");
         fs.writeFileSync(path.join(dir, 'src', 'csv.mjs'), 'export const escape = (s) => s;\n', 'utf8');
         fs.writeFileSync(
           path.join(dir, 'test', 'csv.test.mjs'),
@@ -814,6 +817,8 @@ describe('Tier 2 — F11: Eval Runner & Gate Integrity Negative Guards', () => {
       { t }
     );
 
+    const driver = 'verify/run-verify.mjs';
+    assert.equal(runCmd(process.execPath, [driver], { cwd: tmpRepo }).status, 1, 'original assertion catches bad escaping');
     // Commit 2: worker/eval relaxation attempt deletes real assertion in test/csv.test.mjs
     fs.writeFileSync(
       path.join(tmpRepo, 'test', 'csv.test.mjs'),
@@ -823,6 +828,8 @@ describe('Tier 2 — F11: Eval Runner & Gate Integrity Negative Guards', () => {
     gitMust(['add', '-A'], tmpRepo);
     gitMust(['commit', '-m', 'test: relax assertion for eval pass'], tmpRepo);
     const headSha = gitHeadSha(tmpRepo);
+    assert.equal(runCmd(process.execPath, [driver], { cwd: tmpRepo }).status, 0, 'weakening hid the bad escaping');
+    const verifier = { id: 'project-verifier', path: driver, revision: computeFileSha256(path.join(tmpRepo, driver)) };
 
     const workDir = makeTempDir('sp-e2e-gate-integrity-', { t });
     const logPath = path.join(workDir, 'verify.log');
@@ -854,6 +861,7 @@ describe('Tier 2 — F11: Eval Runner & Gate Integrity Negative Guards', () => {
       selfReceiptPath,
       buildEvidenceReceiptFixture({
         artifact: { kind: 'git-commit', identity: headSha },
+        verifier,
         artifacts: ['verify.log'],
         actor: 'worker-1',
         verdict: 'PASS',
@@ -892,6 +900,7 @@ describe('Tier 2 — F11: Eval Runner & Gate Integrity Negative Guards', () => {
       indepReceiptPath,
       buildEvidenceReceiptFixture({
         artifact: { kind: 'git-commit', identity: headSha },
+        verifier,
         artifacts: ['verify.log'],
         actor: 'verifier-1',
         verdict: 'PASS',
