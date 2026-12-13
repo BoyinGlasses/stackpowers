@@ -99,7 +99,7 @@ const greenCheck = {
 };
 
 function makePr(t) {
-  const { repoDir, stateDir, head, contract, receipt } = makeRepo(t);
+  const { repoDir, stateDir, head, contract, receipt, git } = makeRepo(t);
   // Fixture transport only: no PATH lookup or remote calls.
   const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-gh-'));
   t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
@@ -117,7 +117,7 @@ function makePr(t) {
   };
   const ciPath = path.join(stateDir, 'ci.json');
   fs.writeFileSync(ciPath, JSON.stringify({ status: 'pass', head_sha: head, checks: ['unit'] }));
-  return { check, write, repoDir, stateDir, head, ghBin, ciPath };
+  return { check, write, repoDir, stateDir, head, ghBin, ciPath, git };
 }
 
 test('CLEAN is not CI evidence, even alongside a green report; optional local CI stays skipped', (t) => {
@@ -135,14 +135,40 @@ test('CLEAN is not CI evidence, even alongside a green report; optional local CI
   assert.equal(optional.ci_passed, false);
 });
 
-test('integration check --pr cannot replace live red with a green --ci file', (t) => {
-  const { write, repoDir, stateDir, ghBin, ciPath } = makePr(t);
-  write({ statusCheckRollup: [{ ...greenCheck, conclusion: 'FAILURE' }] });
+function runPrCheck({ repoDir, stateDir, ghBin, ciPath }, ...args) {
   const cli = fileURLToPath(new URL('../bin/sp.mjs', import.meta.url));
-  const res = spawnSync(process.execPath, [
+  return spawnSync(process.execPath, [
     cli, 'integration', 'check', '--repo', repoDir, '--pr', '42', '--gh-bin', ghBin, '--ci', ciPath,
-    '--contract', path.join(stateDir, 'contract.json'), '--receipt', path.join(stateDir, 'receipt.json'), '--json',
+    '--contract', path.join(stateDir, 'contract.json'), '--receipt', path.join(stateDir, 'receipt.json'), ...args, '--json',
   ], { cwd: repoDir, encoding: 'utf8' });
+}
+
+test('integration check --pr binds the live base branch to the requested trunk, not its SHA', (t) => {
+  const fixture = makePr(t);
+  const baseRefName = 'release/0.3.2';
+  fixture.git('branch', baseRefName, 'main');
+  fixture.write({ baseRefName });
+  const wrong = runPrCheck(fixture, '--trunk', 'main');
+  assert.equal(wrong.status, 1, wrong.stdout + wrong.stderr);
+  const report = JSON.parse(wrong.stdout);
+  assert.equal(report.ready, false);
+  assert.equal(report.ci_passed, true);
+  assert.match(report.blockers.join(' '), /baseRefName.*release\/0\.3\.2.*main/);
+  for (const base of [null, '', undefined]) {
+    const missing = fixture.check({ baseRefName: base });
+    assert.equal(missing.status, 'BLOCKED');
+    assert.match(missing.blockers.join(' '), /baseRefName/);
+  }
+  for (const trunk of [baseRefName, 'refs/heads/' + baseRefName]) {
+    const match = fixture.check({ baseRefName }, { trunk });
+    assert.equal(match.ready, true, JSON.stringify(match.blockers));
+  }
+});
+
+test('integration check --pr cannot replace live red with a green --ci file', (t) => {
+  const fixture = makePr(t);
+  fixture.write({ statusCheckRollup: [{ ...greenCheck, conclusion: 'FAILURE' }] });
+  const res = runPrCheck(fixture);
   assert.equal(res.status, 1, res.stdout + res.stderr);
   const parsed = JSON.parse(res.stdout);
   assert.equal(parsed.ready, false);

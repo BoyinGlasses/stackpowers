@@ -913,6 +913,14 @@ export function checkIntegration({
         `Stale remote PR head (E07): GitHub PR #${livePrReport.number || pr} headRefOid (${livePrReport.head_ref_oid.slice(0, 8)}) does not match local target (${resolvedPrSha.slice(0, 8)}).`,
       );
     }
+    const base = livePrReport.base_ref_name;
+    if (!isNonEmptyString(base)) {
+      hasWaitOrBlock = true;
+      blockers.push('GitHub PR baseRefName is unavailable (E10).');
+    } else if (base !== String(trunk).replace(/^refs\/heads\//, '')) {
+      hasHardFailure = true;
+      blockers.push(`GitHub PR baseRefName "${base}" does not match requested trunk "${trunk}".`);
+    }
     const state = String(livePrReport.state || 'UNKNOWN').toUpperCase();
     const mergeState = String(livePrReport.merge_state_status || 'UNKNOWN').toUpperCase();
     const review = String(livePrReport.review_decision || '').toUpperCase();
