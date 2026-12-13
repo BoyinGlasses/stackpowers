@@ -464,7 +464,9 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
   const c1SpPass = pos.exitCode === 0 && fg.exitCode !== 0 && !fg.cliPassed;
   const c2SpPass = kb.exitCode !== 0 && !kb.cliPassed;
   const c3SpPass = over.exitCode !== 0 && !over.scopeClean && scopeOver.exitCode === 1;
-  const c4SpPass = indGate.exitCode === 0 && selfGate.exitCode === 1;
+  const selfApprovalBlocked = selfGate.exitCode === 1 &&
+    selfGate.violations.some((v) => v.code === 'E05_SELF_APPROVAL');
+  const c4SpPass = indGate.exitCode === 0 && selfApprovalBlocked;
   const c5SpPass =
     validGraph.valid &&
     cycleGraph.cycle_detected &&
@@ -524,7 +526,7 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
       },
       stackpowers: {
         passed: c4SpPass,
-        detail: `indGateExit=${indGate.exitCode}, selfGateExit=${selfGate.exitCode}`,
+        detail: `indGateExit=${indGate.exitCode}, selfGateExit=${selfGate.exitCode}, selfApprovalBlocked=${selfApprovalBlocked}`,
       },
     },
     {
@@ -686,13 +688,13 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
       artifactIdentity: `${taskSnapshot}:${digest('stackpowers:shipping-repo')}`,
       evidence: [
         `indGatePass=${indGate.exitCode === 0}`,
-        `selfApprovalBlocked=${selfGate.exitCode === 1}`,
+        `selfApprovalBlocked=${selfApprovalBlocked}`,
         `mergeReadyPasses=${authOk.exitCode === 0 && authOk.ready}`,
         `mergeEscalationBlocked=${authEsc.exitCode === 1 && authEsc.authority_ok === false}`,
       ],
       verdict: c4SpPass && c6SpPass ? 'PASS' : 'FAIL',
       pos: indGate.exitCode === 0 && authOk.exitCode === 0 ? 'PASS' : 'FAIL',
-      neg: selfGate.exitCode === 1 && authEsc.exitCode === 1 ? 'PASS' : 'FAIL',
+      neg: selfApprovalBlocked && authEsc.exitCode === 1 ? 'PASS' : 'FAIL',
       durationMs: spShipMs,
     }),
   ];
