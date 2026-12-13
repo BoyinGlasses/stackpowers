@@ -71,15 +71,8 @@ function extractCiSha(obj) {
 }
 
 function shasMatch(actual, expected) {
-  if (!isNonEmptyString(actual) || !isNonEmptyString(expected)) return false;
-  const a = actual.trim().toLowerCase();
-  const e = expected.trim().toLowerCase();
-  if (a === e) return true;
-  const hexRe = /^[0-9a-f]{7,64}$/;
-  if (hexRe.test(a) && hexRe.test(e)) {
-    return e.startsWith(a) || a.startsWith(e);
-  }
-  return false;
+  return isNonEmptyString(actual) && isNonEmptyString(expected)
+    && actual.trim().toLowerCase() === expected.trim().toLowerCase();
 }
 
 export function evaluateCiStatus(ciData, { expectedSha = null } = {}) {
@@ -306,7 +299,7 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
     'view',
     target,
     '--json',
-    'number,url,state,headRefOid,baseRefName,mergeStateStatus,reviewDecision,statusCheckRollup',
+    'number,url,state,isDraft,headRefOid,baseRefName,mergeStateStatus,reviewDecision,statusCheckRollup',
   ]);
   if (!rawRes.ok) {
     return {
@@ -328,6 +321,9 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
   }
 
   const headRefOid = isNonEmptyString(prData?.headRefOid) ? prData.headRefOid.trim() : null;
+  if (!headRefOid) {
+    return { ok: false, blocked: true, error: 'Blocked (E10): GitHub PR headRefOid is unavailable.' };
+  }
   const rollup = Array.isArray(prData?.statusCheckRollup) ? prData.statusCheckRollup : [];
 
   // Group rollup runs by check name to distinguish flaky reruns (failed earlier, passed on latest) from real failures
@@ -340,7 +336,7 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
       ? 'pending'
       : normalizeCheckStatus(rawState) || 'unknown';
     const ts = item.completedAt || item.startedAt || '';
-    const commitOid = item.commit?.oid || headRefOid;
+    const commitOid = item.commit?.oid ?? extractCiSha(item).value ?? headRefOid;
     if (!byName.has(name)) byName.set(name, []);
     byName.get(name).push({ name, status: norm, ts, head_sha: commitOid });
   }
@@ -406,6 +402,7 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
       number: prData?.number ?? null,
       url: prData?.url ?? null,
       state: prData?.state ?? null,
+      is_draft: prData?.isDraft === true,
       head_ref_oid: headRefOid,
       base_ref_name: prData?.baseRefName ?? null,
       merge_state_status: prData?.mergeStateStatus ?? null,
@@ -912,17 +909,32 @@ export function checkIntegration({
         `Stale remote PR head (E07): GitHub PR #${livePrReport.number || pr} headRefOid (${livePrReport.head_ref_oid.slice(0, 8)}) does not match local target (${resolvedPrSha.slice(0, 8)}).`,
       );
     }
+    const state = String(livePrReport.state || 'UNKNOWN').toUpperCase();
+    const mergeState = String(livePrReport.merge_state_status || 'UNKNOWN').toUpperCase();
+    const review = String(livePrReport.review_decision || '').toUpperCase();
+    if (state !== 'OPEN') {
+      if (state === 'CLOSED' || state === 'MERGED') hasHardFailure = true;
+      else hasWaitOrBlock = true;
+      blockers.push(`GitHub PR state is ${state}; only OPEN pull requests can be ready.`);
+    }
+    if (livePrReport.is_draft || mergeState !== 'CLEAN') {
+      if (mergeState === 'DIRTY') hasHardFailure = true;
+      else hasWaitOrBlock = true;
+      blockers.push(`GitHub PR is not mergeable: ${livePrReport.is_draft ? 'DRAFT' : mergeState}.`);
+    }
     if (typeof livePrReport.unresolved_threads === 'number' && livePrReport.unresolved_threads > 0) {
       hasHardFailure = true;
       blockers.push(`Unresolved GitHub PR review thread(s): ${livePrReport.unresolved_threads} open thread(s) must be resolved or rebutted.`);
     } else if (livePrReport.unresolved_threads === 'unavailable') {
-      warnings.push(
-        'REVIEW_THREADS_UNAVAILABLE: GitHub reviewThreads count could not be queried via GraphQL; verify review threads manually (E10).',
-      );
+      hasWaitOrBlock = true;
+      const message = 'REVIEW_THREADS_UNAVAILABLE: GitHub reviewThreads could not be verified (E10).';
+      warnings.push(message);
+      blockers.push(message);
     }
-    if (String(livePrReport.review_decision || '').toUpperCase() === 'CHANGES_REQUESTED') {
-      hasHardFailure = true;
-      blockers.push('GitHub PR reviewDecision is CHANGES_REQUESTED; address requested changes before shipping.');
+    if (review && review !== 'APPROVED') {
+      if (review === 'CHANGES_REQUESTED') hasHardFailure = true;
+      else hasWaitOrBlock = true;
+      blockers.push(`GitHub PR reviewDecision is ${review}; resolve required reviews before shipping.`);
     }
     if (livePrReport.flaky_reruns.length > 0) {
       warnings.push(`CI_FLAKE_RERUN_DETECTED: checks [${livePrReport.flaky_reruns.join(', ')}] failed earlier and passed on rerun.`);

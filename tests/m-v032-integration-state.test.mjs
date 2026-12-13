@@ -165,3 +165,41 @@ test('pending live CI waits; every supplied source must agree before readiness',
   assert.equal(verified.ci_passed, true);
   assert.equal(verified.ci_sha_fresh, true);
 });
+
+test('only an eligible open PR can be ready, even when all visible checks passed', (t) => {
+  const { check } = makePr(t);
+  const cases = [
+    [{ state: 'CLOSED' }, /CLOSED/],
+    [{ state: 'MERGED' }, /MERGED/],
+    [{ mergeStateStatus: 'DIRTY' }, /DIRTY/],
+    [{ mergeStateStatus: 'BLOCKED' }, /BLOCKED/],
+    [{ mergeStateStatus: 'UNKNOWN' }, /UNKNOWN/],
+    [{ isDraft: true }, /draft/i],
+    [{ reviewDecision: 'REVIEW_REQUIRED' }, /REVIEW_REQUIRED/],
+    [{ reviewDecision: 'CHANGES_REQUESTED' }, /CHANGES_REQUESTED/],
+    [{ reviewThreads: null }, /REVIEW_THREADS_UNAVAILABLE/],
+  ];
+  for (const [overrides, diagnosis] of cases) {
+    const result = check(overrides);
+    assert.equal(result.ready, false, JSON.stringify(overrides));
+    assert.match(result.blockers.join(' '), diagnosis);
+  }
+  assert.equal(check({ reviewDecision: '' }).ready, true, 'no review requirement on a clean PR');
+});
+
+test('a live PR and every declared check identity need the exact candidate head', (t) => {
+  const { check, head } = makePr(t);
+  const other = (head[0] === '0' ? '1' : '0') + head.slice(1);
+  for (const headRefOid of [null, head.slice(0, 12), other]) {
+    const result = check({ headRefOid });
+    assert.equal(result.ready, false, JSON.stringify({ headRefOid }));
+    assert.match(result.blockers.join(' '), /headRefOid/i);
+  }
+  for (const binding of [{ commit: { oid: other } }, { head_sha: other }, { commit: { oid: head.slice(0, 12) } }]) {
+    const result = check({ statusCheckRollup: [{ ...greenCheck, ...binding }] });
+    assert.equal(result.ci_sha_fresh, false, JSON.stringify(binding));
+    assert.equal(result.ready, false);
+  }
+  const valid = check({ statusCheckRollup: [{ ...greenCheck, commit: { oid: head } }] });
+  assert.equal(valid.ready, true, JSON.stringify(valid.blockers));
+});
