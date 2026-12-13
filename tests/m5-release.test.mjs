@@ -292,6 +292,36 @@ test('E23: a conflicting --version must not replace previously staged output', (
   }
 });
 
+test('E23: strict validation rejects drift in each versioned manifest before staging', (t) => {
+  const tmp = makeTempDir(t, 'sp-m5-drift-');
+  const root = path.join(tmp, 'source');
+  const out = path.join(tmp, 'should-not-exist');
+  copyBundleTree(root);
+  const validate = () => runNode(SP_CLI, ['validate', '--root', root, '--strict', '--json']);
+  const control = validate();
+  assert.equal(control.status, 0, control.stdout + control.stderr);
+  const files = ['plugin.json', '.claude-plugin/plugin.json', '.codex-plugin/plugin.json',
+    '.claude-plugin/marketplace.json', 'registry/capabilities.json'];
+  for (const rel of files) {
+    const file = path.join(root, rel);
+    const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const entry = manifest.plugins ? manifest.plugins.find((p) => p.name === 'stackpowers') : manifest;
+    entry.version += '-stale';
+    fs.writeFileSync(file, JSON.stringify(manifest));
+  }
+  const invalid = validate();
+  assert.equal(invalid.status, 1, invalid.stdout + invalid.stderr);
+  const rejected = runNode(PACKAGER_CLI, ['--root', root, '--out', out, '--host', 'codex', '--json']);
+  assert.equal(rejected.status, 1);
+  for (const result of [invalid, rejected]) {
+    assert.deepEqual(result.json?.errors.filter((e) => e.code === 'RELEASE_VERSION_MISMATCH')
+      .map((e) => e.file).sort(), files.sort());
+  }
+  assert.equal(fs.existsSync(out), false);
+  fs.writeFileSync(path.join(root, 'package.json'), '{}');
+  assert.ok(validate().json?.errors.some((e) => e.file === 'package.json' && e.code === 'INVALID_PACKAGE_VERSION'));
+});
+
 test('Negative control T2-F18-04: incomplete --root missing schemas/ and skills/using-stackpowers/ exits 1 without creating outDir', (t) => {
   const baseTmp = makeTempDir(t, 'sp-m5-neg-');
   const brokenRoot = path.join(baseTmp, 'broken-root');

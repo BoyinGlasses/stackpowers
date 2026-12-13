@@ -411,10 +411,23 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
     }
   }
 
+  // package.json owns the release version, including in extracted host bundles.
+  const pkgPath = path.join(root, 'package.json');
+  const pkg = fs.existsSync(pkgPath) ? readJsonSafe(pkgPath, errors, 'package.json') : null;
+  if (typeof pkg?.version !== 'string' || !pkg.version.trim() || pkg.version !== pkg.version.trim()) {
+    errors.push({ code: 'INVALID_PACKAGE_VERSION', file: 'package.json', message: 'Expected a non-empty package version' });
+  }
+  function checkVersion(file, version) {
+    if (pkg?.version && version !== pkg.version) {
+      errors.push({ code: 'RELEASE_VERSION_MISMATCH', file, message: `${file} version must match package.json (${pkg.version})` });
+    }
+  }
+
   // Validate Claude plugin & marketplace
   const claudePluginPath = path.join(root, '.claude-plugin/plugin.json');
   if (fs.existsSync(claudePluginPath)) {
     const cp = readJsonSafe(claudePluginPath, errors, '.claude-plugin/plugin.json');
+    checkVersion('.claude-plugin/plugin.json', cp?.version);
     if (cp) {
       if (!cp.version) {
         warnings.push({ code: 'CLAUDE_VERSION_MISSING', file: '.claude-plugin/plugin.json', message: 'Missing version' });
@@ -443,6 +456,8 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
   const claudeMarketPath = path.join(root, '.claude-plugin/marketplace.json');
   if (fs.existsSync(claudeMarketPath)) {
     const cm = readJsonSafe(claudeMarketPath, errors, '.claude-plugin/marketplace.json');
+    const entries = Array.isArray(cm?.plugins) ? cm.plugins.filter((p) => p?.name === 'stackpowers') : [];
+    checkVersion('.claude-plugin/marketplace.json', entries.length === 1 ? entries[0].version : undefined);
     if (cm) {
       validateMarketplaceSources(cm, root, rootReal, '.claude-plugin/marketplace.json', checkedPaths, errors);
     }
@@ -476,6 +491,7 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
   const agyPluginPath = path.join(root, 'plugin.json');
   if (fs.existsSync(agyPluginPath)) {
     const ap = readJsonSafe(agyPluginPath, errors, 'plugin.json');
+    checkVersion('plugin.json', ap?.version);
     if (ap) {
       // A root OpenAI extension replaces (rather than merges with) the Codex overlay.
       const inline = ap.extensions?.['com.openai'];
@@ -544,6 +560,7 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
   const codexPluginPath = path.join(root, '.codex-plugin/plugin.json');
   if (fs.existsSync(codexPluginPath)) {
     const xp = readJsonSafe(codexPluginPath, errors, '.codex-plugin/plugin.json');
+    checkVersion('.codex-plugin/plugin.json', xp?.version);
     if (xp) {
       if (xp.hooks !== './hooks/codex-hooks.json') {
         errors.push({
@@ -580,6 +597,7 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
   const cursorPluginPath = path.join(root, '.cursor-plugin/plugin.json');
   if (fs.existsSync(cursorPluginPath)) {
     const curp = readJsonSafe(cursorPluginPath, errors, '.cursor-plugin/plugin.json');
+    checkVersion('.cursor-plugin/plugin.json', curp?.version);
     if (curp) {
       for (const ref of [curp.skills, curp.rules, curp.icon].filter(Boolean)) {
         checkedPaths.push(ref);
@@ -608,31 +626,27 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
   }
 
   // Validate package.json & OpenCode main
-  const pkgPath = path.join(root, 'package.json');
-  if (fs.existsSync(pkgPath)) {
-    const pkg = readJsonSafe(pkgPath, errors, 'package.json');
-    if (pkg) {
-      if (pkg.type !== 'module') {
-        errors.push({ code: 'PKG_NOT_ESM', file: 'package.json', message: 'package.json must set "type": "module"' });
+  if (pkg) {
+    if (pkg.type !== 'module') {
+      errors.push({ code: 'PKG_NOT_ESM', file: 'package.json', message: 'package.json must set "type": "module"' });
+    }
+    if (pkg.dependencies && Object.keys(pkg.dependencies).length > 0) {
+      errors.push({
+        code: 'PKG_NONZERO_DEPS',
+        file: 'package.json',
+        message: 'Stackpowers M1 requires zero runtime dependencies',
+      });
+    }
+    if (pkg.main) {
+      const mainAbs = resolveInsideRoot(root, pkg.main);
+      if (!isPathInsideRoot(root, rootReal, mainAbs) || !fs.existsSync(mainAbs)) {
+        errors.push({ code: 'E23_PKG_MAIN', file: 'package.json', message: `package.json main missing: ${pkg.main}` });
       }
-      if (pkg.dependencies && Object.keys(pkg.dependencies).length > 0) {
-        errors.push({
-          code: 'PKG_NONZERO_DEPS',
-          file: 'package.json',
-          message: 'Stackpowers M1 requires zero runtime dependencies',
-        });
-      }
-      if (pkg.main) {
-        const mainAbs = resolveInsideRoot(root, pkg.main);
-        if (!isPathInsideRoot(root, rootReal, mainAbs) || !fs.existsSync(mainAbs)) {
-          errors.push({ code: 'E23_PKG_MAIN', file: 'package.json', message: `package.json main missing: ${pkg.main}` });
-        }
-      }
-      for (const binPath of Object.values(pkg.bin || {})) {
-        const binAbs = resolveInsideRoot(root, binPath);
-        if (!isPathInsideRoot(root, rootReal, binAbs) || !fs.existsSync(binAbs)) {
-          errors.push({ code: 'E23_PKG_BIN', file: 'package.json', message: `package.json bin missing: ${binPath}` });
-        }
+    }
+    for (const binPath of Object.values(pkg.bin || {})) {
+      const binAbs = resolveInsideRoot(root, binPath);
+      if (!isPathInsideRoot(root, rootReal, binAbs) || !fs.existsSync(binAbs)) {
+        errors.push({ code: 'E23_PKG_BIN', file: 'package.json', message: `package.json bin missing: ${binPath}` });
       }
     }
   }
@@ -707,6 +721,7 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
   const registeredPaths = new Set();
   if (fs.existsSync(regPath)) {
     const reg = readJsonSafe(regPath, errors, 'registry/capabilities.json');
+    checkVersion('registry/capabilities.json', reg?.version);
     if (reg) {
       if (typeof reg.version !== 'string' || !reg.version.trim()) {
         errors.push({ code: 'REG_VERSION', file: 'registry/capabilities.json', message: 'Missing registry version' });
