@@ -464,31 +464,6 @@ function parseEventFlag(argv) {
   return null;
 }
 
-function readStdinJsonSync() {
-  if (process.stdin.isTTY) return {};
-  try {
-    const chunks = [];
-    const buf = Buffer.alloc(4096);
-    while (true) {
-      let bytesRead = 0;
-      try {
-        bytesRead = fs.readSync(0, buf, 0, buf.length, null);
-      } catch (err) {
-        if (err && (err.code === 'EAGAIN' || err.code === 'EOF')) break;
-        break;
-      }
-      if (bytesRead <= 0) break;
-      chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
-      if (chunks.length > 64) break;
-    }
-    if (chunks.length === 0) return {};
-    const raw = Buffer.concat(chunks).toString('utf8').trim();
-    return raw ? JSON.parse(raw) : {};
-  } catch {
-    return {};
-  }
-}
-
 const RECEIPT_FILE_RE = /(?:receipt|evidence).*\.json$/i;
 
 function resolveRepoGitHead(repoDir) {
@@ -1335,9 +1310,8 @@ export async function evaluateGateHook({
   return allowPayload;
 }
 
-// The legacy synchronous reader truncates at ~256 KiB. Native patches
-// can exceed that size; consume stdin through EOF before evaluating.
-async function readCodexInput() {
+// All hosts can send large events. Decode UTF-8 across chunks and read to EOF.
+async function readHookInput() {
   if (process.stdin.isTTY) return {};
   let raw = '';
   process.stdin.setEncoding('utf8');
@@ -1351,7 +1325,7 @@ async function readCodexInput() {
 
 export async function main(argv = process.argv, env = process.env) {
   const host = detectHost(argv, env);
-  const input = host === 'codex' ? await readCodexInput() : readStdinJsonSync();
+  const input = await readHookInput();
   const eventName =
     parseEventFlag(argv) ||
     input?.hook_event_name ||

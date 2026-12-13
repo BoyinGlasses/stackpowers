@@ -1,0 +1,69 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const gate = path.join(root, 'hooks', 'gate-hook.mjs');
+
+function fixture(t) {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-hook-events-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(cwd, '.stackpowers'));
+  const contractFile = path.join(cwd, '.stackpowers', 'contract.json');
+  const contract = (endpoint, extra = {}) =>
+    fs.writeFileSync(contractFile, JSON.stringify({ id: 'native-events', endpoint, ...extra }));
+  return { cwd, contract, contractFile };
+}
+
+// Exercise the stdin/stdout boundary, not just the evaluator. No host model
+// executes the proposed tool call; the workspace contains only fixture data.
+function invoke(host, event, cwd, input, mode = '') {
+  const result = spawnSync(process.execPath, [gate, '--' + host, '--event', event], {
+    cwd, encoding: 'utf8', timeout: 10000,
+    env: { ...process.env, OPENCODE_PLUGIN_ROOT: '', AGY_PLUGIN_ROOT: '', SP_GATE_HOOK_MODE: mode },
+    input: typeof input === 'string' ? input : JSON.stringify(input),
+  });
+  assert.equal(result.status, 0, String(result.error || result.stderr));
+  assert.equal(result.stderr, '');
+  return JSON.parse(result.stdout);
+}
+
+function fileWrite(host, content) {
+  if (host === 'agy') return { toolCall: { name: 'write_file', args: { Path: 'note.txt', Content: content } } };
+  if (host === 'codex') {
+    return { tool_name: 'apply_patch', tool_input: { command: '*** Begin Patch\n*** Add File: note.txt\n+' + content + '\n*** End Patch' } };
+  }
+  return { tool_name: 'Write', tool_input: { file_path: 'note.txt', content } };
+}
+
+function denied(host, result, reason) {
+  if (host === 'agy') {
+    assert.equal(result.decision, 'deny');
+    assert.match(result.reason, reason);
+  } else {
+    assert.equal(result.hookSpecificOutput?.hookEventName, 'PreToolUse');
+    assert.equal(result.hookSpecificOutput?.permissionDecision, 'deny');
+    assert.match(result.hookSpecificOutput.permissionDecisionReason, reason);
+  }
+}
+
+for (const host of ['claude', 'agy', 'codex']) {
+  const neutral = host === 'agy' ? { decision: 'allow' } : {};
+
+  test(host + ': small and 300,000-character writes obey the same active contract', (t) => {
+    const { cwd, contract } = fixture(t);
+    const write = (content) => invoke(host, 'PreToolUse', cwd, fileWrite(host, content));
+    const large = 'x'.repeat(300000);
+    contract('review');
+    const small = write('note');
+    denied(host, small, /E15/);
+    assert.deepEqual(write(large), small);
+    contract('implement-and-verify', { authority: { allow_write: true } });
+    assert.deepEqual(write(large), neutral);
+    assert.equal(fs.existsSync(path.join(cwd, 'note.txt')), false);
+  });
+}
