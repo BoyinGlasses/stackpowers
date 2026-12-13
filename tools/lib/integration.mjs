@@ -398,13 +398,7 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
     }
   }
 
-  const overallStatus =
-    synthesizedChecks.length > 0
-      ? undefined
-      : String(prData?.mergeStateStatus || '').toUpperCase() === 'CLEAN'
-        ? 'pass'
-        : 'unavailable';
-
+  // A clean merge state says nothing about which checks actually ran.
   return {
     ok: true,
     blocked: false,
@@ -421,7 +415,6 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
     },
     ciData: {
       ...(headRefOid ? { head_sha: headRefOid } : {}),
-      ...(overallStatus ? { status: overallStatus } : {}),
       checks: synthesizedChecks,
     },
   };
@@ -671,7 +664,7 @@ export function checkIntegration({
   const resolvedReceipt = receiptLoaded.data;
 
   let livePrReport = null;
-  let effectiveCiInput = ciData;
+  let liveCiData = null;
   if (pr !== null && pr !== undefined && String(pr).trim() !== '') {
     const probed = probeGithubPr(pr, { repoDir: absRepo, ghBin });
     if (!probed.ok) {
@@ -686,16 +679,10 @@ export function checkIntegration({
       };
     }
     livePrReport = probed.pr;
-    if (effectiveCiInput === null || effectiveCiInput === undefined) {
-      if (!isNonEmptyString(ciPath)) {
-        effectiveCiInput = probed.ciData;
-      }
-    }
+    liveCiData = probed.ciData;
   }
 
-  const ciLoaded = effectiveCiInput !== null && effectiveCiInput !== undefined
-    ? parseCiReport(effectiveCiInput, effectiveBaseDir)
-    : parseCiReport(ciPath, effectiveBaseDir);
+  const ciLoaded = parseCiReport(ciData ?? ciPath, effectiveBaseDir);
   if (!ciLoaded.ok) {
     return {
       ok: false,
@@ -949,9 +936,14 @@ export function checkIntegration({
     isNonEmptyString(ciPath) ||
     Boolean(pr !== null && pr !== undefined && String(pr).trim() !== '') ||
     (typeof resolvedContract?.verification === 'object' && resolvedContract?.verification?.require_ci === true);
-  const ciEval = ciLoaded.ciData !== null
-    ? evaluateCiStatus(ciLoaded.ciData, { expectedSha: resolvedPrSha })
-    : ciLoaded.evaluation;
+  // A file may supplement a live probe, never replace or certify it.
+  const reports = livePrReport ? [liveCiData] : [];
+  if (!livePrReport || ciData != null || isNonEmptyString(ciPath)) reports.push(ciLoaded.ciData);
+  const evaluations = reports.map((data) => evaluateCiStatus(data, { expectedSha: resolvedPrSha }));
+  const ciEval = evaluations.find((e) => e.ci_status === 'fail')
+    ?? evaluations.find((e) => e.ci_status === 'unavailable')
+    ?? evaluations.find((e) => e.ci_status === 'pending')
+    ?? evaluations[0];
   let ciStatus = ciEval.ci_status;
   const ciPassed = ciEval.ci_passed;
   if (ciStatus === 'fail') {
@@ -1018,8 +1010,9 @@ export function checkIntegration({
     has_remote: hasRemote,
     ci_passed: ciPassed,
     ci_status: ciStatus,
-    ci_checks: ciEval.checks,
-    ...(ciEval.ci_sha_fresh !== undefined ? { ci_sha_fresh: ciEval.ci_sha_fresh } : {}),
+    ci_checks: evaluations.flatMap((e) => e.checks),
+    ...(evaluations.some((e) => e.ci_sha_fresh !== undefined)
+      ? { ci_sha_fresh: !evaluations.some((e) => e.ci_sha_fresh === false) } : {}),
     receipt_valid: receiptValid,
     receipt_fresh: receiptFresh,
     self_approval: selfApproval,

@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { checkIntegration } from '../tools/lib/integration.mjs';
 import { createReceipt } from '../tools/lib/evidence.mjs';
 import { reconcileGraph, transitionTask } from '../tools/lib/task-graph.mjs';
 
@@ -88,4 +90,78 @@ test('MERGED reconciles the exact landed head after a custom target advances and
   assert.equal(result.reconciled, true, JSON.stringify(result.drifts));
   git('branch', 'feature', 'main');
   assert.equal(reconcileGraph(merged.graph, { repoDir }).reconciled, true, 'branch reuse is not a new landing');
+});
+
+const greenCheck = {
+  __typename: 'CheckRun', name: 'test', workflowName: 'CI', status: 'COMPLETED', conclusion: 'SUCCESS',
+  startedAt: '2026-01-01T00:04:00Z', completedAt: '2026-01-01T00:05:00Z',
+  detailsUrl: 'https://github.com/example/project/actions/runs/44/job/222',
+};
+
+function makePr(t) {
+  const { repoDir, stateDir, head, contract, receipt } = makeRepo(t);
+  // Fixture transport only: no PATH lookup or remote calls.
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-gh-'));
+  t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+  const windows = process.platform === 'win32';
+  const ghBin = path.join(fixture, windows ? 'gh.cmd' : 'gh');
+  fs.writeFileSync(ghBin, windows ? '@type "%~dp0pr.json"\r\n' : '#!/bin/sh\ncat "$(dirname "$0")/pr.json"\n',
+    { mode: 0o755 });
+  const write = (overrides) => fs.writeFileSync(path.join(fixture, 'pr.json'), JSON.stringify({
+    number: 42, state: 'OPEN', headRefOid: head, baseRefName: 'main', mergeStateStatus: 'CLEAN',
+    reviewDecision: 'APPROVED', reviewThreads: [], statusCheckRollup: [greenCheck], ...overrides,
+  }));
+  const check = (overrides, local = {}) => {
+    write(overrides);
+    return checkIntegration({ repoDir, pr: '42', ghBin, contract, receipt, ...local });
+  };
+  const ciPath = path.join(stateDir, 'ci.json');
+  fs.writeFileSync(ciPath, JSON.stringify({ status: 'pass', head_sha: head, checks: ['unit'] }));
+  return { check, write, repoDir, stateDir, head, ghBin, ciPath };
+}
+
+test('CLEAN is not CI evidence, even alongside a green report; optional local CI stays skipped', (t) => {
+  const { check, repoDir, ciPath } = makePr(t);
+  for (const [statusCheckRollup, local] of [[[], {}], [null, { ciPath }]]) {
+    const missing = check({ statusCheckRollup }, local);
+    assert.equal(missing.exitCode, 2, JSON.stringify(missing));
+    assert.equal(missing.ci_status, 'unavailable');
+    assert.equal(missing.ci_passed, false);
+    assert.equal(missing.ready, false);
+  }
+  const optional = checkIntegration({ repoDir, endpoint: 'accepted', requireCi: false });
+  assert.equal(optional.ready, true, JSON.stringify(optional.blockers));
+  assert.equal(optional.ci_status, 'skipped-local');
+  assert.equal(optional.ci_passed, false);
+});
+
+test('integration check --pr cannot replace live red with a green --ci file', (t) => {
+  const { write, repoDir, stateDir, ghBin, ciPath } = makePr(t);
+  write({ statusCheckRollup: [{ ...greenCheck, conclusion: 'FAILURE' }] });
+  const cli = fileURLToPath(new URL('../bin/sp.mjs', import.meta.url));
+  const res = spawnSync(process.execPath, [
+    cli, 'integration', 'check', '--repo', repoDir, '--pr', '42', '--gh-bin', ghBin, '--ci', ciPath,
+    '--contract', path.join(stateDir, 'contract.json'), '--receipt', path.join(stateDir, 'receipt.json'), '--json',
+  ], { cwd: repoDir, encoding: 'utf8' });
+  assert.equal(res.status, 1, res.stdout + res.stderr);
+  const parsed = JSON.parse(res.stdout);
+  assert.equal(parsed.ready, false);
+  assert.equal(parsed.ci_status, 'fail');
+  assert.equal(parsed.ci_passed, false);
+  assert.ok(parsed.blockers.some((b) => /failed.*test/i.test(b)));
+});
+
+test('pending live CI waits; every supplied source must agree before readiness', (t) => {
+  const { check, head, ciPath } = makePr(t);
+  const waiting = check({ statusCheckRollup: [{ ...greenCheck, status: 'IN_PROGRESS', conclusion: '' }] }, { ciPath });
+  assert.equal(waiting.exitCode, 2);
+  assert.equal(waiting.waiting, true);
+  assert.equal(waiting.ci_passed, false);
+  const failed = check({}, { ciData: { status: 'fail', head_sha: head } });
+  assert.equal(failed.exitCode, 1);
+  assert.equal(failed.ci_passed, false);
+  const verified = check({}, { ciPath });
+  assert.equal(verified.ready, true, JSON.stringify(verified.blockers));
+  assert.equal(verified.ci_passed, true);
+  assert.equal(verified.ci_sha_fresh, true);
 });
