@@ -188,6 +188,45 @@ for (const [prompt, endpoint] of [
   });
 }
 
+for (const [prompt, pending] of [
+  ['Merge this PR after I approve it', true],
+  ['Merge PR này sau khi anh duyệt', true],
+  ['Can you merge this PR? Just asking, please take no action.', false],
+  ['Can you merge this PR? Just asking.', false],
+  ['Merge this PR. Please take no action.', false],
+]) {
+  test('no present authority: ' + prompt, (t) => {
+    const repo = fixture(t);
+    const preview = cli(repo, prompt);
+    assert.equal(preview.contract.authority.allow_merge, false);
+    assert.equal(preview.contract.authority.allow_deploy, false);
+    assert.equal(preview.contract.authority.allow_write, false);
+    assert.equal(preview.contract.endpoint, 'explain');
+    if (pending) assert.equal(preview.clarification_needed, true);
+    assert.deepEqual(fs.readdirSync(repo), []);
+  });
+}
+
+test('approval vocabulary alone does not revoke direct requests', () => {
+  for (const prompt of [
+    'Merge this PR after I have approved it',
+    "Merge this PR once I've confirmed",
+    "Merge this PR once it's approved",
+    'Can you merge this PR (just asking)?',
+  ]) {
+    assert.equal(routePreflight({ prompt, skipHostProbe: true }).write_allowed, false, prompt);
+  }
+  for (const [prompt, endpoint] of [
+    ['Merge this PR now; I already approved it', 'merged'],
+    ['Fix the report shown after I approve an invoice', 'implement-and-verify'],
+    ['Review src/parser.js:12 and fix the bug', 'implement-and-verify'],
+  ]) {
+    const pre = routePreflight({ prompt, skipHostProbe: true });
+    assert.equal(pre.write_allowed, true, prompt);
+    assert.equal(pre.endpoint, endpoint, prompt);
+  }
+});
+
 test('descriptive clauses and nested goals do not become independent directives', () => {
   for (const prompt of [
     'Review the scripts that fix CI and merge PR #12',
