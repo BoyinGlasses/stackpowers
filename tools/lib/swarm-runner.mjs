@@ -17,7 +17,7 @@ import {
 } from './dispatch.mjs';
 import { AUTO_LINKED_DEP_DIRS, checkFreshness, isAutoLinkedWorktreeDep, resolveGitHead, validateReceipt } from './evidence.mjs';
 import { checkPremiseLoop } from './gate.mjs';
-import { postMergeAudit, resolveAuthority, shipStack } from './integration.mjs';
+import { endpointRank, postMergeAudit, resolveAuthority, shipStack } from './integration.mjs';
 import {
   isProcessAlive,
   readNdjsonSafe,
@@ -26,7 +26,7 @@ import {
   withFileLockSync,
   writeFileAtomicSync,
 } from './store-lock.mjs';
-import { computeReadyQueue, transitionTask, validateTaskGraph } from './task-graph.mjs';
+import { appendDecisionLog, computeReadyQueue, reconcileGraph, transitionTask, validateTaskGraph } from './task-graph.mjs';
 import { runVerifier } from './verifier-runner.mjs';
 
 const TASK_ID_SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -96,7 +96,35 @@ function cleanupLinkedWorktreeDeps(worktreeDir) {
   }
 }
 
-export function evaluateWorkerScopeFence({ repoDir, baseSha, headSha = 'HEAD', allowedPaths = [] } = {}) {
+function workerScope(repoDir, contract, node) {
+  const blocked = (error) => ({ ok: false, exitCode: 2, status: 'BLOCKED', code: 'WORKER_SCOPE_BLOCKED', task_id: node.id, error });
+  const auth = resolveAuthority({ contract });
+  if (!auth.ok || !auth.contract_authority || endpointRank(auth.allowed_endpoint) < endpointRank('implement-and-verify') ||
+      contract.scope?.forbidden_writes === true) {
+    return blocked('Worker requires write authority');
+  }
+  const policies = [contract.scope?.allowed_paths, node.allowed_paths].filter((p) => p !== undefined);
+  if (!policies.length || policies.some((p) => !Array.isArray(p) || !p.length || !p.every(isNonEmptyString))) {
+    return blocked('Worker requires non-empty allowed_paths');
+  }
+  // Either side can be narrower. Require a witness before dispatch; the
+  // post-commit fence checks actual paths against both original policies.
+  if (policies.length === 2) {
+    const [parent, task] = policies;
+    if (!parent.some((p) => pathMatchesAllowed(p, task)) && !task.some((p) => pathMatchesAllowed(p, parent))) {
+      // Crossing globs (e.g. src/** and **/*.txt) can share concrete files
+      // without either pattern matching the other pattern literally.
+      const tracked = runGit(repoDir, ['ls-files', '-z']);
+      if (!tracked.ok || !tracked.stdout.split('\0').some((file) => file && policies.every((p) => pathMatchesAllowed(file, p)))) {
+        return blocked('No provable overlap between contract and task allowed_paths');
+      }
+    }
+  }
+  return { ok: true, policies };
+}
+
+export function evaluateWorkerScopeFence({ repoDir, baseSha, headSha = 'HEAD', allowedPaths, contractPaths } = {}) {
+  const policies = [allowedPaths, contractPaths].filter((p) => p !== undefined);
   const violations = [];
   if (!repoDir || typeof repoDir !== 'string') {
     return { ok: false, violations: [{ code: 'INVALID_REPO_DIR', message: 'Missing repoDir' }], changed_files: [] };
@@ -175,9 +203,10 @@ export function evaluateWorkerScopeFence({ repoDir, baseSha, headSha = 'HEAD', a
           violations.push({ code: 'CONTROL_PLANE_TAMPERING', path: rel, message: `Worker commit is forbidden from modifying control-plane file: ${rel}` });
           continue;
         }
-        if (Array.isArray(allowedPaths) && allowedPaths.length > 0 && !isDeferredWorkPath(rel)) {
-          if (!pathMatchesAllowed(rel, allowedPaths)) {
-            violations.push({ code: 'OUT_OF_SCOPE_EDIT', path: rel, allowed_paths: allowedPaths, message: `Worker modified "${rel}" outside allowed_paths` });
+        for (const paths of policies) {
+          if (!Array.isArray(paths) || !pathMatchesAllowed(rel, paths)) {
+            violations.push({ code: 'OUT_OF_SCOPE_EDIT', path: rel, allowed_paths: paths, message: `Worker modified "${rel}" outside allowed_paths` });
+            break;
           }
         }
       }
@@ -360,6 +389,52 @@ function getLastFailureSummary(ledgerPath, taskId) {
   return null;
 }
 
+function claimBlocked(taskId, error = 'Task is already running or the worker claim has changed') {
+  return { ok: false, exitCode: 1, status: 'BLOCKED', code: 'WORKER_CLAIM_BLOCKED', task_id: taskId, error };
+}
+
+function ownsClaim(node, claim) {
+  return node?.state === 'RUNNING' && node.owner === claim.actor && node.branch === claim.node.branch &&
+    node.worker_dispatch_id === claim.id;
+}
+
+// Validate against the locked graph, not the snapshot read before another
+// caller could claim this task. Never hold a graph lock during dispatch.
+function moveWorker(claim, to, reason, evidenceRef = null) {
+  const { graphPath, graphId, repoDir, node, actor, id } = claim;
+  const starting = to === 'RUNNING';
+  let transition;
+  try {
+    updateJsonAtomicSync(graphPath, (latest) => {
+      const current = latest.nodes.find((n) => n.id === node.id);
+      if (latest.graph_id !== graphId || !current || (starting
+        ? current.state === 'RUNNING' || JSON.stringify(current) !== JSON.stringify(node)
+        : !ownsClaim(current, claim))) {
+        throw new Error('Worker claim is busy or stale');
+      }
+      transition = transitionTask({
+        graph: latest, dryRun: true, id: node.id, owner: actor, to, reason, evidenceRef,
+        baseDir: repoDir, repoDir: starting ? null : repoDir,
+      });
+      if (!transition.ok) throw new Error(transition.error);
+      const target = transition.node;
+      if (starting) {
+        target.worker_dispatch_id = id;
+        target.evidence_ref = null;
+        target.owner_history = [...new Set([...(Array.isArray(target.owner_history) ? target.owner_history : []), actor])];
+      } else {
+        delete target.worker_dispatch_id;
+      }
+      return transition.graph;
+    });
+  } catch (err) {
+    return claimBlocked(node.id, err.message);
+  }
+  appendDecisionLog({ repoDir, graphPath, graphId, taskId: node.id, actor,
+    action: `TRANSITION_${transition.previous_state}_TO_${to}`, detail: reason });
+  return { ok: true };
+}
+
 export function prepareWorktreeLocked({
   repoDir,
   graphPath,
@@ -369,6 +444,7 @@ export function prepareWorktreeLocked({
   reset = false,
   dryRun = false,
   autoLinkDeps = true,
+  claim = null,
 } = {}) {
   const { absRepo, absGraph, gitLockPath } = resolveGraphAndLedgerPaths(repoDir, graphPath);
   if (!fs.existsSync(absGraph)) {
@@ -387,6 +463,7 @@ export function prepareWorktreeLocked({
 
     const node = graph.nodes.find((n) => n && n.id === taskId);
     if (!node) return { ok: false, exitCode: 2, error: `Task node "${taskId}" not found` };
+    if (claim ? !ownsClaim(node, claim) : node.state === 'RUNNING') return claimBlocked(taskId);
 
     const wtRes = resolveExternalWorktreePath(absRepo, taskId, worktreeRoot);
     if (!wtRes.ok) return { ok: false, exitCode: 2, error: wtRes.error };
@@ -446,8 +523,9 @@ export function prepareWorktreeLocked({
     const linkedDeps = autoLinkDeps ? linkWorktreeDependencies(absRepo, wtRes.worktreePath) : [];
 
     const effectiveBaseSha = reset || !node.base_sha ? resolvedBaseSha : node.base_sha;
-    updateJsonAtomicSync(absGraph, (latest) => {
+    const registered = updateJsonAtomicSync(absGraph, (latest) => {
       const target = latest.nodes?.find((n) => n && n.id === taskId);
+      if (claim && !ownsClaim(target, claim)) return latest;
       if (target) {
         target.worktree = wtRes.worktreePath;
         target.base_sha = effectiveBaseSha;
@@ -456,6 +534,7 @@ export function prepareWorktreeLocked({
       latest.updated_at = new Date().toISOString();
       return latest;
     });
+    if (claim && !ownsClaim(registered.nodes.find((n) => n.id === taskId), claim)) return claimBlocked(taskId);
 
     return {
       ok: true,
@@ -473,16 +552,13 @@ export function prepareWorktreeLocked({
 function removeWorktreeLocked(absRepo, gitLockPath, wtPath) {
   if (!isNonEmptyString(wtPath)) return { ok: true };
   return withFileLockSync(gitLockPath, () => {
-    const absWt = path.resolve(wtPath);
+    const absWt = path.resolve(absRepo, wtPath);
     if (fs.existsSync(absWt)) {
       cleanupLinkedWorktreeDeps(absWt);
       const rmRes = runGit(absRepo, ['worktree', 'remove', '--force', '--', absWt]);
       if (!rmRes.ok && fs.existsSync(absWt)) {
-        try {
-          fs.rmSync(absWt, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 });
-        } catch {
-          // ignore secondary cleanup error
-        }
+        // Git declining removal is not permission to delete an arbitrary directory.
+        return { ok: false, error: rmRes.stderr };
       }
     }
     runGit(absRepo, ['worktree', 'prune']);
@@ -490,7 +566,7 @@ function removeWorktreeLocked(absRepo, gitLockPath, wtPath) {
   });
 }
 
-function buildWorkerBriefText({ taskId, contract, graph, ledgerPath, failureSummary, branch, maxBytes }) {
+function buildWorkerBriefText({ taskId, contract, graph, ledgerPath, failureSummary, branch, maxBytes, policies }) {
   const compiled = compileBrief({
     taskId,
     contract,
@@ -504,7 +580,9 @@ function buildWorkerBriefText({ taskId, contract, graph, ledgerPath, failureSumm
     '',
     '## Execution Rules',
     `- Work strictly inside this worktree on branch "${branch}".`,
-    '- Modify ONLY files within Files to Read / allowed_paths. NEVER edit .stackpowers/ control files.',
+    '- Files to Read is not write permission. Changes must match ALL of these allowed_paths lists:',
+    ...policies.map((paths) => `  - ${JSON.stringify(paths)}`),
+    '- NEVER edit .stackpowers/ control files.',
     '- Commit your verified changes cleanly to git (clean working tree, new HEAD commit) before finishing.',
     '- Optionally end your reply with a brief `## Handoff Notes` section (<=500 chars) listing exported symbols or interfaces for downstream tasks.',
   ].join('\n');
@@ -611,6 +689,8 @@ export function prepareSwarm({
     if (!contractRes.ok) {
       return { ok: false, exitCode: 2, error: contractRes.error };
     }
+    const scope = workerScope(absRepo, contractRes.contract, node);
+    if (!scope.ok) return scope;
     const tier = node.tier || 'T2';
     const actorRes = resolveActor({
       profiles,
@@ -638,6 +718,7 @@ export function prepareSwarm({
     const briefText = buildWorkerBriefText({
       taskId,
       contract: contractRes.contract,
+      policies: scope.policies,
       graph,
       ledgerPath,
       failureSummary,
@@ -961,6 +1042,8 @@ export async function execSwarmTask({
   }
 
   // --- WORKER PATH ---
+  const scope = workerScope(absRepo, contract, node);
+  if (!scope.ok) return scope;
   const actorRes = resolveActor({
     profiles,
     role: 'worker-owner',
@@ -969,24 +1052,38 @@ export async function execSwarmTask({
   });
   if (!actorRes.ok) return { ...actorRes, task_id: taskId };
 
-  const wtRes = prepareWorktreeLocked({
-    repoDir: absRepo,
-    graphPath: absGraph,
-    taskId,
-    worktreeRoot,
-    reset,
-    dryRun,
-    autoLinkDeps: profiles.defaults?.auto_link_deps !== false,
-  });
-  if (!wtRes.ok) return wtRes;
+  const attempt = countTaskAttempts(ledgerPath, taskId, 'worker-owner') + 1;
+  const claim = {
+    id: `dsp-${taskId}-a${attempt}-${crypto.randomBytes(8).toString('hex')}`,
+    graphPath: absGraph, graphId: graph.graph_id, repoDir: absRepo, node, actor: actorRes.actor_id,
+  };
+  if (!dryRun) {
+    const started = moveWorker(claim, 'RUNNING', `Claimed by ${claim.actor} attempt=${attempt}`);
+    if (!started.ok) return started;
+  }
+  const preparationFailed = (failure) => {
+    if (dryRun) return failure;
+    const released = moveWorker(claim, 'NEEDS_FIX', failure.error);
+    return released.ok ? failure : released;
+  };
+  let wtRes;
+  try {
+    wtRes = prepareWorktreeLocked({
+      repoDir: absRepo, graphPath: absGraph, taskId, claim: dryRun ? null : claim,
+      worktreeRoot, reset, dryRun, autoLinkDeps: profiles.defaults?.auto_link_deps !== false,
+    });
+  } catch (err) {
+    return preparationFailed(claimBlocked(taskId, err.message));
+  }
+  if (!wtRes.ok) return preparationFailed(wtRes);
   const wtPath = wtRes.worktree;
   const baseSha = wtRes.base_sha;
 
-  const attempt = countTaskAttempts(ledgerPath, taskId, 'worker-owner') + 1;
   const failureSummary = getLastFailureSummary(ledgerPath, taskId);
   const briefText = buildWorkerBriefText({
     taskId,
     contract,
+    policies: scope.policies,
     graph,
     ledgerPath,
     failureSummary,
@@ -1008,33 +1105,15 @@ export async function execSwarmTask({
     };
   }
 
-  writeFileAtomicSync(briefPath, briefText);
-
-  // Move node into RUNNING (record owner_history so E05 reviewer check knows every past worker)
-  if (node.state !== 'RUNNING') {
-    const startTrans = transitionTask({
-      graphPath: absGraph,
-      id: taskId,
-      to: 'RUNNING',
-      owner: actorRes.actor_id,
-      branch: node.branch,
-      worktree: wtPath,
-      repoDir: absRepo,
-      reason: `Dispatched worker ${actorRes.actor_id} attempt=${attempt}`,
-    });
-    if (!startTrans.ok) return { ok: false, exitCode: 1, task_id: taskId, error: startTrans.error };
+  try {
+    writeFileAtomicSync(briefPath, briefText);
+  } catch (err) {
+    return preparationFailed(claimBlocked(taskId, err.message));
   }
-  updateJsonAtomicSync(absGraph, (latest) => {
-    const target = latest.nodes?.find((n) => n && n.id === taskId);
-    if (target) {
-      const hist = Array.isArray(target.owner_history) ? [...target.owner_history] : [];
-      if (!hist.includes(actorRes.actor_id)) hist.push(actorRes.actor_id);
-      target.owner_history = hist;
-    }
-    return latest;
-  });
-
+  const readClaim = () => JSON.parse(fs.readFileSync(absGraph, 'utf8')).nodes.find((n) => n.id === taskId);
+  if (!ownsClaim(readClaim(), claim)) return claimBlocked(taskId);
   const dispatchRes = await executeDispatch({
+    dispatchId: claim.id,
     graphId: graph.graph_id,
     taskId,
     role: 'worker-owner',
@@ -1077,17 +1156,7 @@ export async function execSwarmTask({
     };
   }
 
-  // Always transition RUNNING -> VERIFYING before T0 gate checks (task-graph.mjs ALLOWED_TRANSITIONS)
-  transitionTask({
-    graphPath: absGraph,
-    id: taskId,
-    to: 'VERIFYING',
-    owner: actorRes.actor_id,
-    branch: node.branch,
-    worktree: wtPath,
-    repoDir: absRepo,
-    reason: `Worker exited (${dispatchRes.status}); running T0 pre-review gate`,
-  });
+  if (!ownsClaim(readClaim(), claim)) return claimBlocked(taskId);
 
   // Fail helper routing through gate.mjs:checkPremiseLoop (E03)
   const handleT0Failure = (errorCode, summaryText) => {
@@ -1122,16 +1191,8 @@ export async function execSwarmTask({
       });
     }
 
-    transitionTask({
-      graphPath: absGraph,
-      id: taskId,
-      to: nextState,
-      owner: actorRes.actor_id,
-      branch: node.branch,
-      worktree: wtPath,
-      repoDir: absRepo,
-      reason: premiseRes.blocked ? premiseRes.message : `${errorCode}: ${summaryText}`,
-    });
+    const failed = moveWorker(claim, nextState, premiseRes.blocked ? premiseRes.message : `${errorCode}: ${summaryText}`);
+    if (!failed.ok) return failed;
 
     return {
       ok: false,
@@ -1154,16 +1215,12 @@ export async function execSwarmTask({
   }
 
   // T0 Gate 1: Strict Scope Fence (dirty tree, symlinks, .stackpowers tampering, allowed_paths)
-  const allowedPaths = Array.isArray(node.allowed_paths) && node.allowed_paths.length > 0
-    ? node.allowed_paths
-    : Array.isArray(contract?.scope?.allowed_paths)
-      ? contract.scope.allowed_paths
-      : [];
   const fence = evaluateWorkerScopeFence({
     repoDir: wtPath,
     baseSha,
     headSha: 'HEAD',
-    allowedPaths,
+    allowedPaths: node.allowed_paths,
+    contractPaths: contract.scope?.allowed_paths,
   });
   if (!fence.ok) {
     const first = fence.violations[0];
@@ -1183,8 +1240,9 @@ export async function execSwarmTask({
     );
   }
 
-  const relReceipt = `.stackpowers/runs/receipt-${taskId}.json`;
-  const absReceipt = path.join(wtPath, '.stackpowers', 'runs', `receipt-${taskId}.json`);
+  // runVerifier writes verify.log beside the receipt, so isolate both by attempt.
+  const relReceipt = `.stackpowers/runs/${claim.id}/receipt.json`;
+  const absReceipt = path.join(wtPath, relReceipt);
   const verifyRes = runVerifier({
     driverPath,
     verifySpec,
@@ -1204,16 +1262,9 @@ export async function execSwarmTask({
     );
   }
 
-  // Persist relative evidence_ref on the node (staying in VERIFYING until reviewer runs)
-  updateJsonAtomicSync(absGraph, (latest) => {
-    const target = latest.nodes?.find((n) => n && n.id === taskId);
-    if (target) {
-      target.evidence_ref = relReceipt;
-      target.updated_at = new Date().toISOString();
-    }
-    latest.updated_at = new Date().toISOString();
-    return latest;
-  });
+  // Publish the receipt and open review together, only for the same attempt.
+  const verified = moveWorker(claim, 'VERIFYING', 'Worker passed T0; awaiting independent review', relReceipt);
+  if (!verified.ok) return verified;
 
   recordDispatchEvent(ledgerPath, {
     kind: 'T0_GATE_PASS',
@@ -1743,6 +1794,55 @@ export function steerSwarmTask({
   };
 }
 
+// MERGED nodes resolve proof from the integration repository. Keep receipt
+// bytes and relative references intact; never replace evidence from another run.
+function retainWorkerEvidence(repoDir, node, expectedSha) {
+  const dest = fs.realpathSync(repoDir);
+  const source = node.worktree ? fs.realpathSync(path.resolve(repoDir, node.worktree)) : dest;
+  if (node.worktree && isInsideDir(source, dest)) throw new Error('Expected a separate worker worktree');
+  const runs = source === dest ? source : path.join(source, '.stackpowers', 'runs');
+  function sourceFile(ref) {
+    const file = path.resolve(source, ref);
+    if ((source !== dest && path.isAbsolute(ref)) || !isInsideDir(file, runs) ||
+        !isInsideDir(fs.realpathSync(file), runs) || !fs.lstatSync(file).isFile()) {
+      throw new Error('Cannot retain proof outside the worktree run store');
+    }
+    return file;
+  }
+  const receipt = JSON.parse(fs.readFileSync(sourceFile(node.evidence_ref), 'utf8'));
+  if (!expectedSha || receipt.artifact?.identity !== expectedSha || !validateReceipt(receipt, { baseDir: source }).pass_eligible) {
+    throw new Error('Missing valid PASS proof for the exact slice commit');
+  }
+  if (source === dest) return receipt;
+
+  // Publish referenced files first. Only a verified receipt can make this
+  // copy discoverable by reconciliation after the source worktree disappears.
+  for (const ref of new Set([...receipt.artifacts, node.evidence_ref])) {
+    const from = sourceFile(ref);
+    const to = path.resolve(dest, ref);
+    if (!isInsideDir(to, path.join(dest, '.stackpowers', 'runs'))) throw new Error('Invalid proof destination');
+    let dir = dest;
+    for (const segment of path.relative(dest, path.dirname(to)).split(path.sep)) {
+      dir = path.join(dir, segment);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir);
+      if (!fs.lstatSync(dir).isDirectory()) throw new Error('Invalid proof destination directory');
+    }
+    try {
+      fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL);
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+    }
+    if (!fs.lstatSync(to).isFile() || !fs.readFileSync(from).equals(fs.readFileSync(to))) {
+      throw new Error(`Conflicting proof file: ${ref}`);
+    }
+  }
+  const retained = JSON.parse(fs.readFileSync(path.resolve(dest, node.evidence_ref), 'utf8'));
+  if (!validateReceipt(retained, { baseDir: dest }).pass_eligible || JSON.stringify(retained) !== JSON.stringify(receipt)) {
+    throw new Error('Retained proof did not validate');
+  }
+  return retained;
+}
+
 export function mergeSwarm({
   repoDir,
   graphPath = null,
@@ -1815,6 +1915,16 @@ export function mergeSwarm({
     };
   }
 
+  // shipStack skips historical nodes for readiness. A resumed merge still
+  // needs durable proof for the slices it would report as already landed.
+  const historical = graph.nodes.filter((node) => node.state === 'MERGED');
+  if (historical.length) {
+    const prior = reconcileGraph({ ...graph, nodes: historical }, { repoDir: absRepo });
+    if (!prior.reconciled) {
+      return { ok: false, exitCode: 1, status: 'BLOCKED', code: 'MERGED_EVIDENCE_INVALID',
+        drifts: prior.drifts, error: 'Cannot confirm previously merged slices' };
+    }
+  }
   const orderedIds = Array.isArray(shipRes.order) ? shipRes.order : graph.nodes.map((n) => n.id);
   const mergeCandidates = orderedIds
     .map((id) => graph.nodes.find((n) => n && n.id === id))
@@ -1839,7 +1949,14 @@ export function mergeSwarm({
   for (const node of mergeCandidates) {
     const wtPath = node.worktree;
     const nodeBranchSha = runGit(absRepo, ['rev-parse', '--verify', '--quiet', `refs/heads/${node.branch}`]).stdout;
-    const mergeRes = runGit(absRepo, ['merge', '--no-ff', '--no-edit', node.branch]);
+    let receiptObj;
+    try {
+      receiptObj = retainWorkerEvidence(absRepo, node, nodeBranchSha);
+    } catch (err) {
+      return { ok: false, exitCode: 1, status: 'BLOCKED', code: 'EVIDENCE_RETENTION_FAILED',
+        blocked_task: node.id, merged, error: err.message };
+    }
+    const mergeRes = runGit(absRepo, ['merge', '--no-ff', '--no-edit', nodeBranchSha]);
     if (!mergeRes.ok) {
       runGit(absRepo, ['merge', '--abort']);
       return {
@@ -1857,9 +1974,13 @@ export function mergeSwarm({
     const auditRes = postMergeAudit({
       repoDir: absRepo,
       trunk: branchCheck.value,
-      mergedSha: nodeBranchSha,
+      mergeSha: nodeBranchSha,
+      receipt: receiptObj,
+      contract: contractRes.contract,
+      owner: node.owner,
+      ownerHistory: node.owner_history,
     });
-    if (!auditRes.ok) {
+    if (!auditRes.ok || auditRes.target_sha !== nodeBranchSha) {
       return {
         ok: false,
         exitCode: 1,
@@ -1871,8 +1992,6 @@ export function mergeSwarm({
     }
 
     // Transition ACCEPTED -> MERGE_READY -> MERGED cleanly per ALLOWED_TRANSITIONS, then clear worktree & remove cleanly
-    const recPath = wtPath && node.evidence_ref ? path.resolve(wtPath, node.evidence_ref) : null;
-    const receiptObj = recPath && fs.existsSync(recPath) ? JSON.parse(fs.readFileSync(recPath, 'utf8')) : null;
     if (node.state === 'ACCEPTED') {
       const promoteRes = transitionTask({
         graphPath: absGraph,
@@ -1927,15 +2046,19 @@ export function mergeSwarm({
     }
 
     if (cleanupWorktrees && wtPath) {
+      const removed = removeWorktreeLocked(absRepo, gitLockPath, wtPath);
+      if (!removed.ok) {
+        return { ok: false, exitCode: 1, status: 'BLOCKED', code: 'WORKTREE_CLEANUP_FAILED',
+          blocked_task: node.id, merged, error: removed.error };
+      }
       updateJsonAtomicSync(absGraph, (latest) => {
         const target = latest.nodes?.find((n) => n && n.id === node.id);
-        if (target) {
+        if (target?.state === 'MERGED' && target.worktree === wtPath && target.evidence_ref === node.evidence_ref) {
           target.worktree = null;
           target.updated_at = new Date().toISOString();
         }
         return latest;
       });
-      removeWorktreeLocked(absRepo, gitLockPath, wtPath);
     }
 
     recordDispatchEvent(ledgerPath, {
