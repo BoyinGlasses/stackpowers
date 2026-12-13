@@ -4,6 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { copyRepoSubset, makeTempDir, runSp, writeJson } from './e2e/_helpers.mjs';
 import { runVerifier } from '../tools/lib/verifier-runner.mjs';
+import { checkFreshness } from '../tools/lib/evidence.mjs';
 
 function feature(id, command, args = []) {
   return { id, driver: { command, runtime: 'node', args } };
@@ -82,4 +83,26 @@ test('E06: single recipe honors the requested CSV variant and fails on actual co
   assert.equal(res.verdict, 'FAIL');
   assert.equal(res.driver_exit_status, 1);
   assert.match(fs.readFileSync(res.log_path, 'utf8'), /CLI CSV mismatch/);
+});
+
+test('E07: a commit claim needs a candidate HEAD even with independent equivalence', (t) => {
+  const repoDir = drivers(t);
+  const receipt = runVerifier({ repoDir, driverPath: 'csv.mjs' }).receipt;
+  assert.equal(receipt.artifact.kind, 'working-tree');
+  assert.equal(checkFreshness({ receipt, repoDir }).fresh, true, 'non-Git proof');
+
+  const headSha = 'a'.repeat(40);
+  const bound = { ...receipt, artifact: { kind: 'git-commit', identity: headSha } };
+  const current = { receipt: bound, headSha, verifierPath: path.join(repoDir, 'csv.mjs') };
+  assert.equal(checkFreshness(current).fresh, true, 'independently supplied SHA and verifier');
+  assert.equal(checkFreshness({ ...current, headSha: 'b'.repeat(40) }).fresh, false);
+
+  const receiptPath = path.join(repoDir, 'receipt.json');
+  for (const equivalence_justification of [undefined, { reason: 'Docs only', approved_by: 'reviewer' }]) {
+    writeJson(receiptPath, { ...bound, equivalence_justification });
+    const res = runSp(['evidence', 'check-freshness', '--repo', repoDir, '--receipt', receiptPath, '--json']);
+    assert.equal(res.status, 1, res.stderr || res.stdout);
+    assert.equal(res.json.fresh, false);
+    assert.ok(res.json.mismatches.some((m) => m.field === 'artifact.head'));
+  }
 });

@@ -498,7 +498,17 @@ export function checkFreshness({
   const artifactKind = receipt?.artifact?.kind || 'git-commit';
   const artifactIdentity = receipt?.artifact?.identity ?? null;
 
-  if (currentHead) {
+  if (!isNonEmptyString(currentHead)) {
+    if (artifactKind === 'git-commit' || (artifactKind === 'working-tree' && artifactIdentity?.startsWith?.('working-tree@'))) {
+      // Missing context is not a known docs-only change eligible for E24.
+      mismatches.push({
+        field: 'artifact.head',
+        expected: 'resolved candidate HEAD',
+        actual: null,
+        message: 'Commit-bound proof requires a repository HEAD or an explicit candidate SHA',
+      });
+    }
+  } else {
     if (artifactKind === 'working-tree') {
       const prefix = 'working-tree@';
       if (typeof artifactIdentity === 'string' && artifactIdentity.startsWith(prefix)) {
