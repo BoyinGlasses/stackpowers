@@ -2,11 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { isReadOnlyContract, isMergeAuthorized } from '../tools/lib/authority.mjs';
+import { isReadOnlyContract, isMergeAuthorized, resolveAuthority } from '../tools/lib/authority.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 
-const VERIFIED_ENDPOINTS = new Set(['implement-and-verify', 'accepted', 'merge-ready', 'merged', 'deployed']);
 const NON_CONTINUABLE_STOP_REASONS = new Set([
   'ERROR',
   'USER_CANCELED',
@@ -952,14 +951,14 @@ function formatHookVerdict({ host, eventName, mode, reason }) {
 function loadActiveContract(repoRoot) {
   if (!repoRoot) return null;
   const contractPath = path.join(repoRoot, '.stackpowers', 'contract.json');
-  if (!fs.existsSync(contractPath)) return null;
-  try {
-    const contract = JSON.parse(fs.readFileSync(contractPath, 'utf8'));
-    if (!contract || typeof contract !== 'object' || contract.active === false) return null;
-    return { contract, repoRoot };
-  } catch {
-    return null;
+  const contract = JSON.parse(fs.readFileSync(contractPath, 'utf8'));
+  if (contract?.active === false) return null;
+  // Endpoint-only and legacy authority-only contracts are still supported.
+  // A file found but unreadable or incomplete is not an absent policy.
+  if ((!contract?.endpoint && !contract?.authority) || !resolveAuthority({ contract }).ok) {
+    throw new Error('Invalid contract authority');
   }
+  return { contract, repoRoot };
 }
 
 export async function evaluateGateHook({
@@ -969,12 +968,25 @@ export async function evaluateGateHook({
   host = 'claude',
   env = process.env,
 } = {}) {
-  const allowPayload = formatAllowVerdict(host, eventName);
-  const effectiveCwd = extractHookCwd(input, cwd);
   const rawMode = String(env.SP_GATE_HOOK_MODE || '').trim().toLowerCase();
-  if (rawMode === 'off' || rawMode === '0' || rawMode === 'disabled') {
-    return allowPayload;
+  if (rawMode === 'off' || rawMode === '0' || rawMode === 'disabled' ||
+      (eventName === 'Stop' && shouldBypassStopGate(host, input))) {
+    return formatAllowVerdict(host, eventName);
   }
+  try {
+    const effectiveCwd = extractHookCwd(input, cwd);
+    return await evaluateEvent({ effectiveCwd, eventName, input, host, rawMode });
+  } catch {
+    // OpenCode calls the evaluator directly; CLI hosts need the same safe verdict.
+    return formatHookVerdict({
+      host, eventName, mode: rawMode,
+      reason: 'E15/E31: Unable to evaluate the gate. Check .stackpowers/contract.json and the hook context.',
+    });
+  }
+}
+
+async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode }) {
+  const allowPayload = formatAllowVerdict(host, eventName);
 
   if (eventName === 'PreToolUse') {
     const { toolName, args } = host === 'codex' ? nativeCodexTool(input) : extractHookToolAndArgs(input);
@@ -1204,7 +1216,6 @@ export async function evaluateGateHook({
   }
 
   if (eventName === 'Stop') {
-    if (shouldBypassStopGate(host, input)) return allowPayload;
     const hit = loadActiveContract(findContractRepoRoot(effectiveCwd));
     if (!hit) return allowPayload;
     const { contract, repoRoot } = hit;
@@ -1212,7 +1223,7 @@ export async function evaluateGateHook({
     if (contractMode === 'off') return allowPayload;
     const mode = rawMode === 'warn' || contractMode === 'warn' ? 'warn' : 'block';
 
-    if (isReadOnlyContract(contract) || !VERIFIED_ENDPOINTS.has(contract.endpoint)) {
+    if (isReadOnlyContract(contract)) {
       return allowPayload;
     }
 
@@ -1305,18 +1316,7 @@ export async function main(argv = process.argv, env = process.env) {
     input?.event ||
     'Stop';
 
-  try {
-    const payload = await evaluateGateHook({
-      cwd: process.cwd(),
-      eventName,
-      input,
-      host,
-      env,
-    });
-    writeAndExit(payload);
-  } catch {
-    writeAndExit(formatAllowVerdict(host, eventName));
-  }
+  writeAndExit(await evaluateGateHook({ eventName, input, host, env }));
 }
 
 const isDirectExecution =

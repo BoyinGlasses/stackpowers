@@ -68,6 +68,41 @@ for (const host of ['claude', 'agy', 'codex']) {
     assert.equal(fs.existsSync(path.join(cwd, 'note.txt')), false);
   });
 
+  test(host + ': distinguish no active contract from unreadable policy', async (t) => {
+    const { cwd, contract, contractFile } = fixture(t);
+    const write = fileWrite(host, 'note');
+    const decide = (eventName, input) => evaluateGateHook({ host, cwd, eventName, input, env: {} });
+    assert.deepEqual(await decide('PreToolUse', write), neutral);
+    assert.deepEqual(await decide('Stop', {}), neutral);
+    contract('review', { active: false });
+    assert.deepEqual(await decide('PreToolUse', write), neutral);
+    for (const raw of ['{', '[]', '{}', '{"endpoint":"unknown"}', '{"endpoint":"accepted","authority":{"allow_write":"yes"}}']) {
+      fs.writeFileSync(contractFile, raw);
+      denied(host, await decide('PreToolUse', write), /contract\.json/);
+      const stop = await decide('Stop', {});
+      assert.equal(stop.decision, host === 'agy' ? 'continue' : 'block');
+      assert.match(stop.reason, /contract\.json/);
+      assert.deepEqual(await decide('Stop', { stop_hook_active: true }), neutral);
+    }
+    denied(host, invoke(host, 'PreToolUse', cwd, write), /contract\.json/);
+  });
+
+  test(host + ': Stop requires evidence, warns without blocking and never loops', (t) => {
+    const { cwd, contract } = fixture(t);
+    const stop = (input, mode) => invoke(host, 'Stop', cwd, input, mode);
+    contract('implement-and-verify');
+    const blocked = stop({});
+    assert.equal(blocked.decision, host === 'agy' ? 'continue' : 'block');
+    assert.match(blocked.reason, /no evidence receipt/i);
+    const warning = stop({}, 'warn');
+    if (host === 'agy') assert.equal(warning.decision, 'allow');
+    else assert.equal(Object.hasOwn(warning, 'decision'), false);
+    assert.match(warning.reason ?? warning.systemMessage, /Gate Warning.*no evidence receipt/i);
+    assert.deepEqual(stop(host === 'agy' ? { continuationActive: true } : { stop_hook_active: true }), neutral);
+    contract('review');
+    assert.deepEqual(stop({}), neutral);
+  });
+
   test(host + ': warning returns context without overriding the native permission policy', (t) => {
     const { cwd, contract } = fixture(t);
     const event = fileWrite(host, 'note');
