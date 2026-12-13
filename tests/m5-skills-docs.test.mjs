@@ -253,6 +253,8 @@ test('registry/capabilities.json and UPSTREAM.md register all M5 capabilities cl
 
   const upstreamPath = path.join(REPO_ROOT, 'UPSTREAM.md');
   const upstream = fs.readFileSync(upstreamPath, 'utf8');
+  assert.equal(/(?:[a-z]:[\\/]Users[\\/]|\/(?:home|Users)\/)[^\\/\s]+[\\/]/i.test(upstream), false,
+    'Bundled provenance must not expose a contributor home directory');
   assert.match(upstream, /###\s+4\.6\s+M5\s+/i);
   assert.doesNotMatch(upstream, /\b(?:TBD|TODO)\b/i);
   for (const { filePart } of extractMarkdownLinksWithAnchors(upstream)) {
