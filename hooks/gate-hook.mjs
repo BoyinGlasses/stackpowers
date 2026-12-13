@@ -1001,28 +1001,27 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode }) 
   if (eventName === 'PreToolUse') {
     const { toolName, args } = host === 'codex' ? nativeCodexTool(input) : extractHookToolAndArgs(input);
     const commandEntries = [];
+    const toolCwd = args.cwd ?? args.Cwd;
+    const entryCwd = typeof toolCwd === 'string' && toolCwd.trim() ? path.resolve(effectiveCwd, toolCwd.trim()) : effectiveCwd;
     for (const key of ['command', 'CommandLine', 'commandLine', 'cmd']) {
       if (typeof args?.[key] === 'string' && args[key].trim()) {
-        const entryCwd = typeof args?.cwd === 'string' && args.cwd.trim() ? path.resolve(effectiveCwd, args.cwd.trim()) : effectiveCwd;
         commandEntries.push({ command: args[key].trim(), cwd: entryCwd });
         break;
       }
     }
     for (const verifyKey of ['verify', 'verify_cmd']) {
       if (typeof args?.[verifyKey] === 'string' && args[verifyKey].trim()) {
-        const entryCwd = typeof args?.cwd === 'string' && args.cwd.trim() ? path.resolve(effectiveCwd, args.cwd.trim()) : effectiveCwd;
         commandEntries.push({ command: args[verifyKey].trim(), cwd: entryCwd });
       }
     }
     if (Array.isArray(args?.commands)) {
-      const topBatchCwd = typeof args?.cwd === 'string' && args.cwd.trim() ? path.resolve(effectiveCwd, args.cwd.trim()) : effectiveCwd;
       for (const item of args.commands) {
         if (typeof item === 'string' && item.trim()) {
-          commandEntries.push({ command: item.trim(), cwd: topBatchCwd });
+          commandEntries.push({ command: item.trim(), cwd: entryCwd });
         } else if (item && typeof item === 'object') {
           const c = item.command ?? item.cmd;
           if (typeof c === 'string' && c.trim()) {
-            const icwd = typeof item.cwd === 'string' && item.cwd.trim() ? path.resolve(topBatchCwd, item.cwd.trim()) : topBatchCwd;
+            const icwd = typeof item.cwd === 'string' && item.cwd.trim() ? path.resolve(entryCwd, item.cwd.trim()) : entryCwd;
             commandEntries.push({ command: c.trim(), cwd: icwd });
           }
         }
@@ -1030,7 +1029,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode }) 
     }
 
     const isWriteTool = isFileWriteToolName(toolName);
-    const writeTargets = isWriteTool ? extractTargetWritePaths(args, effectiveCwd) : [];
+    const writeTargets = isWriteTool ? extractTargetWritePaths(args, entryCwd) : [];
     // Command-only events are a supported legacy shape. A named shell still
     // needs a command and a file mutation needs an identifiable target.
     if ((!toolName && commandEntries.length === 0) ||
@@ -1039,7 +1038,9 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode }) 
       return invalidInput();
     }
 
-    const mayHopDirectory = commandEntries.some((e) => /\b(?:cd|chdir|set-location|push-location|sl)\b|-C\b|--work-tree/i.test(e.command));
+    const mayHopDirectory = commandEntries.some((e) =>
+      e.cwd !== effectiveCwd || /\b(?:cd|chdir|set-location|push-location|sl)\b|-C\b|--work-tree/i.test(e.command),
+    );
     if (!baseContractHit && !mayHopDirectory && !isWriteTool) return allowPayload;
 
     // 1. E15 Read-only contract check on direct file-mutating tools

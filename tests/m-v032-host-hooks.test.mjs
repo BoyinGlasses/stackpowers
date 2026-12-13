@@ -150,6 +150,21 @@ test('an unidentified wire event fails with a diagnostic, not a fabricated verdi
   assert.match(result.stderr, /missing or unsupported hook event/i);
 });
 
+test('a tool working directory supplies missing workspace context', async (t) => {
+  const { cwd: launcher } = fixture(t);
+  const { cwd: project, contract } = fixture(t);
+  contract('review');
+  const check = (host, input) => evaluateGateHook({ cwd: launcher, host, eventName: 'PreToolUse', input, env: {} });
+  const agy = (CommandLine) => check('agy', { toolCall: { name: 'run_command', args: { Cwd: project, CommandLine } } });
+  assert.deepEqual(await agy('git status'), { decision: 'allow' });
+  denied('agy', await agy('git commit -m local-note'), /E15/);
+  const bash = (command) => check('claude', { tool_name: 'Bash', tool_input: { cwd: project, command } });
+  assert.deepEqual(await bash('git status'), {});
+  denied('claude', await bash('git commit -m local-note'), /E15/);
+  denied('agy', await check('agy', { toolCall: { name: 'write_file', args: { Cwd: project, Path: 'note.txt' } } }), /E15/);
+  denied('claude', await check('claude', { tool_name: 'Write', tool_input: { cwd: project, file_path: 'note.txt' } }), /E15/);
+});
+
 test('PreToolUse respects the same contract ceilings as integration', async (t) => {
   const { cwd, contract } = fixture(t);
   const check = (input) => evaluateGateHook({ host: 'claude', cwd, eventName: 'PreToolUse', input, env: {} });
