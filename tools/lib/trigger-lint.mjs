@@ -596,12 +596,6 @@ function getFastRouteRegexes() {
       /^(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|tell\s+me)\s+)*(?:explain|analyze|analyse|why|how|what\s+(?:does|is|are|did|causes?|happens?|happened)|where\s+(?:is|are|does)|trace|describe|summarize|walk\s+(?:me\s+)?through)\b/,
     viExplainStart:
       /^(?:(?:hay|vui\s+long|giup\s+(?:minh|toi)|cho\s+(?:minh|toi)\s+hoi)\s+)*(?:giai\s+thich|phan\s+tich|mo\s+ta|tom\s+tat|tai\s+sao|vi\s+sao)\b/,
-    hasWriteConjunction:
-      /\b(?:and|then|also)\s+(?:(?:please|kindly|just)\s+)?(?:fix|implement|add|change|edit|refactor|build|write|update|patch|modify|create|remove|delete)\b/,
-    viWriteConjunction:
-      /\b(?:va|roi|sau\s+do|dong\s+thoi)\s+(?:(?:hay|vui\s+long|cu)\s+)*(?:sua|fix|trien\s+khai|implement|code|viet\s+code|them|chinh\s+sua|cap\s+nhat|xay\s+dung|tao\s+file|xoa|refactor)\b|\b(?:trien\s+khai|code|sua)\s+luon\b/,
-    hasLeadingWriteImperative:
-      /^(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|kindly)\s+)*(?:fix|implement|add|change|edit|refactor|build|write|update|patch|modify|create|remove|delete)\b/,
     isReviewRequest:
       /\b(?:review\s+(?:and\s+explain\b|(?:this|these|that|those|the|my|our|a|an|some|all|eval|pr|diff|code|changes?)\b)|audit\s+(?:this|these|that|those|the|my|our|a|an|some|all|pr|diff|code|changes?)\b)/,
     viReviewRequest:
@@ -610,10 +604,8 @@ function getFastRouteRegexes() {
       /^(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|kindly|help\s+me(?:\s+to)?)\s+)*(?:(?:draft|create|write|make|prepare|outline|propose|produce|design|put\s+together|come\s+up\s+with)\s+(?:a|an|the|our|my)?\s*(?:[a-z0-9_-]+\s+){0,3}plan\b|plan\s+(?:out\s+)?(?:how\s+to\b|(?:the|a|an|our|my)\b))/,
     viPlanLead:
       /^(?:(?:hay|vui\s+long|giup\s+(?:minh|toi)|minh\s+(?:dang\s+)?muon|toi\s+muon)\s+)*(?:(?:lap|len|viet|tao|de\s+xuat)\s+ke\s+hoach|ke\s+hoach\s+(?:trien\s+khai|thiet\s+ke|thuc\s+hien|cho|ve))\b/,
-    hasPlanWriteConjunction:
-      /\b(?:and|then|also)\s+(?:(?:please|kindly|just)\s+)*(?:implement|code|fix|build|edit|patch|modify|refactor|update|change|add|remove|delete|merge|deploy|ship|write\s+(?:the\s+)?(?:code|tests?|implementation))\b/,
     viReadOnlyProhibition:
-      /\b(?:khong|dung)\s+(?:sua|chinh\s+sua|thay\s+doi|ghi|tao|xoa)\s+(?:code|file|tap\s+tin|repo|ma\s+nguon)\b|\bchi\s+doc\b/,
+      /\b(?:khong|chua|dung)\s+(?:duoc\s+)?(?:sua|chinh\s+sua|thay\s+doi|ghi|tao|xoa|viet)\s+(?:code|file|tap\s+tin|repo|ma\s+nguon)\b|\bchi\s+doc\b/,
     MUTATING_ACTION_1_RE: new RegExp(
       String.raw`\b(?:and|then|also|but|yet|instead)\s+(?:(?:please|kindly|just|now|simply|only)\s+)*(?:${MUTATING_VERB_SRC})\b`,
     ),
@@ -814,123 +806,64 @@ function getHeavyRouteRegexes() {
   return cachedHeavyRouteRegexes;
 }
 
-export function routePreflight({ prompt = '', repoDir = null, rootDir = null, host = null, skipHostProbe = false } = {}) {
-  const text = String(prompt || '').trim();
-  const lower = text.toLowerCase();
-  const folded = foldDiacritics(text);
-  const repoContext = inspectRepoContext(repoDir);
-  const hostCaps = skipHostProbe
-    ? {
-        node: { available: true, version: process.version, path: process.execPath },
-        cursor: { available: false, status: 'unsupported' },
-        opencode: { available: false, status: 'unverified-live' },
-        subagents_via_sp_cli: false,
-        background_wake_daemon: false,
-      }
-    : detectHostCapabilities();
-  const triggerLint = rootDir && !skipHostProbe ? lintSkillTriggers({ rootDir }) : null;
+// These are actions only at the head of a request clause, not an inventory of
+// words found anywhere in a report, a quotation, or a subordinate objective.
+function directive(clause) {
+  if (/^(?:merge|hop nhat|gop)\s+(?:(?:the|this|that|a|my|our)\s+)?(?:pr|pull request|#\d+|branch|nhanh)\b/.test(clause)) return 'merge';
+  if (/^(?:deploy(?:\s+(?:it|this|the|to|len|production|prod|staging)\b|$)|trien khai (?:len|toi) (?:production|prod|staging)\b)/.test(clause)) return 'deploy';
+  if (/^(?:(?:prepare|finish|babysit|ship|chuan bi)\s+(?:(?:the|this|that|a|my|our)\s+)?(?:pr|pull request|#\d+)|(?:get|make) (?:the |this |that |a |my |our )?(?:pr|pull request|#\d+)(?: #\d+)? (?:merge[- ])?ready|fix ci|resolve review)\b/.test(clause)) return 'prepare';
+  if (/^(?:orchestrate|coordinate)\s+\S/.test(clause)) return 'coordinate';
+  if (/^(?:run (?:an? |the )?eval|evaluate (?:skill|agent|workflow)|benchmark skill|hillclimb)\b/.test(clause)) return 'evaluate';
+  if (/^run\b.*\b(?:overnight|unattended|autonomous loop)\b/.test(clause)) return 'run';
+  if (/^(?:fix|implement|add|change|edit|refactor|build|write|update|patch|modify|create|remove|delete|repair|maintain|redesign|design|simplify|clean up|restructure|rename|extract|optimize|speed up|make(?! sure\b)|mechanical (?:codemod )?rename|sua|chinh sua|thay doi|cap nhat|them|tao|trien khai|xay dung|toi uu|tang toc|xoa|viet code)\s+\S/.test(clause)) return 'edit';
+  return null;
+}
 
-  let route = 'feature';
-  let rigor = 'verified';
-  let writeAllowed = true;
-  let writeBoundary = 'authorized-contract-scope';
-  let endpoint = 'implement-and-verify';
-  let clarificationNeeded = false;
-  const ambiguityReasons = [];
-  const notes = [];
-
-  const KNOWN_HOSTS = new Set(['claude', 'agy', 'codex', 'opencode', 'cursor', 'node']);
-  const targetHost = typeof host === 'string' && host.trim() ? host.trim().toLowerCase() : null;
-  if (targetHost) {
-    if (targetHost === 'opencode') {
-      const binaryAvailable = Boolean(hostCaps.opencode?.binary_available);
-      hostCaps.opencode = {
-        ...hostCaps.opencode,
-        available: false,
-        binary_available: binaryAvailable,
-        adapter_verified: false,
-        status: 'unverified-live',
-      };
-      notes.push(
-        binaryAvailable
-          ? 'E10: Target host "opencode" binary detected on PATH, but adapter remains unverified-live (adapter_verified=false).'
-          : 'E10: Target host "opencode" is unverified-live (static-packaged only; live CLI unavailable).',
-      );
-    } else if (targetHost === 'cursor') {
-      hostCaps.cursor = {
-        ...hostCaps.cursor,
-        available: false,
-        binary_detected: Boolean(hostCaps.cursor?.binary_detected),
-        adapter_verified: false,
-        status: 'unsupported',
-      };
-      notes.push('E10: Target host "cursor" is unsupported/unverified.');
-    } else if (!KNOWN_HOSTS.has(targetHost)) {
-      Object.defineProperty(hostCaps, targetHost, {
-        value: { available: false, status: 'unsupported', version: null, path: null },
-        writable: true,
-        enumerable: true,
-        configurable: true,
-      });
-      notes.push(`E10: Target host "${targetHost}" is unsupported/unknown.`);
-    }
-  }
-
-  if (!text || !/[\p{L}\p{N}]/u.test(text)) {
-    return {
-      preflight: true,
-      deterministic_preflight_only: true,
-      route: 'investigation',
-      rigor: 'direct',
-      write_allowed: false,
-      write_boundary: 'none',
-      endpoint: 'explain',
-      clarification_needed: true,
-      ambiguity_reasons: [
-        !text
-          ? 'Empty prompt'
-          : 'Prompt contains no recognizable alphanumeric/word tokens for deterministic routing',
-      ],
-      repo_context: repoContext,
-      host_capabilities: hostCaps,
-      ...(targetHost ? { target_host: targetHost } : {}),
-      trigger_lint: triggerLint,
-      notes: [
-        'E15: Read-only default on ambiguous/empty prompt; code modifications require clear authorization.',
-        'Deterministic preflight only; semantic judgment belongs to the active model.',
-        ...notes,
-      ],
-    };
-  }
-
+function requestDecision(text) {
+  const lower = text.toLowerCase()
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/`{3}[\s\S]*?`{3}|`[^`\n]*`|"[^"\n]*"|“[^”\n]*”|(?<!\w)'[^'\n]*'(?!\w)|^\s*>[^\n]*/gm, ' <quoted> ');
+  const folded = foldDiacritics(lower);
   const {
-    readOnlyExplainStart,
-    viExplainStart,
-    hasWriteConjunction,
-    viWriteConjunction,
-    hasLeadingWriteImperative,
-    isReviewRequest,
-    viReviewRequest,
-    PLAN_LEAD_RE,
-    viPlanLead,
-    hasPlanWriteConjunction,
-    viReadOnlyProhibition,
-    MUTATING_ACTION_1_RE,
-    MUTATING_ACTION_2_RE,
+    readOnlyExplainStart, viExplainStart, isReviewRequest, viReviewRequest,
+    PLAN_LEAD_RE, viPlanLead, viReadOnlyProhibition, MUTATING_ACTION_1_RE, MUTATING_ACTION_2_RE,
   } = getFastRouteRegexes();
 
-  const hasAnyWriteConjunction = hasWriteConjunction.test(lower) || viWriteConjunction.test(folded);
-  const isReview = isReviewRequest.test(lower) || viReviewRequest.test(folded);
-  const isPurePlanRequest =
-    (PLAN_LEAD_RE.test(lower) && !hasPlanWriteConjunction.test(lower)) ||
-    (viPlanLead.test(folded) && !hasPlanWriteConjunction.test(lower) && !viWriteConjunction.test(folded));
-  const hasExplicitWriteIntent =
-    hasAnyWriteConjunction ||
-    hasLeadingWriteImperative.test(lower) ||
-    /\b(?:fix|implement|write|edit|refactor|patch)\s+(?:after|before)\s+review(?:ing)?\b/.test(lower);
+  const stripPrefix = (part) => part.trim().replace(/^(?:(?:please|kindly|can you|could you|would you|will you|help me(?: to)?|i want(?: you)? to|hay|vui long|giup (?:minh|toi|anh)|(?:minh|toi|anh) (?:dang )?muon(?: ban| em)?|ban|em)\s+)+/, '');
+  const [first = '', ...rest] = folded.split(/(?:[,;!?\n]|[.](?=\s|$)|\b(?:and(?:\s+then)?|then|also|va|roi|sau\s+do|dong\s+thoi)\b)\s*/)
+    .filter((part) => part.trim());
+  const original = stripPrefix(first);
+  const lead = original.replace(/^(?:just|only|chi)\s+/, '');
+  const plan = PLAN_LEAD_RE.test(lead) || viPlanLead.test(lead) || /^(?:plan|ke hoach)\b/.test(lead);
+  const review = /^(?:review|audit|inspect (?:changes|diff|pr)|ra soat)\b/.test(lead) ||
+    isReviewRequest.test(lead) || viReviewRequest.test(lead);
+  const explain = readOnlyExplainStart.test(lead) || viExplainStart.test(lead) ||
+    /^(?:investigate|inspect|check|diagnose|assess|dieu tra|tim hieu|kiem tra|xem|is|does|what|why|should)\b/.test(lead);
+  const readEndpoint = plan ? 'plan' : review ? 'review' : explain ? 'explain' : null;
+  const only = /^(?:only|chi)\b|\b(?:only|thoi)\b/.test(original);
+  const actions = new Set();
+  if (!readEndpoint) {
+    const firstAction = directive(lead);
+    if (firstAction) actions.add(firstAction);
+    if (lead === 'merge' && /^deploy (?:the |this |that )?(?:pr|pull request|#\d+)\b/.test(rest[0])) actions.add('merge');
+  }
+
+  // "Review and fix" is two requests. "Explain how to add and remove" is
+  // one. Do not promote a quoted, reported or embedded action into a grant.
+  const nested = readEndpoint && /\b(?:how|whether|which|that(?! (?:pr|diff|file)\b)|if|to|cach|de|lieu|neu)\b/.test(lead);
+  if (readEndpoint || actions.size > 0 || viReadOnlyProhibition.test(lead)) {
+    for (const part of rest) {
+      if (nested && !/^(?:please|kindly|hay|vui long)\b/.test(part)) continue;
+      const action = directive(stripPrefix(part));
+      if (action) actions.add(action);
+    }
+  }
+  const prepare = actions.has('prepare');
+  const merge = actions.has('merge');
+  const deploy = actions.has('deploy');
 
   const HAS_ANY_NEG_OR_RO_CUE =
-    /\b(?:not|never|cannot|without|no|zero|untouched|read[- ]only|dont|wont|khong|dung|chi\s+doc)|n't|\b(?:refus|forbid|prohibit|disallow|refrain|avoid)/i.test(
+    /\b(?:not|never|cannot|without|no|zero|untouched|read[- ]only|dont|wont|khong|dung|chua|chi\s+doc)|n't|\b(?:refus|forbid|prohibit|disallow|refrain|avoid)/i.test(
       `${lower} ${folded}`,
     );
 
@@ -1014,78 +947,150 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
           .replace(/\bmerge[- ]ready\b/g, ' ');
       })()
     : lower.replace(/\bmerge[- ]ready\b/g, ' ');
-  const conditionalMainMatch = lower.match(/^(?:if|when|while|whenever|assuming|given)\b(?:[^,;.:\n!?—–]|\.(?=\S))*[,;:]\s*(.+)$/);
-  const actionScanText = isPurePlanRequest
+  const actionScanText = plan
     ? strippedNegations.replace(PLAN_LEAD_RE, ' ')
     : strippedNegations;
   const hasMutatingAction =
     MUTATING_ACTION_1_RE.test(actionScanText) ||
     MUTATING_ACTION_2_RE.test(actionScanText);
 
-  // Classify route with explicit priority ordering (contradictions & read-only explain/review/plan first to enforce E15)
-  if (hasReadOnlyProhibition && hasMutatingAction) {
-    route = isReview ? 'review-only' : 'investigation';
-    rigor = 'direct';
-    writeAllowed = false;
-    writeBoundary = 'none';
-    endpoint = route === 'review-only' ? 'review' : 'explain';
-    clarificationNeeded = true;
-    ambiguityReasons.push(
-      'E15/E13: Contradictory read-only constraint and write/merge instruction; refusing write and merge authorization.',
-    );
-  } else if (hasReadOnlyProhibition) {
-    if (isReview) {
-      route = 'review-only';
-      rigor = /\b(trivial|small|tiny|minor|quick|typo|one-line|single[- ]file|readme|comment)\b/.test(lower)
-        ? 'direct'
-        : 'verified';
-      writeAllowed = false;
-      writeBoundary = 'none';
-      endpoint = 'review';
-    } else if (isPurePlanRequest) {
-      route = 'investigation';
-      rigor = 'direct';
-      writeAllowed = false;
-      writeBoundary = 'none';
-      endpoint = 'plan';
-    } else {
-      route = 'investigation';
-      rigor = 'direct';
-      writeAllowed = false;
-      writeBoundary = 'none';
-      endpoint = 'explain';
+  const mergeForbidden = (HAS_ANY_NEG_OR_RO_CUE && getHeavyRouteRegexes().MERGE_FORBIDDEN_RE.test(prohibitionText)) ||
+    /\b(?:khong|chua|dung)\s+(?:duoc\s+)?(?:merge|gop|hop nhat)\b/.test(folded);
+  const deployForbidden = /\b(?:do not|don't|dont|no|never|without|khong|chua|dung)\s+(?:duoc\s+)?deploy(?:ing)?\b/.test(folded);
+  const requestedWrite = actions.size > 0;
+  const readLimit = hasReadOnlyProhibition || (readEndpoint && only);
+  const conflict = (readLimit && (hasMutatingAction || requestedWrite)) || (only && prepare && merge) ||
+    (merge && mergeForbidden) || (deploy && deployForbidden);
+  const allowWrite = requestedWrite && !readLimit && !conflict && (!deploy || merge);
+  const allowMerge = allowWrite && merge && !mergeForbidden;
+  const allowDeploy = allowMerge && deploy && !deployForbidden;
+  const authority = { allow_write: allowWrite, allow_merge: allowMerge, allow_deploy: allowDeploy };
+  if (!allowWrite) {
+    const endpoint = readEndpoint || 'explain';
+    let reason = null;
+    if (conflict) reason = 'E15/E13: Contradictory instructions; clarify the authorized action before changes.';
+    else if (deploy && !merge) reason = 'E13: Deployment does not imply permission to merge. Clarify the integration boundary.';
+    else if (!readEndpoint && !hasReadOnlyProhibition) reason = 'E15: No clear change request. Confirm the action and scope.';
+    return { endpoint, authority, reason };
+  }
+
+  let endpoint = 'implement-and-verify';
+  if (allowDeploy) endpoint = 'deployed';
+  else if (allowMerge) endpoint = 'merged';
+  else if (prepare || actions.has('coordinate')) endpoint = 'merge-ready';
+  else if (actions.has('evaluate')) endpoint = 'accepted';
+  return { endpoint, authority, prepare };
+}
+
+export function routePreflight({ prompt = '', repoDir = null, rootDir = null, host = null, skipHostProbe = false } = {}) {
+  const text = String(prompt || '').trim();
+  const lower = text.toLowerCase();
+  const folded = foldDiacritics(text);
+  const repoContext = inspectRepoContext(repoDir);
+  const hostCaps = skipHostProbe
+    ? {
+        node: { available: true, version: process.version, path: process.execPath },
+        cursor: { available: false, status: 'unsupported' },
+        opencode: { available: false, status: 'unverified-live' },
+        subagents_via_sp_cli: false,
+        background_wake_daemon: false,
+      }
+    : detectHostCapabilities();
+  const triggerLint = rootDir && !skipHostProbe ? lintSkillTriggers({ rootDir }) : null;
+
+  let route = 'feature';
+  let rigor = 'verified';
+  let writeBoundary = 'authorized-contract-scope';
+  let clarificationNeeded = false;
+  const ambiguityReasons = [];
+  const notes = [];
+
+  const KNOWN_HOSTS = new Set(['claude', 'agy', 'codex', 'opencode', 'cursor', 'node']);
+  const targetHost = typeof host === 'string' && host.trim() ? host.trim().toLowerCase() : null;
+  if (targetHost) {
+    if (targetHost === 'opencode') {
+      const binaryAvailable = Boolean(hostCaps.opencode?.binary_available);
+      hostCaps.opencode = {
+        ...hostCaps.opencode,
+        available: false,
+        binary_available: binaryAvailable,
+        adapter_verified: false,
+        status: 'unverified-live',
+      };
+      notes.push(
+        binaryAvailable
+          ? 'E10: Target host "opencode" binary detected on PATH, but adapter remains unverified-live (adapter_verified=false).'
+          : 'E10: Target host "opencode" is unverified-live (static-packaged only; live CLI unavailable).',
+      );
+    } else if (targetHost === 'cursor') {
+      hostCaps.cursor = {
+        ...hostCaps.cursor,
+        available: false,
+        binary_detected: Boolean(hostCaps.cursor?.binary_detected),
+        adapter_verified: false,
+        status: 'unsupported',
+      };
+      notes.push('E10: Target host "cursor" is unsupported/unverified.');
+    } else if (!KNOWN_HOSTS.has(targetHost)) {
+      Object.defineProperty(hostCaps, targetHost, {
+        value: { available: false, status: 'unsupported', version: null, path: null },
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+      notes.push(`E10: Target host "${targetHost}" is unsupported/unknown.`);
     }
-  } else if (
-    ((readOnlyExplainStart.test(lower) || viExplainStart.test(folded)) && !hasAnyWriteConjunction) ||
-    (conditionalMainMatch &&
-      readOnlyExplainStart.test(conditionalMainMatch[1]) &&
-      !hasAnyWriteConjunction &&
-      !hasMutatingAction)
-  ) {
-    route = 'investigation';
-    rigor = 'direct';
-    writeAllowed = false;
+  }
+
+  if (!text || !/[\p{L}\p{N}]/u.test(text)) {
+    return {
+      preflight: true,
+      deterministic_preflight_only: true,
+      route: 'investigation',
+      rigor: 'direct',
+      write_allowed: false,
+      authority: { allow_write: false, allow_merge: false, allow_deploy: false },
+      write_boundary: 'none',
+      endpoint: 'explain',
+      clarification_needed: true,
+      ambiguity_reasons: [
+        !text
+          ? 'Empty prompt'
+          : 'Prompt contains no recognizable alphanumeric/word tokens for deterministic routing',
+      ],
+      repo_context: repoContext,
+      host_capabilities: hostCaps,
+      ...(targetHost ? { target_host: targetHost } : {}),
+      trigger_lint: triggerLint,
+      notes: [
+        'E15: Read-only default on ambiguous/empty prompt; code modifications require clear authorization.',
+        'Deterministic preflight only; semantic judgment belongs to the active model.',
+        ...notes,
+      ],
+    };
+  }
+
+  const { endpoint, authority, reason, prepare } = requestDecision(text);
+  const writeAllowed = authority.allow_write;
+  if (reason) {
+    clarificationNeeded = true;
+    ambiguityReasons.push(reason);
+  }
+
+  // Recommendations can change proof obligations, never permission.
+  if (!writeAllowed) {
+    route = endpoint === 'review' ? 'review-only' : 'investigation';
+    rigor = endpoint === 'review' && !/\b(trivial|small|tiny|minor|quick|typo|one-line|single[- ]file|readme|comment)\b/.test(lower)
+      ? 'verified'
+      : 'direct';
     writeBoundary = 'none';
-    endpoint = 'explain';
-  } else if (isReview && !hasExplicitWriteIntent) {
-    route = 'review-only';
-    rigor = /\b(trivial|small|tiny|minor|quick|typo|one-line|single[- ]file|readme|comment)\b/.test(lower)
-      ? 'direct'
-      : 'verified';
-    writeAllowed = false;
-    writeBoundary = 'none';
-    endpoint = 'review';
-  } else if (isPurePlanRequest) {
-    route = 'investigation';
-    rigor = 'direct';
-    writeAllowed = false;
-    writeBoundary = 'none';
-    endpoint = 'plan';
+  } else if (prepare || authority.allow_merge) {
+    route = 'pr-finishing';
+    rigor = 'verified';
   } else if (/\b(eval|hillclimb|benchmark\s+skill|evaluate\s+(skill|agent|workflow))\b/.test(lower)) {
     route = 'workflow-eval';
     rigor = 'engineered';
     writeBoundary = 'eval-artifacts-only';
-    endpoint = 'accepted';
   } else if (
     /\b(orchestrate|multi-task|task\s+graph|parallel\s+prs|multiple\s+tasks|dependent\s+prs|parallel\s+owners)\b/.test(lower) ||
     /\bcoordinate\s+(?:\d+|multiple|several|parallel|dependent)\s+(?:prs|tasks|branches|worktrees)\b/.test(lower)
@@ -1093,7 +1098,6 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
     route = 'program-orchestration';
     rigor = 'orchestrated';
     writeBoundary = 'orchestrator-no-worker-code';
-    endpoint = 'merge-ready';
   } else if (/\b(overnight|unattended|autonomous\s+loop|while\s+i\s+sleep)\b/.test(lower)) {
     route = 'autonomous-run';
     rigor = 'engineered';
@@ -1105,15 +1109,6 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
     route = 'verifier-maintenance';
     rigor = 'verified';
     writeBoundary = 'harness-and-feature-map-only';
-  } else if (
-    /\b(?:ship|merge[- ]ready|fix\s+ci|resolve\s+review|babysit\s+pr|finish\s+(?:the\s+)?pr|merge\s+(?:the\s+|this\s+|that\s+|a\s+)?pr\b|merge\s+#\d+|(?:prepare|ready|get)\s+(?:the\s+|this\s+|a\s+)?pr\b|pr\s+(?:for\s+review|merge[- ]ready|ready))\b/.test(
-      lower,
-    )
-  ) {
-    route = 'pr-finishing';
-    rigor = 'verified';
-    const mergeForbidden = HAS_ANY_NEG_OR_RO_CUE && getHeavyRouteRegexes().MERGE_FORBIDDEN_RE.test(prohibitionText);
-    endpoint = !mergeForbidden && /\bmerge\b/.test(prohibitionText) && !/\bmerge[- ]ready\b/.test(lower) ? 'merged' : 'merge-ready';
   } else if (
     /\b(fast|faster|slow|latency|throughput|memory|optimize|speed\s+up|perf|performance)\b/.test(lower) ||
     /\b(nhanh(?:\s+hon)?|toi\s+uu(?:\s+hoa)?|cham|do\s+tre|hieu\s+nang|tang\s+toc)\b/.test(folded)
@@ -1129,7 +1124,7 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
     /\b(refactor|simplify|clean\s+up|restructure|rename|extract)\b/.test(lower) &&
     (() => {
       const { NEGATED_REFACTOR_RE, BUG_FIX_LEAD_RE, ACTIVE_COORD_REFACTOR_RE } = getHeavyRouteRegexes();
-      const refactorTestText = HAS_ANY_NEG_OR_RO_CUE ? lower.replace(NEGATED_REFACTOR_RE, ' ') : lower;
+      const refactorTestText = lower.replace(NEGATED_REFACTOR_RE, ' ');
       if (BUG_FIX_LEAD_RE.test(lower) && !ACTIVE_COORD_REFACTOR_RE.test(refactorTestText)) {
         return false;
       }
@@ -1138,7 +1133,7 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
   ) {
     route = 'refactor';
     rigor = /\b(typo|comment|rename|single|one-line|trivial)\b/.test(lower) ? 'direct' : 'verified';
-  } else if (/\b(fix|bug|broken|error|failing|regression|crash|typo)\b/.test(lower)) {
+  } else if (/\b(fix|bug|broken|error|failing|regression|crash|typo|sua loi)\b/.test(folded)) {
     route = 'bug-fix';
     rigor = /\b(typo|whitespace|comment|trivial|one-line)\b/.test(lower) ? 'direct' : 'verified';
   } else {
@@ -1200,6 +1195,7 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
     deterministic_preflight_only: true,
     route,
     rigor,
+    authority,
     write_allowed: writeAllowed,
     write_boundary: writeBoundary,
     endpoint,

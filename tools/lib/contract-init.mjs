@@ -72,10 +72,8 @@ export function initContract({
       ? id.trim()
       : `${preflight.route}-${slugifyPrompt(cleanPrompt)}`;
 
-  const readOnly = preflight.write_allowed === false;
-  const endpoint = preflight.endpoint || (readOnly ? 'explain' : 'implement-and-verify');
-  const allowMerge = endpoint === 'merged' || endpoint === 'deployed';
-  const allowDeploy = endpoint === 'deployed';
+  const { endpoint, authority } = preflight;
+  const readOnly = !authority.allow_write;
 
   const contract = {
     id: contractId,
@@ -104,9 +102,7 @@ export function initContract({
     },
     endpoint,
     authority: {
-      allow_write: !readOnly,
-      allow_merge: allowMerge,
-      allow_deploy: allowDeploy,
+      ...authority,
       allow_gate_change: false,
       owner: owner || 'worker-1',
     },
