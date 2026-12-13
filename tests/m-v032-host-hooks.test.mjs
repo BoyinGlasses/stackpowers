@@ -103,6 +103,26 @@ for (const host of ['claude', 'agy', 'codex']) {
     assert.deepEqual(stop({}), neutral);
   });
 
+  test(host + ': malformed or missing event data cannot authorize a tool', async (t) => {
+    const { cwd, contract } = fixture(t);
+    contract('implement-and-verify', { authority: { allow_write: true } });
+    const check = (input) => evaluateGateHook({ host, cwd, eventName: 'PreToolUse', input, env: {} });
+    denied(host, invoke(host, 'PreToolUse', cwd, '{'), /invalid hook input/i);
+    for (const input of [null, [], {}, { tool_name: 'Bash', tool_input: {} }, { tool_name: 'Write', tool_input: {} }]) {
+      denied(host, await check(input), /invalid hook input/i);
+    }
+    const invalidStop = invoke(host, 'Stop', cwd, 'null');
+    assert.equal(invalidStop.decision, host === 'agy' ? 'continue' : 'block');
+    assert.match(invalidStop.reason, /invalid hook input/i);
+    contract('review');
+    assert.deepEqual(await check({ tool_name: 'Read', tool_input: { file_path: 'note.txt' } }), neutral);
+    assert.deepEqual(await check({ tool_input: { command: 'git status' } }), neutral);
+    contract('review', { gate_hook_mode: 'warn' });
+    assert.match(JSON.stringify(await check({})), /Gate Warning.*invalid hook input/i);
+    contract('review', { gate_hook_mode: 'off' });
+    assert.deepEqual(await check({}), neutral);
+  });
+
   test(host + ': warning returns context without overriding the native permission policy', (t) => {
     const { cwd, contract } = fixture(t);
     const event = fileWrite(host, 'note');
@@ -121,6 +141,14 @@ for (const host of ['claude', 'agy', 'codex']) {
     }
   });
 }
+
+test('an unidentified wire event fails with a diagnostic, not a fabricated verdict', (t) => {
+  const { cwd } = fixture(t);
+  const result = spawnSync(process.execPath, [gate], { cwd, input: '{', encoding: 'utf8', timeout: 10000 });
+  assert.equal(result.status, 2);
+  assert.equal(result.stdout, '');
+  assert.match(result.stderr, /missing or unsupported hook event/i);
+});
 
 test('PreToolUse respects the same contract ceilings as integration', async (t) => {
   const { cwd, contract } = fixture(t);

@@ -136,7 +136,7 @@ function isFileWriteToolName(toolName) {
 
 function extractTargetWritePaths(args, baseDir) {
   const paths = [];
-  for (const key of ['file_path', 'filePath', 'path', 'Path', 'TargetFile', 'target_file']) {
+  for (const key of ['file_path', 'filePath', 'path', 'Path', 'TargetFile', 'target_file', 'notebook_path', 'notebookPath']) {
     if (typeof args?.[key] === 'string' && args[key].trim()) {
       paths.push(path.resolve(baseDir, args[key].trim()));
     }
@@ -987,6 +987,16 @@ export async function evaluateGateHook({
 
 async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode }) {
   const allowPayload = formatAllowVerdict(host, eventName);
+  const baseContractHit = loadActiveContract(findContractRepoRoot(effectiveCwd));
+  const invalidInput = () => {
+    const mode = String(baseContractHit?.contract.gate_hook_mode || '').trim().toLowerCase();
+    if (mode === 'off') return allowPayload;
+    return formatHookVerdict({
+      host, eventName, mode: mode === 'warn' ? mode : rawMode,
+      reason: 'E15/E31: Invalid hook input. Retry with a complete event and tool context.',
+    });
+  };
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return invalidInput();
 
   if (eventName === 'PreToolUse') {
     const { toolName, args } = host === 'codex' ? nativeCodexTool(input) : extractHookToolAndArgs(input);
@@ -1020,20 +1030,20 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode }) 
     }
 
     const isWriteTool = isFileWriteToolName(toolName);
-    const baseContractHit = loadActiveContract(findContractRepoRoot(effectiveCwd));
-
-    // Fast <5ms zero-ceremony exit when no active contract exists in cwd/ancestors and command does not hop directories
-    const mayHopDirectory = commandEntries.some((e) => /\b(?:cd|chdir|set-location|push-location|sl)\b|-C\b|--work-tree/i.test(e.command));
-    if (!baseContractHit && !mayHopDirectory) {
-      if (!isWriteTool) return allowPayload;
-      const writeTargets = extractTargetWritePaths(args, effectiveCwd);
-      const targetHit = writeTargets.map((p) => loadActiveContract(findContractRepoRoot(path.dirname(p)))).find(Boolean);
-      if (!targetHit) return allowPayload;
+    const writeTargets = isWriteTool ? extractTargetWritePaths(args, effectiveCwd) : [];
+    // Command-only events are a supported legacy shape. A named shell still
+    // needs a command and a file mutation needs an identifiable target.
+    if ((!toolName && commandEntries.length === 0) ||
+        (/^(?:bash|powershell|run_command)$/i.test(toolName) && commandEntries.length === 0) ||
+        (isWriteTool && writeTargets.length === 0)) {
+      return invalidInput();
     }
+
+    const mayHopDirectory = commandEntries.some((e) => /\b(?:cd|chdir|set-location|push-location|sl)\b|-C\b|--work-tree/i.test(e.command));
+    if (!baseContractHit && !mayHopDirectory && !isWriteTool) return allowPayload;
 
     // 1. E15 Read-only contract check on direct file-mutating tools
     if (isWriteTool) {
-      const writeTargets = extractTargetWritePaths(args, effectiveCwd);
       const hit =
         baseContractHit ||
         writeTargets.map((p) => loadActiveContract(findContractRepoRoot(path.dirname(p)))).find(Boolean);
@@ -1216,9 +1226,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode }) 
   }
 
   if (eventName === 'Stop') {
-    const hit = loadActiveContract(findContractRepoRoot(effectiveCwd));
-    if (!hit) return allowPayload;
-    const { contract, repoRoot } = hit;
+    if (!baseContractHit) return allowPayload;
+    const { contract, repoRoot } = baseContractHit;
     const contractMode = String(contract.gate_hook_mode || '').trim().toLowerCase();
     if (contractMode === 'off') return allowPayload;
     const mode = rawMode === 'warn' || contractMode === 'warn' ? 'warn' : 'block';
@@ -1295,14 +1304,14 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode }) 
 
 // All hosts can send large events. Decode UTF-8 across chunks and read to EOF.
 async function readHookInput() {
-  if (process.stdin.isTTY) return {};
-  let raw = '';
-  process.stdin.setEncoding('utf8');
-  for await (const chunk of process.stdin) raw += chunk;
+  if (process.stdin.isTTY) return null;
   try {
+    let raw = '';
+    process.stdin.setEncoding('utf8');
+    for await (const chunk of process.stdin) raw += chunk;
     return JSON.parse(raw);
   } catch {
-    return {};
+    return null;
   }
 }
 
@@ -1313,8 +1322,12 @@ export async function main(argv = process.argv, env = process.env) {
     parseEventFlag(argv) ||
     input?.hook_event_name ||
     input?.hookEventName ||
-    input?.event ||
-    'Stop';
+    input?.event;
+  if (eventName !== 'PreToolUse' && eventName !== 'Stop') {
+    process.stderr.write('Stackpowers: missing or unsupported hook event.\n');
+    process.exitCode = 2;
+    return;
+  }
 
   writeAndExit(await evaluateGateHook({ eventName, input, host, env }));
 }
