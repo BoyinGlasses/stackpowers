@@ -16,7 +16,7 @@ node bin/sp.mjs <command> [subcommand] [--json] [options]
 
 Pass `--json` (before or after the command/subcommand; boolean flags never consume positional tokens) for structured machine output with explicit file paths and diagnostic codes.
 
-## Command Groups (17)
+## Command Groups (18)
 
 | Command | Subcommands & Key Flags | Purpose | Backing Module |
 |---|---|---|---|
@@ -37,6 +37,7 @@ Pass `--json` (before or after the command/subcommand; boolean flags never consu
 | `perf` | `vet --report <path> [--json]` | Enforce the 7 physical/statistical gates of `/benchmark-checklist` (`>=5` interleaved `A-B-A-B` rounds, `work_counter > 0`, Amdahl ceiling, `INCONCLUSIVE` exit `2` on variance overlap `E31`) and `hillclimb` `kept`+`reverted` ledgers. | [perf-vet.mjs](../tools/lib/perf-vet.mjs) |
 | `ketchup` | `[--repo <dir>] [--contract <path>] [--checkpoint <path>] [--graph <path>] [--receipt <path>] [--out <path>] [--dry-run] [--json]` | Emit a `<100-word` operator catch-up brief with evidence artifact paths and pending **One-Way Doors** awaiting human sign-off. | [ketchup.mjs](../tools/lib/ketchup.mjs) |
 | `eval` | `list`, `run [--tier <all\|structural\|M0..M6>] [--filter <id>] [--dry-run]`, `baseline [--dry-run]`, `ablate-prose [--dry-run]` | Execute `E01`–`E32` deterministic control suites, `T0` guardrail baseline comparisons, and 3-arm `/no-prose` token/coverage ablations ([prose-ablation.mjs](../tools/lib/prose-ablation.mjs)). | [eval-runner.mjs](../tools/lib/eval-runner.mjs) |
+| `swarm` | `doctor`, `configure`, `explore`, `prepare`, `exec`, `run`, `status`, `cancel`, `steer`, `merge` | Inspect capabilities and coordinate [cross-harness workers](../playbooks/cross-harness-swarm.md). A live probe or dispatch can use model quota. Checking status does not grant merge permission. | [swarm-runner.mjs](../tools/lib/swarm-runner.mjs) |
 
 ## Core JSON Schemas (`schemas/`)
 

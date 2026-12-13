@@ -176,7 +176,24 @@ test('M5 playbooks (evaluate-workflow.md, route-workflow-eval.md) exist, avoid p
   }
 });
 
-test('docs/*.md and CHANGELOG.md exist with version 0.1.0 and zero broken relative links or anchors', () => {
+test('E23: published counts and CLI rows match the catalog and built-in help', () => {
+  const read = (file) => fs.readFileSync(path.join(REPO_ROOT, file), 'utf8');
+  const readme = read('README.md');
+  const architecture = read('docs/architecture.md');
+  const cli = read('docs/cli-reference.md');
+  const registry = JSON.parse(read('registry/capabilities.json'));
+  const playbooks = listMarkdownFilesRecursive(path.join(REPO_ROOT, 'playbooks')).length;
+  const groups = new Set([...execFileSync(process.execPath, [SP_CLI, '--help'], { encoding: 'utf8' }).matchAll(/^  ([a-z-]+)\b/gm)].map((m) => m[1]));
+  const documented = [...cli.matchAll(/^\| `([a-z-]+)` \|/gm)].map((m) => m[1]);
+  assert.ok(groups.size > 0);
+  assert.deepEqual(documented.sort(), [...groups].sort());
+  assert.ok(cli.includes('Command Groups (' + groups.size + ')'));
+  assert.ok(readme.includes(groups.size + ' command groups'));
+  assert.ok(readme.includes(registry.capabilities.length + ' entries in'));
+  for (const page of [readme, architecture]) assert.ok(page.includes(playbooks + ' playbooks'));
+});
+
+test('docs/*.md and CHANGELOG.md cover the package version with zero broken relative links or anchors', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
   const changelogPath = path.join(REPO_ROOT, 'CHANGELOG.md');
   assert.equal(fs.existsSync(changelogPath), true, 'Missing CHANGELOG.md');

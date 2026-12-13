@@ -95,7 +95,7 @@ Five rules stay active across skills and CLI gates:
 
 ### Core skills (9)
 
-Stackpowers pairs 9 progressive-disclosure skills with 27 playbooks (`playbooks/`), 20 engineering principles plus `policies.md` (`principles/`), 9 review lenses (`lenses/`), and 7 logical roles (`roles/`), indexed across 156 entries in `registry/capabilities.json`. Every `SKILL.md` keeps YAML frontmatter limited to `name` and `description` for cross-host compatibility.
+Stackpowers pairs 9 progressive-disclosure skills with 28 playbooks (`playbooks/`), 20 engineering principles plus `policies.md` (`principles/`), 9 review lenses (`lenses/`), and 7 logical roles (`roles/`), indexed across 160 entries in the full `registry/capabilities.json`. Every `SKILL.md` keeps YAML frontmatter limited to `name` and `description` for cross-host compatibility.
 
 | Skill | Responsibility |
 |---|---|
@@ -111,14 +111,14 @@ Stackpowers pairs 9 progressive-disclosure skills with 27 playbooks (`playbooks/
 
 ### Deterministic CLI (`bin/sp.mjs`)
 
-[bin/sp.mjs](bin/sp.mjs) exposes 17 command groups with uniform exit codes (`0` pass/valid, `1` fail/drift/rejected, `2` blocked/inconclusive/usage error), non-mutating `--dry-run`, layered `--help` examples, and `--json` output. See [docs/cli-reference.md](docs/cli-reference.md) for all flags and JSON schemas.
+[bin/sp.mjs](bin/sp.mjs) exposes 18 command groups with uniform exit codes (`0` pass/valid, `1` fail/drift/rejected, `2` blocked/inconclusive/usage error), non-mutating `--dry-run`, layered `--help` examples, and `--json` output. See [docs/cli-reference.md](docs/cli-reference.md) for command groups and JSON schemas. Use `node bin/sp.mjs --help` for flags.
 
 | Group | Commands | What it checks or produces |
 |---|---|---|
 | Validation, routing, and contracts | `validate`, `route-preflight`, `contract` | Unified and 5-host manifests, 2-key `SKILL.md` frontmatter, bundle link validation, Windows-safe `node` hooks, trigger overlap, English/Vietnamese classification, `<15ms` 12-field `sp contract init`. |
 | Verification, gates, and perf | `verify`, `evidence`, `gate`, `scope`, `perf` | Polyglot 5-phase drivers (`--runtime`, `--doctor`, `--cleanup`), route-aware `fault-probe`, `check-drift`, `statechart-check`, 14-field receipts, `<1,500 LOC` `diff-core` scope/gate checks, 7-gate `sp perf vet`. |
 | Context, budget, and gardening | `checkpoint`, `context`, `budget`, `garden` | 10-field checkpoints, bounded worker briefs, `context recall --git` (`[record]`/`[inference]`/`[unrecorded]`), `T0`–`T4` budget routing, read-only `sp garden audit` contagion & fault-cluster queues. |
-| Orchestration, shipping, and ketchup | `task`, `graph`, `integration`, `ketchup` | Acyclic 10-state DAGs, Andon `sp graph hold`, `decisions.tsv` side-effect liveness, `<100-word` `sp ketchup` One-Way Door briefs, live `gh` PR probing (`--pr`) + Smart Rebase (`--smart-rebase`). |
+| Orchestration, shipping, and worker control | `task`, `graph`, `integration`, `ketchup`, `swarm` | Acyclic 10-state DAGs, Andon `sp graph hold`, `decisions.tsv` side-effect liveness, `<100-word` `sp ketchup` One-Way Door briefs, live `gh` PR probing (`--pr`) + Smart Rebase (`--smart-rebase`), and [cross-harness workers](playbooks/cross-harness-swarm.md). |
 | Evaluations and prose ablation | `eval` | `E01` to `E32` deterministic control suite (`list`, `run`), guardrail baseline comparison (`baseline`), and 3-arm `/no-prose` ablation (`ablate-prose`). |
 
 ## Host support
@@ -170,7 +170,7 @@ See [docs/release-and-packaging.md](docs/release-and-packaging.md) for pre-relea
 ## Documentation
 
 - [Architecture](docs/architecture.md): plugin-only boundary, five-layer layout, and `.stackpowers/` state model.
-- [CLI Reference](docs/cli-reference.md): all 13 `sp` commands, flags, exit codes, and JSON schemas.
+- [CLI Reference](docs/cli-reference.md): `sp` commands, key flags, exit codes, and JSON schemas.
 - [Host Compatibility](docs/host-compatibility.md) and [Cross-Host Adapter Matrix](adapters/MATRIX.md): live-tested vs manifest-and-hook-validated vs `unverified-live` capabilities and `E10` fallbacks.
 - [Release and Packaging](docs/release-and-packaging.md): unified and per-host bundling rules.
 - [Optional Integrations](integrations/README.md): guides for GitHub/GitLab, Playwright, Linear, databases, code intelligence, docs, and observability.
