@@ -105,8 +105,9 @@ function makePr(t) {
   t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
   const windows = process.platform === 'win32';
   const ghBin = path.join(fixture, windows ? 'gh.cmd' : 'gh');
-  fs.writeFileSync(ghBin, windows ? '@type "%~dp0pr.json"\r\n' : '#!/bin/sh\ncat "$(dirname "$0")/pr.json"\n',
-    { mode: 0o755 });
+  fs.writeFileSync(ghBin, windows
+    ? '@echo %*>"%~dp0request.txt"\r\n@type "%~dp0%1.json"\r\n'
+    : '#!/bin/sh\ndir="$(dirname "$0")"\necho "$*" > "$dir/request.txt"\ncat "$dir/$1.json"\n', { mode: 0o755 });
   const write = (overrides) => fs.writeFileSync(path.join(fixture, 'pr.json'), JSON.stringify({
     number: 42, state: 'OPEN', headRefOid: head, baseRefName: 'main', mergeStateStatus: 'CLEAN',
     reviewDecision: 'APPROVED', reviewThreads: [], statusCheckRollup: [greenCheck], ...overrides,
@@ -211,6 +212,40 @@ test('only an eligible open PR can be ready, even when all visible checks passed
     assert.match(result.blockers.join(' '), diagnosis);
   }
   assert.equal(check({ reviewDecision: '' }).ready, true, 'no review requirement on a clean PR');
+});
+
+test('integration check --pr cannot clear reviews from a partial GraphQL page', (t) => {
+  const fixture = makePr(t);
+  const transport = path.dirname(fixture.ghBin);
+  const pr = { url: 'https://github.com/example/project/pull/42', reviewThreads: undefined };
+  const respond = (reviewThreads, errors) => fs.writeFileSync(path.join(transport, 'api.json'), JSON.stringify({
+    data: { repository: { pullRequest: { reviewThreads } } }, errors,
+  }));
+  const nodes = Array.from({ length: 100 }, () => ({ isResolved: true }));
+  const partial = { nodes, pageInfo: { hasNextPage: true } };
+  fixture.write(pr);
+  respond(partial);
+  const result = runPrCheck(fixture);
+  assert.equal(result.status, 2, result.stdout + result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.ready, false);
+  assert.equal(report.live_pr.unresolved_threads, 'unavailable');
+  assert.match(report.blockers.join(' '), /REVIEW_THREADS_UNAVAILABLE/);
+  assert.match(fs.readFileSync(path.join(transport, 'request.txt'), 'utf8'), /api graphql.*pageInfo\s*\{\s*hasNextPage/);
+
+  const pageInfo = { hasNextPage: false };
+  for (const page of [{ nodes }, { nodes, pageInfo: {} }, { nodes: [null], pageInfo }, { nodes: [{}], pageInfo }]) {
+    respond(page);
+    assert.equal(fixture.check(pr).status, 'BLOCKED');
+  }
+  respond({ nodes, pageInfo }, [{ message: 'Partial GraphQL result' }]);
+  assert.equal(fixture.check(pr).status, 'BLOCKED');
+  respond({ nodes: [{ isResolved: false }], pageInfo });
+  assert.equal(fixture.check(pr).status, 'FAILED');
+  respond({ nodes, pageInfo });
+  assert.equal(fixture.check(pr).ready, true);
+  assert.equal(fixture.check({ reviewThreads: partial }).ready, false);
+  assert.equal(fixture.check({ reviewThreads: { nodes: [], pageInfo } }).ready, true);
 });
 
 test('a live PR and every declared check identity need the exact candidate head', (t) => {
