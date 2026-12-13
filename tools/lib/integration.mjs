@@ -260,6 +260,13 @@ export function parseCiReport(ciInput, baseDir = process.cwd()) {
   }
 }
 
+function unresolvedReviewCount(nodes, complete) {
+  if (!Array.isArray(nodes) || nodes.some((thread) => typeof thread?.isResolved !== 'boolean')) return 'unavailable';
+  const open = nodes.filter((thread) => !thread.isResolved).length;
+  // A partial page can prove an open thread, never that all threads are resolved.
+  return open > 0 || complete ? open : 'unavailable';
+}
+
 export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
   if (!isNonEmptyString(String(prRef ?? ''))) {
     return { ok: false, blocked: true, error: 'Missing --pr <number|url> reference' };
@@ -362,16 +369,17 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
   }
 
   let unresolvedThreads = 'unavailable';
-  if (Array.isArray(prData?.reviewThreads?.nodes)) {
-    unresolvedThreads = prData.reviewThreads.nodes.filter((t) => t && t.isResolved === false).length;
-  } else if (Array.isArray(prData?.reviewThreads)) {
-    unresolvedThreads = prData.reviewThreads.filter((t) => t && t.isResolved === false).length;
+  const inline = prData?.reviewThreads;
+  if (Array.isArray(inline?.nodes)) {
+    unresolvedThreads = unresolvedReviewCount(inline.nodes, inline.pageInfo?.hasNextPage === false);
+  } else if (Array.isArray(inline)) {
+    unresolvedThreads = unresolvedReviewCount(inline, true);
   } else {
     const urlMatch = String(prData?.url || target).match(/https?:\/\/[^/]+\/([^/]+)\/([^/]+)\/pull\/(\d+)/i);
     if (urlMatch) {
       const [, ownerName, repoName, prNum] = urlMatch;
       const gqlQuery =
-        'query($owner:String!,$repo:String!,$num:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$num){reviewThreads(first:100){nodes{isResolved}}}}}';
+        'query($owner:String!,$repo:String!,$num:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$num){reviewThreads(first:100){nodes{isResolved}pageInfo{hasNextPage}}}}}';
       const gqlRes = execGh([
         'api',
         'graphql',
@@ -387,9 +395,9 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
       if (gqlRes.ok) {
         try {
           const gqlParsed = JSON.parse(gqlRes.stdout);
-          const nodes = gqlParsed?.data?.repository?.pullRequest?.reviewThreads?.nodes;
-          if (Array.isArray(nodes)) {
-            unresolvedThreads = nodes.filter((t) => t && t.isResolved === false).length;
+          const page = gqlParsed?.data?.repository?.pullRequest?.reviewThreads;
+          if (gqlParsed?.errors == null || (Array.isArray(gqlParsed.errors) && gqlParsed.errors.length === 0)) {
+            unresolvedThreads = unresolvedReviewCount(page?.nodes, page?.pageInfo?.hasNextPage === false);
           }
         } catch {
           unresolvedThreads = 'unavailable';
@@ -912,6 +920,14 @@ export function checkIntegration({
       blockers.push(
         `Stale remote PR head (E07): GitHub PR #${livePrReport.number || pr} headRefOid (${livePrReport.head_ref_oid.slice(0, 8)}) does not match local target (${resolvedPrSha.slice(0, 8)}).`,
       );
+    }
+    const base = livePrReport.base_ref_name;
+    if (!isNonEmptyString(base)) {
+      hasWaitOrBlock = true;
+      blockers.push('GitHub PR baseRefName is unavailable (E10).');
+    } else if (base !== String(trunk).replace(/^refs\/heads\//, '')) {
+      hasHardFailure = true;
+      blockers.push(`GitHub PR baseRefName "${base}" does not match requested trunk "${trunk}".`);
     }
     const state = String(livePrReport.state || 'UNKNOWN').toUpperCase();
     const mergeState = String(livePrReport.merge_state_status || 'UNKNOWN').toUpperCase();

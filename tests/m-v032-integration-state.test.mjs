@@ -99,14 +99,15 @@ const greenCheck = {
 };
 
 function makePr(t) {
-  const { repoDir, stateDir, head, contract, receipt } = makeRepo(t);
+  const { repoDir, stateDir, head, contract, receipt, git } = makeRepo(t);
   // Fixture transport only: no PATH lookup or remote calls.
   const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-gh-'));
   t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
   const windows = process.platform === 'win32';
   const ghBin = path.join(fixture, windows ? 'gh.cmd' : 'gh');
-  fs.writeFileSync(ghBin, windows ? '@type "%~dp0pr.json"\r\n' : '#!/bin/sh\ncat "$(dirname "$0")/pr.json"\n',
-    { mode: 0o755 });
+  fs.writeFileSync(ghBin, windows
+    ? '@echo %*>"%~dp0request.txt"\r\n@type "%~dp0%1.json"\r\n'
+    : '#!/bin/sh\ndir="$(dirname "$0")"\necho "$*" > "$dir/request.txt"\ncat "$dir/$1.json"\n', { mode: 0o755 });
   const write = (overrides) => fs.writeFileSync(path.join(fixture, 'pr.json'), JSON.stringify({
     number: 42, state: 'OPEN', headRefOid: head, baseRefName: 'main', mergeStateStatus: 'CLEAN',
     reviewDecision: 'APPROVED', reviewThreads: [], statusCheckRollup: [greenCheck], ...overrides,
@@ -117,7 +118,7 @@ function makePr(t) {
   };
   const ciPath = path.join(stateDir, 'ci.json');
   fs.writeFileSync(ciPath, JSON.stringify({ status: 'pass', head_sha: head, checks: ['unit'] }));
-  return { check, write, repoDir, stateDir, head, ghBin, ciPath };
+  return { check, write, repoDir, stateDir, head, ghBin, ciPath, git };
 }
 
 test('CLEAN is not CI evidence, even alongside a green report; optional local CI stays skipped', (t) => {
@@ -135,14 +136,40 @@ test('CLEAN is not CI evidence, even alongside a green report; optional local CI
   assert.equal(optional.ci_passed, false);
 });
 
-test('integration check --pr cannot replace live red with a green --ci file', (t) => {
-  const { write, repoDir, stateDir, ghBin, ciPath } = makePr(t);
-  write({ statusCheckRollup: [{ ...greenCheck, conclusion: 'FAILURE' }] });
+function runPrCheck({ repoDir, stateDir, ghBin, ciPath }, ...args) {
   const cli = fileURLToPath(new URL('../bin/sp.mjs', import.meta.url));
-  const res = spawnSync(process.execPath, [
+  return spawnSync(process.execPath, [
     cli, 'integration', 'check', '--repo', repoDir, '--pr', '42', '--gh-bin', ghBin, '--ci', ciPath,
-    '--contract', path.join(stateDir, 'contract.json'), '--receipt', path.join(stateDir, 'receipt.json'), '--json',
+    '--contract', path.join(stateDir, 'contract.json'), '--receipt', path.join(stateDir, 'receipt.json'), ...args, '--json',
   ], { cwd: repoDir, encoding: 'utf8' });
+}
+
+test('integration check --pr binds the live base branch to the requested trunk, not its SHA', (t) => {
+  const fixture = makePr(t);
+  const baseRefName = 'release/0.3.2';
+  fixture.git('branch', baseRefName, 'main');
+  fixture.write({ baseRefName });
+  const wrong = runPrCheck(fixture, '--trunk', 'main');
+  assert.equal(wrong.status, 1, wrong.stdout + wrong.stderr);
+  const report = JSON.parse(wrong.stdout);
+  assert.equal(report.ready, false);
+  assert.equal(report.ci_passed, true);
+  assert.match(report.blockers.join(' '), /baseRefName.*release\/0\.3\.2.*main/);
+  for (const base of [null, '', undefined]) {
+    const missing = fixture.check({ baseRefName: base });
+    assert.equal(missing.status, 'BLOCKED');
+    assert.match(missing.blockers.join(' '), /baseRefName/);
+  }
+  for (const trunk of [baseRefName, 'refs/heads/' + baseRefName]) {
+    const match = fixture.check({ baseRefName }, { trunk });
+    assert.equal(match.ready, true, JSON.stringify(match.blockers));
+  }
+});
+
+test('integration check --pr cannot replace live red with a green --ci file', (t) => {
+  const fixture = makePr(t);
+  fixture.write({ statusCheckRollup: [{ ...greenCheck, conclusion: 'FAILURE' }] });
+  const res = runPrCheck(fixture);
   assert.equal(res.status, 1, res.stdout + res.stderr);
   const parsed = JSON.parse(res.stdout);
   assert.equal(parsed.ready, false);
@@ -185,6 +212,40 @@ test('only an eligible open PR can be ready, even when all visible checks passed
     assert.match(result.blockers.join(' '), diagnosis);
   }
   assert.equal(check({ reviewDecision: '' }).ready, true, 'no review requirement on a clean PR');
+});
+
+test('integration check --pr cannot clear reviews from a partial GraphQL page', (t) => {
+  const fixture = makePr(t);
+  const transport = path.dirname(fixture.ghBin);
+  const pr = { url: 'https://github.com/example/project/pull/42', reviewThreads: undefined };
+  const respond = (reviewThreads, errors) => fs.writeFileSync(path.join(transport, 'api.json'), JSON.stringify({
+    data: { repository: { pullRequest: { reviewThreads } } }, errors,
+  }));
+  const nodes = Array.from({ length: 100 }, () => ({ isResolved: true }));
+  const partial = { nodes, pageInfo: { hasNextPage: true } };
+  fixture.write(pr);
+  respond(partial);
+  const result = runPrCheck(fixture);
+  assert.equal(result.status, 2, result.stdout + result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.ready, false);
+  assert.equal(report.live_pr.unresolved_threads, 'unavailable');
+  assert.match(report.blockers.join(' '), /REVIEW_THREADS_UNAVAILABLE/);
+  assert.match(fs.readFileSync(path.join(transport, 'request.txt'), 'utf8'), /api graphql.*pageInfo\s*\{\s*hasNextPage/);
+
+  const pageInfo = { hasNextPage: false };
+  for (const page of [{ nodes }, { nodes, pageInfo: {} }, { nodes: [null], pageInfo }, { nodes: [{}], pageInfo }]) {
+    respond(page);
+    assert.equal(fixture.check(pr).status, 'BLOCKED');
+  }
+  respond({ nodes, pageInfo }, [{ message: 'Partial GraphQL result' }]);
+  assert.equal(fixture.check(pr).status, 'BLOCKED');
+  respond({ nodes: [{ isResolved: false }], pageInfo });
+  assert.equal(fixture.check(pr).status, 'FAILED');
+  respond({ nodes, pageInfo });
+  assert.equal(fixture.check(pr).ready, true);
+  assert.equal(fixture.check({ reviewThreads: partial }).ready, false);
+  assert.equal(fixture.check({ reviewThreads: { nodes: [], pageInfo } }).ready, true);
 });
 
 test('a live PR and every declared check identity need the exact candidate head', (t) => {
