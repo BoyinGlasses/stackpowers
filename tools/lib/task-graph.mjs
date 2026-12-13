@@ -1278,6 +1278,13 @@ export function transitionTask({
         ],
       });
       if (!fresh.fresh) {
+        if (!effectiveRepoDir && (to === 'MERGE_READY' || to === 'MERGED') &&
+            fresh.mismatches.length === 1 && fresh.mismatches[0].field === 'artifact.head') {
+          const missingHead = fresh.mismatches[0].message;
+          return reject(2, `Integration gate blocked transition of "${id}" to ${to}: ${missingHead}`, {
+            blockers: [missingHead], violations: fresh.mismatches,
+          });
+        }
         return reject(1, `Cannot accept "${id}": stale evidence (${fresh.mismatches.map((m) => m.message).join('; ')})`, {
           violations: fresh.mismatches,
         });

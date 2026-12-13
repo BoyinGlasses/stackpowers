@@ -826,6 +826,30 @@ test('P1-1: transitionTask requires PASS receipt for ACCEPTED+ and repo/CI integ
   assert.match(noRcptAcc.error, /missing evidence receipt/i);
 
   // 2. MERGE_READY / MERGED with receipt but WITHOUT --repo or --ci is blocked
+  const detached = path.join(makeTempDir(t), 'graph.json');
+  for (const [from, to, status] of [
+    ['VERIFYING', 'ACCEPTED', 1],
+    ['ACCEPTED', 'MERGE_READY', 2],
+    ['MERGE_READY', 'MERGED', 2],
+  ]) {
+    const before = JSON.stringify(mkGraph(from, receiptPath));
+    fs.writeFileSync(detached, before);
+    const result = runSp([
+      'task', 'transition', '--graph', detached, '--base-dir', repoDir, '--id', 'A', '--to', to, '--json',
+    ]);
+    assert.equal(result.status, status, result.stdout + result.stderr);
+    assert.equal(result.json.ok, false);
+    assert.deepEqual(result.json.violations.map((m) => m.field), ['artifact.head']);
+    assert.equal(fs.readFileSync(detached, 'utf8'), before);
+  }
+
+  const stale = transitionTask({
+    graph: mkGraph('ACCEPTED', receiptPath), id: 'A', to: 'MERGE_READY', baseDir: repoDir,
+    receipt: { ...receipt, contract_revision: 2 },
+  });
+  assert.equal(stale.exitCode, 1);
+  assert.ok(stale.violations.some((m) => m.field === 'contract_revision'));
+
   const noCtxMr = transitionTask({
     graph: mkGraph('ACCEPTED', receiptPath),
     id: 'A',
