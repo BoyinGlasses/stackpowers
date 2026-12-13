@@ -13,5 +13,9 @@ acceptance:
 verification: reuse-project-harness-or-design-one
 scope: material new complexity requires a present reason
 endpoint: implement-and-verify
-authority: no implicit merge or deploy
+authority:
+  allow_write: true
+  allow_merge: false
+  allow_deploy: false
+  allow_gate_change: false
 budget: use host/user constraints; stop when progress or authority is blocked

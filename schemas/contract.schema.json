@@ -79,6 +79,7 @@
       ]
     },
     "endpoint": {
+      "description": "Requested stopping point, not an independent grant to write, merge or deploy.",
       "type": "string",
       "enum": [
         "explain",
@@ -92,6 +93,7 @@
       ]
     },
     "authority": {
+      "description": "Only explicit grants within scope. Prefer boolean flags; legacy strings name an endpoint, read-only or none. Prose is not an executable grant.",
       "oneOf": [
         { "type": "string", "minLength": 1 },
         {
