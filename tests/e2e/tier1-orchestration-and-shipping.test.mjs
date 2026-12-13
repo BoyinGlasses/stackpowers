@@ -8,6 +8,7 @@ import {
   runSp,
   makeTempDir,
   makeTempGitRepo,
+  seedGateVerifier,
   copyRepoSubset,
   gitHeadSha,
   readJson,
@@ -238,6 +239,7 @@ describe('Tier 1 — F09: Orchestration, Checkpoint, Context Brief & Budget Rout
   it('T1-F09-05 drives multi-node 10-state task DAG lifecycle with dependency gating and schema validation', (t) => {
     const tmpRepo = makeTempGitRepo(
       (dir) => {
+        seedGateVerifier(dir);
         fs.mkdirSync(path.join(dir, '.stackpowers', 'runs'), { recursive: true });
         fs.writeFileSync(path.join(dir, '.stackpowers', 'runs', 'verify.log'), 'PASS\n', 'utf8');
         writeJson(
@@ -256,6 +258,7 @@ describe('Tier 1 — F09: Orchestration, Checkpoint, Context Brief & Budget Rout
     for (const br of ['feat/a', 'feat/b', 'feat/c', 'feat/d']) {
       gitMust(['branch', br], tmpRepo);
     }
+    assert.equal(runCmd(process.execPath, ['verify/run-verify.mjs'], { cwd: tmpRepo }).status, 0);
     const receiptPath = path.join(tmpRepo, '.stackpowers', 'runs', 'receipt.json');
     const mkRcpt = runSp([
       'evidence',
@@ -268,12 +271,12 @@ describe('Tier 1 — F09: Orchestration, Checkpoint, Context Brief & Budget Rout
       tmpRepo,
       '--verifier-id',
       'v-e2e',
-      '--verifier-revision',
-      '1.0.0',
+      '--verifier-path',
+      path.join(tmpRepo, 'verify/run-verify.mjs'),
       '--scenario',
       'dag-e2e-05',
       '--command',
-      'node --test',
+      'node verify/run-verify.mjs',
       '--exit-status',
       '0',
       '--expected',
