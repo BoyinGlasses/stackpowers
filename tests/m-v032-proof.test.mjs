@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { buildContractFixture, copyRepoSubset, makeTempDir, makeTempGitRepo, runSp, writeJson } from './e2e/_helpers.mjs';
+import { buildContractFixture, copyRepoSubset, makeTempDir, makeTempGitRepo, runCmd, runSp, writeJson } from './e2e/_helpers.mjs';
 import { runVerifier } from '../tools/lib/verifier-runner.mjs';
 import { checkFreshness, isIgnorableUntrackedStateLine } from '../tools/lib/evidence.mjs';
 
@@ -178,4 +178,24 @@ test('E07: equal bytes from a different driver or contract are not the same proo
   assert.equal(checkFreshness({ ...proof, contract: declared('twin.mjs') }).fresh, false);
   assert.equal(checkFreshness({ ...proof, verifierPath: path.join(repoDir, 'twin.mjs') }).fresh, false);
   assert.equal(checkFreshness({ ...proof, verifierPath: path.join(repoDir, 'missing.mjs') }).fresh, false);
+});
+
+test('E07: node --test must recheck the exact declared test file even for older receipts', (t) => {
+  const { repoDir, receipt, contract } = committedProof(t);
+  const driver = 'node --test verify.mjs';
+  const res = runCmd(process.execPath, ['--test', 'verify.mjs'], { cwd: repoDir });
+  assert.equal(res.status, 0, res.stderr || res.stdout);
+  // Before path metadata was added a receipt could only bind a test by command + digest.
+  const { id, revision } = receipt.verifier;
+  const freshness = (command) => checkFreshness({
+    repoDir,
+    contract: { ...contract, verification: { strategy: 'cli', driver: command } },
+    receipt: { ...receipt, command, verifier: { id, revision } },
+  });
+  assert.equal(freshness(driver).fresh, true);
+  fs.appendFileSync(path.join(repoDir, 'verify.mjs'), 'process.exitCode = 1;\n');
+  assert.equal(freshness(driver).fresh, false, 'matching command cannot excuse changed test bytes');
+  fs.unlinkSync(path.join(repoDir, 'verify.mjs'));
+  assert.equal(freshness(driver).fresh, false, 'missing test');
+  assert.equal(freshness('node --test twin.mjs missing.mjs').fresh, false, 'one digest cannot cover two test files');
 });

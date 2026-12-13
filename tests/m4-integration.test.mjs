@@ -161,7 +161,7 @@ test('checkIntegration passes shipping-repo fixture and blocks authority escalat
     contractRevision: contract.revision,
     repoDir,
     verifierId: 'v-ind',
-    verifierRevision: '1.0.0',
+    verifierPath: path.join(repoDir, 'test', 'unit.test.mjs'),
     scenario: 'shipping-fixture',
     properties: ['release-tag-format'],
     command: 'node --test test/unit.test.mjs',

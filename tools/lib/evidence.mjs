@@ -485,8 +485,13 @@ function verifierMismatches({ receipt, contract, repoDir, verifierPath, verifier
   const base = repoDir || process.cwd();
   const explicit = isNonEmptyString(verifierPath) ? path.resolve(base, verifierPath) : null;
   const invocation = /^(?:node|python3?|go run|sh|pwsh)\s+((?!-)\S+)(?:\s+(.+))?$/.exec(declared || '');
-  const file = invocation?.[1] || (declared && (!/\s/.test(declared) || path.isAbsolute(declared)) ? declared : null);
-  if (driver != null && (!file || invocation?.[2]) && (!declared || declared !== receipt?.command)) {
+  const testFile = /^node\s+--test\s+(.+)$/s.exec(declared || '')?.[1];
+  if (testFile && !/^(?!-)[\w./\\:-]+$/.test(testFile)) {
+    issues.push({ field: 'verifier.command', expected: driver, actual: receipt?.command, message: 'Cannot bind one verifier revision to an ambiguous test selection' });
+    return issues;
+  }
+  const file = testFile || invocation?.[1] || (declared && (!/\s/.test(declared) || path.isAbsolute(declared)) ? declared : null);
+  if (driver != null && (!file || testFile || invocation?.[2]) && (!declared || declared !== receipt?.command)) {
     issues.push({ field: 'verifier.command', expected: driver, actual: receipt?.command, message: 'Declared verification command does not match the receipt' });
   }
   const recorded = receipt?.verifier?.path;
