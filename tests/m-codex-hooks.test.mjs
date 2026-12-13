@@ -61,6 +61,24 @@ test('Codex-only package runs native hook fixtures without Claude bootstrap', as
     assert.deepEqual(shell('git push origin main'), {});
     assert.deepEqual(run('Stop'), {});
   });
+  await t.test('linked worktrees inherit the main contract and cannot bypass unreadable metadata', () => {
+    contract('review');
+    const gitDir = path.join(workspace, '.git', 'worktrees', 'worker');
+    const child = path.join(tmp, 'linked');
+    const cwd = path.join(child, 'nested');
+    fs.mkdirSync(gitDir, { recursive: true });
+    fs.mkdirSync(cwd, { recursive: true });
+    fs.writeFileSync(path.join(child, '.git'), 'gitdir: ' + gitDir + '\n');
+    const attempt = () => run('PreToolUse', {
+      cwd, tool_name: 'apply_patch', tool_input: { command: '*** Begin Patch\n*** Add File: note\n+value\n*** End Patch' },
+    });
+    // Incomplete gitdir metadata must not turn a missing commondir into a new workspace.
+    denied(attempt(), /E15.*hook context/);
+    fs.writeFileSync(path.join(gitDir, 'commondir'), '../..\n');
+    denied(attempt(), /E15.*read-only/);
+    contract('implement-and-verify', { authority: { allow_write: true } });
+    assert.deepEqual(attempt(), {});
+  });
   await t.test('Bash uses command; warns without granting permissions', () => {
     contract('implement-and-verify');
     assert.deepEqual(shell('git status'), {});

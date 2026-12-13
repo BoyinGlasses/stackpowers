@@ -3,6 +3,9 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isReadOnlyContract, isMergeAuthorized, resolveAuthority } from '../tools/lib/authority.mjs';
+import { findContractRepoRoot } from '../tools/lib/contract-root.mjs';
+
+export { findContractRepoRoot };
 
 const __filename = fileURLToPath(import.meta.url);
 
@@ -149,49 +152,6 @@ function extractTargetWritePaths(args, baseDir) {
     }
   }
   return paths;
-}
-
-function resolveLinkedWorktreeMainRoot(worktreeDir) {
-  try {
-    const dotGit = path.join(worktreeDir, '.git');
-    const st = fs.statSync(dotGit);
-    if (!st.isFile()) return null;
-    const raw = fs.readFileSync(dotGit, 'utf8');
-    const match = raw.match(/^\s*gitdir:\s*(.+?)\s*$/im);
-    if (!match) return null;
-    const gitDir = path.resolve(worktreeDir, match[1].trim());
-    const commonDirFile = path.join(gitDir, 'commondir');
-    let commonDir = gitDir;
-    if (fs.existsSync(commonDirFile)) {
-      const commonRel = fs.readFileSync(commonDirFile, 'utf8').trim();
-      if (commonRel) {
-        commonDir = path.resolve(gitDir, commonRel);
-      }
-    }
-    const candidateRoot = path.dirname(commonDir);
-    if (candidateRoot && candidateRoot !== worktreeDir && fs.existsSync(path.join(candidateRoot, '.stackpowers', 'contract.json'))) {
-      return candidateRoot;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-export function findContractRepoRoot(startDir) {
-  if (!startDir) return null;
-  let cur = path.resolve(startDir);
-  while (true) {
-    if (fs.existsSync(path.join(cur, '.stackpowers', 'contract.json'))) {
-      return cur;
-    }
-    if (fs.existsSync(path.join(cur, '.git'))) {
-      return resolveLinkedWorktreeMainRoot(cur);
-    }
-    const parent = path.dirname(cur);
-    if (parent === cur) return null;
-    cur = parent;
-  }
 }
 
 function splitShellSegments(cmdText) {
