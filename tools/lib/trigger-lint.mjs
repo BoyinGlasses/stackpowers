@@ -854,7 +854,10 @@ function requestDecision(text) {
   // "Review and fix" is two requests. "Explain how to add and remove" is
   // one. Do not promote a quoted, reported or embedded action into a grant.
   const nested = readEndpoint && /\b(?:how|whether|which|that(?! (?:pr|diff|file)\b)|if|to|cach|de|lieu|neu)\b/.test(lead);
-  if (readEndpoint || actions.size > 0 || viReadOnlyProhibition.test(lead)) {
+  // In "Plan: add X and update Y", both items belong to the plan.
+  // A colon in a drive path, URL or file:line is not a list heading.
+  const informationalList = readEndpoint && /[:：](?=\s|$|[a-z])/.test(lead);
+  if (!informationalList && (readEndpoint || actions.size > 0 || viReadOnlyProhibition.test(lead))) {
     for (const part of rest) {
       if (nested && !/^(?:please|kindly|hay|vui long)\b/.test(part)) continue;
       const action = directive(stripPrefix(part));

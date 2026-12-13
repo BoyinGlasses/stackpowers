@@ -171,6 +171,23 @@ test('contradictory instructions need clarification and remain bounded', () => {
   }
 });
 
+for (const [prompt, endpoint] of [
+  ['Plan: add search and update docs', 'plan'],
+  ['Lập kế hoạch: thêm thanh tìm kiếm và cập nhật giao diện', 'plan'],
+  ['Review my plan: add filters, update tests', 'review'],
+  ['Review this checklist:\nAdd filters\nPlease update tests', 'review'],
+]) {
+  test('an informational list stays under its heading: ' + prompt, (t) => {
+    const repo = fixture(t);
+    const preview = cli(repo, prompt);
+    assert.equal(preview.contract.authority.allow_write, false);
+    assert.equal(preview.contract.endpoint, endpoint);
+    assert.equal(preview.route, endpoint === 'plan' ? 'investigation' : 'review-only');
+    assert.equal(preview.contract.scope.forbidden_writes, true);
+    assert.deepEqual(fs.readdirSync(repo), []);
+  });
+}
+
 test('descriptive clauses and nested goals do not become independent directives', () => {
   for (const prompt of [
     'Review the scripts that fix CI and merge PR #12',
