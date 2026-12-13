@@ -41,6 +41,8 @@ node bin/sp.mjs eval run --tier all --json
 node bin/sp.mjs eval baseline --json
 ```
 
+`npm test` runs one test file at a time to bound peak memory from concurrent Git, CLI and archive fixtures. Use a Node test runner with `--test-concurrency` and glob support. File isolation, the unit, E2E and Tier 5 globs, and test timeouts are unchanged.
+
 Require the full test suite (including Tier 5), strict validation with zero errors and warnings, all E01–E32 scenarios and their regression controls, and the measured guardrail baseline. Keep unmeasured telemetry `"unavailable"`. Review [provenance](../UPSTREAM.md), registry coverage, two-key skill frontmatter, trigger overlap and link safety before tagging.
 
 3. On the verified release commit on `main`, run the maintainer helper. Supply its full 40-character SHA, the stable package version without `v` and a **nonexistent** directory outside the checkout under an existing parent. This requires Git, current libarchive tar with ZIP and `--mtime` support (`tar` on Windows/macOS, `bsdtar` on Linux), and the Claude and Antigravity plugin validators. Missing tools are blockers, not live passes.
