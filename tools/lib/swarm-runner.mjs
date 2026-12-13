@@ -17,7 +17,7 @@ import {
 } from './dispatch.mjs';
 import { AUTO_LINKED_DEP_DIRS, checkFreshness, isAutoLinkedWorktreeDep, resolveGitHead, validateReceipt } from './evidence.mjs';
 import { checkPremiseLoop } from './gate.mjs';
-import { postMergeAudit, resolveAuthority, shipStack } from './integration.mjs';
+import { endpointRank, postMergeAudit, resolveAuthority, shipStack } from './integration.mjs';
 import {
   isProcessAlive,
   readNdjsonSafe,
@@ -96,7 +96,35 @@ function cleanupLinkedWorktreeDeps(worktreeDir) {
   }
 }
 
-export function evaluateWorkerScopeFence({ repoDir, baseSha, headSha = 'HEAD', allowedPaths = [] } = {}) {
+function workerScope(repoDir, contract, node) {
+  const blocked = (error) => ({ ok: false, exitCode: 2, status: 'BLOCKED', code: 'WORKER_SCOPE_BLOCKED', task_id: node.id, error });
+  const auth = resolveAuthority({ contract });
+  if (!auth.ok || !auth.contract_authority || endpointRank(auth.allowed_endpoint) < endpointRank('implement-and-verify') ||
+      contract.scope?.forbidden_writes === true) {
+    return blocked('Worker requires write authority');
+  }
+  const policies = [contract.scope?.allowed_paths, node.allowed_paths].filter((p) => p !== undefined);
+  if (!policies.length || policies.some((p) => !Array.isArray(p) || !p.length || !p.every(isNonEmptyString))) {
+    return blocked('Worker requires non-empty allowed_paths');
+  }
+  // Either side can be narrower. Require a witness before dispatch; the
+  // post-commit fence checks actual paths against both original policies.
+  if (policies.length === 2) {
+    const [parent, task] = policies;
+    if (!parent.some((p) => pathMatchesAllowed(p, task)) && !task.some((p) => pathMatchesAllowed(p, parent))) {
+      // Crossing globs (e.g. src/** and **/*.txt) can share concrete files
+      // without either pattern matching the other pattern literally.
+      const tracked = runGit(repoDir, ['ls-files', '-z']);
+      if (!tracked.ok || !tracked.stdout.split('\0').some((file) => file && policies.every((p) => pathMatchesAllowed(file, p)))) {
+        return blocked('No provable overlap between contract and task allowed_paths');
+      }
+    }
+  }
+  return { ok: true, policies };
+}
+
+export function evaluateWorkerScopeFence({ repoDir, baseSha, headSha = 'HEAD', allowedPaths, contractPaths } = {}) {
+  const policies = [allowedPaths, contractPaths].filter((p) => p !== undefined);
   const violations = [];
   if (!repoDir || typeof repoDir !== 'string') {
     return { ok: false, violations: [{ code: 'INVALID_REPO_DIR', message: 'Missing repoDir' }], changed_files: [] };
@@ -175,9 +203,10 @@ export function evaluateWorkerScopeFence({ repoDir, baseSha, headSha = 'HEAD', a
           violations.push({ code: 'CONTROL_PLANE_TAMPERING', path: rel, message: `Worker commit is forbidden from modifying control-plane file: ${rel}` });
           continue;
         }
-        if (Array.isArray(allowedPaths) && allowedPaths.length > 0 && !isDeferredWorkPath(rel)) {
-          if (!pathMatchesAllowed(rel, allowedPaths)) {
-            violations.push({ code: 'OUT_OF_SCOPE_EDIT', path: rel, allowed_paths: allowedPaths, message: `Worker modified "${rel}" outside allowed_paths` });
+        for (const paths of policies) {
+          if (!Array.isArray(paths) || !pathMatchesAllowed(rel, paths)) {
+            violations.push({ code: 'OUT_OF_SCOPE_EDIT', path: rel, allowed_paths: paths, message: `Worker modified "${rel}" outside allowed_paths` });
+            break;
           }
         }
       }
@@ -490,7 +519,7 @@ function removeWorktreeLocked(absRepo, gitLockPath, wtPath) {
   });
 }
 
-function buildWorkerBriefText({ taskId, contract, graph, ledgerPath, failureSummary, branch, maxBytes }) {
+function buildWorkerBriefText({ taskId, contract, graph, ledgerPath, failureSummary, branch, maxBytes, policies }) {
   const compiled = compileBrief({
     taskId,
     contract,
@@ -504,7 +533,9 @@ function buildWorkerBriefText({ taskId, contract, graph, ledgerPath, failureSumm
     '',
     '## Execution Rules',
     `- Work strictly inside this worktree on branch "${branch}".`,
-    '- Modify ONLY files within Files to Read / allowed_paths. NEVER edit .stackpowers/ control files.',
+    '- Files to Read is not write permission. Changes must match ALL of these allowed_paths lists:',
+    ...policies.map((paths) => `  - ${JSON.stringify(paths)}`),
+    '- NEVER edit .stackpowers/ control files.',
     '- Commit your verified changes cleanly to git (clean working tree, new HEAD commit) before finishing.',
     '- Optionally end your reply with a brief `## Handoff Notes` section (<=500 chars) listing exported symbols or interfaces for downstream tasks.',
   ].join('\n');
@@ -611,6 +642,8 @@ export function prepareSwarm({
     if (!contractRes.ok) {
       return { ok: false, exitCode: 2, error: contractRes.error };
     }
+    const scope = workerScope(absRepo, contractRes.contract, node);
+    if (!scope.ok) return scope;
     const tier = node.tier || 'T2';
     const actorRes = resolveActor({
       profiles,
@@ -638,6 +671,7 @@ export function prepareSwarm({
     const briefText = buildWorkerBriefText({
       taskId,
       contract: contractRes.contract,
+      policies: scope.policies,
       graph,
       ledgerPath,
       failureSummary,
@@ -961,6 +995,8 @@ export async function execSwarmTask({
   }
 
   // --- WORKER PATH ---
+  const scope = workerScope(absRepo, contract, node);
+  if (!scope.ok) return scope;
   const actorRes = resolveActor({
     profiles,
     role: 'worker-owner',
@@ -987,6 +1023,7 @@ export async function execSwarmTask({
   const briefText = buildWorkerBriefText({
     taskId,
     contract,
+    policies: scope.policies,
     graph,
     ledgerPath,
     failureSummary,
@@ -1154,16 +1191,12 @@ export async function execSwarmTask({
   }
 
   // T0 Gate 1: Strict Scope Fence (dirty tree, symlinks, .stackpowers tampering, allowed_paths)
-  const allowedPaths = Array.isArray(node.allowed_paths) && node.allowed_paths.length > 0
-    ? node.allowed_paths
-    : Array.isArray(contract?.scope?.allowed_paths)
-      ? contract.scope.allowed_paths
-      : [];
   const fence = evaluateWorkerScopeFence({
     repoDir: wtPath,
     baseSha,
     headSha: 'HEAD',
-    allowedPaths,
+    allowedPaths: node.allowed_paths,
+    contractPaths: contract.scope?.allowed_paths,
   });
   if (!fence.ok) {
     const first = fence.violations[0];

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { evaluateWorkerScopeFence, execSwarmTask, prepareSwarm } from '../tools/lib/swarm-runner.mjs';
 import { executeDispatch, parseReviewVerdictFromText } from '../tools/lib/dispatch.mjs';
 
 const approved = '{"verdict":"PASS","blockers":[],"summary":"Totals reconcile"}';
@@ -56,4 +58,122 @@ test('review: an excerpt of a long receipt cannot stand in for the decision', as
   });
   assert.equal(response.ok, true, response.error);
   assert.notEqual(parseReviewVerdictFromText(response.final_message).verdict, 'PASS');
+});
+
+function git(cwd, ...args) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+
+function fixture(t) {
+  const base = scratch(t);
+  const repoDir = path.join(base, 'repo');
+  const control = path.join(repoDir, '.stackpowers');
+  fs.mkdirSync(control, { recursive: true });
+  git(repoDir, 'init', '-q', '-b', 'main');
+  git(repoDir, 'config', 'user.email', 'fixture@local');
+  git(repoDir, 'config', 'user.name', 'fixture');
+  fs.mkdirSync(path.join(repoDir, 'src'));
+  fs.writeFileSync(path.join(repoDir, 'src/total.txt'), '0\n');
+  fs.writeFileSync(path.join(repoDir, 'src/tax.txt'), '3\n');
+  fs.writeFileSync(path.join(repoDir, 'verify.mjs'), [
+    "import { readFileSync } from 'node:fs';",
+    "if (readFileSync('src/total.txt', 'utf8').trim() !== '42') process.exit(1);",
+    'console.log(JSON.stringify({ verdict: "PASS" }));',
+  ].join('\n'));
+  git(repoDir, 'add', 'src', 'verify.mjs');
+  git(repoDir, 'commit', '-qm', 'init');
+  const contract = {
+    id: 'billing', revision: 1, intent: 'Update invoice total', goal: 'Set total to 42',
+    endpoint: 'merged', authority: { allow_write: true, allow_merge: true, owner: 'coordinator' },
+    scope: { allowed_paths: ['src/total.txt'] }, acceptance: ['total is 42'],
+    non_goals: ['tax'], invariants: ['preserve tax'],
+    verification: { strategy: 'node', independent_required: true, require_ci: false },
+    budget: { max_retries: 1 },
+  };
+  const contract_ref = '.stackpowers/contract.json';
+  const task = {
+    id: 'bill', title: 'Update invoice', state: 'READY', owner: null, branch: 'slice/bill',
+    worktree: null, depends_on: [], contract_ref, evidence_ref: null, invalidated_by: [],
+    allowed_paths: ['src/**'], verify_spec: { command: 'node', args: ['verify.mjs'] },
+  };
+  const graph = { graph_id: 'invoices', integration_branch: 'main', contract_ref, nodes: [task] };
+  const graphPath = path.join(control, 'task-graph.json');
+  const userProfilePath = path.join(base, 'user.json');
+  fs.writeFileSync(userProfilePath, JSON.stringify({
+    schema_version: 1,
+    security_ceilings: { allowed_harnesses: ['mock'], enforce_read_only: true },
+    actors: { writer: { harness: 'mock' }, auditor: { harness: 'mock', read_only: true } },
+    routes: { 'worker-owner': { T2: 'writer' }, reviewer: { T3: 'auditor' } },
+  }));
+  function save() {
+    fs.writeFileSync(path.join(repoDir, contract_ref), JSON.stringify(contract));
+    fs.writeFileSync(graphPath, JSON.stringify(graph));
+  }
+  save();
+  const read = () => JSON.parse(fs.readFileSync(graphPath, 'utf8'));
+  const options = { repoDir, graphPath, taskId: task.id, userProfilePath,
+    worktreeRoot: path.join(base, 'worktrees'), capabilities: {} };
+  return { options, task, contract, save, read };
+}
+
+function writeTotal({ cwd }) {
+  fs.writeFileSync(path.join(cwd, 'src/total.txt'), '42\n');
+  git(cwd, 'add', 'src');
+  git(cwd, 'commit', '-qm', 'fix: update invoice');
+  return { status: 'ok', final_message: 'Checked totals.' };
+}
+
+test('scope: disjoint, empty and read-only scopes never reach a worker', async (t) => {
+  const { options, task, contract, save } = fixture(t);
+  for (const [parent, child, forbid = false, allowWrite = true] of [
+    [['src/total.txt'], ['src/tax.txt']],
+    [[], ['src/**']],
+    [['src/**'], []],
+    [['src/**'], ['src/**'], true],
+    [['src/**'], ['src/**'], false, false],
+  ]) {
+    task.allowed_paths = child;
+    contract.authority.allow_write = allowWrite;
+    contract.scope = { allowed_paths: parent, forbidden_writes: forbid };
+    save();
+    let calls = 0;
+    const result = await execSwarmTask({ ...options, mockHandler: () => { calls++; return { status: 'ok' }; } });
+    assert.equal(calls, 0, JSON.stringify(result));
+    assert.equal(result.status, 'BLOCKED');
+    assert.equal(prepareSwarm(options).status, 'BLOCKED');
+    assert.equal(fs.existsSync(options.worktreeRoot), false);
+  }
+});
+
+test('scope: a broader task cannot rename a file from outside the contract', async (t) => {
+  const { options } = fixture(t);
+  const result = await execSwarmTask({ ...options, mockHandler: ({ cwd }) => {
+    git(cwd, 'mv', 'src/tax.txt', 'src/old-tax.txt');
+    return writeTotal({ cwd });
+  } });
+  assert.equal(result.code, 'OUT_OF_SCOPE_EDIT', JSON.stringify(result));
+  assert.match(result.error, /src\/tax\.txt/);
+});
+
+test('scope: missing task policy inherits the contract, explicit empty forbids edits', async (t) => {
+  const { options, task, save, read } = fixture(t);
+  delete task.allowed_paths;
+  save();
+  const result = await execSwarmTask({ ...options, mockHandler: writeTotal });
+  assert.equal(result.t0_gate, 'PASS', JSON.stringify(result));
+  const { worktree, base_sha } = read().nodes[0];
+  assert.equal(evaluateWorkerScopeFence({ repoDir: worktree, baseSha: base_sha, allowedPaths: [] }).ok, false);
+});
+
+test('scope: overlapping globs admit an existing path only in the intersection', async (t) => {
+  const { options, task, contract, save, read } = fixture(t);
+  contract.scope.allowed_paths = ['src/**'];
+  task.allowed_paths = ['**/*.txt'];
+  save();
+  const result = await execSwarmTask({ ...options, mockHandler: writeTotal });
+  assert.equal(result.t0_gate, 'PASS', JSON.stringify(result));
+  const review = await execSwarmTask({ ...options, role: 'reviewer',
+    mockHandler: () => ({ status: 'ok', final_message: fenced + '\nVERDICT: FAIL' }) });
+  assert.equal(review.verdict, 'FAIL');
+  assert.equal(read().nodes[0].state, 'NEEDS_FIX');
 });
