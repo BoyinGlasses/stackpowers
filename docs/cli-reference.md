@@ -16,11 +16,11 @@ node bin/sp.mjs <command> [subcommand] [--json] [options]
 
 Pass `--json` (before or after the command/subcommand; boolean flags never consume positional tokens) for structured machine output with explicit file paths and diagnostic codes.
 
-## Command Groups (17)
+## Command Groups (18)
 
 | Command | Subcommands & Key Flags | Purpose | Backing Module |
 |---|---|---|---|
-| `validate` | `[--root <dir>] [--strict] [--json]` | Validate unified or single-host manifests (`claude`, `agy`, `codex`, `opencode`, `cursor`), 2-key `SKILL.md` frontmatter, bundle relative markdown links (`E23`), `node`-only hooks, schemas, templates, trigger overlap (`E22`), and `registry/capabilities.json`. | [manifest-validator.mjs](../tools/lib/manifest-validator.mjs) |
+| `validate` | `[--root <dir>] [--strict] [--json]` | Validate unified or single-host manifests (`claude`, `agy`, `codex`, `opencode`, `cursor`), release version consistency with `package.json`, 2-key `SKILL.md` frontmatter, bundle relative markdown links (`E23`), `node`-only hooks, schemas, templates, trigger overlap (`E22`), and `registry/capabilities.json`. | [manifest-validator.mjs](../tools/lib/manifest-validator.mjs) |
 | `route-preflight` | `--prompt <text> [--repo <dir>] [--root <dir>] [--host <name>] [--json]` | Run deterministic lexical trigger lint, route/rigor/endpoint classification (including read-only `endpoint: "plan"` and Vietnamese keywords), ambiguity flags (`E18`), and host capability probes (`E10`). | [trigger-lint.mjs](../tools/lib/trigger-lint.mjs) |
 | `contract` | `init --prompt <text> [--repo <dir>] [--id <id>] [--owner <name>] [--out <path>] [--dry-run] [--json]` | Scaffold a valid 12-field `.stackpowers/contract.json` from `routePreflight` in `<15ms` with zero LLM boilerplate tokens. | [contract-init.mjs](../tools/lib/contract-init.mjs) |
 | `evidence` | `create`, `validate`, `check-freshness` (`--receipt`, `--contract`, `--repo`, `--head`, `--verifier-path`, `--verifier-rev`, `--dry-run`) | Create and validate 14-field Evidence Receipts and enforce git `HEAD` SHA, clean-tree vs `git-commit` freshness, `contract_revision`, and `verifier.revision` (`E07`). | [evidence.mjs](../tools/lib/evidence.mjs) |
@@ -37,6 +37,7 @@ Pass `--json` (before or after the command/subcommand; boolean flags never consu
 | `perf` | `vet --report <path> [--json]` | Enforce the 7 physical/statistical gates of `/benchmark-checklist` (`>=5` interleaved `A-B-A-B` rounds, `work_counter > 0`, Amdahl ceiling, `INCONCLUSIVE` exit `2` on variance overlap `E31`) and `hillclimb` `kept`+`reverted` ledgers. | [perf-vet.mjs](../tools/lib/perf-vet.mjs) |
 | `ketchup` | `[--repo <dir>] [--contract <path>] [--checkpoint <path>] [--graph <path>] [--receipt <path>] [--out <path>] [--dry-run] [--json]` | Emit a `<100-word` operator catch-up brief with evidence artifact paths and pending **One-Way Doors** awaiting human sign-off. | [ketchup.mjs](../tools/lib/ketchup.mjs) |
 | `eval` | `list`, `run [--tier <all\|structural\|M0..M6>] [--filter <id>] [--dry-run]`, `baseline [--dry-run]`, `ablate-prose [--dry-run]` | Execute `E01`–`E32` deterministic control suites, `T0` guardrail baseline comparisons, and 3-arm `/no-prose` token/coverage ablations ([prose-ablation.mjs](../tools/lib/prose-ablation.mjs)). | [eval-runner.mjs](../tools/lib/eval-runner.mjs) |
+| `swarm` | `doctor`, `configure`, `explore`, `prepare`, `exec`, `run`, `status`, `cancel`, `steer`, `merge` | Inspect capabilities and coordinate [cross-harness workers](../playbooks/cross-harness-swarm.md). A live probe or dispatch can use model quota. Checking status does not grant merge permission. | [swarm-runner.mjs](../tools/lib/swarm-runner.mjs) |
 
 ## Core JSON Schemas (`schemas/`)
 
