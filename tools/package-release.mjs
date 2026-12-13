@@ -56,7 +56,7 @@ function usageText() {
     'Options:',
     '  --root <dir>       Source repository root (default: repo root)',
     '  --out <dir>        Output directory for staged bundles (default: <root>/dist)',
-    '  --version <ver>    Release version override (default: package.json version)',
+    '  --version <ver>    Require this exact package.json version before staging',
     '  --host <target>    Target bundle: all|unified|claude|agy|codex|opencode|cursor (default: all)',
     '  --verify-hosts     Run live claude/agy strict plugin validators and OpenCode ESM check',
     '  --json             Emit structured JSON output',
@@ -303,7 +303,7 @@ function stageOpencodeBundle(srcRoot, dstRoot, outDirAbs) {
   finalizeHostBundle(dstRoot, 'opencode');
 }
 
-function stageCursorBundle(srcRoot, dstRoot, outDirAbs, resolvedVersion = '0.3.1') {
+function stageCursorBundle(srcRoot, dstRoot, outDirAbs, resolvedVersion) {
   fs.rmSync(dstRoot, { recursive: true, force: true });
   copyCommonContent(srcRoot, dstRoot, outDirAbs, { host: 'cursor' });
 
@@ -644,7 +644,18 @@ export function packageRelease({
   }
 
   const pkg = JSON.parse(fs.readFileSync(path.join(resolvedRoot, 'package.json'), 'utf8'));
-  const resolvedVersion = version || pkg.version || '0.3.1';
+  const resolvedVersion = pkg.version;
+  if (typeof resolvedVersion !== 'string' || !resolvedVersion.trim() || (version !== null && version !== resolvedVersion)) {
+    const message = 'Release version must match a non-empty package.json version';
+    return {
+      ok: false,
+      valid: false,
+      exitCode: 1,
+      error: message,
+      errors: [{ code: 'RELEASE_VERSION_MISMATCH', file: 'package.json', message }],
+      warnings: [],
+    };
+  }
   const resolvedOut = path.resolve(outDir || path.join(resolvedRoot, 'dist'));
   fs.mkdirSync(resolvedOut, { recursive: true });
 

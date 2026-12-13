@@ -271,6 +271,27 @@ test('Release packager produces deterministic SHA256SUMS.txt and release-manifes
   assert.equal(fs.existsSync(path.join(singleHostOut, 'hosts', 'agy')), false);
 });
 
+test('E23: a conflicting --version must not replace previously staged output', (t) => {
+  const outDir = makeTempDir(t, 'sp-m5-version-');
+  const sentinels = ['unified/old', 'hosts/codex/old', 'release-manifest.json', 'SHA256SUMS.txt'];
+  for (const file of sentinels) {
+    fs.mkdirSync(path.dirname(path.join(outDir, file)), { recursive: true });
+    fs.writeFileSync(path.join(outDir, file), 'existing release');
+  }
+  const { version } = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+  const bad = runNode(PACKAGER_CLI, ['--out', outDir, '--host', 'cursor', '--version', version + '-mismatch', '--json']);
+  assert.equal(bad.status, 1, 'a version label must not override package.json');
+  assert.equal(bad.json?.errors[0].code, 'RELEASE_VERSION_MISMATCH');
+  assert.deepEqual(listFilesRecursivePosix(outDir), [...sentinels].sort());
+  for (const file of sentinels) assert.equal(fs.readFileSync(path.join(outDir, file), 'utf8'), 'existing release');
+
+  const ok = runNode(PACKAGER_CLI, ['--out', outDir, '--host', 'cursor', '--version=' + version, '--json']);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  for (const file of ['release-manifest.json', 'hosts/cursor/package.json', 'hosts/cursor/.cursor-plugin/plugin.json']) {
+    assert.equal(JSON.parse(fs.readFileSync(path.join(outDir, file), 'utf8')).version, version, file);
+  }
+});
+
 test('Negative control T2-F18-04: incomplete --root missing schemas/ and skills/using-stackpowers/ exits 1 without creating outDir', (t) => {
   const baseTmp = makeTempDir(t, 'sp-m5-neg-');
   const brokenRoot = path.join(baseTmp, 'broken-root');
