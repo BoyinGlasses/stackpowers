@@ -24,6 +24,26 @@ Deliver grounded, non-diluting review judgments across scope, intent, correctnes
 - **`requesting-review`, `receiving-review` & Comment/Unslop Hygiene:** Bundle diff (`base..head`), contract, `HEAD`-bound receipts, and `sp scope review` output. Triage human/bot comments via `fix | dismiss | ask` ([bot-review-triage.md](../../playbooks/bot-review-triage.md); never auto-skip `auth/security/billing/data/migration/concurrency`). Enforce [minimize-reader-load.md](../../principles/minimize-reader-load.md) (5 external-constraint comment exceptions) and strip AI prose slop via `sp garden audit --diff-only`.
 - **`deferred-work` (`E25`):** In read-only review, list unrelated findings in the reply, not on disk. Write `.stackpowers/deferred-work.md` ([template](../../templates/deferred-work.md)) only under a separately authorized writable scope.
 
+## Worked review: a green unit test and a broken CSV (`E05`, `E06`, `E12`)
+Consume the [calibration](../../playbooks/create-verifier.md) logs, or reproduce from the repository root in an authorized scratch copy:
+
+```sh
+node fixtures/mini-app-csv/verify/run-verify.mjs --variant false-green --json
+node fixtures/mini-app-csv/verify/run-verify.mjs --variant positive --json
+```
+
+- **Scope Integrity:** The fixture's scope check passes. That does not prove the export is correct.
+- **Correctness:** The first verifier exits 1 with `CLI CSV mismatch` despite green unit tests and a zero CLI exit. Lines 13–14 of [the CLI](../../fixtures/mini-app-csv/variants/false-green/bin/csv-export.mjs) join every row directly. Bob (ops) appears in `filtered.csv` for `--where team=core`, and `empty.csv` contains data. Route the CLI through the tested helper and rerun both cases.
+- **Verification Gap:** The positive variant exits 0. This calibrates the check, not the broken candidate. A separate library driver or a different revision remains unproved until it has its own fresh evidence.
+
+For independent review, exclude contract owners, current and past task owners, and the orchestrator, including fallback candidates. A clean terminal `PASS` with no blockers (or the legacy standalone `VERDICT: PASS` line) can advance only with fresh passing evidence. Conflicting or incomplete conclusions need a new decision, not acceptance.
+
+End the review with **one** decision, not a quoted receipt or progress update:
+
+```json
+{"verdict":"FAIL","blockers":["The core export includes Bob (ops) and the empty export has rows."],"summary":"The CLI ignores the filter."}
+```
+
 ## Non-Duplication & Stop Rules
 - Lens criteria live in `../../lenses/*.md`; `deslop` and `blast-radius` flows live in `../../playbooks/`. Stop at `review` endpoint in `review-only` (`E13`, `E15`).
 
