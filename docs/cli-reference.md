@@ -52,6 +52,8 @@ The first request returns `contract.endpoint: "explain"` with writes disabled. T
 
 Read-only requests return a proposal with `saved: false` even without `--dry-run`. For a new writable task, confirm the allowed paths before saving. If an active contract is found, inspect it and obtain approval for any revision. Changing `--out` does not bypass the active task.
 
+A new explicit `--id csv-100` stays `csv-100`. Its contract also records `intent_digest`, a SHA-256 of the stored intent. Use `verify run --contract <path>` or include `--contract <path> --contract-id csv-100` when recording a real run with `evidence create`. The latter reads the revision from that file and rejects a conflicting ID, `--contract-revision` or intent digest before writing. A receipt without the binding cannot satisfy this contract. Existing contracts and receipts without these fields remain readable.
+
 ## Reading verification and integration results
 
 - A successful driver run proves only the properties it actually checked. If a declared verifier changed or cannot be located, restore the intended verifier or rerun it against the current commit; do not relabel an old receipt.
