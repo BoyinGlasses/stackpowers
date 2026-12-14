@@ -153,3 +153,28 @@ test('E06: empty or duplicate map entries cannot imply complete coverage', (t) =
     assert.equal(res.json.receipt, undefined);
   }
 });
+
+test('E06: an out-of-tree driver with the same suffix cannot replace the mapped file', (t) => {
+  const dir = makeTempDir('sp-driver-path-', { t });
+  const expected = path.join(dir, 'project/verify/driver.mjs');
+  const other = path.join(dir, 'other/verify/driver.mjs');
+  const marker = path.join(dir, 'other-ran');
+  for (const file of [expected, other]) fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(expected, 'console.log(JSON.stringify({verdict:"PASS"}));');
+  fs.writeFileSync(other, 'import fs from "node:fs"; fs.writeFileSync(' + JSON.stringify(marker) + ', "ran");');
+  for (const location of ['project', 'project/.stackpowers']) {
+    const map = path.join(dir, location, 'feature-map.json');
+    writeJson(map, { features: [{ id: 'csv', verifier_recipe: 'node verify/driver.mjs' }] });
+    const run = (...args) => runSp(['verify', 'run', '--feature-map', map, '--out',
+      path.join(dir, 'run', 'receipt.json'), '--json', ...args], { cwd: path.join(dir, 'other') });
+    const replaced = run('--driver', other);
+    assert.equal(replaced.status, 2);
+    assert.equal(replaced.json.code, 'E06_UNRESOLVED_DRIVER');
+    assert.equal(fs.existsSync(marker), false);
+    for (const res of [run('--driver', expected), run()]) {
+      assert.equal(res.status, 0, res.stderr || res.stdout);
+      assert.deepEqual(res.json.receipt.properties, ['csv']);
+      assert.equal(fs.existsSync(marker), false);
+    }
+  }
+});

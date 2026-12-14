@@ -114,6 +114,7 @@ export function runVerifier({
   negativeControlPath = null,
   contract = null,
   featureMap = null,
+  featureMapPath = null,
   repoDir = null,
   outPath = null,
   actor = 'verifier-runner',
@@ -141,12 +142,16 @@ export function runVerifier({
   const featureIds = features.map((f) => f?.id).filter((id) => typeof id === 'string' && id.trim());
   const specs = features.map(featureDriver);
   const mapSpec = specs[0];
-  if (featureMap !== null) {
-    // One invocation cannot attest to different commands, arguments or runtimes.
-    const explicit = resolvePathAgainst(baseResolveDir, driverPath);
-    const mapped = resolvePathAgainst(baseResolveDir, mapSpec?.driverPath);
-    const matchesDriver = !explicit || explicit === mapped ||
-      (!resolvedRepo && mapSpec && !path.isAbsolute(mapSpec.driverPath) && explicit.endsWith(path.sep + mapSpec.driverPath));
+  const explicit = resolvePathAgainst(baseResolveDir, driverPath);
+  let mapRoot = baseResolveDir;
+  if (featureMap !== null || featureMapPath) {
+    // Without --repo, resolve a portable map from its own project, never by suffix.
+    if (!resolvedRepo && featureMapPath) {
+      const dir = path.dirname(path.resolve(featureMapPath));
+      mapRoot = path.basename(dir) === '.stackpowers' ? path.dirname(dir) : dir;
+    }
+    const mapped = resolvePathAgainst(mapRoot, mapSpec?.driverPath);
+    const matchesDriver = !explicit || explicit === mapped;
     if (!mapSpec || new Set(featureIds).size !== features.length || new Set(specs.map((s) => JSON.stringify(s))).size !== 1 ||
         hasVerifySpec || !matchesDriver || (runtime && mapSpec.runtime && runtime !== mapSpec.runtime) || driverArgs?.length) {
       return {
@@ -183,7 +188,7 @@ export function runVerifier({
 
   let absDriver = null;
   if (!hasVerifySpec) {
-    absDriver = resolvePathAgainst(baseResolveDir, effectiveDriverArg);
+    absDriver = explicit || resolvePathAgainst(mapRoot, effectiveDriverArg);
     if (effectiveRuntime !== 'cargo' && (!absDriver || !fs.existsSync(absDriver) || !fs.statSync(absDriver).isFile())) {
       return {
         ok: false,

@@ -787,6 +787,7 @@ async function main() {
           negativeControlPath,
           contract,
           featureMap,
+          featureMapPath: featureMapArg,
           repoDir,
           outPath,
           actor,
