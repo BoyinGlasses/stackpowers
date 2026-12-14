@@ -100,3 +100,31 @@ test('E07: a literal ID keeps its spelling but cannot share proof across intents
     assert.equal(sp(gate, 1).verdict, 'FAIL');
   }
 });
+
+test('E07: manual receipts can bind a contract without guessing its ID, revision or intent', (t) => {
+  const { cwd, sp, verify } = csvTask(t);
+  const { contract, contract_file } = sp(['contract', 'init', '--id', 'csv-100', '--prompt', 'Fix CSV header order']);
+  writeJson(contract_file, { ...contract, revision: 2, acceptance: ['Filtering preserves --columns order.'] });
+  const driverReceipt = path.join(cwd, '.stackpowers/runs/r2/receipt.json');
+  verify(contract_file, driverReceipt);
+  const run = readJson(driverReceipt);
+  const out = path.join(cwd, '.stackpowers/runs/manual/receipt.json');
+  const args = ['evidence', 'create', '--verifier-id', run.verifier.id, '--verifier-path', run.verifier.path,
+    '--scenario', run.scenario, '--command', run.command, '--exit-status', String(run.exit_status),
+    '--expected', run.expected, '--observed', run.observed, '--artifacts', run.artifacts.join(','),
+    '--verdict', run.verdict, '--actor', run.actor, '--out', out];
+
+  const manual = sp([...args, '--contract-id', contract.id, '--contract', contract_file]);
+  assert.equal(manual.receipt.contract_revision, 2);
+  assert.equal(manual.receipt.contract_intent_digest, run.contract_intent_digest);
+  assert.equal(sp(['gate', 'evaluate', '--contract', contract_file, '--receipt', out]).verdict, 'PASS');
+
+  const before = fs.readFileSync(out);
+  for (const [id, rev] of [['other', '2'], [contract.id, '1']]) {
+    sp([...args, '--contract-id', id, '--contract-revision', rev, '--contract', contract_file], 2);
+    assert.deepEqual(fs.readFileSync(out), before);
+  }
+  writeJson(contract_file, { ...contract, intent: 'Fix CSV parser' });
+  sp([...args, '--contract-id', contract.id, '--contract', contract_file], 2);
+  assert.deepEqual(fs.readFileSync(out), before);
+});
