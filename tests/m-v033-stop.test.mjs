@@ -251,3 +251,40 @@ test('an explicit checkpoint import cannot overwrite a different task', t => {
     '--contract', '.stackpowers/contract.json', '--md', '.stackpowers/checkpoint.md');
   assert.deepEqual(same.checkpoint, JSON.parse(current));
 });
+
+test('Stop rejects ambiguous JSON checkpoint bindings without confusing text or sibling objects', async t => {
+  const { file, write, contract, sp, event } = fixture(t);
+  write('contract.json', { ...contract, task_id: 'csv-T2' });
+  const { checkpoint: cp } = sp(0, 'checkpoint', 'save', '--stage', 'blocked',
+    '--next-step', 'Read {"stage":"proposed"} then check input', '--md', '.stackpowers/checkpoint.md');
+  const json = JSON.stringify({ ...cp, notes: [{ stage: 'A' }, { stage: 'B' }] });
+  fs.writeFileSync(file('checkpoint.json'), json);
+  assert.deepEqual(await event(), {});
+  for (const invalid of [
+    json.replace('"contract_id":', '"contract_id":"other","contract_id":'),
+    json.replace('"task_id":', '"task_id":"csv-T1","task_id":'),
+    json.replace('"contract_revision":', '"contract_revision":2,"contract_revision":'),
+    json.replace('"stage":', '"\\u0073tage":"proposed","stage":'),
+    JSON.stringify({ ...cp, contract_id: 'other' }),
+    JSON.stringify({ ...cp, contract_revision: 2 }),
+    'incomplete JSON\n' + fs.readFileSync(file('checkpoint.md'), 'utf8'),
+  ]) {
+    assert.notEqual(invalid, json);
+    fs.writeFileSync(file('checkpoint.json'), invalid);
+    assert.equal((await event()).decision, 'block');
+    assert.equal(sp(1, 'checkpoint', 'load').valid, false);
+  }
+});
+
+test('a repeated receipt revision cannot select the current task', async t => {
+  const { cwd, file, event, sp } = fixture(t);
+  writeMissingInputDriver(cwd);
+  const { receipt } = sp(2, 'verify', 'run', '--contract', '.stackpowers/contract.json',
+    '--driver', 'verify.mjs', '--out', '.stackpowers/receipt.json');
+  assert.deepEqual(await event(), {});
+  const original = JSON.stringify(receipt);
+  const duplicate = original.replace('"contract_revision":', '"contract_revision":2,"contract_revision":');
+  assert.notEqual(duplicate, original);
+  fs.writeFileSync(file('receipt.json'), duplicate);
+  assert.equal((await event()).decision, 'block');
+});

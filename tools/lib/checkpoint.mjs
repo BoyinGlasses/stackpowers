@@ -166,8 +166,10 @@ export function validateCheckpoint(checkpoint) {
           message: 'goal_intent.contract_id must be a non-empty string when present',
         });
       }
-      if (checkpoint.task_id !== undefined && checkpoint.task_id !== g.task_id) {
-        errors.push({ code: 'E08_BAD_FIELD', field: 'task_id', message: 'Conflicting task_id outside goal_intent' });
+      for (const field of ['contract_id', 'contract_revision', 'task_id']) {
+        if (checkpoint[field] !== undefined && checkpoint[field] !== g[field]) {
+          errors.push({ code: 'E08_BAD_FIELD', field, message: 'Conflicting ' + field + ' outside goal_intent' });
+        }
       }
       if (g.task_id !== undefined && !isNonEmptyString(g.task_id)) {
         errors.push({ code: 'E08_BAD_FIELD', field: 'goal_intent.task_id', message: 'task_id must be a non-empty string when present' });
@@ -839,7 +841,7 @@ function discoverReceiptsInRepo(repoDir, contract) {
     const receiptPath = path.join(runsDir, ent.name, 'receipt.json');
     if (!fs.existsSync(receiptPath)) continue;
     try {
-      const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+      const receipt = parseHandoffJson(fs.readFileSync(receiptPath, 'utf8'));
       if (contract && !matchesTaskBinding(receipt, contract)) continue;
       if (
         isNonEmptyString(receipt.scenario) &&
@@ -979,12 +981,31 @@ export function buildCheckpointFromContext({
   };
 }
 
+// JSON.parse validates syntax but discards earlier values of repeated keys.
+// Check each handoff object separately, skipping strings and decoding escaped keys.
+export function parseHandoffJson(raw) {
+  const parsed = JSON.parse(raw);
+  const stack = [];
+  for (const [token, quoted, colon] of raw.matchAll(/("(?:[^"\\]|\\.)*")(\s*:)?|[{}]/g)) {
+    if (token === '{') stack.push(new Set());
+    else if (token === '}') stack.pop();
+    else if (colon) {
+      const key = JSON.parse(quoted);
+      const keys = stack.at(-1);
+      if (keys.has(key)) throw new SyntaxError('Duplicate handoff field: ' + key);
+      keys.add(key);
+    }
+  }
+  return parsed;
+}
+
 function readCheckpointRaw(resolvedPath) {
   const raw = fs.readFileSync(resolvedPath, 'utf8');
-  if (resolvedPath.toLowerCase().endsWith('.md') || !raw.trim().startsWith('{')) {
+  const ext = path.extname(resolvedPath).toLowerCase();
+  if (ext === '.md' || (ext !== '.json' && !raw.trim().startsWith('{'))) {
     return parseCheckpointMarkdown(raw);
   }
-  return JSON.parse(raw);
+  return parseHandoffJson(raw);
 }
 
 export function resolveCheckpointPath(filePath, repoDir = null) {
