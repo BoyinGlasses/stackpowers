@@ -183,3 +183,37 @@ test('CLI distinguishes inspection, a dry run and the actual partial merge', (t)
   assert.equal(git('rev-parse', 'main'), start);
   assert.match(display(merge), /merged=1.*pending=\[B\].*stack_landed=false/);
 });
+
+test('E13: a graph merge grant cannot override a candidate limited to readiness', (t) => {
+  const { repo, git, a, graph, graphPath, save, cli, merge, ciPath } = stack(t);
+  const contract = readJson(path.join(repo, graph.contract_ref));
+  contract.endpoint = 'merge-ready';
+  contract.authority.allow_merge = false;
+  a.contract_ref = '.stackpowers/prepare-only.json';
+  writeJson(path.join(repo, a.contract_ref), contract);
+  save();
+  const before = git('rev-parse', 'main');
+  assert.equal(cli(['integration', 'ship-stack', '--ci', ciPath]).ready, true);
+  for (const args of [[...merge, '--dry-run'], merge]) {
+    const result = cli(args, 1);
+    assert.equal(result.ship_stack.blocked_at, 'A');
+    assert.match(result.ship_stack.results[0].blockers.join(' '), /E13/);
+    assert.equal(git('rev-parse', 'main'), before);
+    assert.deepEqual(readJson(graphPath), graph);
+  }
+});
+
+test('E13: a pending leaf is only inspected, so it needs no merge grant', (t) => {
+  const { repo, b, graph, graphPath, save, cli, merge } = stack(t);
+  const contract = readJson(path.join(repo, graph.contract_ref));
+  contract.endpoint = 'merge-ready';
+  contract.authority.allow_merge = false;
+  b.contract_ref = '.stackpowers/inspect-only.json';
+  writeJson(path.join(repo, b.contract_ref), contract);
+  save();
+  assert.deepEqual(cli([...merge, '--dry-run']).pending, ['B']);
+  const batch = cli(merge);
+  assert.deepEqual(batch.merged.map((n) => n.id), ['A']);
+  assert.equal(batch.stack_landed, false);
+  assert.deepEqual(readJson(graphPath).nodes[0], b);
+});

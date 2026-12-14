@@ -1409,7 +1409,8 @@ export function shipStack({
           prHead: branchSha,
           expectedHead: branchSha,
           trunk: effectiveTrunk,
-          endpoint,
+          // PENDING is inspected, never executed. Every actual candidate needs its own grant.
+          endpoint: node.state === 'PENDING' && endpoint === 'merged' ? 'merge-ready' : endpoint,
           authority,
           ciPath,
           ciData,

@@ -1911,6 +1911,7 @@ export function mergeSwarm({
     graphPath: absGraph,
     repoDir: absRepo,
     trunk: branchCheck.value,
+    endpoint: 'merged',
     authority: 'merged',
     ciPath,
     ciData: effectiveCiData,
