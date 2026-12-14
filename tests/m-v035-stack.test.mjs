@@ -431,3 +431,41 @@ test('E26: opt out explicitly, never fabricate checks for the graph or a stricte
   assert.equal(cli(merge).merged_count, 1);
   assert.equal(git('show', 'main:fields.csv'), 'id,name');
 });
+
+test('E13: CLI authority can cap a graph grant but cannot supply a missing one', (t) => {
+  const { repo, git, a, graph, graphPath, save, cli, ciPath } = stack(t);
+  const graphFile = path.join(repo, graph.contract_ref);
+  const slice = readJson(graphFile);
+  const grant = slice.authority;
+  const denied = { ...grant, allow_merge: false };
+  graph.nodes = [a];
+  a.contract_ref = '.stackpowers/slice.json';
+  save();
+  const snapshot = () => ({
+    refs: git('show-ref', '--heads'), branch: git('symbolic-ref', 'HEAD'),
+    index: git('ls-files', '--stage'), reflog: git('reflog', '--format=%gs'),
+    graph: fs.readFileSync(graphPath, 'utf8'),
+    ledger: fs.existsSync(path.join(repo, '.stackpowers/runs/dispatch-ledger.jsonl')),
+  });
+  const before = snapshot();
+  const merge = ['swarm', 'merge', '--ci', ciPath];
+  for (const [rootGrant, sliceGrant, cap, exit] of [
+    [undefined, grant, 'merged', 2], [grant, undefined, 'merged', 1],
+    [denied, grant, 'merged', 2], [grant, denied, 'merged', 1],
+    [grant, grant, 'merge-ready', 2],
+  ]) {
+    writeJson(graphFile, { ...slice, id: 'graph-owner', authority: rootGrant });
+    writeJson(path.join(repo, a.contract_ref), { ...slice, authority: sliceGrant });
+    for (const args of [[...merge, '--dry-run'], merge]) {
+      const result = cli([...args, '--authority', cap], exit);
+      assert.match(JSON.stringify(result), /E13/);
+      assert.deepEqual(snapshot(), before);
+    }
+  }
+  assert.equal(cli(['integration', 'ship-stack', '--ci', ciPath]).ready, true);
+  assert.equal(cli([...merge, '--authority', 'merged', '--dry-run']).ok, true);
+  writeJson(graphFile, { ...slice, id: 'graph-owner', authority: 'merged' });
+  assert.deepEqual(snapshot(), before);
+  assert.equal(cli(merge).stack_landed, true);
+  assert.equal(git('show', 'main:fields.csv'), 'id,name');
+});
