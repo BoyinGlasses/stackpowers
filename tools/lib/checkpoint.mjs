@@ -33,6 +33,16 @@ function isNonEmptyString(v) {
   return typeof v === 'string' && v.trim().length > 0;
 }
 
+// The stored contract ID and revision identify a task. An explicit subtask
+// narrows that binding; never infer one from a host session or a ledger.
+export function matchesTaskBinding(binding, contract) {
+  return isNonEmptyString(contract?.id) && binding?.contract_id === contract.id &&
+    Number.isSafeInteger(contract.revision) && contract.revision >= 1 &&
+    binding.contract_revision === contract.revision &&
+    (contract.task_id === undefined || isNonEmptyString(contract.task_id)) &&
+    binding.task_id === contract.task_id;
+}
+
 function normalizeStageInput(stage) {
   if (!isNonEmptyString(stage)) return stage;
   const lower = stage.trim().toLowerCase();
