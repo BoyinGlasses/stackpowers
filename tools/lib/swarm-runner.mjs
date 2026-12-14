@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
+import { endpointRank, minEndpoint, resolveAuthority } from './authority.mjs';
 import { generateBudgetReport } from './budget.mjs';
 import { compileBrief, truncateUtf8 } from './context-compiler.mjs';
 import { isDeferredWorkPath, normalizePosix, pathMatchesAllowed } from './diff-core.mjs';
@@ -18,7 +19,7 @@ import {
 } from './dispatch.mjs';
 import { AUTO_LINKED_DEP_DIRS, checkFreshness, isAutoLinkedWorktreeDep, resolveContractOwners, resolveGitHead, validateReceipt } from './evidence.mjs';
 import { checkPremiseLoop } from './gate.mjs';
-import { endpointRank, evaluateCiStatus, parseCiReport, postMergeAudit, resolveAuthority, shipStack } from './integration.mjs';
+import { evaluateCiStatus, parseCiReport, postMergeAudit, shipStack } from './integration.mjs';
 import {
   isProcessAlive,
   readNdjsonSafe,
@@ -1882,16 +1883,18 @@ export function mergeSwarm({
     return { ok: false, exitCode: 2, error: contractRes.error || 'Missing control-plane contract' };
   }
 
-  // Enforce E13 authority before performing any git merge
-  const authRes = resolveAuthority({ authority, contract: contractRes.contract });
-  if (!authRes.ok) return { ok: false, exitCode: 2, error: authRes.error };
-  if (!authRes.contract_authority || endpointRank(authRes.allowed_endpoint) < endpointRank('merged')) {
+  // E13: the CLI can narrow an existing graph grant, not create one.
+  const graphGrant = resolveAuthority({ contract: contractRes.contract });
+  const cliCap = resolveAuthority({ authority });
+  if (!graphGrant.ok || !cliCap.ok) return { ok: false, exitCode: 2, error: graphGrant.error || cliCap.error };
+  const allowed = minEndpoint(graphGrant.allowed_endpoint, cliCap.explicit_authority);
+  if (endpointRank(allowed) < endpointRank('merged')) {
     return {
       ok: false,
       exitCode: 2,
       status: 'BLOCKED',
       code: 'E13_MERGE_NOT_AUTHORIZED',
-      allowed_endpoint: authRes.contract_authority ? authRes.allowed_endpoint : null,
+      allowed_endpoint: graphGrant.contract_authority ? allowed : null,
       error: 'E13: Both the graph contract and the requested authority must allow merge',
     };
   }
