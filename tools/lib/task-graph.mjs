@@ -65,6 +65,12 @@ export function canonicalTrunkRef(trunk) {
   return ref;
 }
 
+function matchesReadyCandidate(node, headSha, trunkRef) {
+  // Graphs written before the readiness pins still require independent landing proof.
+  if (!Object.hasOwn(node, 'ready_into') && !Object.hasOwn(node, 'ready_sha')) return true;
+  return Boolean(headSha && trunkRef && node.ready_sha === headSha && canonicalTrunkRef(node.ready_into) === trunkRef);
+}
+
 function resolveBranchSha(repoDir, ref) {
   if (!repoDir || !ref) return null;
   try {
@@ -1153,14 +1159,13 @@ export function transitionTask({
     return reject(1, `Cannot transition "${id}" to ${to}: worktree "${missingWorktreePath}" does not exist on disk.`);
   }
 
-  const effectiveTrunk = isNonEmptyString(trunk)
-    ? trunk.trim()
-    : isNonEmptyString(workingGraph.integration_branch)
-      ? workingGraph.integration_branch.trim()
-      : 'main';
-
+  const readyTarget = to === 'MERGED' && isNonEmptyString(node.ready_into) ? node.ready_into : null;
+  const effectiveTrunk = isNonEmptyString(trunk) ? trunk.trim() : readyTarget ?? workingGraph.integration_branch?.trim() ?? 'main';
   const shipping = to === 'MERGE_READY' || to === 'MERGED';
   const trunkRef = shipping ? canonicalTrunkRef(effectiveTrunk) : null;
+  if (shipping && workingGraph.integration_branch != null && canonicalTrunkRef(workingGraph.integration_branch) !== trunkRef) {
+    return reject(1, `E32: Trunk "${effectiveTrunk}" differs from integration branch "${workingGraph.integration_branch}".`);
+  }
   const trunkSha = resolveBranchSha(effectiveRepoDir, trunkRef);
   let branchSha = null;
   let recoveredDeletedMergedBranch = false;
@@ -1294,6 +1299,9 @@ export function transitionTask({
     if (effectiveRepoDir && !trunkSha) {
       return reject(1, `E32: Trunk branch "${effectiveTrunk}" does not exist in ${effectiveRepoDir}.`);
     }
+    if (to === 'MERGED' && (nextBranch !== node.branch.trim() || !matchesReadyCandidate(node, branchSha, trunkRef))) {
+      return reject(1, `E32: Task "${id}" head or target changed after MERGE_READY; recheck readiness.`);
+    }
     const targetEndpoint = to === 'MERGED' ? 'merged' : 'merge-ready';
     const requireCiExplicit =
       typeof resolvedContract?.verification === 'object' && resolvedContract?.verification?.require_ci === true;
@@ -1363,9 +1371,15 @@ export function transitionTask({
   node.owner = nextOwner ?? null;
   node.branch = nextBranch;
   node.worktree = nextWorktree ?? null;
-  if (to === 'MERGED') {
+  if (to === 'MERGE_READY') {
+    node.ready_into = effectiveTrunk;
+    node.ready_sha = branchSha;
+  } else if (to === 'MERGED') {
     node.merged_into = effectiveTrunk;
     node.merged_sha = branchSha;
+  } else if (from === 'MERGE_READY') {
+    delete node.ready_into;
+    delete node.ready_sha;
   }
   if (isNonEmptyString(evidenceRef)) {
     node.evidence_ref = evidenceRef.trim();
@@ -1542,13 +1556,17 @@ export function reconcileGraph(graph, { repoDir = null, baseDir = null } = {}) {
             const missingBranch = nodeRepoDir && isNonEmptyString(node.branch) && !branchSha;
             if (node.state === 'MERGED' ? absRepo : !missingBranch) {
               let effectiveHeadSha = branchSha;
-              if (node.state === 'MERGED') {
-                // Older graphs only have the source branch or the receipt. Never
-                // substitute the checkout for an unknown or missing target.
-                const target = node.merged_into ?? graph.integration_branch ?? 'main';
-                effectiveHeadSha = node.merged_sha ?? branchSha ?? rLoaded.data.artifact.identity;
-                if (!/^[0-9a-f]{7,64}$/i.test(effectiveHeadSha) ||
-                    !isCommitAncestor(nodeRepoDir, effectiveHeadSha, resolveBranchSha(nodeRepoDir, canonicalTrunkRef(target)))) {
+              if (node.state === 'MERGED' || node.state === 'MERGE_READY') {
+                const landed = node.state === 'MERGED';
+                const target = (landed ? node.merged_into : node.ready_into) ?? graph.integration_branch ?? 'main';
+                const trunkRef = canonicalTrunkRef(target);
+                if (landed) effectiveHeadSha = node.merged_sha ?? branchSha ?? rLoaded.data.artifact.identity;
+                if ((graph.integration_branch != null && canonicalTrunkRef(graph.integration_branch) !== trunkRef) ||
+                    !matchesReadyCandidate(node, effectiveHeadSha, trunkRef)) {
+                  nodeIssues.push({ code: 'EVIDENCE_STALE', message: 'Task head or target conflicts with the readiness decision.' });
+                }
+                if (landed && (!/^(?:[\da-f]{40}|[\da-f]{64})$/i.test(effectiveHeadSha) ||
+                    !isCommitAncestor(nodeRepoDir, effectiveHeadSha, resolveBranchSha(nodeRepoDir, trunkRef)))) {
                   nodeIssues.push({ code: 'EVIDENCE_STALE', message: `Merged head is not included in trunk "${target}".` });
                 }
               }

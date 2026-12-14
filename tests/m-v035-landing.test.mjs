@@ -114,3 +114,84 @@ test('reconciliation requires the named branch even when a same-name tag survive
   assert.equal(result.reconciled, false);
   assert.ok(result.drifts.some((d) => d.code === 'EVIDENCE_STALE' && /release\/test/.test(d.message)));
 });
+
+test('a different branch containing the candidate cannot replace the declared or ready target', (t) => {
+  const { repoDir, graph, ciData, head, git, read, transition } = candidate(t);
+  git('branch', 'other', head);
+  assert.equal(transition('MERGE_READY').exit, 0);
+  const before = read();
+  const redirected = transition('MERGED', '--trunk', 'other');
+  assert.equal(redirected.exit, 1, JSON.stringify(redirected.report));
+  assert.equal(read(), before);
+  graph.integration_branch = 'main';
+  for (const to of ['MERGE_READY', 'MERGED']) {
+    graph.nodes[0].state = to === 'MERGED' ? 'MERGE_READY' : 'ACCEPTED';
+    const result = transitionTask({ repoDir, graph, id: 'A', to, trunk: 'other', ciData });
+    assert.equal(result.ok, false, to);
+  }
+  Object.assign(graph.nodes[0], { state: 'MERGED', merged_into: 'other', merged_sha: head });
+  assert.equal(reconcileGraph(graph, { repoDir }).reconciled, false);
+});
+
+test('a new head with new passing evidence still needs its own readiness decision', (t) => {
+  const { git, read, transition, sp, proof, write } = candidate(t);
+  assert.equal(transition('MERGE_READY').exit, 0);
+  const before = read();
+  write('next.txt', 'more work\n');
+  git('add', 'next.txt');
+  git('commit', '-m', 'feat: advance the candidate');
+  const newer = proof();
+  write('.stackpowers/receipt.json', JSON.stringify(newer));
+  write('.stackpowers/ci.json', JSON.stringify({ head_sha: newer.artifact.identity, status: 'pass', checks: ['unit'] }));
+  git('checkout', 'main');
+  git('merge', '--ff-only', 'feature');
+  const result = transition('MERGED');
+  assert.equal(result.exit, 1, JSON.stringify(result.report));
+  assert.equal(read(), before);
+  assert.equal(sp('graph', 'reconcile').report.reconciled, false);
+});
+
+test('CLI remembers an explicit ready target across merge, branch removal and trunk advance', (t) => {
+  const { repoDir, git, head, sp, write, read, transition } = candidate(t);
+  git('branch', 'release/test', 'main');
+  const ready = transition('MERGE_READY', '--trunk', 'release/test');
+  assert.equal(ready.exit, 0, JSON.stringify(ready.report));
+  git('checkout', 'release/test');
+  git('merge', '--no-ff', '-m', 'merge: land verified value', 'feature');
+  git('branch', '-d', 'feature');
+  write('next.txt', 'new work on the target\n');
+  git('add', 'next.txt');
+  git('commit', '-m', 'feat: advance the target');
+  git('checkout', 'main');
+  const landed = transition('MERGED');
+  assert.equal(landed.exit, 0, JSON.stringify(landed.report));
+  const saved = JSON.parse(read());
+  assert.equal(saved.nodes[0].merged_into, 'release/test');
+  assert.equal(saved.nodes[0].merged_sha, head);
+  assert.equal(sp('graph', 'reconcile').exit, 0);
+  git('branch', 'feature', 'main');
+  assert.equal(sp('graph', 'reconcile').exit, 0, 'branch reuse must not rewrite the historical head');
+  const shadow = structuredClone(saved);
+  git('branch', 'other', head);
+  shadow.nodes[0].merged_into = 'other';
+  assert.equal(reconcileGraph(shadow, { repoDir }).reconciled, false);
+  saved.nodes[0].ready_sha = git('rev-parse', 'main');
+  assert.equal(reconcileGraph(saved, { repoDir }).reconciled, false);
+});
+
+test('legacy unpinned transitions still support explicit branches, not a conflicting authority', (t) => {
+  const { repoDir, head, graph, ciData, contract, git } = candidate(t);
+  git('checkout', 'main');
+  git('merge', '--ff-only', 'feature');
+  git('update-ref', 'refs/remotes/origin/main', head);
+  graph.nodes[0].state = 'MERGE_READY';
+  for (const trunk of ['main', 'refs/heads/main', 'refs/remotes/origin/main']) {
+    const args = { repoDir, graph, id: 'A', to: 'MERGED', trunk, ciData };
+    const landed = transitionTask(args);
+    assert.equal(landed.ok, true, landed.error);
+    assert.equal(reconcileGraph(landed.graph, { repoDir }).reconciled, true);
+    const denied = transitionTask({ ...args, contract: { ...contract, endpoint: 'merge-ready' } });
+    assert.equal(denied.exitCode, 1);
+    assert.match(denied.error, /E13/);
+  }
+});
