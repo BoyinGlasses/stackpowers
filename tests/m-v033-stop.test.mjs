@@ -156,6 +156,7 @@ test('resume preserves an old blocker instead of silently assigning it to a new 
     [{ revision: 2 }, 'CONTRACT_REVISION_DRIFT'],
     [{ id: 'other-task' }, 'CONTRACT_ID_DRIFT'],
     [{ task_id: 'csv-T2' }, 'TASK_ID_DRIFT'],
+    [{ intent: 'Fix CSV header order' }, 'CONTRACT_INTENT_DRIFT'],
   ]) {
     write('contract.json', { ...contract, ...change });
     const fresh = buildCheckpointFromContext({ contract: { ...contract, ...change }, existingCheckpoint: checkpoint });
@@ -267,6 +268,7 @@ test('Stop rejects ambiguous JSON checkpoint bindings without confusing text or 
     json.replace('"stage":', '"\\u0073tage":"proposed","stage":'),
     JSON.stringify({ ...cp, contract_id: 'other' }),
     JSON.stringify({ ...cp, contract_revision: 2 }),
+    JSON.stringify({ ...cp, original_intent: 'Fix CSV footer order' }),
     'incomplete JSON\n' + fs.readFileSync(file('checkpoint.md'), 'utf8'),
   ]) {
     assert.notEqual(invalid, json);
@@ -286,5 +288,69 @@ test('a repeated receipt revision cannot select the current task', async t => {
   const duplicate = original.replace('"contract_revision":', '"contract_revision":2,"contract_revision":');
   assert.notEqual(duplicate, original);
   fs.writeFileSync(file('receipt.json'), duplicate);
+  assert.equal((await event()).decision, 'block');
+});
+
+for (const source of ['checkpoint', 'receipt']) {
+  test('an explicit ID cannot reuse another intent’s blocked ' + source, async t => {
+    const { cwd, file, write, event, sp } = fixture(t);
+    fs.renameSync(file('contract.json'), file('legacy.json'));
+    const init = (part, out) => sp(0, 'contract', 'init', '--id', 'csv-100',
+      '--prompt', 'Fix CSV export for ' + part, '--out', out).contract;
+    const first = init('header order', 'first.json');
+    const second = init('embedded newlines', 'second.json');
+    assert.equal(first.id, second.id);
+    assert.equal(first.revision, second.revision);
+    assert.notEqual(first.intent_digest, second.intent_digest);
+    write('contract.json', first);
+    if (source === 'checkpoint') {
+      sp(0, 'checkpoint', 'save', '--stage', 'BLOCKED', '--md', '.stackpowers/checkpoint.md');
+    } else {
+      writeMissingInputDriver(cwd);
+      const { receipt } = sp(2, 'verify', 'run', '--contract', '.stackpowers/contract.json',
+        '--driver', 'verify.mjs', '--out', '.stackpowers/runs/r1/receipt.json');
+      assert.equal(receipt.contract_intent_digest, first.intent_digest);
+    }
+    assert.deepEqual(await event(), {});
+    for (const changed of [
+      second, { ...first, intent: undefined }, { ...second, intent_digest: undefined },
+      { ...second, intent_digest: first.intent_digest },
+    ]) {
+      write('contract.json', changed);
+      assert.equal((await event()).decision, 'block');
+      assert.deepEqual(await event('Stop', { stop_hook_active: true }), {});
+    }
+
+    assert.equal(sp(1, 'checkpoint', 'save', '--file', '.stackpowers/invalid.json').saved, false);
+    assert.equal(fs.existsSync(file('invalid.json')), false);
+    write('contract.json', second);
+    if (source === 'checkpoint') {
+      const prior = fs.readFileSync(file('checkpoint.json'));
+      assert.equal(sp(1, 'checkpoint', 'save').saved, false);
+      assert.deepEqual(fs.readFileSync(file('checkpoint.json')), prior);
+      write('contract.json', first);
+      const cp = JSON.parse(prior);
+      write('checkpoint.json', { ...cp, goal_intent: { ...cp.goal_intent, original_intent: undefined } });
+      assert.equal((await event()).decision, 'block');
+      write('contract.json', second);
+      fs.renameSync(file('checkpoint.json'), file('archived.json'));
+      assert.equal((await event()).decision, 'block');
+    } else {
+      const fresh = sp(0, 'checkpoint', 'save', '--file', '.stackpowers/next.json').checkpoint;
+      assert.deepEqual(fresh.verified_state.items, []);
+    }
+    write('contract.json', first);
+    assert.deepEqual(await event(), {});
+  });
+}
+
+test('legacy contracts without an intent still support honest JSON and Markdown handoffs', async t => {
+  const { file, write, contract, event, sp } = fixture(t);
+  write('contract.json', { id: contract.id, revision: 1, endpoint: contract.endpoint });
+  sp(0, 'checkpoint', 'save', '--stage', 'blocked', '--md', '.stackpowers/checkpoint.md');
+  assert.deepEqual(await event(), {});
+  fs.renameSync(file('checkpoint.json'), file('archived.json'));
+  assert.deepEqual(await event(), {});
+  write('contract.json', contract);
   assert.equal((await event()).decision, 'block');
 });

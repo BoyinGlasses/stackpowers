@@ -1176,13 +1176,14 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
 
     // A handoff can pause only its own task, never count as proof. Prefer
     // the canonical JSON even when invalid: an older Markdown twin may linger.
-    const { loadCheckpoint, matchesTaskBinding, parseHandoffJson } = await import('../tools/lib/checkpoint.mjs');
+    const { loadCheckpoint, matchesCheckpointTask, matchesReceiptTask, parseHandoffJson } =
+      await import('../tools/lib/checkpoint.mjs');
     const cpPath = path.join(repoRoot, '.stackpowers', 'checkpoint.json');
     const loaded = loadCheckpoint({
       filePath: fs.existsSync(cpPath) ? cpPath : path.join(repoRoot, '.stackpowers', 'checkpoint.md'),
     });
     if (loaded.valid && loaded.checkpoint.implementation_status.stage === 'blocked' &&
-        matchesTaskBinding(loaded.checkpoint.goal_intent, contract)) {
+        matchesCheckpointTask(loaded.checkpoint.goal_intent, contract)) {
       return allowPayload;
     }
 
@@ -1216,7 +1217,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
     // and task binding without requiring or granting PASS freshness.
     if (receipt?.verdict === 'BLOCKED') {
       const { validateReceipt } = await import('../tools/lib/evidence.mjs');
-      if (matchesTaskBinding(receipt, contract) &&
+      if (matchesReceiptTask(receipt, contract) &&
           validateReceipt(receipt, { baseDir: resolveReceiptBaseDir(receiptPath, repoRoot) }).valid) {
         return allowPayload;
       }

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { hasValidIntentBinding, matchesReceiptIntent } from './contract-identity.mjs';
 
 export const REQUIRED_CHECKPOINT_FIELDS = [
   'goal_intent',
@@ -33,14 +34,28 @@ function isNonEmptyString(v) {
   return typeof v === 'string' && v.trim().length > 0;
 }
 
-// The stored contract ID and revision identify a task. An explicit subtask
+// The stored ID and revision are necessary but not sufficient. A subtask
 // narrows that binding; never infer one from a host session or a ledger.
-export function matchesTaskBinding(binding, contract) {
+function matchesTaskBinding(binding, contract) {
   return isNonEmptyString(contract?.id) && binding?.contract_id === contract.id &&
     Number.isSafeInteger(contract.revision) && contract.revision >= 1 &&
     binding.contract_revision === contract.revision &&
     (contract.task_id === undefined || isNonEmptyString(contract.task_id)) &&
     binding.task_id === contract.task_id;
+}
+
+function matchesCheckpointIntent(goal, contract) {
+  // A checkpoint already stores the original text. Legacy contracts may omit it.
+  return hasValidIntentBinding(contract) &&
+    (contract.intent === undefined || goal.original_intent === contract.intent);
+}
+
+export function matchesCheckpointTask(goal, contract) {
+  return matchesTaskBinding(goal, contract) && matchesCheckpointIntent(goal, contract);
+}
+
+export function matchesReceiptTask(receipt, contract) {
+  return matchesTaskBinding(receipt, contract) && matchesReceiptIntent(receipt, contract);
 }
 
 function normalizeStageInput(stage) {
@@ -166,7 +181,7 @@ export function validateCheckpoint(checkpoint) {
           message: 'goal_intent.contract_id must be a non-empty string when present',
         });
       }
-      for (const field of ['contract_id', 'contract_revision', 'task_id']) {
+      for (const field of ['contract_id', 'contract_revision', 'task_id', 'original_intent']) {
         if (checkpoint[field] !== undefined && checkpoint[field] !== g[field]) {
           errors.push({ code: 'E08_BAD_FIELD', field, message: 'Conflicting ' + field + ' outside goal_intent' });
         }
@@ -842,7 +857,7 @@ function discoverReceiptsInRepo(repoDir, contract) {
     if (!fs.existsSync(receiptPath)) continue;
     try {
       const receipt = parseHandoffJson(fs.readFileSync(receiptPath, 'utf8'));
-      if (contract && !matchesTaskBinding(receipt, contract)) continue;
+      if (contract && !matchesReceiptTask(receipt, contract)) continue;
       if (
         isNonEmptyString(receipt.scenario) &&
         isNonEmptyString(receipt.command) &&
@@ -878,7 +893,7 @@ export function buildCheckpointFromContext({
 } = {}) {
   const git = probeGitState(repoDir);
   const existing = existingCheckpoint && validateCheckpoint(existingCheckpoint).valid &&
-    (!contract || matchesTaskBinding(existingCheckpoint.goal_intent, contract)) ? existingCheckpoint : {};
+    (!contract || matchesCheckpointTask(existingCheckpoint.goal_intent, contract)) ? existingCheckpoint : {};
 
   const contractAuthority = contract
     ? typeof contract.authority === 'string'
@@ -1131,10 +1146,13 @@ export function saveCheckpoint({
   // An import must agree with both the declared contract and every destination,
   // including when --in omits --contract and is just converting file formats.
   const goal = checkpoint.goal_intent;
-  const binding = contract ?? { id: goal.contract_id, revision: goal.contract_revision, task_id: goal.task_id };
-  if (contract && (inputCheckpoint || inputPath) && !matchesTaskBinding(goal, contract)) return refuse(outAbs);
+  const binding = contract ?? {
+    id: goal.contract_id, revision: goal.contract_revision, task_id: goal.task_id, intent: goal.original_intent,
+  };
+  if (contract && (inputCheckpoint || inputPath || contract.intent_digest !== undefined) &&
+      !matchesCheckpointTask(goal, contract)) return refuse(outAbs);
   for (const previous of destinations) {
-    if (!matchesTaskBinding(previous.checkpoint.goal_intent, binding)) return refuse(previous.file);
+    if (!matchesCheckpointTask(previous.checkpoint.goal_intent, binding)) return refuse(previous.file);
   }
 
   if (!dryRun) {
@@ -1334,6 +1352,13 @@ export function reconcileCheckpoint({
         expected: contract.task_id ?? null,
         actual: cp.goal_intent.task_id ?? null,
         message: 'Checkpoint task_id does not match the active task',
+      });
+    }
+    if (!matchesCheckpointIntent(cp.goal_intent, contract)) {
+      drift.push({
+        code: 'CONTRACT_INTENT_DRIFT',
+        field: 'goal_intent.original_intent',
+        message: 'Checkpoint original intent does not match the active contract or its declared digest',
       });
     }
     if (!Number.isSafeInteger(contract.revision) || cp.goal_intent.contract_revision !== contract.revision) {
