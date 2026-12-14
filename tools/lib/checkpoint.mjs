@@ -33,6 +33,16 @@ function isNonEmptyString(v) {
   return typeof v === 'string' && v.trim().length > 0;
 }
 
+// The stored contract ID and revision identify a task. An explicit subtask
+// narrows that binding; never infer one from a host session or a ledger.
+export function matchesTaskBinding(binding, contract) {
+  return isNonEmptyString(contract?.id) && binding?.contract_id === contract.id &&
+    Number.isSafeInteger(contract.revision) && contract.revision >= 1 &&
+    binding.contract_revision === contract.revision &&
+    (contract.task_id === undefined || isNonEmptyString(contract.task_id)) &&
+    binding.task_id === contract.task_id;
+}
+
 function normalizeStageInput(stage) {
   if (!isNonEmptyString(stage)) return stage;
   const lower = stage.trim().toLowerCase();
@@ -155,6 +165,9 @@ export function validateCheckpoint(checkpoint) {
           field: 'goal_intent.contract_id',
           message: 'goal_intent.contract_id must be a non-empty string when present',
         });
+      }
+      if (g.task_id !== undefined && !isNonEmptyString(g.task_id)) {
+        errors.push({ code: 'E08_BAD_FIELD', field: 'goal_intent.task_id', message: 'task_id must be a non-empty string when present' });
       }
       if (!Number.isInteger(g.contract_revision) || g.contract_revision < 1) {
         errors.push({
@@ -527,6 +540,7 @@ export function serializeCheckpointMarkdown(checkpoint) {
     '## 1. Goal / Original Intent / Contract Revision',
     `- **Goal:** ${escInlineText(g.goal ?? '')}`,
     `- **Original Intent:** ${escInlineText(g.original_intent ?? '')}`,
+    ...(g.task_id !== undefined ? [`- **Task ID:** \`${escInlineText(g.task_id)}\``] : []),
     `- **Contract ID / Revision:** ${contractIdStr} (rev \`${g.contract_revision ?? 1}\`)`,
     '',
     '## 2. Non-Goals, Invariants & Current Authority',
@@ -644,6 +658,8 @@ export function parseCheckpointMarkdown(markdown) {
     original_intent: readProseField(1, 'Original Intent'),
     contract_revision: contractMatch ? Number(contractMatch[2]) : 1,
   };
+  const taskId = readField(1, 'Task ID');
+  if (taskId) goalIntent.task_id = unescInlineText(stripTicks(taskId));
   if (contractMatch && contractMatch[1] !== '(none)') {
     goalIntent.contract_id = escapedContractMatch
       ? contractMatch[1].replace(/\\(.)/g, (_, ch) => {
@@ -905,6 +921,8 @@ export function buildCheckpointFromContext({
     original_intent: contract?.intent || existing.goal_intent?.original_intent || 'Complete authorized task',
     contract_revision: contract?.revision ?? existing.goal_intent?.contract_revision ?? 1,
   };
+  const taskId = contract ? contract.task_id : existing.goal_intent?.task_id;
+  if (taskId !== undefined) goalIntent.task_id = taskId;
   if (contract?.id || existing.goal_intent?.contract_id) {
     goalIntent.contract_id = contract?.id || existing.goal_intent?.contract_id;
   }

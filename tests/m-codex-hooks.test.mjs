@@ -118,6 +118,12 @@ test('Codex-only package runs native hook fixtures without Claude bootstrap', as
     assert.match(verdict.reason, /no evidence receipt/i);
     assert.deepEqual(run('Stop', { stop_hook_active: true }), {});
     write('checkpoint.json', { implementation_status: { stage: 'BLOCKED' } });
+    assert.equal(run('Stop').decision, 'block');
+    fs.renameSync(path.join(state, 'checkpoint.json'), path.join(state, 'unbound.json'));
+    contract('implement-and-verify', { revision: 1 });
+    execFileSync(process.execPath, [
+      path.join(plugin, 'bin', 'sp.mjs'), 'checkpoint', 'save', '--stage', 'BLOCKED', '--repo', workspace, '--json',
+    ], { cwd: workspace });
     assert.deepEqual(run('Stop'), {});
   });
   await t.test('validator rejects extra bootstrap and alternate Windows commands', () => {
