@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { checkPremiseLoop } from '../tools/lib/gate.mjs';
 import { verifyVariant } from '../fixtures/mini-app-csv/verify/run-verify.mjs';
 import { filterAndExportCsv } from '../fixtures/mini-app-csv/variants/false-green/src/csv-export.mjs';
 import { makeTempDir, readJson, runSp, writeJson } from './e2e/_helpers.mjs';
@@ -58,4 +59,37 @@ test('E03: two failed repairs stop a third patch even with a genuine CSV FAIL re
   const replan = evaluate([...twice, probe]);
   assert.equal(replan.action_required, 'discard-false-premise-and-replan');
   assert.equal(replan.violations[1].code, 'E03_SAME_PREMISE_LOOP');
+});
+
+test('E03: only a matching, conclusive premise test clears a triggered lock', () => {
+  const passed = { ...failed, verdict: 'PASS' };
+  for (const entry of [passed, { ...passed, type: 'premise_test', gate: 'unit' },
+    { ...probe, verdict: 'INCONCLUSIVE', premise_holds: true },
+    { ...probe, verdict: 'BLOCKED', premise_holds: true }]) {
+    assert.equal(checkPremiseLoop([...twice, entry]).action_required, 'attack-the-premise');
+  }
+  assert.equal(checkPremiseLoop([failed, passed, failed]).blocked, false);
+  for (const entry of [{ ...passed, type: 'premise_test' }, { ...passed, attack_the_premise: true },
+    { gate: failed.gate, premise: failed.premise, premise_tested: true, premise_holds: true }]) {
+    assert.equal(checkPremiseLoop([...twice, entry]).blocked, false);
+  }
+});
+
+test('E03: a false premise requires a new plan, not another retry or a contradictory PASS', () => {
+  const yes = { ...probe, verdict: 'PASS' };
+  for (const events of [[{ ...yes, premise_holds: false }], [{ ...probe, premise_holds: true }],
+    [probe, failed], [probe, { ...failed, verdict: 'PASS' }], [probe, yes]]) {
+    assert.equal(checkPremiseLoop([...twice, ...events]).action_required, 'discard-false-premise-and-replan');
+  }
+});
+
+test('E03: gate and premise are separate keys, and resolving one pair cannot erase another', () => {
+  const other = { ...failed, premise: 'wrong-arguments' };
+  const resolved = { ...other, type: 'premise_test', verdict: 'PASS' };
+  const remaining = checkPremiseLoop([...twice, other, other, resolved]);
+  assert.equal(remaining.premise, failed.premise);
+  assert.equal(remaining.failed_attempts, 2);
+  assert.equal(checkPremiseLoop([...twice, probe, other, other]).action_required, 'discard-false-premise-and-replan');
+  const distinct = [{ ...failed, gate: 'csv::cli' }, { ...failed, gate: 'csv', premise: 'cli::cli-uses-helper' }];
+  assert.equal(checkPremiseLoop(distinct).blocked, false);
 });
