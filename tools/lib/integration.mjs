@@ -76,7 +76,7 @@ function shasMatch(actual, expected) {
     && actual.trim().toLowerCase() === expected.trim().toLowerCase();
 }
 
-export function evaluateCiStatus(ciData, { expectedSha = null } = {}) {
+export function evaluateCiStatus(ciData, { expectedSha = null, requireChecks = false } = {}) {
   if (ciData === null || ciData === undefined) {
     return {
       ci_status: 'unavailable',
@@ -133,7 +133,12 @@ export function evaluateCiStatus(ciData, { expectedSha = null } = {}) {
     }
 
     if (item && typeof item === 'object') {
-      const name = String(item.name || item.check || item.id || 'unnamed-check');
+      const identity = item.name || item.check || item.id;
+      if (requireChecks && !isNonEmptyString(identity) && !Number.isInteger(identity)) {
+        unknownChecks.push('unnamed-check');
+        continue;
+      }
+      const name = String(identity || 'unnamed-check');
       const rawState = item.status ?? item.conclusion ?? item.state ?? null;
       const st = normalizeCheckStatus(rawState);
       normalizedChecks.push({ name, status: st || 'unknown', ...(item.workflow ? { workflow: item.workflow } : {}) });
@@ -219,7 +224,7 @@ export function evaluateCiStatus(ciData, { expectedSha = null } = {}) {
     };
   }
 
-  if (topStatus === 'pass' || (passedChecks.length > 0 && topStatus === null)) {
+  if (passedChecks.length > 0 || (!requireChecks && topStatus === 'pass')) {
     return {
       ci_status: 'pass',
       ci_passed: true,
@@ -234,7 +239,7 @@ export function evaluateCiStatus(ciData, { expectedSha = null } = {}) {
     ci_passed: false,
     ...shaFields,
     checks: normalizedChecks,
-    blockers: ['CI report contains neither status nor checks'],
+    blockers: [requireChecks ? 'Required CI checks are unavailable (E10).' : 'CI report contains neither status nor checks'],
   };
 }
 
@@ -971,16 +976,17 @@ export function checkIntegration({
   }
 
   // CI check & Forge availability honesty (E10, E26, E07/E32 SHA freshness)
+  const requireChecks = resolvedContract?.verification?.require_ci === true;
   const effectiveRequireCi =
     Boolean(requireCi) ||
     ciLoaded.ciData !== null ||
     isNonEmptyString(ciPath) ||
     Boolean(pr !== null && pr !== undefined && String(pr).trim() !== '') ||
-    (typeof resolvedContract?.verification === 'object' && resolvedContract?.verification?.require_ci === true);
+    requireChecks;
   // A file may supplement a live probe, never replace or certify it.
   const reports = livePrReport ? [liveCiData] : [];
   if (!livePrReport || ciData != null || isNonEmptyString(ciPath)) reports.push(ciLoaded.ciData);
-  const evaluations = reports.map((data) => evaluateCiStatus(data, { expectedSha: resolvedPrSha }));
+  const evaluations = reports.map((data) => evaluateCiStatus(data, { expectedSha: resolvedPrSha, requireChecks }));
   const ciEval = evaluations.find((e) => e.ci_status === 'fail')
     ?? evaluations.find((e) => e.ci_status === 'unavailable')
     ?? evaluations.find((e) => e.ci_status === 'pending')

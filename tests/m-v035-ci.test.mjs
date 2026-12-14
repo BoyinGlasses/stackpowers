@@ -109,3 +109,26 @@ test('E26: only distinct completed attempts of the same workflow run supersede a
     assert.equal(result.ci_passed, false);
   }
 });
+
+test('E10: a green summary cannot substitute for missing required checks', (t) => {
+  const { check } = candidate(t);
+  for (const result of [
+    check({ statusCheckRollup: [] }),
+    check({}, { checks: [] }),
+    check({}, { checks: undefined }),
+    check({}, { checks: [' '] }),
+  ]) {
+    assert.equal(result.exitCode, 2, JSON.stringify(result));
+    assert.equal(result.ready, false);
+    assert.equal(result.ci_status, 'unavailable');
+    assert.equal(result.ci_passed, false);
+  }
+});
+
+test('E10: a required check cannot stay anonymous in a report', (t) => {
+  const { check } = candidate(t);
+  const result = check({}, { checks: [{ status: 'pass' }] });
+  assert.equal(result.ready, false);
+  assert.equal(result.ci_passed, false);
+  assert.match(result.blockers.join(' '), /unnamed-check/);
+});
