@@ -181,6 +181,18 @@ test('review: contract and task owners cannot approve even via fallback', async 
   assert.equal(read().nodes[0].state, 'ACCEPTED');
 });
 
+test('review: claiming a task never discards malformed owner history', async (t) => {
+  const { options, task, save, read } = fixture(t);
+  for (const owner_history of ['auditor', [null], [' ']]) {
+    task.owner_history = owner_history;
+    save();
+    const result = await execSwarmTask({ ...options, mockHandler: writeTotal });
+    assert.equal(result.status, 'BLOCKED', JSON.stringify(result));
+    assert.deepEqual(read().nodes[0], task);
+    assert.equal(fs.existsSync(options.worktreeRoot), false);
+  }
+});
+
 test('review: missing task or malformed declared owners block independent review', async (t) => {
   const { options, read } = fixture(t);
   const worker = await execSwarmTask({ ...options, mockHandler: writeTotal });

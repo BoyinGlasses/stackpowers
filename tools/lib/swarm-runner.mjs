@@ -393,6 +393,10 @@ function claimBlocked(taskId, error = 'Task is already running or the worker cla
   return { ok: false, exitCode: 1, status: 'BLOCKED', code: 'WORKER_CLAIM_BLOCKED', task_id: taskId, error };
 }
 
+function hasValidOwnerHistory({ owner_history: history = [] }) {
+  return Array.isArray(history) && history.every(isNonEmptyString);
+}
+
 function ownsClaim(node, claim) {
   return node?.state === 'RUNNING' && node.owner === claim.actor && node.branch === claim.node.branch &&
     node.worker_dispatch_id === claim.id;
@@ -412,6 +416,9 @@ function moveWorker(claim, to, reason, evidenceRef = null) {
         : !ownsClaim(current, claim))) {
         throw new Error('Worker claim is busy or stale');
       }
+      if (starting && !hasValidOwnerHistory(current)) {
+        throw new Error('Cannot claim a task with invalid owner history');
+      }
       transition = transitionTask({
         graph: latest, dryRun: true, id: node.id, owner: actor, to, reason, evidenceRef,
         baseDir: repoDir, repoDir: starting ? null : repoDir,
@@ -421,7 +428,7 @@ function moveWorker(claim, to, reason, evidenceRef = null) {
       if (starting) {
         target.worker_dispatch_id = id;
         target.evidence_ref = null;
-        target.owner_history = [...new Set([...(Array.isArray(target.owner_history) ? target.owner_history : []), actor])];
+        target.owner_history = [...new Set([...(target.owner_history ?? []), actor])];
       } else {
         delete target.worker_dispatch_id;
       }
@@ -863,17 +870,15 @@ export async function execSwarmTask({
     }
 
     const independentRequired = contract?.verification?.independent_required !== false;
-    const { owner_history: ownerHistory = [] } = node;
     const malformedOwner = [contract?.owner, contract?.authority?.owner]
       .some((id) => id !== undefined && !isNonEmptyString(id));
-    if (independentRequired && (!isNonEmptyString(node.owner) || malformedOwner ||
-        !Array.isArray(ownerHistory) || !ownerHistory.every(isNonEmptyString))) {
+    if (independentRequired && (!isNonEmptyString(node.owner) || malformedOwner || !hasValidOwnerHistory(node))) {
       return { ok: false, exitCode: 2, status: 'BLOCKED', task_id: taskId,
         code: 'E05_OWNER_UNKNOWN', error: 'Cannot establish independent review with missing or invalid owner records' };
     }
     const forbiddenReviewers = [
       node.owner,
-      ...(Array.isArray(ownerHistory) ? ownerHistory : []),
+      ...(Array.isArray(node.owner_history) ? node.owner_history : []),
       ...resolveContractOwners(contract),
       'orchestrator',
     ];
