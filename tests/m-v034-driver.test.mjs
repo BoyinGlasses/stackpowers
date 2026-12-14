@@ -66,3 +66,43 @@ test('E06: real CSV drivers prove only their own invocation in either map order'
     assert.equal(fs.existsSync(out), false);
   }
 });
+
+for (const [reason, negative] of [
+  ['setup error', 'throw new Error("cannot load CSV fixture");'],
+  ['unexplained exit', 'process.exit(1);'],
+  ['conflicting PASS', 'console.log(JSON.stringify({ verdict: "PASS" })); process.exit(1);'],
+  ['blocked setup', 'console.log(JSON.stringify({ verdict: "BLOCKED" })); process.exit(2);'],
+]) {
+  test('E19/E31: a negative control cannot calibrate on ' + reason, (t) => {
+    const dir = makeTempDir('sp-csv-calibration-', { t });
+    fs.writeFileSync(path.join(dir, 'bad.csv'), 'name,id\nAlice, Jr.,1\n');
+    fs.writeFileSync(path.join(dir, 'driver.mjs'), [
+      'if (process.env.SP_NEGATIVE_CONTROL_PATH) { ' + negative + ' }',
+      'console.log(JSON.stringify({ verdict: "PASS" }));',
+    ].join('\n'));
+    const res = runSp(['verify', 'run', '--repo', dir, '--driver', 'driver.mjs',
+      '--negative-control', 'bad.csv', '--json']);
+    assert.equal(res.json.driver_exit_status, 0);
+    assert.equal(res.json.negative_control_caught, false);
+    assert.equal(res.status, 2);
+    assert.equal(res.json.verdict, reason === 'blocked setup' ? 'BLOCKED' : 'INCONCLUSIVE');
+    assert.equal(res.json.receipt.verdict, res.json.verdict);
+  });
+}
+
+test('E19: retain the real negative observation, not just the exit code', (t) => {
+  const dir = makeTempDir('sp-csv-rejection-', { t });
+  copyRepoSubset(dir, ['fixtures/mini-app-csv', 'tools']);
+  fs.writeFileSync(path.join(dir, 'driver.mjs'), [
+    "import { verifyVariant } from './fixtures/mini-app-csv/verify/run-verify.mjs';",
+    "const variant = process.env.SP_NEGATIVE_CONTROL_PATH ? 'false-green' : 'positive';",
+    'const result = verifyVariant({ variant });',
+    'console.log(JSON.stringify(result));',
+    'process.exitCode = result.exitCode;',
+  ].join('\n'));
+  const res = runSp(['verify', 'run', '--repo', dir, '--driver', 'driver.mjs',
+    '--negative-control', 'fixtures/mini-app-csv/variants/false-green/bin/csv-export.mjs', '--json']);
+  assert.equal(res.status, 0, res.stderr || res.stdout);
+  assert.equal(res.json.negative_control_caught, true);
+  assert.match(fs.readFileSync(res.json.log_path, 'utf8'), /negative_observed=unit=true, cli=false, scopeClean=true .*CLI CSV mismatch/);
+});

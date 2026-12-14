@@ -355,6 +355,8 @@ export function runVerifier({
   const driverOutcome = interpretChildResult(driverProc);
 
   // Phase 3: Negative control calibration (Mode A — driver must catch negative control itself)
+  let overallVerdict = driverOutcome.verdict;
+  let overallExitCode = driverOutcome.exitCode;
   let negativeControlCaught = null;
   let negDetails = '';
   if (absNeg) {
@@ -367,21 +369,25 @@ export function runVerifier({
     });
     const negRun = spawnSync(negInv.command, negInv.args, {
       cwd: execCwd,
-      env: { ...process.env, SP_NEGATIVE_CONTROL_PATH: absNeg },
+      env: { ...childEnv, SP_NEGATIVE_CONTROL_PATH: absNeg },
       encoding: 'utf8',
       shell: false,
       timeout: timeoutMs,
     });
-    const out1 = interpretChildResult(negRun);
-    negativeControlCaught = out1.verdict === 'FAIL' || out1.exitCode === 1;
-    negDetails = `negative_control mode=driver-arg exit=${out1.status} verdict=${out1.verdict} caught=${negativeControlCaught}`;
-  }
-
-  let overallVerdict = driverOutcome.verdict;
-  let overallExitCode = driverOutcome.exitCode;
-  if (absNeg && negativeControlCaught === false && overallVerdict === 'PASS') {
-    overallVerdict = 'FAIL';
-    overallExitCode = 1;
+    const neg = interpretChildResult(negRun);
+    // A setup exception also exits 1. Require an explicit rejection or a native
+    // assertion failure from an existing Node driver, never just a nonzero exit.
+    const assertion = negInv.runtime === 'node' && !neg.parsedJson && /^AssertionError \[ERR_ASSERTION\]/m.test(negRun.stderr);
+    negativeControlCaught = negRun.status === 1 && (neg.parsedJson?.verdict === 'FAIL' || assertion);
+    negDetails = `negative_control mode=driver-arg exit=${neg.status} verdict=${neg.verdict} caught=${negativeControlCaught}`;
+    const observed = neg.parsedJson?.receipt?.observed ?? neg.parsedJson?.observed;
+    if (typeof observed === 'string') negDetails += '\nnegative_observed=' + sanitizeSecrets(observed);
+    if (!negativeControlCaught && overallVerdict === 'PASS') {
+      // A clean pass on broken input disproves the verifier. A broken run does not.
+      overallVerdict = neg.verdict === 'BLOCKED' ? 'BLOCKED' : 'INCONCLUSIVE';
+      if (neg.verdict === 'PASS') overallVerdict = 'FAIL';
+      overallExitCode = overallVerdict === 'FAIL' ? 1 : 2;
+    }
   }
 
   // A successful single-purpose driver establishes its mapped feature. A shared
@@ -481,7 +487,7 @@ export function runVerifier({
     ? `sha256:${crypto.createHash('sha256').update(JSON.stringify({ command: effectiveDriverArg, args: baseExtraArgs })).digest('hex')}`
     : null;
   const expectedStr = absNeg
-    ? 'Positive driver exits 0 with PASS and negative control fails (non-zero)'
+    ? 'Positive driver exits 0 with PASS and rejects the negative control (FAIL or assertion, exit 1)'
     : 'Positive driver exits 0 with PASS';
   const observedStr = survivalError
     ? survivalError
