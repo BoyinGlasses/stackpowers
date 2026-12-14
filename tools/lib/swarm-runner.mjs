@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { isDeepStrictEqual } from 'node:util';
 import { generateBudgetReport } from './budget.mjs';
 import { compileBrief, truncateUtf8 } from './context-compiler.mjs';
 import { isDeferredWorkPath, normalizePosix, pathMatchesAllowed } from './diff-core.mjs';
@@ -17,7 +18,7 @@ import {
 } from './dispatch.mjs';
 import { AUTO_LINKED_DEP_DIRS, checkFreshness, isAutoLinkedWorktreeDep, resolveContractOwners, resolveGitHead, validateReceipt } from './evidence.mjs';
 import { checkPremiseLoop } from './gate.mjs';
-import { endpointRank, postMergeAudit, resolveAuthority, shipStack } from './integration.mjs';
+import { endpointRank, evaluateCiStatus, parseCiReport, postMergeAudit, resolveAuthority, shipStack } from './integration.mjs';
 import {
   isProcessAlive,
   readNdjsonSafe,
@@ -1808,7 +1809,7 @@ export function steerSwarmTask({
 
 // MERGED nodes resolve proof from the integration repository. Keep receipt
 // bytes and relative references intact; never replace evidence from another run.
-function retainWorkerEvidence(repoDir, node, expectedSha) {
+function retainWorkerEvidence(repoDir, node, expectedSha, { inspectOnly = false } = {}) {
   const dest = fs.realpathSync(repoDir);
   const source = node.worktree ? fs.realpathSync(path.resolve(repoDir, node.worktree)) : dest;
   if (node.worktree && isInsideDir(source, dest)) throw new Error('Expected a separate worker worktree');
@@ -1826,7 +1827,7 @@ function retainWorkerEvidence(repoDir, node, expectedSha) {
       !validateReceipt(receipt, { baseDir: source }).pass_eligible) {
     throw new Error('Missing valid PASS proof for the exact slice commit');
   }
-  if (source === dest) return receipt;
+  if (inspectOnly || source === dest) return receipt;
 
   // Publish referenced files first. Only a verified receipt can make this
   // copy discoverable by reconciliation after the source worktree disappears.
@@ -1877,19 +1878,21 @@ export function mergeSwarm({
   }
 
   const contractRes = loadControlPlaneContract(absRepo, graph, null);
-  if (!contractRes.ok) return { ok: false, exitCode: 2, error: contractRes.error };
+  if (!contractRes.ok || !contractRes.contract) {
+    return { ok: false, exitCode: 2, error: contractRes.error || 'Missing control-plane contract' };
+  }
 
   // Enforce E13 authority before performing any git merge
   const authRes = resolveAuthority({ authority, contract: contractRes.contract });
   if (!authRes.ok) return { ok: false, exitCode: 2, error: authRes.error };
-  if (authRes.allowed_endpoint !== 'merged' && authRes.allowed_endpoint !== 'deployed') {
+  if (!authRes.contract_authority || endpointRank(authRes.allowed_endpoint) < endpointRank('merged')) {
     return {
       ok: false,
       exitCode: 2,
       status: 'BLOCKED',
       code: 'E13_MERGE_NOT_AUTHORIZED',
-      allowed_endpoint: authRes.allowed_endpoint,
-      error: `E13: Merge blocked — authorized endpoint is "${authRes.allowed_endpoint}", not "merged"`,
+      allowed_endpoint: authRes.contract_authority ? authRes.allowed_endpoint : null,
+      error: 'E13: Both the graph contract and the requested authority must allow merge',
     };
   }
 
@@ -1910,12 +1913,11 @@ export function mergeSwarm({
   const branchCheck = validateGitBranchRef(absRepo, targetRef.slice('refs/heads/'.length));
   if (!branchCheck.ok) return { ok: false, exitCode: 2, error: branchCheck.error };
 
-  // Delegate topological ordering, E09 conflict checks, and receipt verification to integration.mjs:shipStack!
-  const effectiveCiData =
-    ciData ||
-    (!ciPath && contractRes.contract?.verification?.require_ci === false
-      ? { status: 'pass', checks: [{ name: 't0-local-verifier', status: 'pass' }] }
-      : null);
+  // A local opt-out skips CI, never supplies a passing CI check to a stricter slice.
+  const graphCi = contractRes.contract.verification?.require_ci;
+  const report = parseCiReport(ciData ?? ciPath, absRepo);
+  if (!report.ok) return { ok: false, exitCode: 2, status: 'BLOCKED', error: report.error };
+  const effectiveCiData = report.ciData;
   const shipRes = shipStack({
     graph,
     graphPath: absGraph,
@@ -1923,6 +1925,7 @@ export function mergeSwarm({
     trunk: branchCheck.value,
     endpoint: 'merged',
     authority: 'merged',
+    requireCi: graphCi !== false,
     ciPath,
     ciData: effectiveCiData,
   });
@@ -1951,6 +1954,41 @@ export function mergeSwarm({
     }
   }
   const { merge_order, pending } = shipRes;
+  if (merge_order.length && graphCi === true && !evaluateCiStatus(effectiveCiData, { requireChecks: true }).ci_passed) {
+    return { ok: false, exitCode: 2, status: 'BLOCKED', code: 'E26_REQUIRED_CI',
+      error: 'The graph requires named passing CI checks' };
+  }
+
+  // A worker snapshot cannot grant more than the control-plane agreement.
+  // Bind that same agreement to audit and both transitions after checkout.
+  const byId = new Map(graph.nodes.map((node) => [node.id, node]));
+  const candidates = new Map();
+  for (const { id } of merge_order) {
+    const node = byId.get(id);
+    const active = loadControlPlaneContract(absRepo, graph, node);
+    const grant = resolveAuthority({ contract: active.contract });
+    if (!active.ok || !grant.ok || endpointRank(grant.allowed_endpoint) < endpointRank('merged')) {
+      return { ok: false, exitCode: 1, status: 'BLOCKED', code: 'E13_MERGE_NOT_AUTHORIZED',
+        blocked_task: id, error: active.error || grant.error || 'Control-plane contract does not authorize merge' };
+    }
+    if (node.worktree) {
+      const worker = loadControlPlaneContract(path.resolve(absRepo, node.worktree), graph, node);
+      if (fs.existsSync(worker.path) && (!worker.ok || !isDeepStrictEqual(worker.contract, active.contract))) {
+        return { ok: false, exitCode: 1, status: 'BLOCKED', code: 'E07_STALE_CONTRACT',
+          blocked_task: id, error: 'Worker and control-plane contracts disagree' };
+      }
+    }
+    // A readiness-equivalent proof is not necessarily retainable for this
+    // exact Git head. Check the entire batch without copying any files.
+    const head = runGit(absRepo, ['show-ref', '--verify', '--hash', `refs/heads/${node.branch}`]).stdout;
+    try {
+      retainWorkerEvidence(absRepo, node, head, { inspectOnly: true });
+    } catch (err) {
+      return { ok: false, exitCode: 1, status: 'BLOCKED', code: 'EVIDENCE_RETENTION_FAILED',
+        blocked_task: id, merged: [], error: err.message };
+    }
+    candidates.set(id, { contract: active.contract, head });
+  }
 
   if (dryRun) {
     return {
@@ -1976,13 +2014,14 @@ export function mergeSwarm({
   }
 
   const merged = [];
-  const byId = new Map(graph.nodes.map((node) => [node.id, node]));
   for (const { id } of merge_order) {
     const node = byId.get(id);
+    const { contract, head } = candidates.get(id);
     const wtPath = node.worktree;
     const nodeBranchSha = runGit(absRepo, ['show-ref', '--verify', '--hash', `refs/heads/${node.branch}`]).stdout;
     let receiptObj;
     try {
+      if (nodeBranchSha !== head) throw new Error('Slice head changed after preflight');
       receiptObj = retainWorkerEvidence(absRepo, node, nodeBranchSha);
     } catch (err) {
       return { ok: false, exitCode: 1, status: 'BLOCKED', code: 'EVIDENCE_RETENTION_FAILED',
@@ -2008,7 +2047,7 @@ export function mergeSwarm({
       trunk: branchCheck.value,
       mergeSha: nodeBranchSha,
       receipt: receiptObj,
-      contract: contractRes.contract,
+      contract,
       owner: node.owner,
       ownerHistory: node.owner_history,
     });
@@ -2032,7 +2071,7 @@ export function mergeSwarm({
         owner: node.owner,
         branch: node.branch,
         worktree: wtPath,
-        contract: contractRes.contract,
+        contract,
         receipt: receiptObj,
         ciPath,
         ciData: effectiveCiData,
@@ -2058,7 +2097,7 @@ export function mergeSwarm({
       owner: node.owner,
       branch: node.branch,
       worktree: wtPath,
-      contract: contractRes.contract,
+      contract,
       receipt: receiptObj,
       ciPath,
       ciData: effectiveCiData,

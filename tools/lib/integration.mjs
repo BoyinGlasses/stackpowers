@@ -1223,6 +1223,7 @@ export function shipStack({
   authority = null,
   ciPath = null,
   ciData = null,
+  requireCi = true,
   baseDir = null,
 } = {}) {
   if (!graph || !Array.isArray(graph.nodes)) {
@@ -1467,6 +1468,7 @@ export function shipStack({
           authority,
           ciPath,
           ciData,
+          requireCi,
           contractPath: contractRefRes.ok ? contractRefRes.path : null,
           receiptPath: receiptRefRes.ok ? receiptRefRes.path : null,
           baseDir: targetRepoDir || resolvedBase,

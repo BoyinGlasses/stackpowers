@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { runVerifier } from '../tools/lib/verifier-runner.mjs';
-import { buildContractFixture, makeTempGitRepo, readJson, runSp, writeJson } from './e2e/_helpers.mjs';
+import { buildContractFixture, makeTempDir, makeTempGitRepo, readJson, runSp, writeJson } from './e2e/_helpers.mjs';
 
 // Both branches have genuine, different, verified commits. Only A is accepted.
 // The offline CI file simulates forge checks; no remote or live model is used.
@@ -306,4 +306,128 @@ test('E32: stale, incomplete or redirected readiness on B blocks even A before c
       assert.deepEqual(readJson(graphPath), graph);
     }
   }
+});
+
+test('E13: a worker agreement cannot widen or replace the control-plane grant', (t) => {
+  const { repo, git, a, b, graph, graphPath, save, cli, merge } = stack(t);
+  const worker = makeTempDir('sp-worker-', { t });
+  git('worktree', 'add', worker, a.branch);
+  fs.cpSync(path.join(repo, '.stackpowers'), path.join(worker, '.stackpowers'), { recursive: true });
+  a.worktree = worker;
+  a.contract_ref = '.stackpowers/candidate.json';
+  save();
+  const active = readJson(path.join(repo, graph.contract_ref));
+  const denied = { ...active, endpoint: 'merge-ready', authority: { allow_write: true, allow_merge: false } };
+  const base = git('rev-parse', 'main');
+  const stale = { ...active, revision: active.revision + 1 };
+  for (const [control, snapshot, code] of [[denied, active, /E13/], [active, denied, /E13/], [stale, active, /E07/]]) {
+    writeJson(path.join(repo, a.contract_ref), control);
+    writeJson(path.join(worker, a.contract_ref), snapshot);
+    for (const args of [[...merge, '--dry-run'], merge]) {
+      const result = cli(args, 1);
+      assert.match(JSON.stringify(result), code);
+      assert.equal(git('rev-parse', 'main'), base);
+      assert.equal(git('branch', '--show-current'), b.branch);
+      assert.deepEqual(readJson(graphPath), graph);
+    }
+  }
+  writeJson(path.join(repo, a.contract_ref), active);
+  for (const graphGrant of [denied, {}]) {
+    writeJson(path.join(repo, graph.contract_ref), graphGrant);
+    assert.equal(cli(merge, 2).code, 'E13_MERGE_NOT_AUTHORIZED');
+  }
+  assert.equal(git('branch', '--show-current'), b.branch);
+  assert.equal(git('rev-parse', 'main'), base);
+});
+
+test('E07: a tag or an equivalent old receipt on B cannot partially land A', (t) => {
+  const { repo, git, a, b, graph, graphPath, save, cli, merge, ciPath } = stack(t);
+  const base = git('rev-parse', 'main');
+  git('tag', 'marker', b.branch);
+  const proofPath = path.join(repo, b.evidence_ref);
+  for (const branch of ['marker', b.branch]) {
+    graph.nodes = [{ ...b, branch, state: 'ACCEPTED' }, a];
+    if (branch === b.branch) {
+      fs.writeFileSync(path.join(repo, 'notes.md'), 'Documentation only.\n');
+      git('add', 'notes.md');
+      git('commit', '-qm', 'docs: add notes');
+      const proof = readJson(proofPath);
+      proof.equivalence_justification = { reason: 'documentation only', approved_by: 'external-reviewer' };
+      writeJson(proofPath, proof);
+    }
+    save();
+    if (branch === b.branch) assert.equal(cli(['integration', 'ship-stack', '--ci', ciPath]).ready, true);
+    for (const args of [[...merge, '--dry-run'], merge]) {
+      const result = cli(args, 1);
+      assert.equal(result.code, 'EVIDENCE_RETENTION_FAILED');
+      assert.equal(result.blocked_task, b.id);
+      assert.equal(git('branch', '--show-current'), b.branch);
+      assert.equal(git('rev-parse', 'main'), base);
+      assert.deepEqual(readJson(graphPath), graph);
+    }
+  }
+});
+
+test('E07: a genuine per-slice contract stays bound through audit and transitions', (t) => {
+  const { repo, git, a, b, graph, graphPath, save, cli, merge } = stack(t);
+  const worker = makeTempDir('sp-ids-', { t });
+  git('worktree', 'add', worker, a.branch);
+  const active = readJson(path.join(repo, graph.contract_ref));
+  const contract = { ...active, id: 'separate-ids', revision: active.revision + 1,
+    owner: 'owner-ids', authority: { ...active.authority, owner: 'owner-ids' } };
+  a.worktree = worker;
+  a.contract_ref = '.stackpowers/ids.json';
+  a.evidence_ref = '.stackpowers/runs/ids/receipt.json';
+  writeJson(path.join(repo, a.contract_ref), contract);
+  const proof = runVerifier({
+    repoDir: worker, contract, driverPath: 'verify.mjs', outPath: path.join(worker, a.evidence_ref),
+  });
+  assert.equal(proof.verdict, 'PASS');
+  save();
+  assert.deepEqual(cli([...merge, '--dry-run']).merge_order, [{ id: a.id, branch: a.branch }]);
+  assert.equal(cli(merge).merged_count, 1);
+  assert.equal(git('show', 'main:fields.csv'), 'id,name');
+  const [pending, landed] = readJson(graphPath).nodes;
+  assert.deepEqual(pending, b);
+  assert.equal(landed.state, 'MERGED');
+  assert.equal(landed.contract_ref, a.contract_ref);
+  assert.deepEqual(readJson(path.join(repo, a.evidence_ref)), proof.receipt);
+  assert.equal(cli(['graph', 'reconcile']).reconciled, true);
+});
+
+test('E26: opt out explicitly, never fabricate checks for the graph or a stricter slice', (t) => {
+  const { repo, git, a, b, graph, graphPath, save, cli, merge, ciPath } = stack(t);
+  const graphContract = path.join(repo, graph.contract_ref);
+  const base = git('rev-parse', 'main');
+  const contract = readJson(graphContract);
+  const noCi = ['swarm', 'merge', '--authority', 'merged'];
+  assert.equal(cli([...noCi, '--dry-run'], 2).code, 'SHIP_STACK_BLOCKED');
+  graph.nodes = [a];
+  a.contract_ref = '.stackpowers/ci-policy.json';
+  save();
+  const writePolicy = (ref, require_ci) => writeJson(ref, {
+    ...contract, verification: { ...contract.verification, require_ci },
+  });
+  const taskContract = path.join(repo, a.contract_ref);
+  writePolicy(graphContract, false);
+  writePolicy(taskContract, false);
+  assert.deepEqual(cli([...noCi, '--dry-run']).merge_order, [{ id: a.id, branch: a.branch }]);
+  const checks = readJson(ciPath);
+  writeJson(ciPath, { status: 'pass' });
+  for (const graphRequired of [true, false]) {
+    writePolicy(graphContract, graphRequired);
+    writePolicy(taskContract, !graphRequired);
+    for (const args of [noCi, merge]) {
+      for (const op of [[...args, '--dry-run'], args]) {
+        const blocked = cli(op, 2);
+        assert.match(JSON.stringify(blocked), /CI/);
+        assert.equal(git('rev-parse', 'main'), base);
+        assert.equal(git('branch', '--show-current'), b.branch);
+        assert.deepEqual(readJson(graphPath), graph);
+      }
+    }
+  }
+  writeJson(ciPath, checks);
+  assert.equal(cli(merge).merged_count, 1);
+  assert.equal(git('show', 'main:fields.csv'), 'id,name');
 });
