@@ -2,6 +2,30 @@
 
 All notable changes to Stackpowers are documented in this file.
 
+## [0.3.3] - 2026-12-15
+
+A receipt for one task must not verify another just because they share an ID, commit and verifier. This patch also keeps a blocked handoff from pausing a different task.
+
+### Contract identity and revisions
+
+- A new contract with an explicit `--id` keeps that ID and records a SHA-256 digest of the original intent. `sp verify run --contract <path>` carries the binding into the receipt. For a manual record, pass both `--contract <path>` and the matching `--contract-id` to `sp evidence create`. A conflicting ID, revision or intent digest stops the write.
+- For an approved change to acceptance criteria, keep the original intent and ID, increment the revision, and run verification again. The CSV export example in [Frame Task](skills/frame-task/SKILL.md) follows the change from one revision to the next. `contract init` still creates a new contract; it does not revise an existing one.
+
+### Evidence freshness
+
+- A detached task graph can use `--base-dir` to find a verifier, not to invent a Git HEAD. Commit evidence needs a real candidate. Non-Git evidence still checks the verifier file.
+- A legacy receipt without `verifier.path` must identify the declared script through its command. Matching bytes in a different file are not sufficient. If a command is ambiguous or proof is stale, preserve the old receipt and [run the verifier again](skills/finish-work/SKILL.md).
+
+### Checkpoints and Stop
+
+- Checkpoint save and import check both output files before overwriting a handoff. Reconciliation reports task and intent drift. Ambiguous JSON bindings, incomplete Markdown and conflicting task labels no longer establish a valid blocked handoff.
+- Where the host supplies `Stop`, a `BLOCKED` checkpoint or receipt must match the active contract, revision, any explicit task ID and the applicable intent binding. A checkpoint uses the original text; a bound receipt uses its digest. JSON takes precedence over Markdown. A blocker can pause work, not grant a pass or permission to push. See [Checkpoint and Resume](playbooks/checkpoint-resume.md).
+
+### Compatibility and verification scope
+
+- Existing contracts and receipts without digests remain readable. A receipt missing a required digest cannot satisfy a bound contract. There is no automatic migration. Keep prior records and capture new proof rather than editing the old evidence.
+- The full catalog now has 164 entries. Node.js 20+ and the dependency-free runtime are unchanged. The OpenCode adapter checks tools before execution; it does not register a native `Stop` event. Shared hook fixtures do not demonstrate a live model session or a live forge.
+
 ## [0.3.2] - 2026-12-13
 
 Stackpowers now distinguishes preparing a change from having permission to land it. The same task limits guide contract creation, tool hooks and integration checks. This patch also tightens which observations count as proof and ties downloadable bundles to a source commit.
