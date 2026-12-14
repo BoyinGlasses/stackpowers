@@ -643,8 +643,11 @@ export function killProcessTree(pid) {
   }
 }
 
+const REVIEW_LENS = /^(?:#{1,6}\s+)?(?:correctness|scope integrity|verification gap|intent alignment|(?:regression & )?blast radius|security|performance|architecture|simplicity)(?: lens)?(?:\s*[:=–—-]\s*(.*))?$/i;
+
 function hasNegativeReview(text) {
   let fence = '';
+  let pendingLens = false;
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (fence) {
@@ -658,7 +661,14 @@ function hasNegativeReview(text) {
       continue;
     }
 
-    const statement = line.replace(/^(?:[-+*]|\d+[.)])\s+/, '').replace(/[*_`]/g, '').trim();
+    // A named lens can put its verdict on the label or the next line.
+    const plain = line.replace(/^(?:[-+*]|\d+[.)])\s+/, '').replace(/[*_]/g, '').trim();
+    const lens = plain.match(REVIEW_LENS);
+    const lensStatus = lens?.[1] ?? (pendingLens ? plain : '');
+    if (/^(?:FAIL|BLOCKED|INCONCLUSIVE)\b/i.test(lensStatus)) return true;
+    if (plain) pendingLens = Boolean(lens && !lens[1]);
+
+    const statement = plain.replace(/`/g, '').trim();
     if (/^(?:#{1,6}\s+.*?[:=–—-]\s*)?(?:FAIL|BLOCKED|INCONCLUSIVE)(?:$|\s*[:;.=–—-])/i.test(statement)) return true;
     const label = statement.match(/(?:\bblockers?\s*[:=–—-]|\[blockers?\])(.*)$/i);
     if (label && !/^(?:none|0|\[\s*\])\.?$/i.test(label[1].trim())) return true;
