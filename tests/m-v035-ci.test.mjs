@@ -178,3 +178,21 @@ test('E26: explicit attempt numbers must agree and increase in completion order'
     assert.deepEqual(result.live_pr.flaky_reruns, []);
   }
 });
+
+test('E10: a passing status cannot mask a failing conclusion or state', (t) => {
+  const { check, head } = candidate(t);
+  const file = (fields) => check({}, { checks: [{ name: 'linux', head_sha: head, ...fields }] });
+  assert.equal(file({ status: 'pass', conclusion: 'SUCCESS' }).ready, true);
+  for (const result of [
+    file({ status: 'pass', conclusion: 'FAILURE' }),
+    file({ status: 'pass', state: 'ERROR' }),
+    file({ status: 'fail', conclusion: 'SUCCESS' }),
+    check({}, { status: 'pass', conclusion: 'FAILURE' }),
+    check({ statusCheckRollup: [{ ...green, state: 'FAILURE' }] }),
+  ]) {
+    assert.equal(result.exitCode, 1, JSON.stringify(result.ci_checks));
+    assert.equal(result.ready, false);
+    assert.equal(result.ci_status, 'fail');
+  }
+  assert.equal(file({ status: 'pass', state: 'PENDING' }).waiting, true);
+});

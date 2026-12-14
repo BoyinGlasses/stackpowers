@@ -58,6 +58,11 @@ function normalizeCheckStatus(raw) {
   return 'unknown';
 }
 
+function checkOutcome(status, conclusion, state) {
+  const signals = [status, conclusion, state].map(normalizeCheckStatus);
+  return ['fail', 'pending', 'unknown', 'pass'].find((signal) => signals.includes(signal)) ?? null;
+}
+
 const CI_SHA_KEYS = ['head_sha', 'commit_sha', 'sha'];
 
 function extractCiSha(obj, expectedSha) {
@@ -96,7 +101,7 @@ export function evaluateCiStatus(ciData, { expectedSha = null, requireChecks = f
   }
 
   const rawChecks = Array.isArray(ciData) ? ciData : Array.isArray(ciData.checks) ? ciData.checks : [];
-  const topStatus = Array.isArray(ciData) ? null : normalizeCheckStatus(ciData.status);
+  const topStatus = Array.isArray(ciData) ? null : checkOutcome(ciData.status, ciData.conclusion, ciData.state);
   const topShaInfo = extractCiSha(ciData, expectedSha);
   const ciSha = topShaInfo.present ? topShaInfo.value : null;
   let ciShaFresh = null;
@@ -139,8 +144,7 @@ export function evaluateCiStatus(ciData, { expectedSha = null, requireChecks = f
         continue;
       }
       const name = String(identity || 'unnamed-check');
-      const rawState = item.status ?? item.conclusion ?? item.state ?? null;
-      const st = normalizeCheckStatus(rawState);
+      const st = checkOutcome(item.status, item.conclusion, item.state);
       normalizedChecks.push({ name, status: st || 'unknown', ...(item.workflow ? { workflow: item.workflow } : {}) });
       if (st === 'fail') failedChecks.push(name);
       else if (st === 'pending') pendingChecks.push(name);
@@ -370,9 +374,8 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
     const jobId = item.__typename === 'CheckRun' && item.status === 'COMPLETED' && isNonEmptyString(workflow)
       ? job?.[3] : null;
     const key = JSON.stringify([item.__typename, workflow, name, commitOid, runUrl || item.detailsUrl || item.targetUrl]);
-    const status = normalizeCheckStatus(item.status) === 'pending'
-      ? 'pending'
-      : normalizeCheckStatus(item.conclusion || item.state || item.status) || 'unknown';
+    // GitHub's COMPLETED describes lifecycle, not success.
+    const status = checkOutcome(item.status === 'COMPLETED' ? null : item.status, item.conclusion, item.state) || 'unknown';
     const check = { name, status, head_sha: commitOid, ...(workflow ? { workflow } : {}) };
     if (!byRun.has(key)) byRun.set(key, []);
     byRun.get(key).push({ check, jobId, attempt, start: Date.parse(item.startedAt), end: Date.parse(item.completedAt) });
