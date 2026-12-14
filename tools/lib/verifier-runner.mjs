@@ -75,21 +75,23 @@ function interpretChildResult(res) {
   return { verdict: 'PASS', exitCode: 0, status, parsedJson, detail: null };
 }
 
-function extractDriverSpecFromFeatureMap(featureMap) {
-  const features = Array.isArray(featureMap?.features) ? featureMap.features : [];
-  for (const feat of features) {
-    if (feat?.driver && typeof feat.driver === 'object' && typeof feat.driver.command === 'string') {
-      return {
-        driverPath: feat.driver.command,
-        runtime: feat.driver.runtime || null,
-        extraArgs: Array.isArray(feat.driver.args) ? feat.driver.args.map(String) : [],
-      };
-    }
-    const recipe = typeof feat?.verifier_recipe === 'string' ? feat.verifier_recipe : '';
-    const m = recipe.match(/([^\s"'`]+\.(?:mjs|js|cjs|py|go|sh|ps1))\b/);
-    if (m) return { driverPath: m[1], runtime: null, extraArgs: [] };
+function featureDriver(feat) {
+  if (typeof feat?.driver?.command === 'string' && feat.driver.command.trim()) {
+    return {
+      driverPath: path.normalize(feat.driver.command.trim()),
+      runtime: feat.driver.runtime || null,
+      extraArgs: Array.isArray(feat.driver.args) ? feat.driver.args.map(String) : [],
+    };
   }
-  return null;
+  // Support simple argv recipes only. Never run shell text or silently discard variant arguments.
+  const recipe = typeof feat?.verifier_recipe === 'string' ? feat.verifier_recipe.trim() : '';
+  const match = /^(?:(node|python|go run|sh|pwsh)\s+)?([\w./\\:-]+\.(?:mjs|js|cjs|py|go|sh|ps1))((?:\s+[\w./\\:=+-]+)*)$/.exec(recipe);
+  if (!match) return null;
+  return {
+    driverPath: path.normalize(match[2]),
+    runtime: match[1] === 'go run' ? 'go' : match[1] || null,
+    extraArgs: match[3].trim().split(/\s+/).filter(Boolean),
+  };
 }
 
 function resolvePathAgainst(baseDir, inputPath) {
@@ -130,7 +132,28 @@ export function runVerifier({
 
   const baseResolveDir = resolvedRepo || process.cwd();
   const hasVerifySpec = Boolean(verifySpec && typeof verifySpec === 'object' && typeof verifySpec.command === 'string' && verifySpec.command.trim());
-  const mapSpec = hasVerifySpec ? null : extractDriverSpecFromFeatureMap(featureMap);
+  const features = Array.isArray(featureMap?.features) ? featureMap.features : [];
+  const featureIds = features.map((f) => f?.id).filter(Boolean);
+  const specs = features.map(featureDriver);
+  const mapSpec = specs[0];
+  if (features.length) {
+    // One invocation cannot attest to different commands, arguments or runtimes.
+    const explicit = resolvePathAgainst(baseResolveDir, driverPath);
+    const mapped = resolvePathAgainst(baseResolveDir, mapSpec?.driverPath);
+    const matchesDriver = !explicit || explicit === mapped ||
+      (!resolvedRepo && mapSpec && !path.isAbsolute(mapSpec.driverPath) && explicit.endsWith(path.sep + mapSpec.driverPath));
+    if (!mapSpec || featureIds.length !== features.length || new Set(specs.map((s) => JSON.stringify(s))).size !== 1 ||
+        hasVerifySpec || !matchesDriver || (runtime && mapSpec.runtime && runtime !== mapSpec.runtime) || driverArgs?.length) {
+      return {
+        ok: false,
+        verdict: 'BLOCKED',
+        exitCode: 2,
+        code: 'E06_UNRESOLVED_DRIVER',
+        error: 'Feature map requires one unambiguous driver invocation; verify distinct mappings separately.',
+        uncovered_features: featureIds,
+      };
+    }
+  }
   const effectiveDriverArg = hasVerifySpec
     ? verifySpec.command.trim()
     : (typeof driverPath === 'string' && driverPath.trim() ? driverPath.trim() : null) ||
@@ -140,7 +163,7 @@ export function runVerifier({
   const baseExtraArgs = hasVerifySpec
     ? [...(Array.isArray(verifySpec.args) ? verifySpec.args.map(String) : []), ...(Array.isArray(driverArgs) ? driverArgs : [])]
     : [
-        ...(Array.isArray(mapSpec?.extraArgs) && !driverPath ? mapSpec.extraArgs : []),
+        ...(mapSpec?.extraArgs || []),
         ...(Array.isArray(driverArgs) ? driverArgs : []),
       ];
 
@@ -357,6 +380,18 @@ export function runVerifier({
     overallExitCode = 1;
   }
 
+  // A successful single-purpose driver establishes its mapped feature. A shared
+  // driver must also identify which features it actually checked on this run.
+  const reported = driverOutcome.parsedJson?.properties;
+  const covered = featureIds.length === 1 && reported === undefined
+    ? featureIds
+    : featureIds.filter((id) => Array.isArray(reported) && reported.includes(id));
+  const uncovered = featureIds.filter((id) => !covered.includes(id));
+  if (overallVerdict === 'PASS' && uncovered.length) {
+    overallVerdict = 'INCONCLUSIVE';
+    overallExitCode = 2;
+  }
+
   // Probe git cleanliness after driver run and before writing verify.log
   const gitState = resolvedRepo ? probeGitState(resolvedRepo) : null;
   const dirtyRepoFiles = gitState?.isGitRepo
@@ -433,14 +468,11 @@ export function runVerifier({
   const artifactKind = headSha && !isDirtyGitRepo ? 'git-commit' : 'working-tree';
   const artifactIdentity = headSha ? (isDirtyGitRepo ? `working-tree@${headSha}` : headSha) : 'working-tree';
 
-  const featureIds = Array.isArray(featureMap?.features)
-    ? featureMap.features.map((f) => f.id).filter(Boolean)
-    : [];
-  const properties = featureIds.length > 0 ? featureIds : ['real-product-path'];
+  const properties = covered.length > 0 ? covered : ['real-product-path'];
 
   const commandStr = hasVerifySpec
     ? [effectiveDriverArg, ...baseExtraArgs].join(' ')
-    : `${posInv.runtime} ${effectiveDriverArg}${negativeControlPath ? ` --negative-control ${negativeControlPath}` : ''}`;
+    : [posInv.runtime, effectiveDriverArg, ...baseExtraArgs, ...(negativeControlPath ? ['--negative-control', negativeControlPath] : [])].join(' ');
   const verifierSpecDigest = hasVerifySpec
     ? `sha256:${crypto.createHash('sha256').update(JSON.stringify({ command: effectiveDriverArg, args: baseExtraArgs })).digest('hex')}`
     : null;
@@ -496,6 +528,7 @@ export function runVerifier({
     runtime: posInv.runtime,
     driver: effectiveDriverArg,
     driver_exit_status: driverOutcome.status,
+    ...(uncovered.length ? { uncovered_features: uncovered } : {}),
     doctor: doctorPath || null,
     cleanup: cleanupPath || null,
     cleanup_exit_status: cleanupExitStatus,

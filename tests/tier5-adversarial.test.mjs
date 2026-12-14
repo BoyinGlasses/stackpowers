@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { seedGateVerifier } from './e2e/_helpers.mjs';
 import { checkEvidenceReuseEligibility, routeBudget } from '../tools/lib/budget.mjs';
 import { checkFreshness, createReceipt, resolveContractOwners } from '../tools/lib/evidence.mjs';
 import { detectTestWeakening, evaluateGate } from '../tools/lib/gate.mjs';
@@ -66,6 +67,7 @@ function makeTempGitRepo(t, setupFn, prefix = 'sp-t5-repo-') {
   execFileSync('git', ['config', 'user.name', 'Tier5 Tester'], { cwd: dir, stdio: 'ignore' });
   fs.mkdirSync(path.join(dir, '.stackpowers'), { recursive: true });
   if (setupFn) setupFn(dir);
+  seedGateVerifier(dir);
   execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'ignore' });
   execFileSync('git', ['commit', '-m', 'chore: baseline'], { cwd: dir, stdio: 'ignore' });
   return dir;
@@ -116,10 +118,10 @@ function writeFreshPassReceipt(repoDir, relReceiptPath, contract, { headSha = nu
     artifactIdentity: headSha || gitHead(repoDir),
     repoDir,
     verifierId: 'v-t5',
-    verifierRevision: '1.0.0',
+    verifierPath: path.join(repoDir, 'verify', 'run-verify.mjs'),
     scenario: 'tier5-adversarial',
     properties: ['prop-1'],
-    command: 'node --test',
+    command: 'node verify/run-verify.mjs',
     exitStatus: 0,
     expected: 'pass',
     observed: 'pass',
@@ -519,7 +521,7 @@ test('Tier5 F3: transitionTask catches cross-branch receipt spoofing, trunk drif
   assert.equal(missingWtRes.exitCode, 1);
   assert.match(missingWtRes.error || '', /worktree.*does not exist/i);
 
-  // E. Positive control: real linked worktree on branch rebased on main succeeds through MERGED
+  // E. A linked branch must land on main, even when its worktree is up to date.
   const wtDir = makeTempDir(t, 'sp-t5-wt3-');
   fs.rmSync(wtDir, { recursive: true, force: true });
   t.after(() => {
@@ -562,7 +564,7 @@ test('Tier5 F3: transitionTask catches cross-branch receipt spoofing, trunk drif
     'utf8',
   );
   for (const to of ['ACCEPTED', 'MERGE_READY', 'MERGED']) {
-    const okStep = runSp([
+    const step = () => runSp([
       'task',
       'transition',
       '--graph',
@@ -579,6 +581,15 @@ test('Tier5 F3: transitionTask catches cross-branch receipt spoofing, trunk drif
       path.join(repoDir, '.stackpowers', 'ci-pass.json'),
       '--json',
     ]);
+    if (to === 'MERGED') {
+      const premature = step();
+      assert.equal(premature.status, 1, premature.stdout);
+      assert.match(premature.json.error, /not included.*main/i);
+      assert.equal(JSON.parse(fs.readFileSync(wtGraphPath, 'utf8')).nodes[0].state, 'MERGE_READY');
+      execFileSync('git', ['-C', repoDir, 'merge', '--ff-only', 'feat/wt-clean'], { stdio: 'ignore' });
+      assert.equal(gitHead(repoDir), wtSha);
+    }
+    const okStep = step();
     assert.equal(okStep.status, 0, `Expected ${to} in linked worktree to succeed: ${okStep.stdout}`);
   }
 });
@@ -718,7 +729,7 @@ test('Tier5 F5: reviewScope rejects .stackpowers/contract.json and feature-map.j
 // ============================================================================
 
 test('Tier5 F6: detectTestWeakening flags truthy node:test skip, only: true, and .todo while allowing falsy skip and non-test code', (t) => {
-  const workDir = makeTempDir(t, 'sp-t5-gate-');
+  const workDir = makeTempGitRepo(t, null, 'sp-t5-gate-');
   const contract = makeContract();
   const contractPath = path.join(workDir, 'contract.json');
   fs.writeFileSync(contractPath, JSON.stringify(contract, null, 2), 'utf8');
@@ -726,12 +737,12 @@ test('Tier5 F6: detectTestWeakening flags truthy node:test skip, only: true, and
   const receipt = createReceipt({
     contractId: contract.id,
     contractRevision: 1,
-    artifactIdentity: 'deadbeef',
+    repoDir: workDir,
     verifierId: 'v-t5',
-    verifierRevision: '1.0.0',
+    verifierPath: path.join(workDir, 'verify', 'run-verify.mjs'),
     scenario: 'gate-skip',
     properties: ['p1'],
-    command: 'node --test',
+    command: 'node verify/run-verify.mjs',
     exitStatus: 0,
     expected: 'pass',
     observed: 'pass',
@@ -784,7 +795,7 @@ test('Tier5 F6: detectTestWeakening flags truthy node:test skip, only: true, and
     ].join('\n'),
     'utf8',
   );
-  const cliBad = runSp(['gate', 'evaluate', '--contract', contractPath, '--receipt', receiptPath, '--diff', skipDiffPath, '--json']);
+  const cliBad = runSp(['gate', 'evaluate', '--repo', workDir, '--contract', contractPath, '--receipt', receiptPath, '--diff', skipDiffPath, '--json']);
   assert.equal(cliBad.status, 1, cliBad.stdout);
   assert.ok(cliBad.json?.violations?.some((v) => v.code === 'E05_TEST_WEAKENING'));
 
@@ -816,7 +827,7 @@ test('Tier5 F6: detectTestWeakening flags truthy node:test skip, only: true, and
     ].join('\n'),
     'utf8',
   );
-  const cliOk = runSp(['gate', 'evaluate', '--contract', contractPath, '--receipt', receiptPath, '--diff', okDiffPath, '--json']);
+  const cliOk = runSp(['gate', 'evaluate', '--repo', workDir, '--contract', contractPath, '--receipt', receiptPath, '--diff', okDiffPath, '--json']);
   assert.equal(cliOk.status, 0, cliOk.stdout);
 
   // Non-test file must not trigger false positives for { skip: 10 }, { only: true }, or .todo
@@ -1000,7 +1011,7 @@ test('Tier5 R2-F2: reviewScope rejects git mv / renamed files originating outsid
 // ============================================================================
 
 test('Tier5 R2-F3: detectTestWeakening catches t.skip/todo, suite.skip/only/todo, truthy only, and shorthand skip/only without false positives', (t) => {
-  const workDir = makeTempDir(t, 'sp-t5-r2f3-');
+  const workDir = makeTempGitRepo(t, null, 'sp-t5-r2f3-');
   const contract = makeContract();
   const contractPath = path.join(workDir, 'contract.json');
   fs.writeFileSync(contractPath, JSON.stringify(contract, null, 2), 'utf8');
@@ -1008,12 +1019,12 @@ test('Tier5 R2-F3: detectTestWeakening catches t.skip/todo, suite.skip/only/todo
   const receipt = createReceipt({
     contractId: contract.id,
     contractRevision: 1,
-    artifactIdentity: 'cafebabe',
+    repoDir: workDir,
     verifierId: 'v-t5',
-    verifierRevision: '1.0.0',
+    verifierPath: path.join(workDir, 'verify', 'run-verify.mjs'),
     scenario: 'gate-skip-r2',
     properties: ['p1'],
-    command: 'node --test',
+    command: 'node verify/run-verify.mjs',
     exitStatus: 0,
     expected: 'pass',
     observed: 'pass',
@@ -1080,7 +1091,7 @@ test('Tier5 R2-F3: detectTestWeakening catches t.skip/todo, suite.skip/only/todo
       ].join('\n'),
       'utf8',
     );
-    const cliRes = runSp(['gate', 'evaluate', '--contract', contractPath, '--receipt', receiptPath, '--diff', diffPath, '--json']);
+    const cliRes = runSp(['gate', 'evaluate', '--repo', workDir, '--contract', contractPath, '--receipt', receiptPath, '--diff', diffPath, '--json']);
     assert.equal(cliRes.status, 1, `Expected CLI fail for ${name}: ${cliRes.stdout}`);
     assert.ok(cliRes.json?.violations?.some((v) => v.code === 'E05_TEST_WEAKENING'));
   }
@@ -1112,7 +1123,7 @@ test('Tier5 R2-F3: detectTestWeakening catches t.skip/todo, suite.skip/only/todo
     ].join('\n'),
     'utf8',
   );
-  const cliOk = runSp(['gate', 'evaluate', '--contract', contractPath, '--receipt', receiptPath, '--diff', cliOkPath, '--json']);
+  const cliOk = runSp(['gate', 'evaluate', '--repo', workDir, '--contract', contractPath, '--receipt', receiptPath, '--diff', cliOkPath, '--json']);
   assert.equal(cliOk.status, 0, cliOk.stdout);
 
   // Positive control: non-test files with { skip }, { only: 'focus' }, suite.skip, ctx.skip pass
@@ -2125,10 +2136,10 @@ test('Tier5 R6-F3: checkFreshness, transitionTask, checkIntegration, and shipSta
     artifactIdentity: c1,
     repoDir,
     verifierId: 'v-ind',
-    verifierRevision: '1.0.0',
+    verifierPath: path.join(repoDir, 'verify', 'run-verify.mjs'),
     scenario: 'r6-f3',
     properties: ['prop-1'],
-    command: 'node --test',
+    command: 'node verify/run-verify.mjs',
     exitStatus: 0,
     expected: 'pass',
     observed: 'pass',
@@ -3026,10 +3037,15 @@ test('Tier5 R9-F3: shipStack, computeReadyQueue, listTasks, and getGraphStatus e
     writeFreshPassReceipt(wtDir, `.stackpowers/runs/t5/rcpt-${sub}.json`, contract, { headSha: gitHead(wtDir), actor: 'ind-verifier' });
   }
 
-  const absUpperWt = `${path.join(repoDir, 'WT', 'SHARED').toUpperCase()}${path.sep}`;
-  assert.equal(normalizeWorktreeKey('wt/shared', repoDir), normalizeWorktreeKey(absUpperWt, repoDir));
+  const absWt = `${path.join(repoDir, 'wt', 'shared')}${path.sep}`;
+  const sharedKey = normalizeWorktreeKey('wt/shared', repoDir);
+  assert.equal(sharedKey, normalizeWorktreeKey(absWt, repoDir));
+  const aliasWt = process.platform === 'win32' ? absWt.toUpperCase() : absWt;
+  if (process.platform === 'win32') {
+    assert.equal(sharedKey, normalizeWorktreeKey(aliasWt, repoDir));
+  }
 
-  // 1. Competing ACCEPTED nodes with "wt/shared" vs "<ABS_UPPER>\\" fail shipStack, task ready, task list, graph ready, graph status
+  // 1. An absolute alias with a trailing separator (also case-folded on Windows) must conflict.
   const conflictGraph = {
     graph_id: 'r9-f3-conflict',
     contract_ref: '.stackpowers/contract.json',
@@ -3052,7 +3068,7 @@ test('Tier5 R9-F3: shipStack, computeReadyQueue, listTasks, and getGraphStatus e
         state: 'ACCEPTED',
         owner: 'w2',
         branch: 'feat/other',
-        worktree: absUpperWt,
+        worktree: aliasWt,
         depends_on: [],
         contract_ref: '.stackpowers/contract.json',
         evidence_ref: '.stackpowers/runs/t5/rcpt-shared.json',
@@ -3097,13 +3113,25 @@ test('Tier5 R9-F3: shipStack, computeReadyQueue, listTasks, and getGraphStatus e
   assert.deepEqual(readyLockQueue.ready, []);
   assert.ok(readyLockQueue.blocked.some((b) => b.id === 't2' && b.reasons.some((r) => /locked by active writer/i.test(r))));
 
+  if (process.platform !== 'win32') {
+    const distinctWt = path.join(repoDir, 'wt', 'SHARED');
+    assert.notEqual(sharedKey, normalizeWorktreeKey(distinctWt, repoDir));
+    const distinctQueue = computeReadyQueue({
+      ...readyLockGraph,
+      nodes: [readyLockGraph.nodes[0], { ...readyLockGraph.nodes[1], worktree: distinctWt }],
+    }, { repoDir });
+    assert.equal(distinctQueue.exitCode, 0);
+    assert.deepEqual(distinctQueue.ready, ['t2']);
+    assert.deepEqual(distinctQueue.blocked, []);
+  }
+
   const readyWithPending = computeReadyQueue(
     {
       graph_id: 'r9-f3-ready-pending',
       contract_ref: '.stackpowers/contract.json',
       nodes: [
         { ...conflictGraph.nodes[0], state: 'RUNNING' },
-        { id: 't3', title: 'Pending same wt', state: 'PENDING', owner: null, branch: 'feat/p', worktree: absUpperWt, depends_on: [], contract_ref: '.stackpowers/contract.json', evidence_ref: null, invalidated_by: [] },
+        { id: 't3', title: 'Pending same wt', state: 'PENDING', owner: null, branch: 'feat/p', worktree: aliasWt, depends_on: [], contract_ref: '.stackpowers/contract.json', evidence_ref: null, invalidated_by: [] },
       ],
     },
     { repoDir },
@@ -3190,10 +3218,10 @@ test('Tier5 R9-F4: postMergeAudit enforces E05_SELF_APPROVAL under independent_r
     artifactIdentity: c2,
     repoDir,
     verifierId: 'v-t5',
-    verifierRevision: '1.0.0',
+    verifierPath: path.join(repoDir, 'verify', 'run-verify.mjs'),
     scenario: 'r9-f4-hist',
     properties: ['prop-1'],
-    command: 'node --test',
+    command: 'node verify/run-verify.mjs',
     exitStatus: 0,
     expected: 'pass',
     observed: 'pass',
@@ -3221,10 +3249,10 @@ test('Tier5 R9-F4: postMergeAudit enforces E05_SELF_APPROVAL under independent_r
     artifactIdentity: c1,
     repoDir,
     verifierId: 'v-t5',
-    verifierRevision: '1.0.0',
+    verifierPath: path.join(repoDir, 'verify', 'run-verify.mjs'),
     scenario: 'r9-f4-eq',
     properties: ['prop-1'],
-    command: 'node --test',
+    command: 'node verify/run-verify.mjs',
     exitStatus: 0,
     expected: 'pass',
     observed: 'pass',
@@ -3391,7 +3419,7 @@ test('Tier5 R10-F4: transitionTask fails closed on missing receipt under indepen
   const contract = makeContract({
     owner: 'worker-1',
     endpoint: 'merged',
-    verification: { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: true },
+    verification: { strategy: 'cli', driver: 'node --test', independent_required: true },
     authority: { allow_write: true, allow_merge: true, allow_deploy: false, allow_gate_change: false, owner: 'orch-1' },
   });
   const tmpDir = makeTempDir(t, 'sp-t5-r10-f4-');
@@ -3455,6 +3483,7 @@ test('Tier5 R10-F4: transitionTask fails closed on missing receipt under indepen
   const indReceipt = createReceipt({
     contractId: contract.id,
     contractRevision: contract.revision,
+    artifactKind: 'fixture',
     artifactIdentity: 'sha-1',
     verifierId: 'v-ind',
     verifierRevision: '1',

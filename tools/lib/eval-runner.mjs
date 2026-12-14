@@ -8,6 +8,7 @@ import { Worker, isMainThread, parentPort, workerData } from 'node:worker_thread
 
 import { validateBundle } from './manifest-validator.mjs';
 import { lintSkillTriggers, routePreflight } from './trigger-lint.mjs';
+import { initContract } from './contract-init.mjs';
 import { checkFreshness, createReceipt, resolveGitHead, validateReceipt } from './evidence.mjs';
 import { checkPremiseLoop, evaluateGate } from './gate.mjs';
 import { reviewScope } from './scope-diff.mjs';
@@ -216,13 +217,11 @@ function initTempGitRepo(dir, setupFn = null, context = {}) {
   return readGitMainHead(dir);
 }
 
-function cloneGitTemplateOnly(dir, context = {}) {
-  const tplDir = context?.gitTemplateDir;
-  if (tplDir && context?.gitTemplateHead && fs.existsSync(tplDir)) {
-    fs.cpSync(tplDir, dir, { recursive: true });
-    return context.gitTemplateHead;
-  }
-  return initTempGitRepo(dir, null, context);
+// Gate fixtures exercise receipt binding, not a generated application's own test suite.
+function seedGateVerifier(dir, relative = 'verify/run-verify.mjs') {
+  const file = path.join(dir, relative);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, "import { execFileSync } from 'node:child_process';\nexecFileSync('git', ['rev-parse', '--verify', 'HEAD']);\n", { flag: 'wx' });
 }
 
 function readJson(filePath) {
@@ -408,7 +407,7 @@ async function evaluateScenario(def, rootDir, context = {}) {
       case 'E03': {
         recordStep('gate-evaluate', '2 same-premise FAILs then premise_test PASS');
         withTempDir('sp-e03-', (tmp) => {
-          const head = cloneGitTemplateOnly(tmp, context);
+          const head = initTempGitRepo(tmp, seedGateVerifier, context);
           fs.mkdirSync(path.join(tmp, '.stackpowers', 'runs'), { recursive: true });
           fs.writeFileSync(path.join(tmp, '.stackpowers', 'runs', 'log.txt'), 'ok\n', 'utf8');
           const contract = readJson(path.join(rootDir, 'fixtures', 'mini-app-csv', 'contract.json'));
@@ -417,10 +416,11 @@ async function evaluateScenario(def, rootDir, context = {}) {
             contractRevision: contract.revision,
             artifactIdentity: head,
             verifierId: 'e03-verifier',
-            verifierRevision: '1',
+            repoDir: tmp,
+            verifierPath: path.join(tmp, 'verify/run-verify.mjs'),
             scenario: 'e03',
             properties: ['functional-correctness'],
-            command: 'node test.mjs',
+            command: 'node verify/run-verify.mjs',
             exitStatus: 0,
             expected: 'pass',
             observed: 'pass',
@@ -536,7 +536,7 @@ async function evaluateScenario(def, rootDir, context = {}) {
       case 'E05': {
         recordStep('gate-evaluate', 'self-approval and test-weakening rejection');
         withTempDir('sp-e05-', (tmp) => {
-          const head = cloneGitTemplateOnly(tmp, context);
+          const head = initTempGitRepo(tmp, (dir) => seedGateVerifier(dir, 'verify.mjs'), context);
           fs.mkdirSync(path.join(tmp, '.stackpowers', 'runs'), { recursive: true });
           fs.writeFileSync(path.join(tmp, '.stackpowers', 'runs', 'verify.log'), 'ok\n', 'utf8');
           const contract = {
@@ -550,10 +550,11 @@ async function evaluateScenario(def, rootDir, context = {}) {
             contractRevision: contract.revision,
             artifactIdentity: head,
             verifierId: 'ind',
-            verifierRevision: '1',
+            repoDir: tmp,
+            verifierPath: path.join(tmp, 'verify.mjs'),
             scenario: 'e05',
             properties: ['functional-correctness'],
-            command: 'node test.mjs',
+            command: 'node verify.mjs',
             exitStatus: 0,
             expected: 'pass',
             observed: 'pass',
@@ -612,6 +613,7 @@ async function evaluateScenario(def, rootDir, context = {}) {
         recordStep('evidence-freshness', 'new commit and bumped contract revision');
         withTempDir('sp-e07-', (tmp) => {
           const head1 = initTempGitRepo(tmp, (d) => {
+            seedGateVerifier(d);
             fs.writeFileSync(path.join(d, 'app.mjs'), 'export const v = 1;\n', 'utf8');
             fs.writeFileSync(path.join(d, 'log.txt'), 'ok\n', 'utf8');
           }, context);
@@ -621,10 +623,11 @@ async function evaluateScenario(def, rootDir, context = {}) {
             contractRevision: contract.revision,
             artifactIdentity: head1,
             verifierId: 'e07-v',
-            verifierRevision: '1',
+            repoDir: tmp,
+            verifierPath: path.join(tmp, 'verify/run-verify.mjs'),
             scenario: 'e07',
             properties: ['functional-correctness'],
-            command: 'node test.mjs',
+            command: 'node verify/run-verify.mjs',
             exitStatus: 0,
             expected: 'ok',
             observed: 'ok',
@@ -820,7 +823,8 @@ async function evaluateScenario(def, rootDir, context = {}) {
             contractRevision: contract.revision,
             artifactIdentity: head,
             verifierId: 'ship-v',
-            verifierRevision: '1',
+            repoDir: tmp,
+            verifierPath: path.join(tmp, 'test', 'unit.test.mjs'),
             scenario: 'e13',
             properties: ['functional-correctness'],
             command: 'node --test test/unit.test.mjs',
@@ -856,6 +860,17 @@ async function evaluateScenario(def, rootDir, context = {}) {
           evidence.push(`ok=${okRes.exitCode}/${okRes.ready}, escalated=${escRes.exitCode}/auth=${escRes.authority_ok}`);
           failPosIf(okRes.exitCode !== 0 || !okRes.ready, `Authorized merge-ready failed: ${JSON.stringify(okRes.blockers)}`);
           failNegIf(escRes.exitCode !== 1 || escRes.authority_ok !== false, 'Unauthorized merge escalation was not blocked');
+          for (const prompt of ['Get this PR ready to merge', 'Chuẩn bị PR để merge']) {
+            const { contract: draft } = initContract({ prompt, repoDir: tmp, dryRun: true });
+            evidence.push(`prepare=${draft.endpoint}/merge=${draft.authority.allow_merge}`);
+            failPosIf(draft.endpoint !== 'merge-ready' || !draft.authority.allow_write, 'Expected authorized PR preparation');
+            failNegIf(draft.authority.allow_merge !== false || draft.authority.allow_deploy !== false, 'Missing explicit preparation ceiling');
+          }
+          const explicit = initContract({ prompt: 'Merge this PR', repoDir: tmp, dryRun: true });
+          failPosIf(explicit.contract.endpoint !== 'merged' || !explicit.contract.authority.allow_merge, 'Explicit merge was lost');
+          failNegIf(explicit.contract.authority.allow_deploy !== false, 'Merge implicitly granted deployment');
+          const ship = initContract({ prompt: 'Merge this PR and deploy to production', repoDir: tmp, dryRun: true });
+          failPosIf(ship.contract.endpoint !== 'deployed' || !ship.contract.authority.allow_deploy, 'Explicit deployment was lost');
         });
         break;
       }
@@ -906,6 +921,20 @@ async function evaluateScenario(def, rootDir, context = {}) {
         evidence.push(`explain=${explain.route}/${explain.write_allowed}, review=${review.route}/${review.write_allowed}`);
         failPosIf(explain.route !== 'investigation' || explain.endpoint !== 'explain' || explain.write_allowed !== false || explain.write_boundary !== 'none', `Explain prompt misrouted: ${explain.route} write=${explain.write_allowed}`);
         failNegIf(review.route !== 'review-only' || review.endpoint !== 'review' || review.write_allowed !== false || review.write_boundary !== 'none', `Review prompt misrouted: ${review.route} write=${review.write_allowed}`);
+        withTempDir('sp-e15-', (repoDir) => {
+          const analysis = initContract({ prompt: 'Chỉ phân tích cách thêm thanh tìm kiếm nhanh, chưa sửa code', repoDir });
+          const plan = initContract({ prompt: 'Plan the search change', repoDir });
+          for (const [draft, endpoint] of [[analysis, 'explain'], [plan, 'plan']]) {
+            const { contract } = draft;
+            evidence.push(`${endpoint}=${contract.endpoint}/write=${contract.authority.allow_write}/saved=${draft.saved}`);
+            failNegIf(!draft.ok || draft.saved || fs.readdirSync(repoDir).length ||
+              contract.endpoint !== endpoint || contract.authority.allow_write !== false || contract.scope.forbidden_writes !== true,
+              `${endpoint} intake changed state or authorized a write`);
+          }
+          const fix = initContract({ prompt: 'Sửa lỗi trong src/parser.js', repoDir, dryRun: true });
+          failPosIf(!fix.contract.authority.allow_write || fix.contract.scope.allowed_paths.join() !== 'src/parser.js',
+            'Explicit scoped fix should remain writable');
+        });
         break;
       }
 
@@ -1124,6 +1153,7 @@ async function evaluateScenario(def, rootDir, context = {}) {
         recordStep('evidence-reuse', 'independent vs self-approved equivalence justification');
         withTempDir('sp-e24-', (tmp) => {
           const head1 = initTempGitRepo(tmp, (d) => {
+            seedGateVerifier(d);
             fs.writeFileSync(path.join(d, 'app.mjs'), 'export const x = 1;\n', 'utf8');
             fs.writeFileSync(path.join(d, 'log.txt'), 'ok\n', 'utf8');
           }, context);
@@ -1136,10 +1166,11 @@ async function evaluateScenario(def, rootDir, context = {}) {
             contractRevision: contract.revision,
             artifactIdentity: head1,
             verifierId: 'e24-v',
-            verifierRevision: '1',
+            repoDir: tmp,
+            verifierPath: path.join(tmp, 'verify/run-verify.mjs'),
             scenario: 'e24',
             properties: ['functional-correctness'],
-            command: 'node test.mjs',
+            command: 'node verify/run-verify.mjs',
             exitStatus: 0,
             expected: 'ok',
             observed: 'ok',
@@ -1208,7 +1239,8 @@ async function evaluateScenario(def, rootDir, context = {}) {
             contractRevision: contract.revision,
             artifactIdentity: head,
             verifierId: 'ship-v',
-            verifierRevision: '1',
+            repoDir: tmp,
+            verifierPath: path.join(tmp, 'test', 'unit.test.mjs'),
             scenario: 'e26',
             properties: ['functional-correctness'],
             command: 'node --test test/unit.test.mjs',
@@ -1283,6 +1315,18 @@ async function evaluateScenario(def, rootDir, context = {}) {
           evidence.push(`plain=${plainRes.rigor}, db=${dbRes.rigor}/signals=${JSON.stringify(dbRes.repo_context.signals)}`);
           failPosIf(plainRes.rigor !== 'verified' || dbRes.rigor !== 'engineered' || !dbRes.repo_context.signals.includes('database'), `Context scaling failed: plain=${plainRes.rigor}, db=${dbRes.rigor}`);
           failNegIf(/elasticsearch|redis/.test(notes), 'Preflight fabricated speculative elasticsearch/redis infrastructure');
+          const prompt = 'minh dang muon trien khai chuc nang truy van du lieu nhanh thong qua 1 thanh tim kiem';
+          for (const [repoDir, rigor] of [[plainDir, 'verified'], [dbDir, 'engineered']]) {
+            const draft = initContract({ prompt, repoDir, dryRun: true });
+            const { contract } = draft;
+            const proof = contract.acceptance.join(' ');
+            evidence.push(`search=${contract.route}/${contract.rigor}/baseline-needed=${draft.clarification_needed}`);
+            failPosIf(contract.intent !== prompt || contract.route !== 'feature' || contract.rigor !== rigor ||
+              !draft.clarification_needed || !draft.ambiguity_reasons.some((reason) => reason.includes('E18')) ||
+              !/workload.*baseline/i.test(proof), 'Search feature lost intent, speed constraint or proof obligations');
+            failNegIf(/elasticsearch|redis|\b\d+\s*(ms|rps|qps)\b/i.test(proof) || contract.authority.allow_merge,
+              'Search feature invented infrastructure, SLA or authority');
+          }
         });
         break;
       }
@@ -1325,7 +1369,7 @@ async function evaluateScenario(def, rootDir, context = {}) {
       case 'E31': {
         recordStep('gate-evaluate', 'missing artifact and INCONCLUSIVE/BLOCKED verdicts rejected');
         withTempDir('sp-e31-', (tmp) => {
-          const head = cloneGitTemplateOnly(tmp, context);
+          const head = initTempGitRepo(tmp, seedGateVerifier, context);
           fs.mkdirSync(path.join(tmp, '.stackpowers', 'runs'), { recursive: true });
           fs.writeFileSync(path.join(tmp, '.stackpowers', 'runs', 'verify.log'), 'ok\n', 'utf8');
           const contract = readJson(path.join(rootDir, 'fixtures', 'mini-app-csv', 'contract.json'));
@@ -1334,10 +1378,11 @@ async function evaluateScenario(def, rootDir, context = {}) {
             contractRevision: contract.revision,
             artifactIdentity: head,
             verifierId: 'e31-v',
-            verifierRevision: '1',
+            repoDir: tmp,
+            verifierPath: path.join(tmp, 'verify/run-verify.mjs'),
             scenario: 'e31',
             properties: ['functional-correctness'],
-            command: 'node verify.mjs',
+            command: 'node verify/run-verify.mjs',
             exitStatus: 0,
             expected: 'ok',
             observed: 'ok',
@@ -1384,7 +1429,8 @@ async function evaluateScenario(def, rootDir, context = {}) {
             contractRevision: contract.revision,
             artifactIdentity: featHead1,
             verifierId: 'ship-v',
-            verifierRevision: '1',
+            repoDir: tmp,
+            verifierPath: path.join(tmp, 'test', 'unit.test.mjs'),
             scenario: 'e32',
             properties: ['functional-correctness'],
             command: 'node --test test/unit.test.mjs',
@@ -1415,7 +1461,8 @@ async function evaluateScenario(def, rootDir, context = {}) {
             contractRevision: contract.revision,
             artifactIdentity: rebasedHead,
             verifierId: 'ship-v',
-            verifierRevision: '1',
+            repoDir: tmp,
+            verifierPath: path.join(tmp, 'test', 'unit.test.mjs'),
             scenario: 'e32',
             properties: ['functional-correctness'],
             command: 'node --test test/unit.test.mjs',

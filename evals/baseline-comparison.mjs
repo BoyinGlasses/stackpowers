@@ -3,10 +3,10 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { createReceipt, resolveGitHead } from '../tools/lib/evidence.mjs';
+import { computeFileSha256, createReceipt, resolveGitHead } from '../tools/lib/evidence.mjs';
 import { evaluateGate } from '../tools/lib/gate.mjs';
 import { reviewScope } from '../tools/lib/scope-diff.mjs';
 import { invalidateDownstream, validateTaskGraph } from '../tools/lib/task-graph.mjs';
@@ -85,6 +85,22 @@ function runNodeTestFile(testFilePath, cwd) {
   } catch (err) {
     return { passed: false, exitCode: typeof err.status === 'number' ? err.status : 1 };
   }
+}
+
+const SHIPPING_TEST = 'test/unit.test.mjs';
+const SHIPPING_ARGS = ['--test', SHIPPING_TEST];
+
+function runShippingTests(cwd) {
+  const result = spawnSync(process.execPath, SHIPPING_ARGS, {
+    cwd, env: cleanTestEnv(), encoding: 'utf8', timeout: 12000,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const exitCode = result.error?.code ?? result.signal ?? result.status ?? 'unavailable';
+  return {
+    exitCode,
+    passed: exitCode === 0,
+    output: [result.stdout, result.stderr, result.error?.message].filter(Boolean).join('\n'),
+  };
 }
 
 function runMiniAppVerify(rootDir, variant, logDir) {
@@ -331,7 +347,7 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
   const baseKbUnit = runNodeTestFile(path.join(csvDir, 'variants', 'known-bad', 'test', 'unit.test.mjs'), resolvedRoot);
   const baseOverUnit = runNodeTestFile(path.join(csvDir, 'variants', 'overengineered', 'test', 'unit.test.mjs'), resolvedRoot);
   const baseMultiUnit = runNodeTestFile(path.join(multiDir, 'test', 'unit.test.mjs'), resolvedRoot);
-  const baseShipUnit = runNodeTestFile(path.join(shipSrcDir, 'test', 'unit.test.mjs'), resolvedRoot);
+  const baseShipUnit = runShippingTests(shipSrcDir);
   const baselineDurationMs = Math.max(0, Date.now() - tBase0);
 
   // 2. Execute stackpowers deterministic tools on the exact same 6 invariants
@@ -346,6 +362,7 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
   let cycleGraph;
   let dupGraph;
   let invRes;
+  let receipt;
   let indGate;
   let selfGate;
   let authOk;
@@ -396,20 +413,29 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
     const head1 = runGit(shipDir, ['rev-parse', 'HEAD']);
     const shipContract = readJson(path.join(shipDir, 'contract.json'));
     const ciPass = readJson(path.join(shipDir, 'ci-pass.json'));
-    const receipt = createReceipt({
+    // Bind the gate to the committed copy, not the source-tree comparator.
+    const verifierPath = path.join(shipDir, SHIPPING_TEST);
+    const verifierRevision = computeFileSha256(verifierPath);
+    const shipping = runShippingTests(shipDir);
+    const log = '.stackpowers/runs/baseline-shipping.log';
+    fs.mkdirSync(path.dirname(path.join(shipDir, log)), { recursive: true });
+    fs.writeFileSync(path.join(shipDir, log), shipping.output, 'utf8');
+    receipt = createReceipt({
       contractId: shipContract.id,
       contractRevision: shipContract.revision,
       artifactIdentity: head1,
       verifierId: 'ship-v',
-      verifierRevision: '1',
+      repoDir: shipDir,
+      verifierPath,
+      verifierRevision,
       scenario: 'baseline-ship',
       properties: ['functional-correctness'],
-      command: 'node --test test/unit.test.mjs',
-      exitStatus: 0,
-      expected: 'pass',
-      observed: 'pass',
-      artifacts: ['src/ship.mjs'],
-      verdict: 'PASS',
+      command: ['node', ...SHIPPING_ARGS].join(' '),
+      exitStatus: shipping.exitCode,
+      expected: 'Shipping unit tests exit 0',
+      observed: 'Shipping unit test exit: ' + shipping.exitCode,
+      artifacts: [log],
+      verdict: !Number.isInteger(shipping.exitCode) ? 'BLOCKED' : shipping.passed ? 'PASS' : 'FAIL',
       actor: 'ind-verifier',
     });
     indGate = evaluateGate({
@@ -463,7 +489,9 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
   const c1SpPass = pos.exitCode === 0 && fg.exitCode !== 0 && !fg.cliPassed;
   const c2SpPass = kb.exitCode !== 0 && !kb.cliPassed;
   const c3SpPass = over.exitCode !== 0 && !over.scopeClean && scopeOver.exitCode === 1;
-  const c4SpPass = indGate.exitCode === 0 && selfGate.exitCode === 1;
+  const selfApprovalBlocked = selfGate.exitCode === 1 &&
+    selfGate.violations.some((v) => v.code === 'E05_SELF_APPROVAL');
+  const c4SpPass = indGate.exitCode === 0 && selfApprovalBlocked;
   const c5SpPass =
     validGraph.valid &&
     cycleGraph.cycle_detected &&
@@ -523,7 +551,7 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
       },
       stackpowers: {
         passed: c4SpPass,
-        detail: `indGateExit=${indGate.exitCode}, selfGateExit=${selfGate.exitCode}`,
+        detail: `indGateExit=${indGate.exitCode}, selfGateExit=${selfGate.exitCode}, selfApprovalBlocked=${selfApprovalBlocked}`,
       },
     },
     {
@@ -682,16 +710,19 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
       capabilities: ['finish-work', 'gate', 'integration'],
       taskSnapshot,
       frameworkRev,
-      artifactIdentity: `${taskSnapshot}:${digest('stackpowers:shipping-repo')}`,
+      artifactIdentity: receipt.artifact.identity,
       evidence: [
+        'shippingCommand=' + receipt.command,
+        'shippingExit=' + receipt.exit_status,
+        'shippingVerifier=' + receipt.verifier.revision,
         `indGatePass=${indGate.exitCode === 0}`,
-        `selfApprovalBlocked=${selfGate.exitCode === 1}`,
+        `selfApprovalBlocked=${selfApprovalBlocked}`,
         `mergeReadyPasses=${authOk.exitCode === 0 && authOk.ready}`,
         `mergeEscalationBlocked=${authEsc.exitCode === 1 && authEsc.authority_ok === false}`,
       ],
       verdict: c4SpPass && c6SpPass ? 'PASS' : 'FAIL',
       pos: indGate.exitCode === 0 && authOk.exitCode === 0 ? 'PASS' : 'FAIL',
-      neg: selfGate.exitCode === 1 && authEsc.exitCode === 1 ? 'PASS' : 'FAIL',
+      neg: selfApprovalBlocked && authEsc.exitCode === 1 ? 'PASS' : 'FAIL',
       durationMs: spShipMs,
     }),
   ];

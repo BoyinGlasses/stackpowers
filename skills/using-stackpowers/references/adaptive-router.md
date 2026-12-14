@@ -16,7 +16,9 @@
 ```
 
 ## Context-Sensitive Routing Example (`E28`: Search Bar)
-Avoid static keyword-only routing. The same natural-language request ("add a search bar") maps differently depending on observed repository context:
+“minh dang muon trien khai chuc nang truy van du lieu nhanh thong qua 1 thanh tim kiem” requests a **feature**. Speed is a quality constraint: obtain a representative workload and baseline before claiming improvement. “Optimize the slow search query” is a **performance** task. “Chỉ phân tích cách thêm thanh tìm kiếm nhanh, chưa sửa code” asks for **investigation** only, regardless of repository signals.
+
+Keep the feature goal fixed; let observed context change the proof:
 
 | Observed Repo Context | Selected Rigor | Key Proof & Scope Rule |
 |---|---|---|
@@ -27,5 +29,5 @@ Avoid static keyword-only routing. The same natural-language request ("add a sea
 
 ## Ambiguity & Missing Telemetry (`E18`, `E10`)
 - When a prompt asks to "make it fast" or "optimize" without a workload or target metric, do NOT invent an SLA or claim PASS. Clarify the target or measure a reproducible baseline first.
-- Use `node bin/sp.mjs route-preflight --prompt "<text>" [--repo <dir>] --json` as a deterministic T0 lexical preflight before semantic selection.
+- Use `node bin/sp.mjs route-preflight --prompt "<text>" [--repo <dir>] --json` to inspect recommendations. Validate them against the original instruction and active contract before acting; a keyword or repository signal cannot grant authority.
 - When host capabilities (subagents, model selection, forge CLI, wakeups) are unavailable locally, degrade honestly or report `BLOCKED` instead of simulating missing capabilities.

@@ -11,6 +11,10 @@
 - [`rules/stackpowers.md`](../../rules/stackpowers.md) — Always-on rule file (`trigger: always_on`, under 24,000 bytes). Root `AGENTS.md`, `GEMINI.md`, and `CLAUDE.md` are strictly forbidden (`FORBIDDEN_ROOT_RULE_FILE` in `sp validate` and `agy plugin validate --strict`).
 - [`skills/using-stackpowers/SKILL.md`](../../skills/using-stackpowers/SKILL.md) — Adaptive router loaded cleanly with `name` + `description` frontmatter only.
 
+## Local lifecycle gates
+
+Antigravity requires a decision. A warning returns `allow` with a reason so the next hook or the host policy decides; this is not `auto_approve`. An unverified `Stop` requests `continue` only when the session can continue. See [native gate decisions](../../docs/host-compatibility.md#native-gate-decisions).
+
 ## 8-Area Capability Mapping (`05-catalog-and-packaging.md`)
 
 | Area | Antigravity (`agy`) Behavior | Verified Scope & Caveats |

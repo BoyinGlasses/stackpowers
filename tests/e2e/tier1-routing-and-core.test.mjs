@@ -49,12 +49,25 @@ const CORE_RESPONSIBILITIES = [
 ];
 
 describe('Tier 1 — F01: using-stackpowers adaptive meta-skill', () => {
-  it('T1-F01-01 routes Vietnamese vague-perf prompt to performance (E18/E28) and clean Vietnamese feature prompt to feature without slash commands', () => {
-    const perfRes = runSp([
+  it('T1-F01-01 distinguishes Vietnamese search features with speed constraints from optimizing an existing query (E18/E28)', () => {
+    const constrained = runSp([
       'route-preflight',
       '--prompt',
       'minh dang muon trien khai chuc nang truy van du lieu nhanh thong qua 1 thanh tim kiem',
       '--json',
+    ]);
+    assert.equal(constrained.status, 0, constrained.stderr);
+    assert.equal(constrained.json.route, 'feature');
+    assert.deepEqual(constrained.json.quality_constraints, ['performance']);
+    assert.equal(constrained.json.clarification_needed, true);
+    assert.ok(constrained.json.ambiguity_reasons.some((r) => /E18/.test(r)));
+    assert.ok(constrained.json.notes.some((n) => /E28/.test(n)));
+    assert.equal(constrained.json.write_allowed, true);
+    assert.equal(constrained.json.endpoint, 'implement-and-verify');
+    assert.equal(constrained.json.rigor, 'verified');
+
+    const perfRes = runSp([
+      'route-preflight', '--prompt', 'Tối ưu truy vấn tìm kiếm hiện tại đang chậm', '--json',
     ]);
     assert.equal(perfRes.status, 0, `Expected exit 0, got ${perfRes.status}. stderr=${perfRes.stderr}`);
     assert.ok(perfRes.json && typeof perfRes.json === 'object', `Expected JSON output. parseError=${perfRes.parseError?.message}`);

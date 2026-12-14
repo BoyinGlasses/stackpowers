@@ -135,6 +135,8 @@ export function isIgnorableUntrackedStateLine(porcelainLine, repoDir = null) {
   }
   // Outside .stackpowers/, tracked modifications are ALWAYS dirty; only untracked CLI I/O artifacts are ignored.
   if (!raw.startsWith('?? ')) return false;
+  // swarm-runner writes this one ledger in the integration repo, not the worker.
+  if (raw === '?? .stackpowers/runs/dispatch-ledger.jsonl') return true;
   const base = path.posix.basename(lower);
   if (/\.(?:diff|patch|log)$/.test(base)) return true;
   if (
@@ -188,8 +190,9 @@ export function createReceipt({
   equivalenceJustification = null,
 } = {}) {
   const resolvedIdentity = artifactIdentity || resolveGitHead(repoDir) || 'unknown';
+  const verifierFile = verifierPath ? path.resolve(repoDir || process.cwd(), verifierPath) : null;
   const resolvedVerifierRev =
-    verifierRevision || (verifierPath ? computeFileSha256(verifierPath) : null) || '1';
+    verifierRevision || (verifierFile ? computeFileSha256(verifierFile) : null) || '1';
 
   const receipt = {
     contract_id: contractId,
@@ -201,6 +204,9 @@ export function createReceipt({
     verifier: {
       id: verifierId,
       revision: resolvedVerifierRev,
+      ...(repoDir && verifierFile && isContainedPath(verifierFile, repoDir)
+        ? { path: path.relative(repoDir, verifierFile).replace(/\\/g, '/') }
+        : {}),
     },
     scenario,
     properties: Array.isArray(properties) ? properties : [properties].filter(Boolean),
@@ -461,6 +467,65 @@ export function validateReceipt(receipt, { baseDir = process.cwd() } = {}) {
   };
 }
 
+function verifierMismatches({ receipt, contract, repoDir, verifierPath, verifierRevision }) {
+  const issues = [];
+  const actual = receipt?.verifier?.revision;
+  const checkRevision = (expected) => {
+    if (actual !== expected) {
+      issues.push({
+        field: 'verifier.revision', expected, actual,
+        message: `Receipt verifier.revision (${actual}) != current verifier revision (${expected})`,
+      });
+    }
+  };
+  // Explicit inputs are additional constraints, never substitutes for a declared driver.
+  if (verifierRevision) checkRevision(verifierRevision);
+  const driver = contract?.verification?.driver;
+  const declared = isNonEmptyString(driver) ? driver.trim() : null;
+  const base = repoDir || process.cwd();
+  const explicit = isNonEmptyString(verifierPath) ? path.resolve(base, verifierPath) : null;
+  const scriptCommand = /^(node|python3?|go run|sh|pwsh)\s+((?!-)\S+)(?:\s+(.+))?$/;
+  const invocation = scriptCommand.exec(declared || '');
+  const testFile = /^node\s+--test\s+(.+)$/s.exec(declared || '')?.[1];
+  if (testFile && !/^(?!-)[\w./\\:-]+$/.test(testFile)) {
+    issues.push({ field: 'verifier.command', expected: driver, actual: receipt?.command, message: 'Cannot bind one verifier revision to an ambiguous test selection' });
+    return issues;
+  }
+  const file = testFile || invocation?.[2] || (declared && (!/\s/.test(declared) || path.isAbsolute(declared)) ? declared : null);
+  // The digest authenticates the script, not the runtime or its arguments.
+  // Normalize only a leading ./ on the script; an empty argument list is binding.
+  const observed = invocation && scriptCommand.exec(receipt?.command || '');
+  const matchesCommand = invocation
+    ? observed && invocation[1] === observed[1] &&
+      invocation[2].replace(/^\.\//, '') === observed[2].replace(/^\.\//, '') &&
+      invocation[3] === observed[3]
+    : declared && declared === receipt?.command;
+  if (driver != null && (!file || testFile || invocation) && !matchesCommand) {
+    issues.push({ field: 'verifier.command', expected: driver, actual: receipt?.command, message: 'Declared verification command does not match the receipt' });
+  }
+  const recorded = receipt?.verifier?.path;
+  const relative = repoDir && isNonEmptyString(recorded) ? path.resolve(base, recorded) : null;
+  const source = file ? path.resolve(base, file) : explicit || relative;
+  if (!source) return issues;
+  if ((explicit && path.relative(source, explicit)) ||
+      (relative && path.relative(source, relative))) {
+    issues.push({ field: 'verifier.path', expected: file, actual: recorded || verifierPath, message: 'Verifier path differs from the expected driver' });
+    return issues;
+  }
+  let digest = null;
+  try {
+    // Automatic checks only inspect the candidate tree; external files need an explicit path.
+    if ((explicit || isContainedPath(fs.realpathSync(source), fs.realpathSync(base))) && fs.statSync(source).isFile()) {
+      digest = computeFileSha256(source);
+    }
+  } catch {
+    // An unreadable or missing driver cannot validate a prior result.
+  }
+  if (digest) checkRevision(digest);
+  else issues.push({ field: 'verifier.path', expected: file || verifierPath, actual: null, message: 'Current verifier file is missing or unreadable' });
+  return issues;
+}
+
 export function checkFreshness({
   receipt,
   contract = null,
@@ -498,7 +563,17 @@ export function checkFreshness({
   const artifactKind = receipt?.artifact?.kind || 'git-commit';
   const artifactIdentity = receipt?.artifact?.identity ?? null;
 
-  if (currentHead) {
+  if (!isNonEmptyString(currentHead)) {
+    if (artifactKind === 'git-commit' || (artifactKind === 'working-tree' && artifactIdentity?.startsWith?.('working-tree@'))) {
+      // Missing context is not a known docs-only change eligible for E24.
+      mismatches.push({
+        field: 'artifact.head',
+        expected: 'resolved candidate HEAD',
+        actual: null,
+        message: 'Commit-bound proof requires a repository HEAD or an explicit candidate SHA',
+      });
+    }
+  } else {
     if (artifactKind === 'working-tree') {
       const prefix = 'working-tree@';
       if (typeof artifactIdentity === 'string' && artifactIdentity.startsWith(prefix)) {
@@ -549,15 +624,7 @@ export function checkFreshness({
     }
   }
 
-  const expectedVerifierRev = verifierRevision || (verifierPath ? computeFileSha256(verifierPath) : null);
-  if (expectedVerifierRev && receipt?.verifier?.revision !== expectedVerifierRev) {
-    mismatches.push({
-      field: 'verifier.revision',
-      expected: expectedVerifierRev,
-      actual: receipt?.verifier?.revision ?? null,
-      message: `Receipt verifier.revision (${receipt?.verifier?.revision}) != current verifier revision (${expectedVerifierRev})`,
-    });
-  }
+  mismatches.push(...verifierMismatches({ receipt, contract, repoDir, verifierPath, verifierRevision }));
 
   if (mismatches.length === 0) {
     return { fresh: true, justified: false, mismatches: [], code: null };

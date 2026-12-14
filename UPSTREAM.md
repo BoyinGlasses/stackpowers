@@ -9,7 +9,7 @@ Stackpowers synthesizes engineering workflows, verification discipline, and plug
 ### 1.1 `obra/superpowers`
 - **Repository:** `https://github.com/obra/superpowers`
 - **Pinned Snapshot:** Version `7.0.2`, commit `22f0b463e7a5e579904dd6211a520321035526f7` (`2026-11-03`)
-- **Local Observation Note:** Local clone at `C:\Users\habayakka\.superpowers` is at commit `6fd4507659784c351abbd2bc264c7162cfd386dc` (`v5.1.0`+1), while the installed official plugin cache holds `7.0.2`.
+- **Local Observation Note:** The local clone was at commit `6fd4507659784c351abbd2bc264c7162cfd386dc` (`v5.1.0`+1), while the installed official plugin cache held `7.0.2`.
 - **Adapted Code Scope:** `.opencode/plugins/stackpowers.js` adapts YAML frontmatter stripping, bootstrap message injection, and child-session deduplication patterns from `obra/superpowers` under the MIT License. The upstream `Copyright (c) 2025 Jesse Vincent` notice is preserved in both `.opencode/plugins/stackpowers.js` and the Third-Party Notices section of [LICENSE](LICENSE).
 - **License:** MIT License (`Copyright (c) 2025 Jesse Vincent`)
 - **Verbatim Upstream Notice:**

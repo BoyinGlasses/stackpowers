@@ -1,6 +1,6 @@
 {
   "name": "stackpowers",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Adaptive, verification-first agentic engineering plugin framework",
   "author": {
     "name": "BoyinGlasses",
@@ -16,7 +16,7 @@
     "workflows"
   ],
   "skills": "./skills/",
-  "hooks": {},
+  "hooks": "./hooks/codex-hooks.json",
   "interface": {
     "displayName": "Stackpowers",
     "shortDescription": "Adaptive, verification-first engineering plugin framework",

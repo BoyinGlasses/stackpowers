@@ -46,7 +46,7 @@ agy plugin validate /path/to/stackpowers
 
 ### Codex CLI
 
-Manifests live at `.codex-plugin/plugin.json` and `.agents/plugins/marketplace.json`. The plugin manifest sets `"skills": "./skills/"` and `"hooks": {}` so Codex loads Stackpowers skills directly without executing Claude's `hooks/hooks.json`.
+Manifests live at `.codex-plugin/plugin.json` and `.agents/plugins/marketplace.json`. The plugin manifest sets `"skills": "./skills/"` and `"hooks": "./hooks/codex-hooks.json"` so Codex loads Stackpowers skills directly without executing Claude's `hooks/hooks.json`. After refreshing a manual local install, review both hooks in **Settings > Hooks**. See `adapters/codex/README.md` for verification and limitations.
 
 ### OpenCode
 
@@ -85,17 +85,17 @@ Non-trivial tasks keep durable state outside chat history under `.stackpowers/` 
 
 Five rules stay active across skills and CLI gates:
 
-1. Once recorded in `contract.json`, the user's original `intent` stays immutable, separate from revisable plans and explicit `non_goals`. Unrelated problems spotted mid-task go into `deferred-work.md` instead of the active diff.
+1. Keep the user's original `intent` separate from revisable plans and explicit `non_goals`. Report unrelated findings in the reply. Write `deferred-work.md` only when task-state edits are authorized.
 2. Acceptance requires a 14-field Evidence Receipt bound to a clean `git HEAD` commit SHA (dirty trees stamp `working-tree@<HEAD>` and never satisfy commit-bound freshness), `contract_revision`, and `verifier.revision`, with in-repo artifact paths and driver-executed negative controls. `INCONCLUSIVE` and `BLOCKED` verdicts never satisfy `PASS`.
 3. `sp scope review` and `sp gate evaluate` inspect working-tree diffs or fall back to `HEAD~1..HEAD` on clean repos, rejecting out-of-scope changes, deleted or env-guarded assertions, loosened thresholds, and owner self-approval while preserving behavior-equivalent loop refactors. Two failed patches sharing the same causal premise trigger `attack-the-premise` until a passing discriminating premise test clears the lock.
-4. Read-only routes and endpoints (`investigation`, `review-only`, `plan`) do not write product code, and shipping authority steps (`accepted < merge-ready < merged < deployed`) require verified `PASS` receipts, matching CI head SHAs, and fail-closed trunk ancestry checks.
+4. A route selects a method, not a permission. A read-only proposal does not create a contract, and `merge-ready` does not authorize merging. Inspect the [contract preview](docs/cli-reference.md#preview-task-permissions) before starting work.
 5. Deterministic work runs in local `T0` Node tools, saving model turns for semantic decisions. Missing host capabilities degrade transparently or return `BLOCKED`, and unmeasured token or cost fields stay literal `"unavailable"` instead of `0`.
 
 ## Skills and CLI
 
 ### Core skills (9)
 
-Stackpowers pairs 9 progressive-disclosure skills with 27 playbooks (`playbooks/`), 20 engineering principles plus `policies.md` (`principles/`), 9 review lenses (`lenses/`), and 7 logical roles (`roles/`), indexed across 156 entries in `registry/capabilities.json`. Every `SKILL.md` keeps YAML frontmatter limited to `name` and `description` for cross-host compatibility.
+Stackpowers pairs 9 progressive-disclosure skills with 28 playbooks (`playbooks/`), 20 engineering principles plus `policies.md` (`principles/`), 9 review lenses (`lenses/`), and 7 logical roles (`roles/`), indexed across 163 entries in the full `registry/capabilities.json`. Every `SKILL.md` keeps YAML frontmatter limited to `name` and `description` for cross-host compatibility.
 
 | Skill | Responsibility |
 |---|---|
@@ -111,25 +111,25 @@ Stackpowers pairs 9 progressive-disclosure skills with 27 playbooks (`playbooks/
 
 ### Deterministic CLI (`bin/sp.mjs`)
 
-[bin/sp.mjs](bin/sp.mjs) exposes 17 command groups with uniform exit codes (`0` pass/valid, `1` fail/drift/rejected, `2` blocked/inconclusive/usage error), non-mutating `--dry-run`, layered `--help` examples, and `--json` output. See [docs/cli-reference.md](docs/cli-reference.md) for all flags and JSON schemas.
+[bin/sp.mjs](bin/sp.mjs) exposes 18 command groups with uniform exit codes (`0` pass/valid, `1` fail/drift/rejected, `2` blocked/inconclusive/usage error), non-mutating `--dry-run`, layered `--help` examples, and `--json` output. See [docs/cli-reference.md](docs/cli-reference.md) for command groups and JSON schemas. Use `node bin/sp.mjs --help` for flags.
 
 | Group | Commands | What it checks or produces |
 |---|---|---|
-| Validation, routing, and contracts | `validate`, `route-preflight`, `contract` | Unified and 5-host manifests, 2-key `SKILL.md` frontmatter, bundle link validation, Windows-safe `node` hooks, trigger overlap, English/Vietnamese classification, `<15ms` 12-field `sp contract init`. |
+| Validation, routing, and contracts | `validate`, `route-preflight`, `contract` | Unified and 5-host manifests, 2-key `SKILL.md` frontmatter, bundle link validation, Windows-safe `node` hooks, trigger overlap, English/Vietnamese intent and explicit task permissions. |
 | Verification, gates, and perf | `verify`, `evidence`, `gate`, `scope`, `perf` | Polyglot 5-phase drivers (`--runtime`, `--doctor`, `--cleanup`), route-aware `fault-probe`, `check-drift`, `statechart-check`, 14-field receipts, `<1,500 LOC` `diff-core` scope/gate checks, 7-gate `sp perf vet`. |
 | Context, budget, and gardening | `checkpoint`, `context`, `budget`, `garden` | 10-field checkpoints, bounded worker briefs, `context recall --git` (`[record]`/`[inference]`/`[unrecorded]`), `T0`–`T4` budget routing, read-only `sp garden audit` contagion & fault-cluster queues. |
-| Orchestration, shipping, and ketchup | `task`, `graph`, `integration`, `ketchup` | Acyclic 10-state DAGs, Andon `sp graph hold`, `decisions.tsv` side-effect liveness, `<100-word` `sp ketchup` One-Way Door briefs, live `gh` PR probing (`--pr`) + Smart Rebase (`--smart-rebase`). |
+| Orchestration, shipping, and worker control | `task`, `graph`, `integration`, `ketchup`, `swarm` | Acyclic 10-state DAGs, Andon `sp graph hold`, `decisions.tsv` side-effect liveness, `<100-word` `sp ketchup` One-Way Door briefs, live `gh` PR probing (`--pr`) + Smart Rebase (`--smart-rebase`), and [cross-harness workers](playbooks/cross-harness-swarm.md). |
 | Evaluations and prose ablation | `eval` | `E01` to `E32` deterministic control suite (`list`, `run`), guardrail baseline comparison (`baseline`), and 3-arm `/no-prose` ablation (`ablate-prose`). |
 
 ## Host support
 
-Manifest files alone do not prove runtime compatibility, and `BLOCKED` never counts as `PASS`. Stackpowers separates live-tested hosts from manifest-and-hook-validated, static-packaged (`unverified-live`), and unsupported environments. All hooks and `sp` commands execute directly on Node.js (`>=20`) to avoid Windows `bash`/`python3`/`jq` failures.
+The table below describes **historical host coverage**, not a live run of the current release. A manifest validator or fixture can check installation and hook behavior without calling a model. `BLOCKED` never counts as `PASS`.
 
 | Host | Status | Packaging files | Verified notes | Guide |
 |---|---|---|---|---|
 | Claude Code (`claude`) | `manifest-and-hook-validated` (`2.1.325`) | `.claude-plugin/{plugin,marketplace}.json`, `hooks/hooks.json`, `hooks/session-start.mjs` | `claude plugin validate --profile directory --strict --json .` exits `0` (`0` errors, `0` warnings) and `hooks/session-start.mjs` emits `hookSpecificOutput`-only payload. Live LLM session in `evals/transcripts/claude-session.json` recorded `verdict: "BLOCKED"` due to `401 authentication_failed` (`BLOCKED != PASS`), awaiting an authenticated isolated rerun. | `adapters/claude/README.md` |
 | Antigravity (`agy`) | `live-tested` (`1.5.24`) | `plugin.json`, `hooks.json`, `rules/stackpowers.md`, `hooks/session-start.mjs` | `agy plugin validate --json .` exits `0` (`0` errors). Co-hosted Claude `hooks/hooks.json` produces 1 warning at repo root under `--strict`; the `hosts/agy` release bundle excludes it and passes `--strict` with `0` warnings. | `adapters/agy/README.md` |
-| Codex CLI (`codex`) | `live-tested` (`0.172.0`) | `.codex-plugin/plugin.json`, `.agents/plugins/marketplace.json` | `codex exec` runs live; `"hooks": {}` blocks auto-loading Claude hooks. `multi_agent` is deprecated and `codex plugin list` timed out locally (`>60s`). | `adapters/codex/README.md` |
+| Codex CLI (`codex`) | `live-tested` (`0.172.0`) | `.codex-plugin/plugin.json`, `.agents/plugins/marketplace.json` | A previous `codex exec` session ran; `"hooks": "./hooks/codex-hooks.json"` selects local PreToolUse/Stop gates (fixture-tested, not live-verified for this release). `multi_agent` is deprecated and `codex plugin list` timed out locally (`>60s`). | `adapters/codex/README.md` |
 | OpenCode (`opencode`) | `unverified-live` | `package.json`, `index.js`, `.opencode/plugins/stackpowers.js` | Dual V1/V2 ESM exports pass local Node unit tests. `opencode-cli.exe` is absent in the test environment; semantic routing returns exit `2` (`BLOCKED`). | `adapters/opencode/README.md` |
 | Cursor (`cursor`) | `unverified-live` (`static-packaged`; live CLI `unsupported`) | `.cursor-plugin/plugin.json`, `.cursor/rules/stackpowers.mdc` | `hosts/cursor` stages static plugin & `.mdc` rule; `route-preflight` reports `unsupported` and `budget route` exits `2` (`BLOCKED`) until live Cursor transcripts exist. | `adapters/cursor/README.md` |
 
@@ -159,18 +159,18 @@ node bin/sp.mjs eval baseline --json
 
 ### Release packaging
 
-Build a self-validated `unified/` package (bundling `evals/` and `fixtures/` so `sp eval` works standalone) plus lean per-host bundles (`hosts/claude`, `hosts/agy`, `hosts/codex`, `hosts/opencode`, `hosts/cursor`, each passing strict `sp validate` with `0` broken links and returning `exit 2` `BLOCKED` for unbundled `sp eval`), `SHA256SUMS.txt`, and `release-manifest.json`:
+Stage the unified bundle (including `evals/` and `fixtures/`) and lean per-host bundles. Choose a fresh directory: staging replaces any previous packager outputs there. The native validators do not start model sessions.
 
 ```bash
-node tools/package-release.mjs --out dist --verify-hosts --json
+node tools/package-release.mjs --out ../stackpowers-stage --verify-hosts --json
 ```
 
-See [docs/release-and-packaging.md](docs/release-and-packaging.md) for pre-release gates and bundle layout.
+For publication, use [the release checklist](docs/release-and-packaging.md#publication-checklist). The maintainer helper builds seven archives from a pinned commit. Its `SHA256SUMS.txt` covers the downloads and release manifest, not the individual staging files.
 
 ## Documentation
 
 - [Architecture](docs/architecture.md): plugin-only boundary, five-layer layout, and `.stackpowers/` state model.
-- [CLI Reference](docs/cli-reference.md): all 13 `sp` commands, flags, exit codes, and JSON schemas.
+- [CLI Reference](docs/cli-reference.md): `sp` commands, key flags, exit codes, and JSON schemas.
 - [Host Compatibility](docs/host-compatibility.md) and [Cross-Host Adapter Matrix](adapters/MATRIX.md): live-tested vs manifest-and-hook-validated vs `unverified-live` capabilities and `E10` fallbacks.
 - [Release and Packaging](docs/release-and-packaging.md): unified and per-host bundling rules.
 - [Optional Integrations](integrations/README.md): guides for GitHub/GitLab, Playwright, Linear, databases, code intelligence, docs, and observability.

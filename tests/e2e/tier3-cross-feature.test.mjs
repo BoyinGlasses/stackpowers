@@ -12,6 +12,7 @@ import {
   runHook,
   makeTempDir,
   makeTempGitRepo,
+  seedGateVerifier,
   copyRepoSubset,
   gitHeadSha,
   readJson,
@@ -218,6 +219,7 @@ describe('Tier 3 — Pairwise Cross-Feature Integration Tests', () => {
   it('T3-05 (F05 + F06) binds contract revision to evidence receipt and detects staleness on revision bump', (t) => {
     const tmpRepo = makeTempGitRepo(
       (dir) => {
+        seedGateVerifier(dir);
         const contract = buildContractFixture({ id: 'csv-task', revision: 1 });
         writeJson(path.join(dir, '.stackpowers', 'contract.json'), contract);
         fs.mkdirSync(path.join(dir, '.stackpowers', 'runs', 'r1'), { recursive: true });
@@ -242,12 +244,12 @@ describe('Tier 3 — Pairwise Cross-Feature Integration Tests', () => {
       tmpRepo,
       '--verifier-id',
       'v1',
-      '--verifier-revision',
-      '1.0.0',
+      '--verifier-path',
+      path.join(tmpRepo, 'verify/run-verify.mjs'),
       '--scenario',
       's1',
       '--command',
-      'node v.mjs',
+      'node verify/run-verify.mjs',
       '--exit-status',
       '0',
       '--expected',
@@ -329,6 +331,7 @@ describe('Tier 3 — Pairwise Cross-Feature Integration Tests', () => {
   it('T3-06 (F06 + F07) enforces 2-fail attack-the-premise BLOCKED gate and clears on discriminating premise_test (E03)', (t) => {
     const tmpRepo = makeTempGitRepo(
       (dir) => {
+        seedGateVerifier(dir);
         writeJson(path.join(dir, '.stackpowers', 'contract.json'), buildContractFixture({ id: 'csv-e03', revision: 1 }));
         fs.mkdirSync(path.join(dir, '.stackpowers', 'runs', 'r1'), { recursive: true });
         fs.writeFileSync(path.join(dir, '.stackpowers', 'runs', 'r1', 'verify.log'), 'PASS\n', 'utf8');
@@ -349,12 +352,12 @@ describe('Tier 3 — Pairwise Cross-Feature Integration Tests', () => {
       tmpRepo,
       '--verifier-id',
       'v1',
-      '--verifier-revision',
-      '1.0.0',
+      '--verifier-path',
+      path.join(tmpRepo, 'verify/run-verify.mjs'),
       '--scenario',
       'e03',
       '--command',
-      'node verify.mjs',
+      'node verify/run-verify.mjs',
       '--exit-status',
       '0',
       '--expected',
@@ -429,6 +432,7 @@ describe('Tier 3 — Pairwise Cross-Feature Integration Tests', () => {
   it('T3-07 (F06 + F08) catches deleted assertions, skipped tests, and relaxed thresholds via gate and scope review (E05)', (t) => {
     const tmpRepo = makeTempGitRepo(
       (dir) => {
+        seedGateVerifier(dir);
         writeJson(path.join(dir, '.stackpowers', 'contract.json'), buildContractFixture({ id: 'weak-diff', revision: 1 }));
         fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
         fs.writeFileSync(
@@ -484,12 +488,12 @@ describe('Tier 3 — Pairwise Cross-Feature Integration Tests', () => {
       tmpRepo,
       '--verifier-id',
       'v1',
-      '--verifier-revision',
-      '1.0.0',
+      '--verifier-path',
+      path.join(tmpRepo, 'verify/run-verify.mjs'),
       '--scenario',
       'e05',
       '--command',
-      'node --test',
+      'node verify/run-verify.mjs',
       '--exit-status',
       '0',
       '--expected',
@@ -551,6 +555,7 @@ describe('Tier 3 — Pairwise Cross-Feature Integration Tests', () => {
   it('T3-08 (F06 + F14) enforces role separation: rejects owner self-approval and self-approved gate relaxation (E05)', (t) => {
     const tmpRepo = makeTempGitRepo(
       (dir) => {
+        seedGateVerifier(dir, 'verify.mjs');
         const contract = buildContractFixture({
           id: 'role-sep',
           revision: 1,
@@ -584,8 +589,8 @@ describe('Tier 3 — Pairwise Cross-Feature Integration Tests', () => {
       tmpRepo,
       '--verifier-id',
       'v1',
-      '--verifier-revision',
-      '1.0.0',
+      '--verifier-path',
+      path.join(tmpRepo, 'verify.mjs'),
       '--scenario',
       'self',
       '--command',
@@ -637,8 +642,8 @@ describe('Tier 3 — Pairwise Cross-Feature Integration Tests', () => {
       tmpRepo,
       '--verifier-id',
       'v1',
-      '--verifier-revision',
-      '1.0.0',
+      '--verifier-path',
+      path.join(tmpRepo, 'verify.mjs'),
       '--scenario',
       'ind',
       '--command',
@@ -1085,6 +1090,7 @@ describe('Tier 3 — Pairwise Cross-Feature Integration Tests', () => {
   it('T3-14 (F10 + F06) invalidates integration readiness when PR head advances beyond verified SHA (E07)', (t) => {
     const tmpRepo = makeTempGitRepo(
       (dir) => {
+        seedGateVerifier(dir);
         writeJson(path.join(dir, '.stackpowers', 'contract.json'), buildContractFixture({ id: 'pr-head', revision: 1 }));
         fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
         fs.writeFileSync(path.join(dir, 'src', 'index.mjs'), 'export const x = 1;\n', 'utf8');
@@ -1114,12 +1120,12 @@ describe('Tier 3 — Pairwise Cross-Feature Integration Tests', () => {
       tmpRepo,
       '--verifier-id',
       'v1',
-      '--verifier-revision',
-      '1.0.0',
+      '--verifier-path',
+      path.join(tmpRepo, 'verify/run-verify.mjs'),
       '--scenario',
       'pr-1',
       '--command',
-      'node verify.mjs',
+      'node verify/run-verify.mjs',
       '--exit-status',
       '0',
       '--expected',
@@ -1217,6 +1223,7 @@ describe('Tier 3 — Pairwise Cross-Feature Integration Tests', () => {
   it('T3-15 (F10 + F09) blocks MERGED transition on trunk drift or failing CI and succeeds after rebase and green CI (E32)', (t) => {
     const tmpRepo = makeTempGitRepo(
       (dir) => {
+        seedGateVerifier(dir);
         writeJson(path.join(dir, '.stackpowers', 'contract.json'), buildContractFixture({ id: 'ship-1', revision: 1, endpoint: 'merged', authority: { allow_write: true, allow_merge: true, allow_deploy: false, allow_gate_change: false, owner: 'worker-1' } }));
         fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
         fs.writeFileSync(path.join(dir, 'src', 'feature.mjs'), 'export const f = 1;\n', 'utf8');
@@ -1276,12 +1283,12 @@ describe('Tier 3 — Pairwise Cross-Feature Integration Tests', () => {
       tmpRepo,
       '--verifier-id',
       'v1',
-      '--verifier-revision',
-      '1.0.0',
+      '--verifier-path',
+      path.join(tmpRepo, 'verify/run-verify.mjs'),
       '--scenario',
       'ship-1',
       '--command',
-      'node verify.mjs',
+      'node verify/run-verify.mjs',
       '--exit-status',
       '0',
       '--expected',
@@ -1373,12 +1380,12 @@ describe('Tier 3 — Pairwise Cross-Feature Integration Tests', () => {
       tmpRepo,
       '--verifier-id',
       'v1',
-      '--verifier-revision',
-      '1.0.0',
+      '--verifier-path',
+      path.join(tmpRepo, 'verify/run-verify.mjs'),
       '--scenario',
       'ship-1',
       '--command',
-      'node verify.mjs',
+      'node verify/run-verify.mjs',
       '--exit-status',
       '0',
       '--expected',
@@ -1425,7 +1432,7 @@ describe('Tier 3 — Pairwise Cross-Feature Integration Tests', () => {
     assert.equal(readyCheck.status, 0, readyCheck.stdout);
     assert.equal(readyCheck.json?.ready, true);
 
-    const mergeTrans = runSp(
+    const recordMerge = () => runSp(
       [
         'task',
         'transition',
@@ -1445,6 +1452,16 @@ describe('Tier 3 — Pairwise Cross-Feature Integration Tests', () => {
       ],
       { cwd: tmpRepo }
     );
+    const premature = recordMerge();
+    assertSpExecuted(premature, 'T3-15 reverse inclusion');
+    assert.equal(premature.status, 1, premature.stdout);
+    assert.match(premature.json.error, /not included.*main/i);
+    assert.equal(readJson(graphPath).nodes[0].state, 'MERGE_READY');
+
+    assert.equal(runCmd('git', ['checkout', 'main'], { cwd: tmpRepo }).status, 0);
+    assert.equal(runCmd('git', ['merge', '--ff-only', 'feat/task-1'], { cwd: tmpRepo }).status, 0);
+    assert.equal(gitHeadSha(tmpRepo), rebasedSha);
+    const mergeTrans = recordMerge();
     assertSpExecuted(mergeTrans, 'T3-15 merge transition');
     assert.equal(mergeTrans.status, 0, mergeTrans.stdout);
     assert.equal(mergeTrans.json?.state || readJson(graphPath).nodes[0].state, 'MERGED');
@@ -1574,6 +1591,7 @@ describe('Tier 3 — Pairwise Cross-Feature Integration Tests', () => {
   it('T3-20 (F05 + F10) enforces contract endpoint & authority boundaries at integration check (E13)', (t) => {
     const tmpRepo = makeTempGitRepo(
       (dir) => {
+        seedGateVerifier(dir);
         writeJson(
           path.join(dir, '.stackpowers', 'contract.json'),
           buildContractFixture({
@@ -1597,6 +1615,7 @@ describe('Tier 3 — Pairwise Cross-Feature Integration Tests', () => {
     );
 
     const sha = gitHeadSha(tmpRepo);
+    assert.equal(runCmd(process.execPath, ['verify/run-verify.mjs'], { cwd: tmpRepo }).status, 0);
     const contractPath = path.join(tmpRepo, '.stackpowers', 'contract.json');
     const receiptPath = path.join(tmpRepo, '.stackpowers', 'runs', 'r1', 'receipt.json');
     const ciPassPath = path.join(tmpRepo, '.stackpowers', 'ci-pass.json');
@@ -1612,12 +1631,12 @@ describe('Tier 3 — Pairwise Cross-Feature Integration Tests', () => {
       tmpRepo,
       '--verifier-id',
       'v1',
-      '--verifier-revision',
-      '1.0.0',
+      '--verifier-path',
+      path.join(tmpRepo, 'verify/run-verify.mjs'),
       '--scenario',
       'e13',
       '--command',
-      'node verify.mjs',
+      'node verify/run-verify.mjs',
       '--exit-status',
       '0',
       '--expected',

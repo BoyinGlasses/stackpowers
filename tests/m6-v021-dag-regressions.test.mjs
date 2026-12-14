@@ -47,7 +47,9 @@ function makeTempGitRepo(t, prefix = 'sp-v021-dag-') {
   fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
   fs.mkdirSync(path.join(dir, '.stackpowers', 'runs'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'src', 'base.mjs'), 'export const base = 1;\n', 'utf8');
-  execFileSync('git', ['add', 'src/base.mjs'], { cwd: dir, stdio: 'ignore' });
+  fs.mkdirSync(path.join(dir, 'verify'));
+  fs.writeFileSync(path.join(dir, 'verify', 'run.mjs'), "import assert from 'node:assert/strict';\nimport { base } from '../src/base.mjs';\nassert.ok(base > 0);\n");
+  execFileSync('git', ['add', 'src/base.mjs', 'verify/run.mjs'], { cwd: dir, stdio: 'ignore' });
   execFileSync('git', ['commit', '-m', 'chore: init'], { cwd: dir, stdio: 'ignore' });
   return dir;
 }
@@ -67,10 +69,10 @@ function writePassReceipt(repoDir, relPath, contract, headSha, actor = 'verifier
     artifactIdentity: headSha,
     repoDir,
     verifierId: 'v-dag-reg',
-    verifierRevision: '1.0.0',
+    verifierPath: path.join(repoDir, 'verify', 'run.mjs'),
     scenario: 'v021-dag-regression',
     properties: ['dag-wave-merge'],
-    command: 'node --test',
+    command: 'node verify/run.mjs',
     exitStatus: 0,
     expected: 'pass',
     observed: 'pass',
@@ -633,10 +635,10 @@ test('Bare CLI from repo cwd: deleted merged branch MERGE_READY->MERGED, omitted
       artifactIdentity: sha,
       repoDir: repo,
       verifierId: 'v-wave',
-      verifierRevision: '1.0.0',
+      verifierPath: path.join(repo, 'verify', 'run.mjs'),
       scenario: `verify-${taskId}`,
       properties: ['wave-1'],
-      command: 'node --test',
+      command: 'node verify/run.mjs',
       exitStatus: 0,
       expected: 'pass',
       observed: 'pass',

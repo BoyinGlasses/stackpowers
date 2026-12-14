@@ -89,7 +89,7 @@ test('E23: sp validate detects broken markdown reference and broken registry pat
   }
 });
 
-test('sp validate rejects extra YAML frontmatter keys, unsafe bash hooks, root AGENTS.md, and non-empty Codex hooks', () => {
+test('sp validate rejects extra YAML frontmatter keys, unsafe bash hooks, root AGENTS.md, and missing Codex hook path', () => {
   const tmpDir = makeTempBundleCopy('frontmatter-hooks');
   try {
     const skillFile = path.join(tmpDir, 'skills', 'using-stackpowers', 'SKILL.md');
@@ -113,6 +113,10 @@ test('sp validate rejects extra YAML frontmatter keys, unsafe bash hooks, root A
 
     const codexManifest = path.join(tmpDir, '.codex-plugin', 'plugin.json');
     const codex = JSON.parse(fs.readFileSync(codexManifest, 'utf8'));
+    const portable = path.join(tmpDir, 'plugin.json');
+    const shared = JSON.parse(fs.readFileSync(portable, 'utf8'));
+    shared.extensions = { 'com.openai': {} };
+    fs.writeFileSync(portable, JSON.stringify(shared));
     delete codex.hooks;
     fs.writeFileSync(codexManifest, JSON.stringify(codex, null, 2));
 
@@ -123,7 +127,8 @@ test('sp validate rejects extra YAML frontmatter keys, unsafe bash hooks, root A
     assert.ok(codes.has('SKILL_FORBIDDEN_FRONTMATTER_KEYS'));
     assert.ok(codes.has('HOOK_UNSAFE_SHELL'));
     assert.ok(codes.has('FORBIDDEN_ROOT_RULE_FILE'));
-    assert.ok(codes.has('CODEX_HOOKS_NOT_EMPTY_OBJECT'));
+    assert.ok(codes.has('CODEX_HOOKS_PATH'));
+    assert.ok(codes.has('CODEX_HOOKS_OVERRIDE'));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -411,7 +416,7 @@ test('P1-4 / P1-5 / P2-5: LICENSE, OpenCode plugin MIT attribution, package.json
   assert.match(opencodePlugin, /MIT License/);
 
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.scripts.test, 'node --test tests/m*.test.mjs tests/e2e/*.test.mjs tests/tier5-adversarial.test.mjs');
+  assert.equal(pkg.scripts.test, 'node --test --test-concurrency=1 tests/m*.test.mjs tests/e2e/*.test.mjs tests/tier5-adversarial.test.mjs');
   assert.equal(pkg.scripts['test:unit'], 'node --test tests/m*.test.mjs');
   assert.equal(pkg.scripts['test:e2e'], 'node --test tests/e2e/*.test.mjs');
   assert.equal(pkg.scripts['test:tier5'], 'node --test tests/tier5-adversarial.test.mjs');

@@ -1278,6 +1278,13 @@ export function transitionTask({
         ],
       });
       if (!fresh.fresh) {
+        if (!effectiveRepoDir && (to === 'MERGE_READY' || to === 'MERGED') &&
+            fresh.mismatches.length === 1 && fresh.mismatches[0].field === 'artifact.head') {
+          const missingHead = fresh.mismatches[0].message;
+          return reject(2, `Integration gate blocked transition of "${id}" to ${to}: ${missingHead}`, {
+            blockers: [missingHead], violations: fresh.mismatches,
+          });
+        }
         return reject(1, `Cannot accept "${id}": stale evidence (${fresh.mismatches.map((m) => m.message).join('; ')})`, {
           violations: fresh.mismatches,
         });
@@ -1333,6 +1340,11 @@ export function transitionTask({
         { blockers: intRes.blockers, integration: intRes },
       );
     }
+    // Readiness tests trunk -> feature. Recording MERGED requires the reverse,
+    // in the integration repository, even when the task has its own worktree.
+    if (to === 'MERGED' && !isCommitAncestor(repoDir || effectiveRepoDir, branchSha, effectiveTrunk)) {
+      return reject(1, `E32: Task "${id}" head is not included in trunk "${effectiveTrunk}".`);
+    }
   }
 
   // All checks passed -> apply mutation and persist
@@ -1351,6 +1363,10 @@ export function transitionTask({
   node.owner = nextOwner ?? null;
   node.branch = nextBranch;
   node.worktree = nextWorktree ?? null;
+  if (to === 'MERGED') {
+    node.merged_into = effectiveTrunk;
+    node.merged_sha = branchSha;
+  }
   if (isNonEmptyString(evidenceRef)) {
     node.evidence_ref = evidenceRef.trim();
   }
@@ -1415,6 +1431,9 @@ export function reconcileGraph(graph, { repoDir = null, baseDir = null } = {}) {
 
   for (const node of graph.nodes) {
     const nodeIssues = [];
+    if (node.state === 'MERGED' && !absRepo) {
+      nodeIssues.push({ code: 'EVIDENCE_STALE', message: 'Cannot verify target inclusion without a repository.' });
+    }
     let nodeRepoDir = absRepo;
     if (isNonEmptyString(node.worktree) && ACTIVE_BRANCH_STATES.has(node.state)) {
       const wtAbs = path.isAbsolute(node.worktree.trim())
@@ -1531,18 +1550,14 @@ export function reconcileGraph(graph, { repoDir = null, baseDir = null } = {}) {
 
             if (absRepo && nodeRepoDir && !(isNonEmptyString(node.branch) && !branchSha && node.state !== 'MERGED')) {
               let effectiveHeadSha = branchSha;
-              if (node.state === 'MERGED' && !branchSha) {
-                const receiptIdentity = isNonEmptyString(rLoaded.data?.artifact?.identity)
-                  ? rLoaded.data.artifact.identity.trim()
-                  : '';
-                if (/^[0-9a-f]{7,64}$/i.test(receiptIdentity)) {
-                  const targetTrunk = isNonEmptyString(graph.integration_branch)
-                    ? graph.integration_branch.trim()
-                    : null;
-                  const mergedRef = targetTrunk && resolveGitRefSha(nodeRepoDir, targetTrunk) ? targetTrunk : 'HEAD';
-                  if (isCommitAncestor(nodeRepoDir, receiptIdentity, mergedRef)) {
-                    effectiveHeadSha = receiptIdentity;
-                  }
+              if (node.state === 'MERGED') {
+                // Older graphs only have the source branch or the receipt. Never
+                // substitute the checkout for an unknown or missing target.
+                const target = node.merged_into ?? graph.integration_branch ?? 'main';
+                effectiveHeadSha = node.merged_sha ?? branchSha ?? rLoaded.data.artifact.identity;
+                if (!/^[0-9a-f]{7,64}$/i.test(effectiveHeadSha) ||
+                    !isCommitAncestor(nodeRepoDir, effectiveHeadSha, target)) {
+                  nodeIssues.push({ code: 'EVIDENCE_STALE', message: `Merged head is not included in trunk "${target}".` });
                 }
               }
               const fresh = checkFreshness({

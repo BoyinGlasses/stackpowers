@@ -14,18 +14,18 @@ Capture the user's immutable `intent`, authorized `goal`, explicit `non_goals[]`
 
 ## Roles & Authority
 - [Orchestrator](../../roles/orchestrator.md) or [Architect](../../roles/architect.md) drafts the contract; [Reviewer](../../roles/reviewer.md) audits alignment via [Intent Alignment Lens](../../lenses/intent-alignment.md).
-- Never silently rewrite `contract.intent` (`E16`), and never promote `explain`, `plan`, `review`, or `merge-ready` into write, merge, or deploy authority (`E13`, `E15`).
+- Preserve `contract.intent` (`E16`). `explain`, `plan` and `review` allow no writes. “Get this PR ready to merge” stops at `merge-ready`; “Merge this PR” still requires a matching active boundary and fresh evidence. Neither permits deployment (`E13`, `E15`).
 
 ## Framing Steps
 1. **Restate (`in-your-own-words`) & Preserve Immutable `intent` (`E16`):** Before anchoring on a user's tentative hypothesis, restate the core problem in your own words to avoid prematurely narrowing the search space; record the user's original outcome verbatim in `contract.intent` ([contract.json](../../templates/contract.json)).
 2. **Compress Domain Vocabulary (`reframe` & `sharpen`) & Honest Git Archaeology (`recall --git`):** Replace verbose prose with 8–12 exact domain terms, note any illuminating cross-domain analogy *plus where that analogy breaks*, identify raw observable measurements without expanding scope, and trace prior code history via `node bin/sp.mjs context recall --git --symbol <fn> --json` (strictly separating `[record]`, `[inference]`, and `[unrecorded]`).
 3. **Detect Ambiguity & Contradictions (`E18`, `E28`):** Read only minimum required repo context (`AGENTS.md`, configs, tests). If `"fast"`/`"optimize"` lacks workload or target, ask or require a measured baseline (`"unavailable"` if missing, never an invented SLA or `0`). If a prompt mixes read-only with write/merge instructions, halt and return `BLOCKED` for clarification.
-4. **Scaffold Zero-Boilerplate Contract (`sp contract init`):** Bootstrap `.stackpowers/contract.json` in `<15ms` via `node bin/sp.mjs contract init --prompt "<intent>" --repo . --json`, then refine `scope.allowed_paths`, `non_goals[]`, and falsifiable `acceptance[]` (`E01`, `E02`).
+4. **Preview (`sp contract init`):** Run `node bin/sp.mjs contract init --prompt "<intent>" --repo . --dry-run --json`. Check `endpoint`, explicit authority, `scope.allowed_paths`, `non_goals[]` and falsifiable `acceptance[]` against the source request. Remove `--dry-run` only for authorized new state. Read-only intake returns a proposal without writing. On conflict, unreadable state or an existing output, preserve its bytes and clarify the active task or obtain explicit revision authority instead of replacing it (`E01`, `E02`, `E13`).
 5. **Run `requirement-validation` & `intent-alignment` (`E16`):** Confirm every `acceptance[]` item is observable and falsifiable, check consistency with existing invariants, and verify `goal` and `acceptance[]` did not silently expand `intent`.
 
 ## Non-Duplication & Stop Rules
 - Do not duplicate the 10-step router ([using-stackpowers](../using-stackpowers/SKILL.md)) or [Cross-Cutting Policies](../../principles/policies.md).
-- Stop at planning if `contract.endpoint === "plan"`. Log unrelated ideas to `.stackpowers/deferred-work.md` ([deferred-work.md](../../templates/deferred-work.md), `E25`).
+- Stop at planning if `contract.endpoint === "plan"`. Defer unrelated ideas inline; use [deferred-work.md](../../templates/deferred-work.md) only if writing it is explicitly in scope (`E25`).
 
 ## Canonical References
 - Contracts & templates: [contract.schema.json](../../schemas/contract.schema.json), [contract.json](../../templates/contract.json), [contract.yaml](../../templates/contract.yaml), [deferred-work.md](../../templates/deferred-work.md)

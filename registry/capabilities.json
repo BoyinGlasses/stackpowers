@@ -1,5 +1,5 @@
 {
-  "version": "0.3.1",
+  "version": "0.3.2",
   "capabilities": [
     {
       "id": "using-stackpowers",
@@ -1595,6 +1595,17 @@
       ]
     },
     {
+      "id": "archive-release",
+      "kind": "tool",
+      "path": "tools/archive-release.mjs",
+      "routes": ["pr-finishing", "workflow-eval"],
+      "rigor_min": "verified",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["archive-release", "downloadable archives", "release provenance"]
+    },
+    {
       "id": "diff-core",
       "kind": "tool",
       "path": "tools/lib/diff-core.mjs",
@@ -1748,6 +1759,28 @@
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
       "activation_cues": ["sp contract init", "zero-boilerplate contract"]
+    },
+    {
+      "id": "authority",
+      "kind": "tool",
+      "path": "tools/lib/authority.mjs",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["endpoint ceiling", "read-only contract", "merge authorization"]
+    },
+    {
+      "id": "contract-root",
+      "kind": "tool",
+      "path": "tools/lib/contract-root.mjs",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["active contract lookup", "linked worktree", "repository boundary"]
     },
     {
       "id": "perf-vet",

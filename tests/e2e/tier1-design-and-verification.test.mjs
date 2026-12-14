@@ -9,6 +9,7 @@ import {
   makeTempDir,
   removeTempDir,
   makeTempGitRepo,
+  seedGateVerifier,
   gitHeadSha,
   copyRepoSubset,
   readJson,
@@ -218,7 +219,9 @@ describe('Tier 1 — F06: Verification Capabilities', () => {
         fs.writeFileSync(path.join(dir, 'verify', 'check.mjs'), 'console.log("ok");\n', 'utf8');
         writeJson(
           path.join(dir, '.stackpowers', 'contract.json'),
-          buildContractFixture({ id: 'task-f06-03', revision: 1 })
+          buildContractFixture({ id: 'task-f06-03', revision: 1,
+            verification: { strategy: 'cli', driver: 'node verify/check.mjs', independent_required: true },
+          })
         );
       },
       { t }
@@ -340,6 +343,7 @@ describe('Tier 1 — F06: Verification Capabilities', () => {
   it('T1-F06-05 passes sp gate evaluate with independent PASS receipt matching contract and repo HEAD', (t) => {
     const tmpRepo = makeTempGitRepo(
       (dir) => {
+        seedGateVerifier(dir);
         fs.mkdirSync(path.join(dir, '.stackpowers', 'runs', 'r1'), { recursive: true });
         fs.writeFileSync(path.join(dir, '.stackpowers', 'runs', 'r1', 'verify.log'), 'PASS\n', 'utf8');
         writeJson(
@@ -361,10 +365,12 @@ describe('Tier 1 — F06: Verification Capabilities', () => {
       '1',
       '--verifier-id',
       'gate-verifier',
+      '--verifier-path',
+      path.join(tmpRepo, 'verify/run-verify.mjs'),
       '--scenario',
       'gate-pass',
       '--command',
-      'node verify.mjs',
+      'node verify/run-verify.mjs',
       '--exit-status',
       '0',
       '--expected',
@@ -426,6 +432,7 @@ describe('Tier 1 — F07: Implementation Capabilities', () => {
   it('T1-F07-03 passes sp gate evaluate after 1 prior FAIL when fresh PASS receipt resolves it', (t) => {
     const tmpRepo = makeTempGitRepo(
       (dir) => {
+        seedGateVerifier(dir);
         fs.mkdirSync(path.join(dir, '.stackpowers', 'runs', 'r1'), { recursive: true });
         fs.writeFileSync(path.join(dir, '.stackpowers', 'runs', 'r1', 'verify.log'), 'PASS after 1 fail\n', 'utf8');
         writeJson(
@@ -456,10 +463,12 @@ describe('Tier 1 — F07: Implementation Capabilities', () => {
       '1',
       '--verifier-id',
       'csv-check',
+      '--verifier-path',
+      path.join(tmpRepo, 'verify/run-verify.mjs'),
       '--scenario',
       'single-fail-then-pass',
       '--command',
-      'node verify.mjs',
+      'node verify/run-verify.mjs',
       '--exit-status',
       '0',
       '--expected',

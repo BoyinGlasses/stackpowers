@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { lintSkillTriggers, parseSkillFrontmatter } from './trigger-lint.mjs';
@@ -18,7 +19,7 @@ const COMMON_REQUIRED_FILES = [
 const HOST_REQUIRED_FILES = {
   claude: ['.claude-plugin/plugin.json', 'hooks/hooks.json', 'hooks/session-start.mjs', 'hooks/gate-hook.mjs'],
   agy: ['plugin.json', 'hooks.json', 'rules/stackpowers.md', 'hooks/session-start.mjs', 'hooks/gate-hook.mjs'],
-  codex: ['.codex-plugin/plugin.json', '.agents/plugins/marketplace.json'],
+  codex: ['.codex-plugin/plugin.json', '.agents/plugins/marketplace.json', 'hooks/codex-hooks.json', 'hooks/gate-hook.mjs'],
   opencode: ['index.js', '.opencode/plugins/stackpowers.js', 'hooks/gate-hook.mjs'],
   cursor: ['.cursor-plugin/plugin.json', '.cursor/rules/stackpowers.mdc'],
 };
@@ -39,6 +40,7 @@ const REQUIRED_FILES = [
   '.claude-plugin/plugin.json',
   '.claude-plugin/marketplace.json',
   'hooks/hooks.json',
+  'hooks/codex-hooks.json',
   'hooks/session-start.mjs',
   'hooks/gate-hook.mjs',
   '.codex-plugin/plugin.json',
@@ -290,6 +292,30 @@ function validateHookCommands(commands, fileLabel, errors) {
   }
 }
 
+// Only synchronous, plugin-root-relative gates: no Claude bootstrap or alternate command overrides.
+function validateCodexHooks(root, rootReal, errors) {
+  const file = 'hooks/codex-hooks.json';
+  for (const rel of [file, 'hooks/gate-hook.mjs']) {
+    const target = path.join(root, rel);
+    if (!isPathInsideRoot(root, rootReal, target) || !fs.existsSync(target) || !fs.statSync(target).isFile()) {
+      errors.push({ code: 'E23_HOOK_TARGET', file: rel, message: 'Codex hook target missing or outside bundle' });
+      return;
+    }
+  }
+  const config = readJsonSafe(path.join(root, file), errors, file);
+  const command = "node -e \"import(require('node:url').pathToFileURL(require('node:path').join(process.env.PLUGIN_ROOT,'hooks/gate-hook.mjs'))).then(m=>m.main())\" -- --codex --event ";
+  const handler = (event) => ({ type: 'command', command: command + event, timeout: 10 });
+  const expected = {
+    hooks: {
+      PreToolUse: [{ matcher: '^(Bash|apply_patch|mcp__.*__(apply_edits|run_checks))$', hooks: [handler('PreToolUse')] }],
+      Stop: [{ hooks: [handler('Stop')] }],
+    },
+  };
+  if (!isDeepStrictEqual(config, expected)) {
+    errors.push({ code: 'CODEX_HOOKS_INVALID', file, message: 'Expected only the native PreToolUse and Stop gates' });
+  }
+}
+
 export function validateBundle({ rootDir = process.cwd(), strict = false } = {}) {
   const root = path.resolve(rootDir);
   const rootReal = fs.existsSync(root) ? fs.realpathSync(root) : root;
@@ -385,10 +411,23 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
     }
   }
 
+  // package.json owns the release version, including in extracted host bundles.
+  const pkgPath = path.join(root, 'package.json');
+  const pkg = fs.existsSync(pkgPath) ? readJsonSafe(pkgPath, errors, 'package.json') : null;
+  if (typeof pkg?.version !== 'string' || !pkg.version.trim() || pkg.version !== pkg.version.trim()) {
+    errors.push({ code: 'INVALID_PACKAGE_VERSION', file: 'package.json', message: 'Expected a non-empty package version' });
+  }
+  function checkVersion(file, version) {
+    if (pkg?.version && version !== pkg.version) {
+      errors.push({ code: 'RELEASE_VERSION_MISMATCH', file, message: `${file} version must match package.json (${pkg.version})` });
+    }
+  }
+
   // Validate Claude plugin & marketplace
   const claudePluginPath = path.join(root, '.claude-plugin/plugin.json');
   if (fs.existsSync(claudePluginPath)) {
     const cp = readJsonSafe(claudePluginPath, errors, '.claude-plugin/plugin.json');
+    checkVersion('.claude-plugin/plugin.json', cp?.version);
     if (cp) {
       if (!cp.version) {
         warnings.push({ code: 'CLAUDE_VERSION_MISSING', file: '.claude-plugin/plugin.json', message: 'Missing version' });
@@ -417,6 +456,8 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
   const claudeMarketPath = path.join(root, '.claude-plugin/marketplace.json');
   if (fs.existsSync(claudeMarketPath)) {
     const cm = readJsonSafe(claudeMarketPath, errors, '.claude-plugin/marketplace.json');
+    const entries = Array.isArray(cm?.plugins) ? cm.plugins.filter((p) => p?.name === 'stackpowers') : [];
+    checkVersion('.claude-plugin/marketplace.json', entries.length === 1 ? entries[0].version : undefined);
     if (cm) {
       validateMarketplaceSources(cm, root, rootReal, '.claude-plugin/marketplace.json', checkedPaths, errors);
     }
@@ -450,7 +491,17 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
   const agyPluginPath = path.join(root, 'plugin.json');
   if (fs.existsSync(agyPluginPath)) {
     const ap = readJsonSafe(agyPluginPath, errors, 'plugin.json');
+    checkVersion('plugin.json', ap?.version);
     if (ap) {
+      // A root OpenAI extension replaces (rather than merges with) the Codex overlay.
+      const inline = ap.extensions?.['com.openai'];
+      if (inline && typeof inline === 'object' && inline.hooks !== './hooks/codex-hooks.json') {
+        errors.push({
+          code: 'CODEX_HOOKS_OVERRIDE',
+          file: 'plugin.json',
+          message: 'Root OpenAI extension overrides the native Codex hook path',
+        });
+      }
       if (typeof ap.description !== 'string' || ap.description.length > 160) {
         errors.push({
           code: 'AGY_DESC_LENGTH',
@@ -509,13 +560,16 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
   const codexPluginPath = path.join(root, '.codex-plugin/plugin.json');
   if (fs.existsSync(codexPluginPath)) {
     const xp = readJsonSafe(codexPluginPath, errors, '.codex-plugin/plugin.json');
+    checkVersion('.codex-plugin/plugin.json', xp?.version);
     if (xp) {
-      if (!xp.hooks || typeof xp.hooks !== 'object' || Array.isArray(xp.hooks) || Object.keys(xp.hooks).length !== 0) {
+      if (xp.hooks !== './hooks/codex-hooks.json') {
         errors.push({
-          code: 'CODEX_HOOKS_NOT_EMPTY_OBJECT',
+          code: 'CODEX_HOOKS_PATH',
           file: '.codex-plugin/plugin.json',
-          message: '.codex-plugin/plugin.json must explicitly set "hooks": {}',
+          message: 'Codex must explicitly load ./hooks/codex-hooks.json instead of Claude hooks',
         });
+      } else {
+        validateCodexHooks(root, rootReal, errors);
       }
       for (const ref of [xp.skills, xp.interface?.logo, xp.interface?.composerIcon].filter(Boolean)) {
         checkedPaths.push(ref);
@@ -543,6 +597,7 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
   const cursorPluginPath = path.join(root, '.cursor-plugin/plugin.json');
   if (fs.existsSync(cursorPluginPath)) {
     const curp = readJsonSafe(cursorPluginPath, errors, '.cursor-plugin/plugin.json');
+    checkVersion('.cursor-plugin/plugin.json', curp?.version);
     if (curp) {
       for (const ref of [curp.skills, curp.rules, curp.icon].filter(Boolean)) {
         checkedPaths.push(ref);
@@ -571,31 +626,27 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
   }
 
   // Validate package.json & OpenCode main
-  const pkgPath = path.join(root, 'package.json');
-  if (fs.existsSync(pkgPath)) {
-    const pkg = readJsonSafe(pkgPath, errors, 'package.json');
-    if (pkg) {
-      if (pkg.type !== 'module') {
-        errors.push({ code: 'PKG_NOT_ESM', file: 'package.json', message: 'package.json must set "type": "module"' });
+  if (pkg) {
+    if (pkg.type !== 'module') {
+      errors.push({ code: 'PKG_NOT_ESM', file: 'package.json', message: 'package.json must set "type": "module"' });
+    }
+    if (pkg.dependencies && Object.keys(pkg.dependencies).length > 0) {
+      errors.push({
+        code: 'PKG_NONZERO_DEPS',
+        file: 'package.json',
+        message: 'Stackpowers M1 requires zero runtime dependencies',
+      });
+    }
+    if (pkg.main) {
+      const mainAbs = resolveInsideRoot(root, pkg.main);
+      if (!isPathInsideRoot(root, rootReal, mainAbs) || !fs.existsSync(mainAbs)) {
+        errors.push({ code: 'E23_PKG_MAIN', file: 'package.json', message: `package.json main missing: ${pkg.main}` });
       }
-      if (pkg.dependencies && Object.keys(pkg.dependencies).length > 0) {
-        errors.push({
-          code: 'PKG_NONZERO_DEPS',
-          file: 'package.json',
-          message: 'Stackpowers M1 requires zero runtime dependencies',
-        });
-      }
-      if (pkg.main) {
-        const mainAbs = resolveInsideRoot(root, pkg.main);
-        if (!isPathInsideRoot(root, rootReal, mainAbs) || !fs.existsSync(mainAbs)) {
-          errors.push({ code: 'E23_PKG_MAIN', file: 'package.json', message: `package.json main missing: ${pkg.main}` });
-        }
-      }
-      for (const binPath of Object.values(pkg.bin || {})) {
-        const binAbs = resolveInsideRoot(root, binPath);
-        if (!isPathInsideRoot(root, rootReal, binAbs) || !fs.existsSync(binAbs)) {
-          errors.push({ code: 'E23_PKG_BIN', file: 'package.json', message: `package.json bin missing: ${binPath}` });
-        }
+    }
+    for (const binPath of Object.values(pkg.bin || {})) {
+      const binAbs = resolveInsideRoot(root, binPath);
+      if (!isPathInsideRoot(root, rootReal, binAbs) || !fs.existsSync(binAbs)) {
+        errors.push({ code: 'E23_PKG_BIN', file: 'package.json', message: `package.json bin missing: ${binPath}` });
       }
     }
   }
@@ -670,6 +721,7 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
   const registeredPaths = new Set();
   if (fs.existsSync(regPath)) {
     const reg = readJsonSafe(regPath, errors, 'registry/capabilities.json');
+    checkVersion('registry/capabilities.json', reg?.version);
     if (reg) {
       if (typeof reg.version !== 'string' || !reg.version.trim()) {
         errors.push({ code: 'REG_VERSION', file: 'registry/capabilities.json', message: 'Missing registry version' });

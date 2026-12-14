@@ -177,7 +177,7 @@ test('Bug #1: Antigravity PreToolUse emits {"decision":"allow"} across all allow
     { decision: 'allow' },
   );
 
-  // Read-only contract still denies non-exempt write (negative control) and allows deferred-work.md with {"decision":"allow"}
+  // Read-only reviews leave deferred notes in the reply, never on disk.
   fs.writeFileSync(
     path.join(activeRepo, '.stackpowers', 'contract.json'),
     JSON.stringify(
@@ -201,13 +201,24 @@ test('Bug #1: Antigravity PreToolUse emits {"decision":"allow"} across all allow
   assert.equal(roDenied.decision, 'deny');
   assert.match(roDenied.reason || '', /E15/);
 
-  const roDeferredAllowed = await evaluateGateHook({
+  const roDeferredDenied = await evaluateGateHook({
     cwd: activeRepo,
     eventName: 'PreToolUse',
     input: { toolCall: { name: 'write_file', args: { Path: '.stackpowers/deferred-work.md' } } },
     host: 'agy',
   });
-  assert.deepEqual(roDeferredAllowed, { decision: 'allow' });
+  assert.equal(roDeferredDenied.decision, 'deny');
+  assert.match(roDeferredDenied.reason, /E15/);
+  fs.writeFileSync(path.join(activeRepo, '.stackpowers', 'contract.json'), JSON.stringify(
+    makeContract({ scope: { allowed_paths: ['.stackpowers/deferred-work.md'] } }),
+  ));
+  const deferredAllowed = await evaluateGateHook({
+    cwd: activeRepo,
+    eventName: 'PreToolUse',
+    input: { toolCall: { name: 'write_file', args: { Path: '.stackpowers/deferred-work.md' } } },
+    host: 'agy',
+  });
+  assert.deepEqual(deferredAllowed, { decision: 'allow' });
 
   // 3. Subprocess & root hooks.json command probes (direct gate-hook.mjs --agy + live hit + hit===0 fallback)
   const directCliProc = spawnSync(process.execPath, [GATE_HOOK, '--agy', '--event', 'PreToolUse'], {
