@@ -24,6 +24,7 @@
         "goal": { "type": "string", "minLength": 1 },
         "original_intent": { "type": "string", "minLength": 1 },
         "contract_id": { "type": "string", "minLength": 1 },
+        "task_id": { "type": "string", "minLength": 1 },
         "contract_revision": { "type": "integer", "minimum": 1 }
       }
     },

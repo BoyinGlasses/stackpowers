@@ -506,6 +506,9 @@ export function runVerifier({
     actor: actor || 'verifier-runner',
   });
 
+  if (overallVerdict === 'BLOCKED' && typeof contract?.task_id === 'string' && contract.task_id.trim()) {
+    receipt.task_id = contract.task_id;
+  }
   const receiptValidation = validateReceipt(receipt, { baseDir: baseForValidation });
   if (!receiptValidation.valid && overallVerdict === 'PASS') {
     overallVerdict = 'FAIL';
