@@ -230,3 +230,65 @@ test('E06: structured map arguments must be strings, never coerced', (t) => {
     assert.equal(res.json.receipt, undefined);
   }
 });
+
+test('E19: nested drivers read the same CSV control via argv and environment', (t) => {
+  const dir = makeTempDir('sp-control-argv-', { t });
+  fs.mkdirSync(path.join(dir, 'verify'));
+  fs.mkdirSync(path.join(dir, 'fixtures'));
+  fs.writeFileSync(path.join(dir, 'fixtures/good.csv'), 'id,name\n1,Alice\n');
+  fs.writeFileSync(path.join(dir, 'fixtures/bad.csv'), 'id,name\n1,Alice, Jr.\n');
+  fs.writeFileSync(path.join(dir, 'verify/check.mjs'), [
+    "import fs from 'node:fs';",
+    "import assert from 'node:assert/strict';",
+    "const target = process.argv[2] || 'fixtures/good.csv';",
+    "assert.ok(fs.existsSync(target), 'missing fixture');",
+    "const data = fs.readFileSync(target, 'utf8');",
+    "fs.writeFileSync('actual.json', JSON.stringify({ target, env: process.env.SP_NEGATIVE_CONTROL_PATH, data }));",
+    "assert.equal(data, 'id,name\\n1,Alice\\n', 'CSV mismatch');",
+    "console.log(JSON.stringify({verdict:'PASS'}));",
+  ].join('\n'));
+  const verify = (target) => runSp(['verify', 'run', '--repo', dir, '--driver', 'verify/check.mjs',
+    '--negative-control', target, '--json']);
+  for (const [name, caught] of [['good.csv', false], ['bad.csv', true]]) {
+    const res = verify('fixtures/' + name);
+    assert.equal(res.json.negative_control_caught, caught, name);
+    assert.equal(res.status, caught ? 0 : 1);
+    const target = fs.realpathSync(path.join(dir, 'fixtures', name));
+    assert.deepEqual(readJson(path.join(dir, 'actual.json')), { target, env: target, data: fs.readFileSync(target, 'utf8') });
+  }
+  const outside = path.join(makeTempDir('sp-other-project-', { t }), 'other.csv');
+  fs.writeFileSync(outside, 'id,name\n1,Other\n');
+  for (const target of ['fixtures/missing.csv', 'fixtures', outside]) {
+    const res = verify(target);
+    assert.equal(res.status, 2);
+    assert.equal(res.json.negative_control_caught, false);
+  }
+});
+
+test('E19: a generic prerequisite assertion is not a measured discrepancy', (t) => {
+  const dir = makeTempDir('sp-control-prerequisite-', { t });
+  fs.writeFileSync(path.join(dir, 'data.csv'), 'id,name\n');
+  fs.writeFileSync(path.join(dir, 'check.mjs'), [
+    "import assert from 'node:assert/strict';",
+    "if (process.argv[2]) assert.ok(false, 'fixture setup failed');",
+    "console.log(JSON.stringify({verdict:'PASS'}));",
+  ].join('\n'));
+  const res = runSp(['verify', 'run', '--repo', dir, '--driver', 'check.mjs', '--negative-control', 'data.csv', '--json']);
+  assert.equal(res.json.negative_control_caught, false);
+  assert.equal(res.json.verdict, 'INCONCLUSIVE');
+});
+
+test('E19: a control no longer present after the positive run blocks calibration', (t) => {
+  const dir = makeTempDir('sp-control-removed-', { t });
+  fs.writeFileSync(path.join(dir, 'input.csv'), 'id,name\n');
+  fs.writeFileSync(path.join(dir, 'check.mjs'), [
+    "import fs from 'node:fs';",
+    "if (process.argv[2]) throw new Error('must not execute');",
+    "fs.renameSync('input.csv', 'moved.csv');",
+    "console.log(JSON.stringify({verdict:'PASS'}));",
+  ].join('\n'));
+  const res = runSp(['verify', 'run', '--repo', dir, '--driver', 'check.mjs', '--negative-control', 'input.csv', '--json']);
+  assert.equal(res.status, 2);
+  assert.equal(res.json.negative_control_caught, false);
+  assert.equal(res.json.verdict, 'BLOCKED');
+});

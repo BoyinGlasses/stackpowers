@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createReceipt, isIgnorableUntrackedStateLine, resolveGitHead, validateReceipt } from './evidence.mjs';
 import { probeGitState } from './checkpoint.mjs';
@@ -103,6 +104,21 @@ function resolvePathAgainst(baseDir, inputPath) {
   if (!trimmed) return null;
   if (path.isAbsolute(trimmed)) return path.resolve(trimmed);
   return path.resolve(baseDir || process.cwd(), trimmed);
+}
+
+function readableControl(file, repo) {
+  try {
+    const target = fs.realpathSync(file);
+    if (repo) {
+      const rel = path.relative(fs.realpathSync(repo), target);
+      if (path.isAbsolute(rel) || rel === '..' || rel.startsWith('..' + path.sep)) return null;
+    }
+    if (!fs.statSync(target).isFile()) return null;
+    fs.accessSync(target, fs.constants.R_OK);
+    return target;
+  } catch {
+    return null;
+  }
 }
 
 export function runVerifier({
@@ -225,8 +241,8 @@ export function runVerifier({
         error: 'Invalid empty --negative-control path',
       };
     }
-    absNeg = resolvePathAgainst(baseResolveDir, negativeControlPath);
-    if (!absNeg || !fs.existsSync(absNeg) || !fs.statSync(absNeg).isFile()) {
+    absNeg = readableControl(resolvePathAgainst(baseResolveDir, negativeControlPath), resolvedRepo);
+    if (!absNeg) {
       return {
         ok: false,
         verdict: 'BLOCKED',
@@ -234,7 +250,7 @@ export function runVerifier({
         driver: effectiveDriverArg,
         negative_control: negativeControlPath,
         negative_control_caught: false,
-        error: `Negative control file not found: ${negativeControlPath}`,
+        error: `Negative control file not found or unreadable within scope: ${negativeControlPath}`,
       };
     }
   }
@@ -367,26 +383,27 @@ export function runVerifier({
   let negativeControlCaught = null;
   let negDetails = '';
   if (absNeg) {
-    let relPosixNeg = path.relative(path.dirname(absDriver), absNeg).replace(/\\/g, '/');
-    if (!relPosixNeg.startsWith('.')) relPosixNeg = `./${relPosixNeg}`;
-
-    const negInv = resolveRuntimeInvocation(absDriver, {
-      runtime: effectiveRuntime,
-      extraArgs: [...baseExtraArgs, relPosixNeg],
-    });
-    const negRun = spawnSync(negInv.command, negInv.args, {
-      cwd: execCwd,
-      env: { ...childEnv, SP_NEGATIVE_CONTROL_PATH: absNeg },
-      encoding: 'utf8',
-      shell: false,
-      timeout: timeoutMs,
-    });
+    // Data drivers open argv from cwd; module drivers use import.meta.url.
+    // Both forms must refer to the same readable file as the environment.
+    const controlArg = posInv.runtime === 'node' && /\.[cm]?js$/i.test(absNeg)
+      ? pathToFileURL(absNeg).href : absNeg;
+    const negRun = readableControl(absNeg, resolvedRepo) === absNeg
+      ? spawnSync(posInv.command, [...posInv.args, controlArg], {
+          cwd: execCwd,
+          env: { ...childEnv, SP_NEGATIVE_CONTROL_PATH: absNeg },
+          encoding: 'utf8',
+          shell: false,
+          timeout: timeoutMs,
+        })
+      : { error: new Error('Negative control became unavailable') };
     const neg = interpretChildResult(negRun);
-    // A setup exception also exits 1. Require an explicit rejection or a native
-    // assertion failure from an existing Node driver, never just a nonzero exit.
-    const assertion = negInv.runtime === 'node' && !neg.parsedJson && /^AssertionError \[ERR_ASSERTION\]/m.test(negRun.stderr);
-    negativeControlCaught = negRun.status === 1 && (neg.parsedJson?.verdict === 'FAIL' || assertion);
+    // Preserve legacy Node value comparisons, not generic assert.ok setup checks.
+    const comparison = posInv.runtime === 'node' && !neg.parsedJson &&
+      /^AssertionError \[ERR_ASSERTION\]/m.test(negRun.stderr) &&
+      /^\s+operator: '(strictEqual|deepStrictEqual|notStrictEqual|notDeepStrictEqual|match|doesNotMatch)'/m.exec(negRun.stderr);
+    negativeControlCaught = negRun.status === 1 && (neg.parsedJson?.verdict === 'FAIL' || Boolean(comparison));
     negDetails = `negative_control mode=driver-arg exit=${neg.status} verdict=${neg.verdict} caught=${negativeControlCaught}`;
+    if (comparison) negDetails += '\nnegative_comparison=' + comparison[1];
     const observed = neg.parsedJson?.receipt?.observed ?? neg.parsedJson?.observed;
     if (typeof observed === 'string') negDetails += '\nnegative_observed=' + sanitizeSecrets(observed);
     if (!negativeControlCaught && overallVerdict === 'PASS') {
@@ -502,7 +519,7 @@ export function runVerifier({
     ? `sha256:${crypto.createHash('sha256').update(JSON.stringify({ command: effectiveDriverArg, args: baseExtraArgs })).digest('hex')}`
     : null;
   const expectedStr = absNeg
-    ? 'Positive driver exits 0 with PASS and rejects the negative control (FAIL or assertion, exit 1)'
+    ? 'Positive driver exits 0 with PASS and rejects the negative control (FAIL or value comparison, exit 1)'
     : 'Positive driver exits 0 with PASS';
   const observedStr = survivalError
     ? survivalError
