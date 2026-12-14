@@ -106,3 +106,50 @@ test('E19: retain the real negative observation, not just the exit code', (t) =>
   assert.equal(res.json.negative_control_caught, true);
   assert.match(fs.readFileSync(res.json.log_path, 'utf8'), /negative_observed=unit=true, cli=false, scopeClean=true .*CLI CSV mismatch/);
 });
+
+test('E06: malformed arguments must not silently run the positive CSV variant', (t) => {
+  const dir = makeTempDir('sp-csv-args-', { t });
+  copyRepoSubset(dir, ['fixtures/mini-app-csv', 'tools']);
+  const command = 'fixtures/mini-app-csv/verify/run-verify.mjs';
+  const map = path.join(dir, 'map.json');
+  writeJson(map, { features: [{ id: 'csv', driver: { command, args: '--variant false-green' } }] });
+  const res = runSp(['verify', 'run', '--repo', dir, '--feature-map', map, '--json']);
+  assert.equal(res.status, 2);
+  assert.equal(res.json.verdict, 'BLOCKED');
+  assert.equal(res.json.code, 'E06_UNRESOLVED_DRIVER');
+  assert.equal(res.json.receipt, undefined);
+  assert.equal(fs.existsSync(path.join(dir, '.stackpowers/runs/mini-app-csv-positive')), false);
+});
+
+test('E06: keep reported properties and do not manufacture a real-product claim', (t) => {
+  const dir = makeTempDir('sp-driver-claims-', { t });
+  const driver = path.join(dir, 'driver.mjs');
+  const map = path.join(dir, 'map.json');
+  writeJson(map, { features: [{ id: 'csv', driver: { command: 'driver.mjs' } }] });
+  const run = (...args) => runSp(['verify', 'run', '--repo', dir, '--driver', driver, '--json', ...args]);
+  fs.writeFileSync(driver, 'console.log(JSON.stringify({verdict:"PASS", properties:["column-order"]}));');
+  assert.deepEqual(run().json.receipt.properties, ['column-order']);
+  const partial = run('--feature-map', map);
+  assert.equal(partial.status, 2);
+  assert.deepEqual(partial.json.uncovered_features, ['csv']);
+  assert.ok(!partial.json.receipt.properties.includes('real-product-path'));
+  fs.writeFileSync(driver, 'console.log(JSON.stringify({verdict:"BLOCKED"})); process.exitCode=2;');
+  const blocked = run('--feature-map', map);
+  assert.equal(blocked.status, 2);
+  assert.deepEqual(blocked.json.uncovered_features, ['csv']);
+  assert.ok(!blocked.json.receipt.properties.includes('csv'));
+});
+
+test('E06: empty or duplicate map entries cannot imply complete coverage', (t) => {
+  const dir = makeTempDir('sp-empty-map-', { t });
+  const map = path.join(dir, 'map.json');
+  const csv = { id: 'csv', verifier_recipe: 'node driver.mjs' };
+  fs.writeFileSync(path.join(dir, 'driver.mjs'), 'console.log(JSON.stringify({verdict:"PASS", properties:["csv"]}));');
+  for (const features of [[], [csv, csv], [{ ...csv, id: ' ' }]]) {
+    writeJson(map, { features });
+    const res = runSp(['verify', 'run', '--repo', dir, '--driver', 'driver.mjs', '--feature-map', map, '--json']);
+    assert.equal(res.status, 2, res.stderr || res.stdout);
+    assert.equal(res.json.code, 'E06_UNRESOLVED_DRIVER');
+    assert.equal(res.json.receipt, undefined);
+  }
+});

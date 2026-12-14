@@ -78,10 +78,11 @@ function interpretChildResult(res) {
 
 function featureDriver(feat) {
   if (typeof feat?.driver?.command === 'string' && feat.driver.command.trim()) {
+    if (feat.driver.args !== undefined && !Array.isArray(feat.driver.args)) return null;
     return {
       driverPath: path.normalize(feat.driver.command.trim()),
       runtime: feat.driver.runtime || null,
-      extraArgs: Array.isArray(feat.driver.args) ? feat.driver.args.map(String) : [],
+      extraArgs: (feat.driver.args || []).map(String),
     };
   }
   // Support simple argv recipes only. Never run shell text or silently discard variant arguments.
@@ -137,16 +138,16 @@ export function runVerifier({
   const baseResolveDir = resolvedRepo || process.cwd();
   const hasVerifySpec = Boolean(verifySpec && typeof verifySpec === 'object' && typeof verifySpec.command === 'string' && verifySpec.command.trim());
   const features = Array.isArray(featureMap?.features) ? featureMap.features : [];
-  const featureIds = features.map((f) => f?.id).filter(Boolean);
+  const featureIds = features.map((f) => f?.id).filter((id) => typeof id === 'string' && id.trim());
   const specs = features.map(featureDriver);
   const mapSpec = specs[0];
-  if (features.length) {
+  if (featureMap !== null) {
     // One invocation cannot attest to different commands, arguments or runtimes.
     const explicit = resolvePathAgainst(baseResolveDir, driverPath);
     const mapped = resolvePathAgainst(baseResolveDir, mapSpec?.driverPath);
     const matchesDriver = !explicit || explicit === mapped ||
       (!resolvedRepo && mapSpec && !path.isAbsolute(mapSpec.driverPath) && explicit.endsWith(path.sep + mapSpec.driverPath));
-    if (!mapSpec || featureIds.length !== features.length || new Set(specs.map((s) => JSON.stringify(s))).size !== 1 ||
+    if (!mapSpec || new Set(featureIds).size !== features.length || new Set(specs.map((s) => JSON.stringify(s))).size !== 1 ||
         hasVerifySpec || !matchesDriver || (runtime && mapSpec.runtime && runtime !== mapSpec.runtime) || driverArgs?.length) {
       return {
         ok: false,
@@ -390,14 +391,17 @@ export function runVerifier({
     }
   }
 
-  // A successful single-purpose driver establishes its mapped feature. A shared
-  // driver must also identify which features it actually checked on this run.
+  // A single-purpose driver may omit properties on a conclusive run. A
+  // shared driver must name the mapped features it actually checked.
   const reported = driverOutcome.parsedJson?.properties;
-  const covered = featureIds.length === 1 && reported === undefined
+  const claims = Array.isArray(reported) && reported.every((id) => typeof id === 'string' && id.trim())
+    ? reported : [];
+  const conclusive = driverOutcome.verdict === 'PASS' || driverOutcome.parsedJson?.verdict === 'FAIL';
+  const covered = featureIds.length === 1 && reported === undefined && conclusive
     ? featureIds
-    : featureIds.filter((id) => Array.isArray(reported) && reported.includes(id));
+    : featureIds.filter((id) => claims.includes(id));
   const uncovered = featureIds.filter((id) => !covered.includes(id));
-  if (overallVerdict === 'PASS' && uncovered.length) {
+  if (overallVerdict === 'PASS' && (uncovered.length || (reported !== undefined && !claims.length))) {
     overallVerdict = 'INCONCLUSIVE';
     overallExitCode = 2;
   }
@@ -478,7 +482,9 @@ export function runVerifier({
   const artifactKind = headSha && !isDirtyGitRepo ? 'git-commit' : 'working-tree';
   const artifactIdentity = headSha ? (isDirtyGitRepo ? `working-tree@${headSha}` : headSha) : 'working-tree';
 
-  const properties = covered.length > 0 ? covered : ['real-product-path'];
+  // The receipt requires a nonempty property, even for a blocked run.
+  const observedProperties = featureIds.length ? covered : claims;
+  const properties = observedProperties.length ? observedProperties : ['driver-exit-status'];
 
   const commandStr = hasVerifySpec
     ? [effectiveDriverArg, ...baseExtraArgs].join(' ')
