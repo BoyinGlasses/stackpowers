@@ -8,73 +8,50 @@ export function detectTestWeakening(diffText = '', { repoDir = null, headRef = n
 }
 
 export function checkPremiseLoop(history = []) {
-  if (!Array.isArray(history) || history.length === 0) {
-    return { blocked: false, code: null, action_required: null };
-  }
+  const clear = { blocked: false, code: null, action_required: null };
+  if (!Array.isArray(history) || history.length === 0) return clear;
 
-  const streakByKey = new Map();
-  let lastTrigger = null;
+  const attempts = new Map();
   for (const entry of history) {
-    if (!entry || typeof entry !== 'object') continue;
-    const gate = entry.gate || 'default';
-    const premise = entry.premise || '';
-    if (!premise) continue;
-    const key = `${gate}::${premise}`;
+    if (typeof entry?.premise !== 'string' || !entry.premise.trim()) continue;
+    const gate = typeof entry.gate === 'string' && entry.gate.trim() ? entry.gate.trim() : 'default';
+    const premise = entry.premise.trim();
+    const key = JSON.stringify([gate, premise]);
+    const state = attempts.get(key) ?? { gate, premise, failed_attempts: 0, falsified: false };
 
     if (entry.type === 'premise_test' || entry.attack_the_premise === true || entry.premise_tested === true) {
-      if (entry.verdict === 'PASS' || entry.premise_holds === true) {
-        streakByKey.set(key, 0);
-        if (lastTrigger && lastTrigger.key === key) lastTrigger = null;
-      } else if (entry.verdict === 'FAIL' || entry.premise_holds === false) {
-        const failedAttempts = Math.max(streakByKey.get(key) || 0, 2);
-        streakByKey.set(key, failedAttempts);
-        lastTrigger = {
-          key,
-          gate,
-          premise,
-          failed_attempts: failedAttempts,
-          action_required: 'discard-false-premise-and-replan',
-          premise_falsified: true,
-        };
+      if (entry.verdict === 'FAIL' || entry.premise_holds === false) {
+        state.falsified = true;
+        attempts.set(key, state);
+      } else {
+        const confirmed = (entry.verdict === 'PASS' && (entry.premise_holds === undefined || entry.premise_holds === true))
+          || (entry.verdict === undefined && entry.premise_holds === true);
+        if (confirmed && !state.falsified) attempts.delete(key);
       }
-      continue;
-    }
-
-    if (entry.verdict === 'FAIL') {
-      const next = (streakByKey.get(key) || 0) + 1;
-      streakByKey.set(key, next);
-      if (next >= 2) {
-        const wasFalsified = Boolean(lastTrigger?.key === key && lastTrigger.premise_falsified);
-        lastTrigger = {
-          key,
-          gate,
-          premise,
-          failed_attempts: next,
-          action_required: wasFalsified ? 'discard-false-premise-and-replan' : 'attack-the-premise',
-          premise_falsified: wasFalsified,
-        };
-      }
-    } else if (entry.verdict === 'PASS') {
-      streakByKey.set(key, 0);
-      if (lastTrigger && lastTrigger.key === key) lastTrigger = null;
+    } else if (entry.verdict === 'FAIL') {
+      state.failed_attempts++;
+      attempts.set(key, state);
+    } else if (entry.verdict === 'PASS' && !state.falsified && state.failed_attempts < 2) {
+      // A successful retry can end a streak, but cannot substitute for a required premise test.
+      attempts.delete(key);
     }
   }
 
-  if (lastTrigger) {
-    return {
-      blocked: true,
-      code: 'E03',
-      action_required: lastTrigger.action_required || 'attack-the-premise',
-      gate: lastTrigger.gate,
-      premise: lastTrigger.premise,
-      failed_attempts: lastTrigger.failed_attempts,
-      message: lastTrigger.premise_falsified
-        ? `Premise "${lastTrigger.premise}" at gate "${lastTrigger.gate}" failed premise_test; discard false-premise edits and replan before another patch.`
-        : `Blocked after ${lastTrigger.failed_attempts} failed attempts sharing premise "${lastTrigger.premise}" at gate "${lastTrigger.gate}"; run a discriminating premise test before another patch.`,
-    };
-  }
-
-  return { blocked: false, code: null, action_required: null };
+  const active = [...attempts.values()];
+  const stop = active.find((s) => s.falsified) ?? active.find((s) => s.failed_attempts >= 2);
+  if (!stop) return clear;
+  const { gate, premise, failed_attempts, falsified } = stop;
+  return {
+    blocked: true,
+    code: 'E03',
+    action_required: falsified ? 'discard-false-premise-and-replan' : 'attack-the-premise',
+    gate,
+    premise,
+    failed_attempts,
+    message: falsified
+      ? `Premise "${premise}" at gate "${gate}" failed premise_test; discard false-premise edits and replan before another patch.`
+      : `Blocked after ${failed_attempts} failed attempts sharing premise "${premise}" at gate "${gate}"; run a discriminating premise test before another patch.`,
+  };
 }
 
 function loadGitDiff(repoDir, diffBase) {
@@ -281,12 +258,23 @@ export function evaluateGate({
     };
   }
 
+  const premise = checkPremiseLoop(history);
+  const lock = premise.blocked ? {
+    code: 'E03_SAME_PREMISE_LOOP',
+    gate: premise.gate,
+    premise: premise.premise,
+    failed_attempts: premise.failed_attempts,
+    message: premise.message,
+  } : null;
+
   if (receipt.verdict === 'FAIL') {
+    const violations = [{ code: 'RECEIPT_FAIL', message: `Evidence receipt verdict is FAIL (${receipt.observed})` }];
+    if (lock) violations.push(lock);
     return {
       verdict: 'FAIL',
       exitCode: 1,
-      action_required: 'repair-and-reverify',
-      violations: [{ code: 'RECEIPT_FAIL', message: `Evidence receipt verdict is FAIL (${receipt.observed})` }],
+      action_required: premise.action_required ?? 'repair-and-reverify',
+      violations,
     };
   }
 
@@ -368,24 +356,8 @@ export function evaluateGate({
     }
   }
 
-  if (history) {
-    const premiseCheck = checkPremiseLoop(history);
-    if (premiseCheck.blocked) {
-      return {
-        verdict: 'BLOCKED',
-        exitCode: 2,
-        action_required: premiseCheck.action_required,
-        violations: [
-          {
-            code: 'E03_SAME_PREMISE_LOOP',
-            gate: premiseCheck.gate,
-            premise: premiseCheck.premise,
-            failed_attempts: premiseCheck.failed_attempts,
-            message: premiseCheck.message,
-          },
-        ],
-      };
-    }
+  if (lock) {
+    return { verdict: 'BLOCKED', exitCode: 2, action_required: premise.action_required, violations: [lock] };
   }
 
   return {

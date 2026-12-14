@@ -662,6 +662,28 @@ async function main() {
       const receipt = readJsonFile(flags.receipt);
       const diffText = typeof flags.diff === 'string' ? fs.readFileSync(path.resolve(flags.diff), 'utf8') : null;
       const history = typeof flags.history === 'string' ? readJsonFile(flags.history) : null;
+      if (flags.history !== undefined && !Array.isArray(history)) {
+        throw new Error('gate evaluate --history requires a JSON array of attempts');
+      }
+      for (const [index, entry] of (history ?? []).entries()) {
+        if (typeof entry?.premise !== 'string' || !entry.premise.trim() ||
+            (entry.gate !== undefined && (typeof entry.gate !== 'string' || !entry.gate.trim()))) {
+          throw new Error(`gate evaluate --history[${index}] requires a non-empty premise and optional gate name`);
+        }
+        const probe = entry.type === 'premise_test' || entry.attack_the_premise === true || entry.premise_tested === true;
+        if (entry.premise_holds !== undefined) {
+          if (!probe || typeof entry.premise_holds !== 'boolean') {
+            throw new Error(`gate evaluate --history[${index}] requires premise_holds to be a boolean on a premise test`);
+          }
+          if (entry.verdict === undefined) continue;
+          if (entry.verdict !== (entry.premise_holds ? 'PASS' : 'FAIL')) {
+            throw new Error(`gate evaluate --history[${index}] verdict conflicts with premise_holds`);
+          }
+        }
+        if (!['PASS', 'FAIL', 'BLOCKED', 'INCONCLUSIVE'].includes(entry.verdict)) {
+          throw new Error(`gate evaluate --history[${index}] requires PASS, FAIL, BLOCKED or INCONCLUSIVE`);
+        }
+      }
       const baseDir =
         typeof flags['base-dir'] === 'string'
           ? path.resolve(flags['base-dir'])
