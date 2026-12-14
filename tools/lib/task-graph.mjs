@@ -1265,30 +1265,29 @@ export function transitionTask({
         );
       }
     }
-    if (resolvedContract || effectiveRepoDir) {
-      const fresh = checkFreshness({
-        receipt: resolvedReceipt,
-        contract: resolvedContract,
-        repoDir: effectiveRepoDir,
-        headSha: branchSha,
-        owner: nextOwner ?? node.owner ?? null,
-        ownerHistory: [
-          ...(isNonEmptyString(node.owner) ? [node.owner.trim()] : []),
-          ...(Array.isArray(node.owner_history) ? node.owner_history : []),
-        ],
-      });
-      if (!fresh.fresh) {
-        if (!effectiveRepoDir && (to === 'MERGE_READY' || to === 'MERGED') &&
-            fresh.mismatches.length === 1 && fresh.mismatches[0].field === 'artifact.head') {
-          const missingHead = fresh.mismatches[0].message;
-          return reject(2, `Integration gate blocked transition of "${id}" to ${to}: ${missingHead}`, {
-            blockers: [missingHead], violations: fresh.mismatches,
-          });
-        }
-        return reject(1, `Cannot accept "${id}": stale evidence (${fresh.mismatches.map((m) => m.message).join('; ')})`, {
-          violations: fresh.mismatches,
+    const fresh = checkFreshness({
+      receipt: resolvedReceipt,
+      contract: resolvedContract,
+      repoDir: effectiveRepoDir,
+      verifierBaseDir: effectiveBase,
+      headSha: branchSha,
+      owner: nextOwner ?? node.owner ?? null,
+      ownerHistory: [
+        ...(isNonEmptyString(node.owner) ? [node.owner.trim()] : []),
+        ...(Array.isArray(node.owner_history) ? node.owner_history : []),
+      ],
+    });
+    if (!fresh.fresh) {
+      if (!effectiveRepoDir && (to === 'MERGE_READY' || to === 'MERGED') &&
+          fresh.mismatches.length === 1 && fresh.mismatches[0].field === 'artifact.head') {
+        const missingHead = fresh.mismatches[0].message;
+        return reject(2, `Integration gate blocked transition of "${id}" to ${to}: ${missingHead}`, {
+          blockers: [missingHead], violations: fresh.mismatches,
         });
       }
+      return reject(1, `Cannot accept "${id}": stale evidence (${fresh.mismatches.map((m) => m.message).join('; ')})`, {
+        violations: fresh.mismatches,
+      });
     }
   }
 
@@ -1548,7 +1547,10 @@ export function reconcileGraph(graph, { repoDir = null, baseDir = null } = {}) {
               }
             }
 
-            if (absRepo && nodeRepoDir && !(isNonEmptyString(node.branch) && !branchSha && node.state !== 'MERGED')) {
+            // A missing active branch already has a drift. Detached graphs still
+            // need a freshness check: reading a receipt does not establish HEAD.
+            const missingBranch = nodeRepoDir && isNonEmptyString(node.branch) && !branchSha;
+            if (node.state === 'MERGED' ? absRepo : !missingBranch) {
               let effectiveHeadSha = branchSha;
               if (node.state === 'MERGED') {
                 // Older graphs only have the source branch or the receipt. Never
@@ -1564,6 +1566,7 @@ export function reconcileGraph(graph, { repoDir = null, baseDir = null } = {}) {
                 receipt: rLoaded.data,
                 contract: resolvedContract,
                 repoDir: nodeRepoDir,
+                verifierBaseDir: effectiveBase,
                 headSha: effectiveHeadSha,
                 owner: node.owner ?? null,
                 ownerHistory: Array.isArray(node.owner_history) ? node.owner_history : [],
