@@ -166,3 +166,20 @@ test('E09: a fully eligible stack lands both commits in dependency order', (t) =
   assert.deepEqual(result.pending, []);
   assert.equal(result.stack_landed, true);
 });
+
+test('CLI distinguishes inspection, a dry run and the actual partial merge', (t) => {
+  const { repo, git, ciPath, merge } = stack(t);
+  function display(args) {
+    const out = runSp([...args, '--repo', repo], { cwd: repo });
+    assert.equal(out.status, 0, out.stdout + out.stderr);
+    return out.stdout;
+  }
+  const start = git('rev-parse', 'main');
+  const inspection = display(['integration', 'ship-stack', '--ci', ciPath]);
+  assert.match(inspection, /order=\[A, B\].*candidates=\[A\].*pending=\[B\]/);
+  const dryRun = display([...merge, '--dry-run']);
+  assert.match(dryRun, /dry-run.*planned=1.*pending=\[B\]/);
+  assert.doesNotMatch(dryRun, /merged=|landed=true/);
+  assert.equal(git('rev-parse', 'main'), start);
+  assert.match(display(merge), /merged=1.*pending=\[B\].*stack_landed=false/);
+});
