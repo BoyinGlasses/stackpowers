@@ -741,6 +741,7 @@ function writeLiveStatusSafe(liveStatusPath, payload) {
 }
 
 function spawnMonitoredCli({
+  reviewer,
   command,
   args,
   cwd,
@@ -820,11 +821,48 @@ function spawnMonitoredCli({
     process.once('SIGINT', onSignal);
     process.once('SIGTERM', onSignal);
 
+    // Keep provisional assistant text for progress, never for approval after a
+    // broken stream. Plain legacy replies have no event envelopes.
+    let hasEvents = false;
+    let invalidStream = false;
+    let pendingResult = false;
+    let resultSeen = false;
+    const observeReview = (ev) => {
+      if (!isNonEmptyString(ev?.type)) {
+        invalidStream = true;
+        return;
+      }
+      hasEvents = true;
+      if (ev.is_error || ev.type === 'error' || ev.type === 'turn.failed') invalidStream = true;
+      if (harness === 'claude' || harness === 'agy') {
+        if (ev.type === 'result') {
+          const payload = harness === 'agy' && typeof ev.result !== 'string' ? ev.text : ev.result;
+          if (resultSeen || !isNonEmptyString(payload)) invalidStream = true;
+          resultSeen = true;
+          pendingResult = false;
+        } else if (['assistant', 'turn', 'step_start'].includes(ev.type)) {
+          if (resultSeen) invalidStream = true;
+          pendingResult = true;
+        } else if (harness === 'agy' && ev.type === 'step_finish') {
+          pendingResult = false;
+        }
+      } else if (ev.type === 'turn.started' || ev.type === 'step_start') {
+        pendingResult = true;
+      } else if (ev.type === 'turn.completed' || ev.type === 'step_finish') {
+        pendingResult = false;
+      }
+    };
+
     const processJsonLine = (trimmed) => {
-      if (!trimmed.startsWith('{')) return;
+      if (!trimmed) return;
+      if (!trimmed.startsWith('{')) {
+        if (reviewer) observeReview(null);
+        return;
+      }
       const prevTurns = turns;
       try {
         const ev = JSON.parse(trimmed);
+        if (reviewer) observeReview(ev);
         if (harness === 'opencode') {
           if (ev.type === 'step_start') {
             turns++;
@@ -946,7 +984,7 @@ function spawnMonitoredCli({
           emitProgress(turns > prevTurns ? `turn:${turns}` : String(ev.type), turns > prevTurns);
         }
       } catch {
-        // non-JSON output line
+        if (reviewer) observeReview(null);
       }
     };
 
@@ -985,7 +1023,8 @@ function spawnMonitoredCli({
       if (lineRemainder.trim()) processJsonLine(lineRemainder.trim());
       const durationMs = Math.max(0, Date.now() - startedAt);
       const combinedErr = `${infraErrorDetail || ''}\n${stderrBuf}`.trim();
-      const message = sanitizeSecrets(finalMessage || stdoutBuf.slice(-1000));
+      const incomplete = reviewer && hasEvents && (invalidStream || pendingResult || !finalMessage);
+      const message = incomplete ? 'Incomplete or ambiguous review stream' : sanitizeSecrets(finalMessage || stdoutBuf.slice(-1000));
       const truncated = message.length > 3000 || (!finalMessage && stdoutBuf.length > 1000);
 
       let status = 'ok';
@@ -1018,6 +1057,7 @@ function spawnMonitoredCli({
 }
 
 async function runSingleAttempt({
+  role,
   actor,
   cwd,
   briefPath,
@@ -1124,6 +1164,7 @@ async function runSingleAttempt({
       env,
       stdinText: null,
       harness: 'opencode',
+      reviewer: role === 'reviewer',
       timeoutSec: actor.timeout_sec || 900,
       stallTimeoutSec: actor.stall_timeout_sec || 180,
       maxTurns: actor.max_turns || 60,
@@ -1153,6 +1194,7 @@ async function runSingleAttempt({
       env,
       stdinText: briefText,
       harness: 'codex',
+      reviewer: role === 'reviewer',
       timeoutSec: actor.timeout_sec || 600,
       stallTimeoutSec: actor.stall_timeout_sec || 180,
       maxTurns: actor.max_turns || 60,
@@ -1181,6 +1223,7 @@ async function runSingleAttempt({
       env,
       stdinText: briefText,
       harness: 'claude',
+      reviewer: role === 'reviewer',
       timeoutSec: actor.timeout_sec || 900,
       stallTimeoutSec: actor.stall_timeout_sec || 180,
       maxTurns: actor.max_turns || 60,
@@ -1209,6 +1252,7 @@ async function runSingleAttempt({
       env,
       stdinText: briefText,
       harness: 'agy',
+      reviewer: role === 'reviewer',
       timeoutSec: actor.timeout_sec || 900,
       stallTimeoutSec: actor.stall_timeout_sec || 180,
       maxTurns: actor.max_turns || 60,
@@ -1347,6 +1391,7 @@ export async function executeDispatch({
   }
 
   const primaryRes = await runSingleAttempt({
+    role,
     actor,
     cwd,
     briefPath,
@@ -1386,6 +1431,7 @@ export async function executeDispatch({
   if (primaryRes.status === 'infra_failed' && isNonEmptyString(actor.fallback_model) && actor.fallback_model !== actor.model) {
     const fbDispatchId = `${effectiveDispatchId}-fb`;
     const fbRes = await runSingleAttempt({
+      role,
       actor,
       cwd,
       briefPath,

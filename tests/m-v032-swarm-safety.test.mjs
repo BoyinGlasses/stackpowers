@@ -58,14 +58,19 @@ function scratch(t) {
   return dir;
 }
 
-test('review: an excerpt of a long receipt cannot stand in for the decision', async (t) => {
-  const cwd = scratch(t);
+function reviewerShim(cwd, output) {
   const script = path.join(cwd, 'fixture.mjs');
-  const result = 'VERDICT: PASS'.padEnd(3000) + '\nVERDICT: FAIL';
-  fs.writeFileSync(script, `console.log(JSON.stringify({type: 'result', result: ${JSON.stringify(result)}}));`);
+  fs.writeFileSync(script, `process.stdout.write(${JSON.stringify(output)});`);
   const shim = path.join(cwd, process.platform === 'win32' ? 'fixture.cmd' : 'fixture.sh');
   const command = `"${process.execPath}" "${script}"`;
   fs.writeFileSync(shim, process.platform === 'win32' ? `@echo off\r\n${command} %*\r\n` : `#!/bin/sh\nexec ${command} "$@"\n`, { mode: 0o755 });
+  return shim;
+}
+
+test('review: an excerpt of a long receipt cannot stand in for the decision', async (t) => {
+  const cwd = scratch(t);
+  const result = 'VERDICT: PASS'.padEnd(3000) + '\nVERDICT: FAIL';
+  const shim = reviewerShim(cwd, JSON.stringify({ type: 'result', result }) + '\n');
   const response = await executeDispatch({
     taskId: 'bill', role: 'reviewer', actorId: 'audit', cwd, briefText: 'Check totals.',
     actor: { harness: 'claude', read_only: true, timeout_sec: 10 },
@@ -222,6 +227,39 @@ for (const [scenario, text, verdict, state] of [
     const rows = fs.readFileSync(log, 'utf8').trim().split(/\r?\n/).map((row) => JSON.parse(row));
     assert.equal(rows.find((row) => row.kind === 'REVIEW_VERDICT').refs.verdict, verdict);
     assert.equal(rows.some((row) => row.kind === 'TASK_ACCEPTED'), state === 'ACCEPTED');
+  });
+}
+
+const provisional = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: approved }] } });
+const resultLine = (result) => JSON.stringify({ type: 'result', result });
+
+for (const [scenario, output, verdict, state] of [
+  ['partial final event', provisional + '\n{"type":"result","result":', 'INCONCLUSIVE', 'NEEDS_DECISION'],
+  ['empty result', provisional + '\n' + resultLine(''), 'INCONCLUSIVE', 'NEEDS_DECISION'],
+  ['interim text only', provisional, 'INCONCLUSIVE', 'NEEDS_DECISION'],
+  ['error result', JSON.stringify({ type: 'result', result: approved, is_error: true }), 'INCONCLUSIVE', 'NEEDS_DECISION'],
+  ['two results', resultLine('VERDICT: FAIL') + '\n' + resultLine(approved), 'INCONCLUSIVE', 'NEEDS_DECISION'],
+  ['final rejection', provisional + '\n' + resultLine('VERDICT: FAIL'), 'FAIL', 'NEEDS_FIX'],
+  ['final approval', provisional + '\n' + resultLine(fenced), 'PASS', 'ACCEPTED'],
+  ['terminal marker', resultLine('VERDICT: PASS'), 'PASS', 'ACCEPTED'],
+  ['plain legacy reply', 'Checked totals.\nVERDICT: PASS', 'PASS', 'ACCEPTED'],
+]) {
+  test('streamed review: ' + scenario, async (t) => {
+    const { options, read } = fixture(t);
+    const worker = await execSwarmTask({ ...options, mockHandler: writeTotal });
+    assert.equal(worker.t0_gate, 'PASS', JSON.stringify(worker));
+
+    // Real child process and graph; only the host's event stream is a fixture.
+    const profile = JSON.parse(fs.readFileSync(options.userProfilePath, 'utf8'));
+    profile.actors.auditor = { harness: 'claude', read_only: true, timeout_sec: 10 };
+    profile.security_ceilings.allowed_harnesses.push('claude');
+    fs.writeFileSync(options.userProfilePath, JSON.stringify(profile));
+    const shim = reviewerShim(path.dirname(options.userProfilePath), output);
+    const capabilities = { dispatch_capabilities: { claude_cli: { available: true, path: shim } } };
+    const review = await execSwarmTask({ ...options, role: 'reviewer', capabilities });
+    assert.equal(review.dispatch?.exit_code, 0, JSON.stringify(review));
+    assert.equal(review.verdict, verdict, JSON.stringify(review));
+    assert.equal(read().nodes[0].state, state);
   });
 }
 
