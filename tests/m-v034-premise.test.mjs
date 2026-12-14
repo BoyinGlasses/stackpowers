@@ -5,7 +5,7 @@ import test from 'node:test';
 import { checkPremiseLoop } from '../tools/lib/gate.mjs';
 import { verifyVariant } from '../fixtures/mini-app-csv/verify/run-verify.mjs';
 import { filterAndExportCsv } from '../fixtures/mini-app-csv/variants/false-green/src/csv-export.mjs';
-import { makeTempDir, readJson, runSp, writeJson } from './e2e/_helpers.mjs';
+import { copyRepoSubset, makeTempDir, makeTempGitRepo, readJson, runSp, writeJson } from './e2e/_helpers.mjs';
 
 const failed = { gate: 'csv-cli', premise: 'cli-uses-helper', verdict: 'FAIL' };
 const twice = [{ ...failed, attempt: 1 }, { ...failed, attempt: 2 }];
@@ -92,4 +92,37 @@ test('E03: gate and premise are separate keys, and resolving one pair cannot era
   assert.equal(checkPremiseLoop([...twice, probe, other, other]).action_required, 'discard-false-premise-and-replan');
   const distinct = [{ ...failed, gate: 'csv::cli' }, { ...failed, gate: 'csv', premise: 'cli::cli-uses-helper' }];
   assert.equal(checkPremiseLoop(distinct).blocked, false);
+});
+
+test('E03: explicit malformed --history is not a clean history for a fresh CSV PASS', (t) => {
+  const root = makeTempGitRepo((dir) => copyRepoSubset(dir, ['.gitignore', 'fixtures/mini-app-csv', 'tools']), { t });
+  const cwd = path.join(root, 'fixtures/mini-app-csv');
+  const receipt = '.stackpowers/runs/positive/receipt.json';
+  const history = '.stackpowers/runs/positive/history.json';
+  const sp = (args) => runSp([...args, '--repo', '.', '--contract', 'contract.json', '--json'], { cwd });
+  const run = sp(['verify', 'run', '--driver', 'verify/run-verify.mjs', '--out', receipt]);
+  assert.equal(run.status, 0, run.stdout);
+  assert.equal(run.json.verdict, 'PASS');
+  const gate = ['gate', 'evaluate', '--receipt', receipt];
+  assert.equal(sp(gate).json.verdict, 'PASS');
+  function evaluate(entries) {
+    writeJson(path.join(cwd, history), entries);
+    return sp([...gate, '--history', history]);
+  }
+
+  assert.equal(evaluate([]).json.verdict, 'PASS');
+  assert.equal(evaluate(twice).json.verdict, 'BLOCKED');
+  assert.equal(evaluate([...twice, { ...failed, verdict: 'PASS' }]).json.verdict, 'BLOCKED');
+  assert.equal(evaluate([...twice, probe]).json.action_required, 'discard-false-premise-and-replan');
+  const defaults = twice.map(({ premise, verdict }) => ({ premise, verdict }));
+  assert.equal(evaluate(defaults).json.verdict, 'BLOCKED');
+  const confirmed = { premise: failed.premise, attack_the_premise: true, premise_holds: true };
+  assert.equal(evaluate([...defaults, confirmed]).json.verdict, 'PASS');
+
+  for (const bad of [{ history: twice }, null, [null], [failed, { verdict: 'FAIL' }], [failed, { ...failed, verdict: 'fail' }]]) {
+    const invalid = evaluate(bad);
+    assert.equal(invalid.status, 2, invalid.stdout);
+    assert.equal(invalid.json.ok, false);
+    assert.match(invalid.json.error, /--history/);
+  }
 });
