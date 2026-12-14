@@ -33,7 +33,7 @@ node fixtures/mini-app-csv/verify/run-verify.mjs --variant positive --json
 ```
 
 - **Scope Integrity:** The fixture's scope check passes. That does not prove the export is correct.
-- **Correctness:** The first verifier exits 1 with `CLI CSV mismatch` despite green unit tests and a zero CLI exit. Lines 13–14 of [the CLI](../../fixtures/mini-app-csv/variants/false-green/bin/csv-export.mjs) join every row directly. Bob (ops) appears in `filtered.csv` for `--where team=core`, and `empty.csv` contains data. Route the CLI through the tested helper and rerun both cases.
+- **Correctness:** The first verifier exits 1 with `CLI CSV mismatch` despite green unit tests and a zero CLI exit. In a source checkout, lines 13–14 of `fixtures/mini-app-csv/variants/false-green/bin/csv-export.mjs` join every row directly. Bob (ops) appears in `filtered.csv` for `--where team=core`, and `empty.csv` contains data. Route the CLI through the tested helper and rerun both cases.
 - **Verification Gap:** The positive variant exits 0. This calibrates the check, not the broken candidate. A separate library driver or a different revision remains unproved until it has its own fresh evidence.
 
 For independent review, exclude contract owners, current and past task owners, and the orchestrator, including fallback candidates. A clean terminal `PASS` with no blockers (or the legacy standalone `VERDICT: PASS` line) can advance only with fresh passing evidence. Conflicting or incomplete conclusions need a new decision, not acceptance.
