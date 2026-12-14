@@ -68,3 +68,35 @@ test('E16: an authorized revision keeps the stored CSV identity but requires new
   assert.deepEqual(fs.readFileSync(path.join(cwd, receipt)), originalProof);
   assert.deepEqual(readJson(contract), { ...legacy, acceptance, revision: 2 });
 });
+
+test('E07: a literal ID keeps its spelling but cannot share proof across intents', (t) => {
+  const { cwd, sp, verify } = csvTask(t);
+  const init = (goal, out) => sp(['contract', 'init', '--id', 'csv-100', '--out', out,
+    '--prompt', 'Fix the CSV export behavior for quoted rows, preserving ' + goal]);
+  const a = init('header order', 'header-contract.json');
+  const b = init('embedded newlines', 'newline-contract.json');
+  assert.equal(a.contract.id, 'csv-100');
+  assert.equal(b.contract.id, a.contract.id);
+
+  const receipt = path.join(cwd, '.stackpowers/runs/r1/receipt.json');
+  verify(a.contract_file, receipt);
+  const gate = ['gate', 'evaluate', '--contract', b.contract_file, '--receipt', receipt];
+  const mismatch = sp(gate, 1);
+  assert.deepEqual(mismatch.violations.map((v) => v.field), ['contract_intent_digest']);
+  const proof = readJson(receipt);
+  assert.match(proof.contract_intent_digest, /^sha256:[a-f0-9]{64}$/);
+  assert.equal(proof.contract_intent_digest, a.contract.intent_digest);
+
+  // A declaration is not proof of its contents; the current text must still match.
+  writeJson(b.contract_file, { ...b.contract, intent_digest: a.contract.intent_digest });
+  assert.equal(sp(gate, 1).verdict, 'FAIL');
+  const changed = sp(['verify', 'run', '--driver', 'verify/run-verify.mjs', '--contract', b.contract_file], 2);
+  assert.equal(changed.verdict, 'BLOCKED');
+
+  writeJson(b.contract_file, a.contract);
+  assert.equal(sp(gate).verdict, 'PASS');
+  for (const contract_intent_digest of [undefined, null, 'bad']) {
+    writeJson(receipt, { ...proof, contract_intent_digest });
+    assert.equal(sp(gate, 1).verdict, 'FAIL');
+  }
+});

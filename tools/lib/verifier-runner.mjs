@@ -5,6 +5,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createReceipt, isIgnorableUntrackedStateLine, resolveGitHead, validateReceipt } from './evidence.mjs';
 import { probeGitState } from './checkpoint.mjs';
+import { hasValidIntentBinding } from './contract-identity.mjs';
 import { normalizePosix, pathMatchesAllowed, resolveGitWorktreeRoot, verifyGitRef } from './diff-core.mjs';
 import { resolveRuntimeInvocation } from './fault-probe.mjs';
 import { sanitizeSecrets } from './store-lock.mjs';
@@ -120,6 +121,9 @@ export function runVerifier({
   dryRun = false,
   scrubEnv = false,
 } = {}) {
+  if (!hasValidIntentBinding(contract)) {
+    return { ok: false, verdict: 'BLOCKED', exitCode: 2, error: 'Contract intent does not match its declared digest.' };
+  }
   const resolvedRepo = repoDir ? path.resolve(repoDir) : null;
   if (resolvedRepo && (!fs.existsSync(resolvedRepo) || !fs.statSync(resolvedRepo).isDirectory())) {
     return {
@@ -488,6 +492,7 @@ export function runVerifier({
   const receipt = createReceipt({
     contractId: contract?.id || 'ad-hoc-verify',
     contractRevision: contract?.revision || 1,
+    contractIntentDigest: contract?.intent_digest,
     artifactKind,
     artifactIdentity,
     repoDir: resolvedRepo,

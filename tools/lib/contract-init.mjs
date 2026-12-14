@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { contractIntentDigest } from './contract-identity.mjs';
 import { routePreflight } from './trigger-lint.mjs';
 
 function slugifyPrompt(prompt) {
@@ -10,7 +10,7 @@ function slugifyPrompt(prompt) {
     .replace(/^-+|-+$/g, '')
     .slice(0, 42)
     .replace(/-+$/, '');
-  const digest = createHash('sha256').update(prompt).digest('hex').slice(0, 16);
+  const digest = contractIntentDigest(prompt).split(':')[1].slice(0, 16);
   return `${slug || 'task-contract'}-${digest}`;
 }
 
@@ -69,18 +69,16 @@ export function initContract({
     skipHostProbe: !host,
   });
 
-  const contractId =
-    typeof id === 'string' && /^[a-z0-9][a-z0-9._-]*$/.test(id.trim())
-      ? id.trim()
-      : `${preflight.route}-${slugifyPrompt(cleanPrompt)}`;
+  const explicitId = typeof id === 'string' && /^[a-z0-9][a-z0-9._-]*$/.test(id.trim()) ? id.trim() : null;
 
   const { endpoint, authority } = preflight;
   const readOnly = !authority.allow_write;
 
   const contract = {
-    id: contractId,
+    id: explicitId || `${preflight.route}-${slugifyPrompt(cleanPrompt)}`,
     revision: 1,
     intent: cleanPrompt,
+    ...(explicitId ? { intent_digest: contractIntentDigest(cleanPrompt) } : {}),
     goal: cleanPrompt,
     non_goals: [
       'No unrequested abstractions, speculative registries, or out-of-scope refactors (E02, E29)',

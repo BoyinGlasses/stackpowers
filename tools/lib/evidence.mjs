@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { probeGitState } from './checkpoint.mjs';
+import { matchesReceiptIntent } from './contract-identity.mjs';
 import { resolveGitWorktreeRoot } from './diff-core.mjs';
 
 export const REQUIRED_RECEIPT_FIELDS = [
@@ -172,6 +173,7 @@ export function computeFileSha256(filePath) {
 export function createReceipt({
   contractId,
   contractRevision = 1,
+  contractIntentDigest,
   artifactKind = 'git-commit',
   artifactIdentity = null,
   repoDir = null,
@@ -198,6 +200,7 @@ export function createReceipt({
   const receipt = {
     contract_id: contractId,
     contract_revision: Number(contractRevision),
+    ...(contractIntentDigest !== undefined ? { contract_intent_digest: contractIntentDigest } : {}),
     artifact: {
       kind: artifactKind,
       identity: resolvedIdentity,
@@ -291,6 +294,11 @@ export function validateReceipt(receipt, { baseDir = process.cwd() } = {}) {
       field: 'contract_revision',
       message: 'contract_revision must be an integer >= 1',
     });
+  }
+
+  if (receipt.contract_intent_digest !== undefined &&
+      (typeof receipt.contract_intent_digest !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(receipt.contract_intent_digest))) {
+    errors.push({ code: 'E31_BAD_FIELD', field: 'contract_intent_digest', message: 'Invalid SHA-256 intent digest' });
   }
 
   if (receipt.artifact !== undefined) {
@@ -572,6 +580,15 @@ export function checkFreshness({
         message: `Receipt contract_revision (${receipt?.contract_revision}) != contract.revision (${contract.revision})`,
       });
     }
+  }
+
+  if (!matchesReceiptIntent(receipt, contract)) {
+    mismatches.push({
+      field: 'contract_intent_digest',
+      expected: contract?.intent_digest ?? null,
+      actual: receipt?.contract_intent_digest ?? null,
+      message: 'Receipt and contract must bind the same current intent.',
+    });
   }
 
   const gitState = repoDir ? probeRepoCleanliness(repoDir) : null;
