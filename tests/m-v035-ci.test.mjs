@@ -151,3 +151,30 @@ test('E10: a head change during review lookup invalidates an otherwise green PR'
   assert.equal(changed.exitCode, 2);
   assert.match(changed.blockers.join(' '), /headRefOid/);
 });
+
+test('E26: explicit attempt numbers must agree and increase in completion order', (t) => {
+  const { check } = candidate(t);
+  const attempt = (job, number) => ({ ...job, detailsUrl: job.detailsUrl.replace('/job/', '/attempts/' + number + '/job/') });
+  const prior = attempt(red, 1);
+  const retry = attempt(green, 2);
+  for (const statusCheckRollup of [[retry, prior], [prior, retry], [red, green]]) {
+    const result = check({ statusCheckRollup });
+    assert.equal(result.ready, true, JSON.stringify(result.blockers));
+    assert.deepEqual(result.live_pr.flaky_reruns, ['test']);
+  }
+  for (const statusCheckRollup of [
+    [prior, attempt(green, 1)],
+    [attempt(red, 2), attempt(green, 1)],
+    [prior, green],
+    [red, retry],
+    [prior, { ...retry, runAttempt: 1 }],
+    [{ ...red, run_attempt: 3 }, { ...green, run_attempt: 2 }],
+    [prior, { ...retry, run_id: 45 }],
+  ]) {
+    const result = check({ statusCheckRollup });
+    assert.equal(result.exitCode, 1, JSON.stringify(statusCheckRollup));
+    assert.equal(result.ci_status, 'fail');
+    assert.equal(result.ready, false);
+    assert.deepEqual(result.live_pr.flaky_reruns, []);
+  }
+});

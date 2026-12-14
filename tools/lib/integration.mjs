@@ -273,6 +273,18 @@ function unresolvedReviewCount(nodes, complete) {
   return open > 0 || complete ? open : 'unavailable';
 }
 
+// Only the legacy, entirely unnumbered shape can rely on chronology alone.
+function retryAttempt(item, runUrl, urlAttempt) {
+  for (const id of [item.runId, item.run_id]) {
+    if (id !== undefined && String(id) !== runUrl?.split('/').at(-1)) return NaN;
+  }
+  const fields = [urlAttempt, item.runAttempt, item.run_attempt].filter((x) => x !== undefined);
+  if (!fields.length) return null;
+  const attempt = Number(fields[0]);
+  return Number.isSafeInteger(attempt) && attempt > 0 && fields.every((value) => String(value) === String(attempt))
+    ? attempt : NaN;
+}
+
 export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
   if (!isNonEmptyString(String(prRef ?? ''))) {
     return { ok: false, blocked: true, error: 'Missing --pr <number|url> reference' };
@@ -351,18 +363,19 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
     const commitOid = binding.present ? binding.value : headRefOid;
     const workflow = item.workflowName || '';
     const job = String(item.detailsUrl || '').match(
-      /^(https?:\/\/[^/]+\/[^/]+\/[^/]+\/actions\/runs\/\d+)\/(?:attempts\/\d+\/)?job\/(\d+)(?:[/?#]|$)/i,
+      /^(https?:\/\/[^/]+\/[^/]+\/[^/]+\/actions\/runs\/\d+)\/(?:attempts\/(\d+)\/)?job\/(\d+)(?:[/?#]|$)/i,
     );
     const runUrl = job?.[1];
+    const attempt = retryAttempt(item, runUrl, job?.[2]);
     const jobId = item.__typename === 'CheckRun' && item.status === 'COMPLETED' && isNonEmptyString(workflow)
-      ? job?.[2] : null;
+      ? job?.[3] : null;
     const key = JSON.stringify([item.__typename, workflow, name, commitOid, runUrl || item.detailsUrl || item.targetUrl]);
     const status = normalizeCheckStatus(item.status) === 'pending'
       ? 'pending'
       : normalizeCheckStatus(item.conclusion || item.state || item.status) || 'unknown';
     const check = { name, status, head_sha: commitOid, ...(workflow ? { workflow } : {}) };
     if (!byRun.has(key)) byRun.set(key, []);
-    byRun.get(key).push({ check, jobId, start: Date.parse(item.startedAt), end: Date.parse(item.completedAt) });
+    byRun.get(key).push({ check, jobId, attempt, start: Date.parse(item.startedAt), end: Date.parse(item.completedAt) });
   }
 
   const synthesizedChecks = [];
@@ -371,7 +384,9 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
     runs.sort((a, b) => a.end - b.end);
     const latest = runs.at(-1);
     const prior = runs.slice(0, -1);
-    const recovered = latest.check.status === 'pass' &&
+    const ordered = runs.every((r) => r.attempt === null) ||
+      runs.every((r, i) => Number.isSafeInteger(r.attempt) && (i === 0 || runs[i - 1].attempt < r.attempt));
+    const recovered = ordered && latest.check.status === 'pass' &&
       prior.some((r) => r.check.status === 'fail' && r.end < latest.end);
     if (recovered) flakyReruns.push(latest.check.name);
     // A plausible flake is diagnostic. Only distinct, ordered jobs can clear red.
