@@ -127,6 +127,39 @@ function writeTotal({ cwd }) {
   return { status: 'ok', final_message: 'Checked totals.' };
 }
 
+test('review: contract and task owners cannot approve even via fallback', async (t) => {
+  const { options, task, contract, save, read } = fixture(t);
+  contract.owner = 'accountant';
+  task.owner_history = ['previous'];
+  save();
+  const worker = await execSwarmTask({ ...options, mockHandler: writeTotal });
+  assert.equal(worker.t0_gate, 'PASS', JSON.stringify(worker));
+
+  const profile = JSON.parse(fs.readFileSync(options.userProfilePath, 'utf8'));
+  const chain = ['previous', 'orchestrator', 'accountant', ' coordinator '];
+  for (const id of chain) profile.actors[id] = { harness: 'mock' };
+  profile.routes.reviewer.T3 = 'writer';
+  profile.fallback_chains = { writer: chain };
+  fs.writeFileSync(options.userProfilePath, JSON.stringify(profile));
+  let calls = 0;
+  const review = () => execSwarmTask({ ...options, role: 'reviewer', mockHandler: ({ actor }) => {
+    calls++;
+    assert.equal(actor.read_only, true);
+    return { status: 'ok', final_message: approved };
+  } });
+  const blocked = await review();
+  assert.equal(calls, 0, JSON.stringify(blocked));
+  assert.equal(blocked.code, 'E05_SELF_APPROVAL_BLOCKED');
+  assert.equal(read().nodes[0].state, 'VERIFYING');
+
+  chain.push('auditor');
+  fs.writeFileSync(options.userProfilePath, JSON.stringify(profile));
+  const accepted = await review();
+  assert.equal(calls, 1);
+  assert.equal(accepted.actor_id, 'auditor');
+  assert.equal(read().nodes[0].state, 'ACCEPTED');
+});
+
 test('scope: disjoint, empty and read-only scopes never reach a worker', async (t) => {
   const { options, task, contract, save } = fixture(t);
   for (const [parent, child, forbid = false, allowWrite = true] of [

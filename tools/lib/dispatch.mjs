@@ -554,7 +554,7 @@ export function resolveActor({
       continue;
     }
 
-    if (independentRequired && roleKey === 'reviewer' && forbiddenSet.has(candidateId.toLowerCase())) {
+    if (independentRequired && roleKey === 'reviewer' && forbiddenSet.has(candidateId.trim().toLowerCase())) {
       rejected.push({ actor_id: candidateId, code: 'E05_SELF_APPROVAL', reason: 'Actor served as worker/owner/orchestrator on this task' });
       continue;
     }

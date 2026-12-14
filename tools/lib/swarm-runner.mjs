@@ -15,7 +15,7 @@ import {
   resolveActor,
   runSwarmDoctor,
 } from './dispatch.mjs';
-import { AUTO_LINKED_DEP_DIRS, checkFreshness, isAutoLinkedWorktreeDep, resolveGitHead, validateReceipt } from './evidence.mjs';
+import { AUTO_LINKED_DEP_DIRS, checkFreshness, isAutoLinkedWorktreeDep, resolveContractOwners, resolveGitHead, validateReceipt } from './evidence.mjs';
 import { checkPremiseLoop } from './gate.mjs';
 import { endpointRank, postMergeAudit, resolveAuthority, shipStack } from './integration.mjs';
 import {
@@ -865,7 +865,7 @@ export async function execSwarmTask({
     const forbiddenReviewers = [
       node.owner,
       ...(Array.isArray(node.owner_history) ? node.owner_history : []),
-      typeof contract?.authority === 'object' ? contract.authority.owner : null,
+      ...resolveContractOwners(contract),
       'orchestrator',
     ].filter(Boolean);
 
