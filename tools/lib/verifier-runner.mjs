@@ -78,11 +78,12 @@ function interpretChildResult(res) {
 
 function featureDriver(feat) {
   if (typeof feat?.driver?.command === 'string' && feat.driver.command.trim()) {
-    if (feat.driver.args !== undefined && !Array.isArray(feat.driver.args)) return null;
+    const { args = [] } = feat.driver;
+    if (!Array.isArray(args) || args.some((arg) => typeof arg !== 'string' || arg.includes('\0'))) return null;
     return {
       driverPath: path.normalize(feat.driver.command.trim()),
       runtime: feat.driver.runtime || null,
-      extraArgs: (feat.driver.args || []).map(String),
+      extraArgs: args,
     };
   }
   // Support simple argv recipes only. Never run shell text or silently discard variant arguments.
@@ -491,9 +492,12 @@ export function runVerifier({
   const observedProperties = featureIds.length ? covered : claims;
   const properties = observedProperties.length ? observedProperties : ['driver-exit-status'];
 
-  const commandStr = hasVerifySpec
-    ? [effectiveDriverArg, ...baseExtraArgs].join(' ')
-    : [posInv.runtime, effectiveDriverArg, ...baseExtraArgs, ...(negativeControlPath ? ['--negative-control', negativeControlPath] : [])].join(' ');
+  // Freshness compares command strings. Keep plain tokens unchanged but
+  // distinguish one argument containing spaces from multiple arguments.
+  const tokens = hasVerifySpec
+    ? [effectiveDriverArg, ...baseExtraArgs]
+    : [posInv.runtime, effectiveDriverArg, ...baseExtraArgs, ...(negativeControlPath ? ['--negative-control', negativeControlPath] : [])];
+  const commandStr = tokens.map((arg) => !arg || /[\s"']/.test(arg) ? JSON.stringify(arg) : arg).join(' ');
   const verifierSpecDigest = hasVerifySpec
     ? `sha256:${crypto.createHash('sha256').update(JSON.stringify({ command: effectiveDriverArg, args: baseExtraArgs })).digest('hex')}`
     : null;

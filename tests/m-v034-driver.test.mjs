@@ -178,3 +178,55 @@ test('E06: an out-of-tree driver with the same suffix cannot replace the mapped 
     }
   }
 });
+
+test('E06: a joined CSV argument cannot satisfy the split variant command at the gate', (t) => {
+  const dir = makeTempDir('sp-csv-argv-', { t });
+  copyRepoSubset(dir, ['fixtures/mini-app-csv', 'tools']);
+  const command = path.join('fixtures', 'mini-app-csv', 'verify', 'run-verify.mjs');
+  const spec = readJson(path.join(dir, 'fixtures/mini-app-csv/contract.json'));
+  const contract = path.join(dir, 'contract.json');
+  const map = path.join(dir, 'map.json');
+  const context = ['--repo', dir, '--contract', contract, '--json'];
+  const run = (variant, args) => {
+    const out = path.join(dir, variant, 'receipt.json');
+    writeJson(map, { features: [{ id: 'csv', driver: { command, args } }] });
+    const result = runSp(['verify', 'run', '--feature-map', map, '--out', out, ...context]);
+    const gate = runSp(['gate', 'evaluate', '--receipt', out, ...context]);
+    return { result, gate, receipt: readJson(out) };
+  };
+
+  spec.verification.driver = 'node ' + command + ' --json --variant false-green';
+  writeJson(contract, spec);
+  const split = run('split', ['--json', '--variant', 'false-green']);
+  assert.equal(split.result.status, 1);
+  assert.equal(split.receipt.command, spec.verification.driver);
+  assert.equal(split.gate.json.violations[0].code, 'RECEIPT_FAIL');
+  assert.match(fs.readFileSync(split.result.json.log_path, 'utf8'), /CLI CSV mismatch/);
+
+  const joined = run('joined', ['--json', '--variant false-green']);
+  assert.equal(joined.result.json.driver_exit_status, 0);
+  assert.equal(joined.gate.status, 1, 'different argv must not authorize the failing variant');
+  assert.ok(joined.gate.json.violations.some((v) => v.field === 'verifier.command'));
+  assert.notEqual(joined.receipt.command, split.receipt.command);
+
+  spec.verification.driver = 'node ' + command + ' --json --variant positive --log-dir "CSV mẫu"';
+  writeJson(contract, spec);
+  const quoted = run('quoted', ['--json', '--variant', 'positive', '--log-dir', 'CSV mẫu']);
+  assert.equal(quoted.result.status, 0, quoted.result.stderr || quoted.result.stdout);
+  assert.equal(quoted.receipt.command, spec.verification.driver);
+  assert.equal(quoted.gate.status, 0, quoted.gate.stderr || quoted.gate.stdout);
+  assert.equal(fs.readFileSync(path.join(dir, 'CSV mẫu', 'empty.csv'), 'utf8'), 'id,name\n');
+});
+
+test('E06: structured map arguments must be strings, never coerced', (t) => {
+  const dir = makeTempDir('sp-mapped-argv-', { t });
+  const map = path.join(dir, 'map.json');
+  fs.writeFileSync(path.join(dir, 'check.mjs'), 'console.log(JSON.stringify({verdict:"PASS"}));');
+  for (const arg of [['--variant', 'false-green'], { variant: 'false-green' }, 1, false, null]) {
+    writeJson(map, { features: [{ id: 'csv', driver: { command: 'check.mjs', args: ['--json', arg] } }] });
+    const res = runSp(['verify', 'run', '--repo', dir, '--feature-map', map, '--json']);
+    assert.equal(res.status, 2, JSON.stringify(arg));
+    assert.equal(res.json.code, 'E06_UNRESOLVED_DRIVER');
+    assert.equal(res.json.receipt, undefined);
+  }
+});
