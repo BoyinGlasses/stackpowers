@@ -78,3 +78,34 @@ test('E10: a matching SHA cannot hide a conflicting head in the rollup or file',
     assert.match(result.blockers.join(' '), /Stale CI/);
   }
 });
+
+const red = {
+  ...green, conclusion: 'FAILURE', detailsUrl: 'https://github.com/example/project/actions/runs/44/job/111',
+  startedAt: '2026-01-01T00:00:00Z', completedAt: '2026-01-01T00:01:00Z',
+};
+
+test('E26: only distinct completed attempts of the same workflow run supersede a failure', (t) => {
+  const { check } = candidate(t);
+  const babysit = (statusCheckRollup) => check({ statusCheckRollup }, {}, 'babysit');
+  for (const pair of [[green, red], [red, green]]) {
+    const retry = babysit(pair);
+    assert.equal(retry.ready, true, JSON.stringify(retry.blockers));
+    assert.equal(retry.action, 'ready-to-proceed');
+    assert.deepEqual(retry.live_pr.flaky_reruns, ['test']);
+  }
+  for (const attempts of [
+    [{ ...red, workflowName: 'Release' }, green],
+    [{ ...red, workflowName: '' }, { ...green, workflowName: '' }],
+    [{ ...red, detailsUrl: green.detailsUrl }, green],
+    [{ ...red, startedAt: green.startedAt }, green],
+    [{ ...red, startedAt: undefined }, green],
+    [red, { ...green, detailsUrl: green.detailsUrl.replace('/222', '/333'),
+      startedAt: '2026-01-01T00:00:30Z', completedAt: '2026-01-01T00:03:00Z' }, green],
+  ]) {
+    const result = babysit(attempts);
+    assert.equal(result.ready, false, JSON.stringify(attempts));
+    assert.equal(result.action, 'fix-ci');
+    assert.equal(result.ci_status, 'fail');
+    assert.equal(result.ci_passed, false);
+  }
+});

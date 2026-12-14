@@ -345,14 +345,19 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
     const binding = extractCiSha(item, headRefOid);
     const commitOid = binding.present ? binding.value : headRefOid;
     const workflow = item.workflowName || '';
-    const runUrl = String(item.detailsUrl || '').match(/^(https?:\/\/[^/]+\/[^/]+\/[^/]+\/actions\/runs\/\d+)(?:\/|$)/i)?.[1];
+    const job = String(item.detailsUrl || '').match(
+      /^(https?:\/\/[^/]+\/[^/]+\/[^/]+\/actions\/runs\/\d+)\/(?:attempts\/\d+\/)?job\/(\d+)(?:[/?#]|$)/i,
+    );
+    const runUrl = job?.[1];
+    const jobId = item.__typename === 'CheckRun' && item.status === 'COMPLETED' && isNonEmptyString(workflow)
+      ? job?.[2] : null;
     const key = JSON.stringify([item.__typename, workflow, name, commitOid, runUrl || item.detailsUrl || item.targetUrl]);
     const status = normalizeCheckStatus(item.status) === 'pending'
       ? 'pending'
       : normalizeCheckStatus(item.conclusion || item.state || item.status) || 'unknown';
     const check = { name, status, head_sha: commitOid, ...(workflow ? { workflow } : {}) };
     if (!byRun.has(key)) byRun.set(key, []);
-    byRun.get(key).push({ check, runUrl, start: Date.parse(item.startedAt), end: Date.parse(item.completedAt) });
+    byRun.get(key).push({ check, jobId, start: Date.parse(item.startedAt), end: Date.parse(item.completedAt) });
   }
 
   const synthesizedChecks = [];
@@ -364,8 +369,10 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
     const recovered = latest.check.status === 'pass' &&
       prior.some((r) => r.check.status === 'fail' && r.end < latest.end);
     if (recovered) flakyReruns.push(latest.check.name);
-    const verifiedRetry = recovered && latest.runUrl && latest.start <= latest.end &&
-      prior.every((r) => ['pass', 'fail'].includes(r.check.status) && r.end < latest.start);
+    // A plausible flake is diagnostic. Only distinct, ordered jobs can clear red.
+    const verifiedRetry = recovered && new Set(runs.map((r) => r.jobId)).size === runs.length &&
+      runs.every((r, i) => r.jobId && ['pass', 'fail'].includes(r.check.status) &&
+        r.start <= r.end && (i === 0 || runs[i - 1].end < r.start));
     if (verifiedRetry) synthesizedChecks.push(latest.check);
     else synthesizedChecks.push(...runs.map((r) => r.check));
   }
