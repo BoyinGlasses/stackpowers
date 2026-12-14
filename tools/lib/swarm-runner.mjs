@@ -26,7 +26,7 @@ import {
   withFileLockSync,
   writeFileAtomicSync,
 } from './store-lock.mjs';
-import { appendDecisionLog, computeReadyQueue, reconcileGraph, transitionTask, validateTaskGraph } from './task-graph.mjs';
+import { appendDecisionLog, canonicalTrunkRef, computeReadyQueue, reconcileGraph, transitionTask, validateTaskGraph } from './task-graph.mjs';
 import { runVerifier } from './verifier-runner.mjs';
 
 const TASK_ID_SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -1822,7 +1822,8 @@ function retainWorkerEvidence(repoDir, node, expectedSha) {
     return file;
   }
   const receipt = JSON.parse(fs.readFileSync(sourceFile(node.evidence_ref), 'utf8'));
-  if (!expectedSha || receipt.artifact?.identity !== expectedSha || !validateReceipt(receipt, { baseDir: source }).pass_eligible) {
+  if (!expectedSha || receipt.artifact?.kind !== 'git-commit' || receipt.artifact.identity !== expectedSha ||
+      !validateReceipt(receipt, { baseDir: source }).pass_eligible) {
     throw new Error('Missing valid PASS proof for the exact slice commit');
   }
   if (source === dest) return receipt;
@@ -1897,7 +1898,16 @@ export function mergeSwarm({
     : isNonEmptyString(graph.integration_branch)
       ? graph.integration_branch.trim()
       : 'main';
-  const branchCheck = validateGitBranchRef(absRepo, effectiveTarget);
+  // Git checks out a fully qualified ref detached. Validate the exact local
+  // target first, then switch using only the branch name.
+  const targetRef = canonicalTrunkRef(effectiveTarget);
+  if (!targetRef?.startsWith('refs/heads/') ||
+      (graph.integration_branch != null && canonicalTrunkRef(graph.integration_branch) !== targetRef) ||
+      !runGit(absRepo, ['show-ref', '--verify', '--hash', targetRef]).ok) {
+    return { ok: false, exitCode: 2, status: 'BLOCKED', code: 'E32_TARGET_INVALID',
+      error: 'Merge requires an existing local branch matching the declared target' };
+  }
+  const branchCheck = validateGitBranchRef(absRepo, targetRef.slice('refs/heads/'.length));
   if (!branchCheck.ok) return { ok: false, exitCode: 2, error: branchCheck.error };
 
   // Delegate topological ordering, E09 conflict checks, and receipt verification to integration.mjs:shipStack!
@@ -1928,14 +1938,16 @@ export function mergeSwarm({
     };
   }
 
-  // shipStack skips historical nodes for readiness. A resumed merge still
-  // needs durable proof for the slices it would report as already landed.
-  const historical = graph.nodes.filter((node) => node.state === 'MERGED');
-  if (historical.length) {
-    const prior = reconcileGraph({ ...graph, nodes: historical }, { repoDir: absRepo });
+  // Check every recorded decision against this target before the first merge.
+  const decisions = graph.nodes.filter((node) => node.state === 'MERGED' || node.state === 'MERGE_READY');
+  const historical = decisions.filter((node) => node.state === 'MERGED');
+  if (decisions.length) {
+    const prior = reconcileGraph({ ...graph, integration_branch: targetRef, nodes: decisions }, { repoDir: absRepo });
     if (!prior.reconciled) {
-      return { ok: false, exitCode: 1, status: 'BLOCKED', code: 'MERGED_EVIDENCE_INVALID',
-        drifts: prior.drifts, error: 'Cannot confirm previously merged slices' };
+      const landed = prior.drifts.some((d) => d.state === 'MERGED');
+      return { ok: false, exitCode: 1, status: 'BLOCKED',
+        code: landed ? 'MERGED_EVIDENCE_INVALID' : 'MERGE_READY_EVIDENCE_INVALID',
+        drifts: prior.drifts, error: 'Cannot confirm the recorded slice head and target' };
     }
   }
   const { merge_order, pending } = shipRes;
@@ -1958,7 +1970,7 @@ export function mergeSwarm({
   }
   if (merge_order.length) {
     const checkoutRes = runGit(absRepo, ['checkout', branchCheck.value]);
-    if (!checkoutRes.ok) {
+    if (!checkoutRes.ok || runGit(absRepo, ['symbolic-ref', '-q', 'HEAD']).stdout !== targetRef) {
       return { ok: false, exitCode: 1, error: `Failed to checkout target branch "${branchCheck.value}": ${checkoutRes.stderr}` };
     }
   }
@@ -1968,7 +1980,7 @@ export function mergeSwarm({
   for (const { id } of merge_order) {
     const node = byId.get(id);
     const wtPath = node.worktree;
-    const nodeBranchSha = runGit(absRepo, ['rev-parse', '--verify', '--quiet', `refs/heads/${node.branch}`]).stdout;
+    const nodeBranchSha = runGit(absRepo, ['show-ref', '--verify', '--hash', `refs/heads/${node.branch}`]).stdout;
     let receiptObj;
     try {
       receiptObj = retainWorkerEvidence(absRepo, node, nodeBranchSha);
@@ -2110,7 +2122,7 @@ export function mergeSwarm({
     merged,
     pending,
     stack_landed: stackLanded,
-    head: runGit(absRepo, ['rev-parse', '--verify', `refs/heads/${branchCheck.value}`]).stdout,
+    head: runGit(absRepo, ['show-ref', '--verify', '--hash', targetRef]).stdout,
   };
 }
 

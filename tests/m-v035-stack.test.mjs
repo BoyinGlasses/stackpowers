@@ -217,3 +217,93 @@ test('E13: a pending leaf is only inspected, so it needs no merge grant', (t) =>
   assert.equal(batch.stack_landed, false);
   assert.deepEqual(readJson(graphPath).nodes[0], b);
 });
+
+test('E32: only a local declared target and Git proof permit checkout', (t) => {
+  const { repo, git, a, b, graph, graphPath, save, cli, merge } = stack(t);
+  const base = git('rev-parse', 'main');
+  git('branch', 'other', 'main');
+  git('tag', 'tag-only', 'main');
+  git('update-ref', 'refs/remotes/origin/main', base);
+  for (const target of ['other', 'tag-only', 'refs/remotes/origin/main']) {
+    if (target !== 'other') delete graph.integration_branch;
+    save();
+    for (const args of [[...merge, '--dry-run'], merge]) {
+      const result = cli([...args, '--target', target], 2);
+      assert.match(result.code, /^E32_/);
+      assert.equal(git('branch', '--show-current'), b.branch);
+      assert.equal(git('rev-parse', 'main'), base);
+      assert.equal(git('rev-parse', 'other'), base);
+      assert.deepEqual(readJson(graphPath), graph);
+    }
+  }
+  const proofPath = path.join(repo, a.evidence_ref);
+  const proof = readJson(proofPath);
+  proof.artifact.kind = 'fixture';
+  writeJson(proofPath, proof);
+  for (const args of [[...merge, '--dry-run'], merge]) {
+    const result = cli(args, 1);
+    assert.match(result.ship_stack.results[0].blockers.join(' '), /git-commit/);
+    assert.equal(git('branch', '--show-current'), b.branch);
+    assert.equal(git('rev-parse', 'main'), base);
+    assert.deepEqual(readJson(graphPath), graph);
+  }
+});
+
+test('E32: a qualified local target stays attached and honors a real readiness decision', (t) => {
+  const { git, a, graphPath, cli, merge, ciPath } = stack(t);
+  cli(['task', 'transition', '--id', a.id, '--to', 'MERGE_READY', '--ci', ciPath, '--trunk', 'main']);
+  assert.equal(readJson(graphPath).nodes[1].ready_sha, git('rev-parse', a.branch));
+  const args = [...merge, '--target', 'refs/heads/main'];
+  assert.equal(cli([...args, '--dry-run']).target_branch, 'main');
+  assert.equal(cli(args).merged_count, 1);
+  assert.equal(git('symbolic-ref', 'HEAD'), 'refs/heads/main');
+  assert.equal(git('show', 'main:fields.csv'), 'id,name');
+  assert.equal(cli(['graph', 'reconcile']).reconciled, true);
+});
+
+test('E32: an override is valid only without a conflicting target or landing record', (t) => {
+  const { git, a, b, graph, graphPath, save, cli, merge } = stack(t);
+  delete graph.integration_branch;
+  graph.nodes = [a];
+  save();
+  const base = git('rev-parse', 'main');
+  git('branch', 'release', 'main');
+  const args = [...merge, '--target', 'release'];
+  assert.equal(cli([...args, '--dry-run']).target_branch, 'release');
+  assert.equal(cli(args).merged_count, 1);
+  assert.equal(git('show', 'release:fields.csv'), 'id,name');
+  assert.equal(git('rev-parse', 'main'), base);
+  const landed = readJson(graphPath);
+  git('checkout', '-q', b.branch);
+  git('branch', 'other', 'release');
+  for (const retry of [[...merge, '--dry-run'], merge]) {
+    assert.equal(cli([...retry, '--target', 'other'], 1).code, 'MERGED_EVIDENCE_INVALID');
+    assert.equal(git('branch', '--show-current'), b.branch);
+    assert.deepEqual(readJson(graphPath), landed);
+  }
+});
+
+test('E32: stale, incomplete or redirected readiness on B blocks even A before checkout', (t) => {
+  const { git, a, b, graph, graphPath, save, cli, merge } = stack(t);
+  const base = git('rev-parse', 'main');
+  const ready_sha = git('rev-parse', b.branch);
+  delete graph.integration_branch;
+  git('branch', 'other', 'main');
+  for (const pins of [
+    { ready_into: 'main', ready_sha: git('rev-parse', a.branch) },
+    { ready_into: 'main' },
+    { ready_sha },
+    { ready_into: 'other', ready_sha },
+  ]) {
+    graph.nodes = [{ ...b, state: 'MERGE_READY', ...pins }, a];
+    save();
+    for (const args of [[...merge, '--dry-run'], merge]) {
+      const result = cli([...args, '--target', 'main'], 1);
+      assert.equal(result.code, 'MERGE_READY_EVIDENCE_INVALID');
+      assert.ok(result.drifts.some((d) => d.id === b.id && d.code === 'EVIDENCE_STALE'));
+      assert.equal(git('branch', '--show-current'), b.branch);
+      assert.equal(git('rev-parse', 'main'), base);
+      assert.deepEqual(readJson(graphPath), graph);
+    }
+  }
+});
