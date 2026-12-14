@@ -643,6 +643,29 @@ export function killProcessTree(pid) {
   }
 }
 
+function hasNegativeReview(text) {
+  let fence = '';
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (fence) {
+      if (line === fence) fence = '';
+      continue;
+    }
+    if (line.startsWith('>')) continue;
+    const opening = line.match(/^(?:`{3,}|~{3,})/);
+    if (opening) {
+      fence = opening[0];
+      continue;
+    }
+
+    const statement = line.replace(/^(?:[-+*]|\d+[.)])\s+/, '').replace(/[*_`]/g, '').trim();
+    if (/^(?:#{1,6}\s+.*?[:=–—-]\s*)?(?:FAIL|BLOCKED|INCONCLUSIVE)(?:$|\s*[:;.=–—-])/i.test(statement)) return true;
+    const label = statement.match(/(?:\bblockers?\s*[:=–—-]|\[blockers?\])(.*)$/i);
+    if (label && !/^(?:none|0|\[\s*\])\.?$/i.test(label[1].trim())) return true;
+  }
+  return Boolean(fence); // Never approve a marker inside an unfinished sample.
+}
+
 function conflictingApproval(raw, decision, preface) {
   // JSON.parse keeps only the last duplicate key. Count declarations in the
   // original reply, including escaped field names and quoted decisions.
@@ -650,15 +673,7 @@ function conflictingApproval(raw, decision, preface) {
   const verdicts = source.match(/"verdict"\s*:|\bVERDICT\s*[:=]/gi);
   const blockers = source.match(/"blockers?"\s*:/gi) || [];
   if (verdicts?.length !== 1 || blockers.length !== Number(Object.hasOwn(decision, 'blockers'))) return true;
-  if ((preface.match(/^[ \t]*(?:```|~~~)/gm) || []).length % 2) return true;
-
-  // An explicit blocker or failed lens cannot be cleared by the footer.
-  const lines = [preface, typeof decision.summary === 'string' ? decision.summary : ''].join('\n').replace(/[*`]/g, '').split(/\r?\n/);
-  return lines.some((line) => {
-    if (/^\s*(?:FAIL|BLOCKED|INCONCLUSIVE)\s*$/i.test(line)) return true;
-    const label = line.match(/(?:\bblockers?\s*[:=]|\[blockers?\])(.*)$/i);
-    return label && !/^(?:none|0|\[\s*\])\.?$/i.test(label[1].trim());
-  });
+  return hasNegativeReview(preface) || (typeof decision.summary === 'string' && hasNegativeReview(decision.summary));
 }
 
 export function parseReviewVerdictFromText(text) {
