@@ -166,6 +166,9 @@ export function validateCheckpoint(checkpoint) {
           message: 'goal_intent.contract_id must be a non-empty string when present',
         });
       }
+      if (checkpoint.task_id !== undefined && checkpoint.task_id !== g.task_id) {
+        errors.push({ code: 'E08_BAD_FIELD', field: 'task_id', message: 'Conflicting task_id outside goal_intent' });
+      }
       if (g.task_id !== undefined && !isNonEmptyString(g.task_id)) {
         errors.push({ code: 'E08_BAD_FIELD', field: 'goal_intent.task_id', message: 'task_id must be a non-empty string when present' });
       }
@@ -610,6 +613,7 @@ export function parseCheckpointMarkdown(markdown) {
     const headingMatch = rawLine.match(/^##\s+(\d+)\.\s+(.+)$/);
     if (headingMatch) {
       currentSec = Number(headingMatch[1]);
+      if (sections.has(currentSec)) throw new Error('Duplicate checkpoint section ' + currentSec);
       sections.set(currentSec, []);
       continue;
     }
@@ -618,9 +622,18 @@ export function parseCheckpointMarkdown(markdown) {
     }
   }
 
+  // Empty lists are legitimate, missing sections are not. Check before
+  // filling lists so a truncated handoff cannot acquire a valid shape.
+  if (REQUIRED_CHECKPOINT_FIELDS.some((_, index) => !sections.has(index + 1))) {
+    throw new Error('Incomplete 10-section checkpoint');
+  }
+
   const readField = (secNum, label) => {
     const lines = sections.get(secNum) || [];
     const prefix = `- **${label}:**`;
+    if ((secNum === 1 || secNum === 4) && lines.filter(line => line.trim().startsWith(prefix)).length > 1) {
+      throw new Error('Ambiguous checkpoint field: ' + label);
+    }
     for (let i = 0; i < lines.length; i++) {
       const trimmed = lines[i].trim();
       if (trimmed.startsWith(prefix)) {
@@ -652,7 +665,7 @@ export function parseCheckpointMarkdown(markdown) {
 
   const contractRaw = String(readField(1, 'Contract ID / Revision'));
   const escapedContractMatch = contractRaw.match(/^`((?:[^`\\]|\\.)*)`\s*\(rev\s*`?(\d+)`?\)$/i);
-  const contractMatch = escapedContractMatch || contractRaw.match(/^`?([^`]+?)`?\s*\(rev\s*`?(\d+)`?\)/i);
+  const contractMatch = escapedContractMatch || contractRaw.match(/^`?([^`]+?)`?\s*\(rev\s*`?(\d+)`?\)$/i);
   const goalIntent = {
     goal: readProseField(1, 'Goal'),
     original_intent: readProseField(1, 'Original Intent'),

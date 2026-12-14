@@ -191,3 +191,22 @@ test('a new checkpoint does not rediscover receipts from the previous revision',
   assert.deepEqual(after.verified_state.items, []);
   assert.equal(after.implementation_status.stage, 'proposed');
 });
+
+test('Stop rejects truncated or ambiguous Markdown and conflicting task labels', async t => {
+  const { file, write, event, sp } = fixture(t);
+  const { checkpoint } = sp(0, 'checkpoint', 'save', '--stage', 'BLOCKED', '--file', '.stackpowers/checkpoint.md');
+  const markdown = fs.readFileSync(file('checkpoint.md'), 'utf8');
+  assert.deepEqual(await event(), {});
+  for (const invalid of [
+    markdown.split('## 10.')[0],
+    markdown.replace('## 5.', '- **Stage:** proposed\n## 5.'),
+    markdown.replace('## 5.', '## 4. Conflicting stage\n- **Stage:** blocked\n## 5.'),
+    markdown.replace('(rev `1`)', '(rev `1`) (rev `2`)'),
+  ]) {
+    assert.notEqual(invalid, markdown);
+    fs.writeFileSync(file('checkpoint.md'), invalid);
+    assert.equal((await event()).decision, 'block');
+  }
+  write('checkpoint.json', { ...checkpoint, task_id: 'other-task' });
+  assert.equal((await event()).decision, 'block');
+});
