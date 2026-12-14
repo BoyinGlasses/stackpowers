@@ -253,7 +253,21 @@ for (const [scenario, text, verdict, state] of [
 const provisional = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: approved }] } });
 const resultLine = (result) => JSON.stringify({ type: 'result', result });
 
-for (const [scenario, output, verdict, state] of [
+const stream = (...events) => events.map((event) => JSON.stringify(event)).join('\n');
+const start = { type: 'turn.started' };
+const end = { type: 'turn.completed' };
+const item = (text) => ({ type: 'item.completed', item: { type: 'agent_message', text } });
+
+for (const [scenario, output, verdict, state, harness = 'claude'] of [
+  ['failed result subtype', JSON.stringify({ type: 'result', subtype: 'error_max_turns', result: approved }), 'INCONCLUSIVE', 'NEEDS_DECISION'],
+  ['empty final step', stream({ type: 'assistant', text: approved }, { type: 'step_finish', result: '' }), 'INCONCLUSIVE', 'NEEDS_DECISION', 'agy'],
+  ['complete final step', stream({ type: 'step_start' }, { type: 'step_finish', result: approved }), 'PASS', 'ACCEPTED', 'agy'],
+  ['orphan item', stream(item(approved)), 'INCONCLUSIVE', 'NEEDS_DECISION', 'codex'],
+  ['empty next turn', stream(start, item(approved), end, start, end), 'INCONCLUSIVE', 'NEEDS_DECISION', 'codex'],
+  ['item after close', stream(start, item('VERDICT: FAIL'), end, item(approved)), 'INCONCLUSIVE', 'NEEDS_DECISION', 'codex'],
+  ['two decisions in one turn', stream(start, item('VERDICT: FAIL'), item(approved), end), 'INCONCLUSIVE', 'NEEDS_DECISION', 'codex'],
+  ['conflicting turns', stream(start, item('VERDICT: FAIL'), end, start, item(approved), end), 'INCONCLUSIVE', 'NEEDS_DECISION', 'codex'],
+  ['completed turn', stream(start, item('Checking'), item(approved), end), 'PASS', 'ACCEPTED', 'codex'],
   ['partial final event', provisional + '\n{"type":"result","result":', 'INCONCLUSIVE', 'NEEDS_DECISION'],
   ['empty result', provisional + '\n' + resultLine(''), 'INCONCLUSIVE', 'NEEDS_DECISION'],
   ['interim text only', provisional, 'INCONCLUSIVE', 'NEEDS_DECISION'],
@@ -271,11 +285,11 @@ for (const [scenario, output, verdict, state] of [
 
     // Real child process and graph; only the host's event stream is a fixture.
     const profile = JSON.parse(fs.readFileSync(options.userProfilePath, 'utf8'));
-    profile.actors.auditor = { harness: 'claude', read_only: true, timeout_sec: 10 };
-    profile.security_ceilings.allowed_harnesses.push('claude');
+    profile.actors.auditor = { harness, read_only: true, timeout_sec: 10 };
+    profile.security_ceilings.allowed_harnesses.push(harness);
     fs.writeFileSync(options.userProfilePath, JSON.stringify(profile));
     const shim = reviewerShim(path.dirname(options.userProfilePath), output);
-    const capabilities = { dispatch_capabilities: { claude_cli: { available: true, path: shim } } };
+    const capabilities = { dispatch_capabilities: { [harness + '_cli']: { available: true, path: shim } } };
     const review = await execSwarmTask({ ...options, role: 'reviewer', capabilities });
     assert.equal(review.dispatch?.exit_code, 0, JSON.stringify(review));
     assert.equal(review.verdict, verdict, JSON.stringify(review));

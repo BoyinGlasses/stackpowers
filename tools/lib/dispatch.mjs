@@ -837,35 +837,47 @@ function spawnMonitoredCli({
     process.once('SIGINT', onSignal);
     process.once('SIGTERM', onSignal);
 
-    // Keep provisional assistant text for progress, never for approval after a
-    // broken stream. Plain legacy replies have no event envelopes.
+    // Provisional text is only meaningful within its own complete turn.
+    // Keep the plain legacy format separate from event streams.
     let hasEvents = false;
     let invalidStream = false;
     let pendingResult = false;
     let resultSeen = false;
+    const hasDecision = (text) => isNonEmptyString(text) &&
+      (/"verdict"\s*:|\bVERDICT\s*[:=]/i.test(text) || hasNegativeReview(text));
     const observeReview = (ev) => {
       if (!isNonEmptyString(ev?.type)) {
         invalidStream = true;
         return;
       }
       hasEvents = true;
-      if (ev.is_error || ev.type === 'error' || ev.type === 'turn.failed') invalidStream = true;
+      if (ev.is_error || ev.type === 'error' || ev.type === 'turn.failed' ||
+          /^error(?:_|$)/i.test(ev.subtype)) invalidStream = true;
+
       if (harness === 'claude' || harness === 'agy') {
-        if (ev.type === 'result') {
+        if (ev.type === 'result' || (harness === 'agy' && ev.type === 'step_finish')) {
           const payload = harness === 'agy' && typeof ev.result !== 'string' ? ev.text : ev.result;
-          if (resultSeen || !isNonEmptyString(payload)) invalidStream = true;
-          resultSeen = true;
-          pendingResult = false;
+          pendingResult = !isNonEmptyString(payload);
+          if (resultSeen || (ev.type === 'result' && pendingResult)) invalidStream = true;
+          resultSeen = ev.type === 'result' || hasDecision(payload);
         } else if (['assistant', 'turn', 'step_start'].includes(ev.type)) {
           if (resultSeen) invalidStream = true;
           pendingResult = true;
-        } else if (harness === 'agy' && ev.type === 'step_finish') {
-          pendingResult = false;
         }
-      } else if (ev.type === 'turn.started' || ev.type === 'step_start') {
+        return;
+      }
+
+      const turn = harness === 'codex';
+      if (ev.type === (turn ? 'turn.started' : 'step_start')) {
+        if (pendingResult || hasDecision(finalMessage)) invalidStream = true;
+        finalMessage = '';
         pendingResult = true;
-      } else if (ev.type === 'turn.completed' || ev.type === 'step_finish') {
+      } else if (ev.type === (turn ? 'turn.completed' : 'step_finish')) {
+        if (!pendingResult) invalidStream = true;
         pendingResult = false;
+      } else if (turn ? ev.type === 'item.completed' && ev.item?.type === 'agent_message' : ev.type === 'text') {
+        const payload = turn ? ev.item.text : ev.part?.text;
+        if (!pendingResult || !isNonEmptyString(payload) || hasDecision(finalMessage)) invalidStream = true;
       }
     };
 
