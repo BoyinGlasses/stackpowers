@@ -3,6 +3,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { probeGitState } from './checkpoint.mjs';
+import { matchesReceiptIntent } from './contract-identity.mjs';
+import { resolveGitWorktreeRoot } from './diff-core.mjs';
 
 export const REQUIRED_RECEIPT_FIELDS = [
   'contract_id',
@@ -171,6 +173,7 @@ export function computeFileSha256(filePath) {
 export function createReceipt({
   contractId,
   contractRevision = 1,
+  contractIntentDigest,
   artifactKind = 'git-commit',
   artifactIdentity = null,
   repoDir = null,
@@ -197,6 +200,7 @@ export function createReceipt({
   const receipt = {
     contract_id: contractId,
     contract_revision: Number(contractRevision),
+    ...(contractIntentDigest !== undefined ? { contract_intent_digest: contractIntentDigest } : {}),
     artifact: {
       kind: artifactKind,
       identity: resolvedIdentity,
@@ -290,6 +294,11 @@ export function validateReceipt(receipt, { baseDir = process.cwd() } = {}) {
       field: 'contract_revision',
       message: 'contract_revision must be an integer >= 1',
     });
+  }
+
+  if (receipt.contract_intent_digest !== undefined &&
+      (typeof receipt.contract_intent_digest !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(receipt.contract_intent_digest))) {
+    errors.push({ code: 'E31_BAD_FIELD', field: 'contract_intent_digest', message: 'Invalid SHA-256 intent digest' });
   }
 
   if (receipt.artifact !== undefined) {
@@ -494,7 +503,7 @@ function verifierMismatches({ receipt, contract, repoDir, verifierPath, verifier
   const file = testFile || invocation?.[2] || (declared && (!/\s/.test(declared) || path.isAbsolute(declared)) ? declared : null);
   // The digest authenticates the script, not the runtime or its arguments.
   // Normalize only a leading ./ on the script; an empty argument list is binding.
-  const observed = invocation && scriptCommand.exec(receipt?.command || '');
+  const observed = scriptCommand.exec(receipt?.command || '');
   const matchesCommand = invocation
     ? observed && invocation[1] === observed[1] &&
       invocation[2].replace(/^\.\//, '') === observed[2].replace(/^\.\//, '') &&
@@ -507,6 +516,21 @@ function verifierMismatches({ receipt, contract, repoDir, verifierPath, verifier
   const relative = repoDir && isNonEmptyString(recorded) ? path.resolve(base, recorded) : null;
   const source = file ? path.resolve(base, file) : explicit || relative;
   if (!source) return issues;
+  if (file && !invocation && !testFile && !isNonEmptyString(recorded)) {
+    // Pre-path receipts name the driver in the command. A matching digest alone
+    // cannot distinguish byte-identical files selected for different tasks.
+    const script = observed?.[2] || /^(?:node\s+--test\s+|(?:go|exec)\s+)?((?!-)\S+)$/.exec(receipt?.command || '')?.[1];
+    let invoked = script && path.resolve(base, script);
+    if (invoked && path.relative(source, invoked) && isContainedPath(invoked, base) && !fs.existsSync(invoked)) {
+      // Nested projects may have recorded the invocation from their Git root.
+      const root = resolveGitWorktreeRoot(base);
+      if (root) invoked = path.resolve(root, script);
+    }
+    if (!invoked || path.relative(source, invoked)) {
+      issues.push({ field: 'verifier.path', expected: file, actual: script || null, message: 'Receipt command does not identify the declared verifier file' });
+      return issues;
+    }
+  }
   if ((explicit && path.relative(source, explicit)) ||
       (relative && path.relative(source, relative))) {
     issues.push({ field: 'verifier.path', expected: file, actual: recorded || verifierPath, message: 'Verifier path differs from the expected driver' });
@@ -531,6 +555,7 @@ export function checkFreshness({
   contract = null,
   repoDir = null,
   headSha = null,
+  verifierBaseDir = null,
   verifierPath = null,
   verifierRevision = null,
   owner = null,
@@ -555,6 +580,15 @@ export function checkFreshness({
         message: `Receipt contract_revision (${receipt?.contract_revision}) != contract.revision (${contract.revision})`,
       });
     }
+  }
+
+  if (!matchesReceiptIntent(receipt, contract)) {
+    mismatches.push({
+      field: 'contract_intent_digest',
+      expected: contract?.intent_digest ?? null,
+      actual: receipt?.contract_intent_digest ?? null,
+      message: 'Receipt and contract must bind the same current intent.',
+    });
   }
 
   const gitState = repoDir ? probeRepoCleanliness(repoDir) : null;
@@ -624,7 +658,10 @@ export function checkFreshness({
     }
   }
 
-  mismatches.push(...verifierMismatches({ receipt, contract, repoDir, verifierPath, verifierRevision }));
+  // A detached graph can locate its driver files without supplying a Git candidate.
+  mismatches.push(...verifierMismatches({
+    receipt, contract, repoDir: repoDir || verifierBaseDir, verifierPath, verifierRevision,
+  }));
 
   if (mismatches.length === 0) {
     return { fresh: true, justified: false, mismatches: [], code: null };

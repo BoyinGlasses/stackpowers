@@ -1,5 +1,5 @@
 {
-  "version": "0.3.2",
+  "version": "0.3.3",
   "capabilities": [
     {
       "id": "using-stackpowers",
@@ -1748,6 +1748,17 @@
       "executor": "adaptive",
       "upstream_source": "pstack",
       "upstream_decision": "improve"
+    },
+    {
+      "id": "contract-identity",
+      "kind": "tool",
+      "path": "tools/lib/contract-identity.mjs",
+      "routes": ["*"],
+      "rigor_min": "verified",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["caller-assigned contract ID", "receipt intent binding"]
     },
     {
       "id": "contract-init",

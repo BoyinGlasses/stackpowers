@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { hasValidIntentBinding, matchesReceiptIntent } from './contract-identity.mjs';
 
 export const REQUIRED_CHECKPOINT_FIELDS = [
   'goal_intent',
@@ -31,6 +32,30 @@ export const VALID_VERDICTS = new Set(['PASS', 'FAIL', 'INCONCLUSIVE', 'BLOCKED'
 
 function isNonEmptyString(v) {
   return typeof v === 'string' && v.trim().length > 0;
+}
+
+// The stored ID and revision are necessary but not sufficient. A subtask
+// narrows that binding; never infer one from a host session or a ledger.
+function matchesTaskBinding(binding, contract) {
+  return isNonEmptyString(contract?.id) && binding?.contract_id === contract.id &&
+    Number.isSafeInteger(contract.revision) && contract.revision >= 1 &&
+    binding.contract_revision === contract.revision &&
+    (contract.task_id === undefined || isNonEmptyString(contract.task_id)) &&
+    binding.task_id === contract.task_id;
+}
+
+function matchesCheckpointIntent(goal, contract) {
+  // A checkpoint already stores the original text. Legacy contracts may omit it.
+  return hasValidIntentBinding(contract) &&
+    (contract.intent === undefined || goal.original_intent === contract.intent);
+}
+
+export function matchesCheckpointTask(goal, contract) {
+  return matchesTaskBinding(goal, contract) && matchesCheckpointIntent(goal, contract);
+}
+
+export function matchesReceiptTask(receipt, contract) {
+  return matchesTaskBinding(receipt, contract) && matchesReceiptIntent(receipt, contract);
 }
 
 function normalizeStageInput(stage) {
@@ -155,6 +180,14 @@ export function validateCheckpoint(checkpoint) {
           field: 'goal_intent.contract_id',
           message: 'goal_intent.contract_id must be a non-empty string when present',
         });
+      }
+      for (const field of ['contract_id', 'contract_revision', 'task_id', 'original_intent']) {
+        if (checkpoint[field] !== undefined && checkpoint[field] !== g[field]) {
+          errors.push({ code: 'E08_BAD_FIELD', field, message: 'Conflicting ' + field + ' outside goal_intent' });
+        }
+      }
+      if (g.task_id !== undefined && !isNonEmptyString(g.task_id)) {
+        errors.push({ code: 'E08_BAD_FIELD', field: 'goal_intent.task_id', message: 'task_id must be a non-empty string when present' });
       }
       if (!Number.isInteger(g.contract_revision) || g.contract_revision < 1) {
         errors.push({
@@ -527,6 +560,7 @@ export function serializeCheckpointMarkdown(checkpoint) {
     '## 1. Goal / Original Intent / Contract Revision',
     `- **Goal:** ${escInlineText(g.goal ?? '')}`,
     `- **Original Intent:** ${escInlineText(g.original_intent ?? '')}`,
+    ...(g.task_id !== undefined ? [`- **Task ID:** \`${escInlineText(g.task_id)}\``] : []),
     `- **Contract ID / Revision:** ${contractIdStr} (rev \`${g.contract_revision ?? 1}\`)`,
     '',
     '## 2. Non-Goals, Invariants & Current Authority',
@@ -596,6 +630,7 @@ export function parseCheckpointMarkdown(markdown) {
     const headingMatch = rawLine.match(/^##\s+(\d+)\.\s+(.+)$/);
     if (headingMatch) {
       currentSec = Number(headingMatch[1]);
+      if (sections.has(currentSec)) throw new Error('Duplicate checkpoint section ' + currentSec);
       sections.set(currentSec, []);
       continue;
     }
@@ -604,9 +639,18 @@ export function parseCheckpointMarkdown(markdown) {
     }
   }
 
+  // Empty lists are legitimate, missing sections are not. Check before
+  // filling lists so a truncated handoff cannot acquire a valid shape.
+  if (REQUIRED_CHECKPOINT_FIELDS.some((_, index) => !sections.has(index + 1))) {
+    throw new Error('Incomplete 10-section checkpoint');
+  }
+
   const readField = (secNum, label) => {
     const lines = sections.get(secNum) || [];
     const prefix = `- **${label}:**`;
+    if ((secNum === 1 || secNum === 4) && lines.filter(line => line.trim().startsWith(prefix)).length > 1) {
+      throw new Error('Ambiguous checkpoint field: ' + label);
+    }
     for (let i = 0; i < lines.length; i++) {
       const trimmed = lines[i].trim();
       if (trimmed.startsWith(prefix)) {
@@ -638,12 +682,14 @@ export function parseCheckpointMarkdown(markdown) {
 
   const contractRaw = String(readField(1, 'Contract ID / Revision'));
   const escapedContractMatch = contractRaw.match(/^`((?:[^`\\]|\\.)*)`\s*\(rev\s*`?(\d+)`?\)$/i);
-  const contractMatch = escapedContractMatch || contractRaw.match(/^`?([^`]+?)`?\s*\(rev\s*`?(\d+)`?\)/i);
+  const contractMatch = escapedContractMatch || contractRaw.match(/^`?([^`]+?)`?\s*\(rev\s*`?(\d+)`?\)$/i);
   const goalIntent = {
     goal: readProseField(1, 'Goal'),
     original_intent: readProseField(1, 'Original Intent'),
     contract_revision: contractMatch ? Number(contractMatch[2]) : 1,
   };
+  const taskId = readField(1, 'Task ID');
+  if (taskId) goalIntent.task_id = unescInlineText(stripTicks(taskId));
   if (contractMatch && contractMatch[1] !== '(none)') {
     goalIntent.contract_id = escapedContractMatch
       ? contractMatch[1].replace(/\\(.)/g, (_, ch) => {
@@ -800,7 +846,7 @@ export function parseCheckpointMarkdown(markdown) {
   };
 }
 
-function discoverReceiptsInRepo(repoDir) {
+function discoverReceiptsInRepo(repoDir, contract) {
   const runsDir = path.join(path.resolve(repoDir), '.stackpowers', 'runs');
   if (!fs.existsSync(runsDir) || !fs.statSync(runsDir).isDirectory()) return [];
   const items = [];
@@ -810,7 +856,8 @@ function discoverReceiptsInRepo(repoDir) {
     const receiptPath = path.join(runsDir, ent.name, 'receipt.json');
     if (!fs.existsSync(receiptPath)) continue;
     try {
-      const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+      const receipt = parseHandoffJson(fs.readFileSync(receiptPath, 'utf8'));
+      if (contract && !matchesReceiptTask(receipt, contract)) continue;
       if (
         isNonEmptyString(receipt.scenario) &&
         isNonEmptyString(receipt.command) &&
@@ -845,7 +892,8 @@ export function buildCheckpointFromContext({
   receipts = null,
 } = {}) {
   const git = probeGitState(repoDir);
-  const existing = isPlainObject(existingCheckpoint) ? existingCheckpoint : {};
+  const existing = existingCheckpoint && validateCheckpoint(existingCheckpoint).valid &&
+    (!contract || matchesCheckpointTask(existingCheckpoint.goal_intent, contract)) ? existingCheckpoint : {};
 
   const contractAuthority = contract
     ? typeof contract.authority === 'string'
@@ -868,7 +916,7 @@ export function buildCheckpointFromContext({
     : existing.verified_state?.items && Array.isArray(existing.verified_state.items)
       ? existing.verified_state.items
       : repoDir
-        ? discoverReceiptsInRepo(repoDir)
+        ? discoverReceiptsInRepo(repoDir, contract)
         : [];
 
   const defaultFiles = [];
@@ -905,6 +953,8 @@ export function buildCheckpointFromContext({
     original_intent: contract?.intent || existing.goal_intent?.original_intent || 'Complete authorized task',
     contract_revision: contract?.revision ?? existing.goal_intent?.contract_revision ?? 1,
   };
+  const taskId = contract ? contract.task_id : existing.goal_intent?.task_id;
+  if (taskId !== undefined) goalIntent.task_id = taskId;
   if (contract?.id || existing.goal_intent?.contract_id) {
     goalIntent.contract_id = contract?.id || existing.goal_intent?.contract_id;
   }
@@ -946,12 +996,31 @@ export function buildCheckpointFromContext({
   };
 }
 
+// JSON.parse validates syntax but discards earlier values of repeated keys.
+// Check each handoff object separately, skipping strings and decoding escaped keys.
+export function parseHandoffJson(raw) {
+  const parsed = JSON.parse(raw);
+  const stack = [];
+  for (const [token, quoted, colon] of raw.matchAll(/("(?:[^"\\]|\\.)*")(\s*:)?|[{}]/g)) {
+    if (token === '{') stack.push(new Set());
+    else if (token === '}') stack.pop();
+    else if (colon) {
+      const key = JSON.parse(quoted);
+      const keys = stack.at(-1);
+      if (keys.has(key)) throw new SyntaxError('Duplicate handoff field: ' + key);
+      keys.add(key);
+    }
+  }
+  return parsed;
+}
+
 function readCheckpointRaw(resolvedPath) {
   const raw = fs.readFileSync(resolvedPath, 'utf8');
-  if (resolvedPath.toLowerCase().endsWith('.md') || !raw.trim().startsWith('{')) {
+  const ext = path.extname(resolvedPath).toLowerCase();
+  if (ext === '.md' || (ext !== '.json' && !raw.trim().startsWith('{'))) {
     return parseCheckpointMarkdown(raw);
   }
-  return JSON.parse(raw);
+  return parseHandoffJson(raw);
 }
 
 export function resolveCheckpointPath(filePath, repoDir = null) {
@@ -989,6 +1058,22 @@ export function saveCheckpoint({
       : path.resolve(filePath)
     : path.join(repoDir ? path.resolve(repoDir) : process.cwd(), '.stackpowers', 'checkpoint.json');
 
+  const resolvedMdOut = mdOutPath ? path.resolve(repoDir || process.cwd(), mdOutPath) : null;
+  const refuse = (file, errors = []) => {
+    const error = 'Checkpoint invalid or not bound to this task. Preserve it and use a new --file after review.';
+    return {
+      ok: false, valid: false, saved: false, exitCode: 1, file, error,
+      errors: errors.length ? errors : [{ code: 'E08_TASK_BINDING_DRIFT', message: error }],
+    };
+  };
+  const destinations = [];
+  for (const filePath of [outAbs, resolvedMdOut]) {
+    if (!filePath || !fs.existsSync(filePath)) continue;
+    const loaded = loadCheckpoint({ filePath });
+    if (!loaded.valid) return refuse(filePath, loaded.errors);
+    destinations.push(loaded);
+  }
+
   let checkpoint = null;
   if (inputCheckpoint) {
     checkpoint = structuredClone(inputCheckpoint);
@@ -1006,29 +1091,11 @@ export function saveCheckpoint({
       };
     }
     checkpoint = readCheckpointRaw(inAbs);
-  } else if (contract) {
-    let existing = null;
-    if (fs.existsSync(outAbs)) {
-      try {
-        existing = readCheckpointRaw(outAbs);
-      } catch {
-        existing = null;
-      }
-    }
+  } else if (contract || destinations.length) {
     checkpoint = buildCheckpointFromContext({
       contract,
       repoDir,
-      existingCheckpoint: existing,
-      owner,
-      branch,
-      stage,
-      nextStep,
-    });
-  } else if (fs.existsSync(outAbs)) {
-    const existing = readCheckpointRaw(outAbs);
-    checkpoint = buildCheckpointFromContext({
-      repoDir,
-      existingCheckpoint: existing,
+      existingCheckpoint: destinations[0]?.checkpoint,
       owner,
       branch,
       stage,
@@ -1076,9 +1143,16 @@ export function saveCheckpoint({
     };
   }
 
-  let resolvedMdOut = null;
-  if (mdOutPath) {
-    resolvedMdOut = !path.isAbsolute(mdOutPath) && repoDir ? path.resolve(repoDir, mdOutPath) : path.resolve(mdOutPath);
+  // An import must agree with both the declared contract and every destination,
+  // including when --in omits --contract and is just converting file formats.
+  const goal = checkpoint.goal_intent;
+  const binding = contract ?? {
+    id: goal.contract_id, revision: goal.contract_revision, task_id: goal.task_id, intent: goal.original_intent,
+  };
+  if (contract && (inputCheckpoint || inputPath || contract.intent_digest !== undefined) &&
+      !matchesCheckpointTask(goal, contract)) return refuse(outAbs);
+  for (const previous of destinations) {
+    if (!matchesCheckpointTask(previous.checkpoint.goal_intent, binding)) return refuse(previous.file);
   }
 
   if (!dryRun) {
@@ -1262,7 +1336,7 @@ export function reconcileCheckpoint({
   }
 
   if (contract) {
-    if (cp.goal_intent.contract_id && contract.id && cp.goal_intent.contract_id !== contract.id) {
+    if (!isNonEmptyString(contract.id) || cp.goal_intent.contract_id !== contract.id) {
       drift.push({
         code: 'CONTRACT_ID_DRIFT',
         field: 'goal_intent.contract_id',
@@ -1271,7 +1345,23 @@ export function reconcileCheckpoint({
         message: `Checkpoint contract_id (${cp.goal_intent.contract_id}) != contract.id (${contract.id})`,
       });
     }
-    if (Number.isInteger(contract.revision) && cp.goal_intent.contract_revision !== contract.revision) {
+    if ((contract.task_id !== undefined && !isNonEmptyString(contract.task_id)) || cp.goal_intent.task_id !== contract.task_id) {
+      drift.push({
+        code: 'TASK_ID_DRIFT',
+        field: 'goal_intent.task_id',
+        expected: contract.task_id ?? null,
+        actual: cp.goal_intent.task_id ?? null,
+        message: 'Checkpoint task_id does not match the active task',
+      });
+    }
+    if (!matchesCheckpointIntent(cp.goal_intent, contract)) {
+      drift.push({
+        code: 'CONTRACT_INTENT_DRIFT',
+        field: 'goal_intent.original_intent',
+        message: 'Checkpoint original intent does not match the active contract or its declared digest',
+      });
+    }
+    if (!Number.isSafeInteger(contract.revision) || cp.goal_intent.contract_revision !== contract.revision) {
       drift.push({
         code: 'CONTRACT_REVISION_DRIFT',
         field: 'goal_intent.contract_revision',

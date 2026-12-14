@@ -22,7 +22,7 @@ Preserve durable task state across context compaction, worker replacement, and c
    ```bash
    node bin/sp.mjs checkpoint reconcile --file .stackpowers/checkpoint.json --repo <dir> --contract .stackpowers/contract.json --strict --json
    ```
-   - **If exit `1` (drift detected):** Inspect reported drift codes (`GIT_HEAD_DRIFT`, `GIT_DIRTY_WORKING_TREE`, `GIT_BRANCH_DRIFT`, `CONTRACT_ID_DRIFT`, `CONTRACT_REVISION_DRIFT`, `MISSING_FILE_TO_READ`, `MISSING_EVIDENCE_POINTER`, `STALE_VERIFIED_ITEM_REVISION`). Do not inherit invalidated `PASS` claims as current proof (`E07`).
+   - **If exit `1` (drift detected):** Inspect reported drift codes (`GIT_HEAD_DRIFT`, `GIT_DIRTY_WORKING_TREE`, `GIT_BRANCH_DRIFT`, `CONTRACT_ID_DRIFT`, `CONTRACT_REVISION_DRIFT`, `CONTRACT_INTENT_DRIFT`, `TASK_ID_DRIFT`, `MISSING_FILE_TO_READ`, `MISSING_EVIDENCE_POINTER`, `STALE_VERIFIED_ITEM_REVISION`). Do not inherit invalidated `PASS` claims as current proof (`E07`).
    - **If `checkpoint.json` is invalid or incomplete:** Exit `1`; repair missing fields from git/contract artifacts before launching workers.
 3. **Compile minimal worker brief (`sp context compile`) & selective recall (`sp context recall`):** Avoid pasting raw session transcripts ([Context Discipline](../principles/context-discipline.md)). Generate a bounded brief preserving `goal_intent`, `non_goals`, `invariants`, `decisions`, `rejected_hypotheses`, `verified_state`, `open_blockers`, and `files_to_read`:
    ```bash
@@ -32,6 +32,15 @@ Preserve durable task state across context compaction, worker replacement, and c
 4. **Apply Fresh vs. Resume worker decision:**
    - **Spawn a fresh worker when:** Context is polluted, task boundaries or contract revision changed, or independent verification/review is required (`E05`). Pass the compiled brief (`sp context compile`), explicit directive delta, and prior artifact/review pointers.
    - **Resume the existing worker when:** Uncommitted local state, useful diagnostic context, or a live host session remains valid and aligned with the reconciled checkpoint.
+
+## Resume after a contract revision
+Suppose the owner adds “Filtering preserves explicit `--columns name,note,id` order” to `mini-app-csv-export` and authorizes revision 1 → 2. Keep the stored ID and original intent. Even with identical Git HEAD and driver, the revision 1 checkpoint and `.stackpowers/runs/r1/receipt.json` cannot pause or verify revision 2.
+
+1. Load the old JSON or Markdown and reconcile it against revision 2. Expect `CONTRACT_REVISION_DRIFT`. A legacy checkpoint without an ID stays readable, but cannot establish identity. Never guess it from the branch, ledger, or host session.
+2. Preserve both old files outside the active paths. Review decisions against the current contract, then save a fresh checkpoint using step 1 above. A normal re-save refuses to relabel stale state. Do not copy the old stage or verification claims.
+3. Run the current verifier to produce `.stackpowers/runs/r2/receipt.json`. If a required input is unavailable, record the actual blocker and next step with `sp checkpoint save --stage BLOCKED --next-step "Obtain the missing CSV input" --json`.
+
+**Stop is not acceptance.** Only a valid checkpoint or receipt matching the active ID, revision and any explicit `task_id` can pause this way. For a reused literal ID, compare the checkpoint’s original intent with the contract text and verify the receipt’s intent digest. Legacy pairs without digests cannot override contradictory text. Stop reads `checkpoint.json` first; `checkpoint.md` is used only when JSON is absent. A blocked handoff never supplies `PASS`, authorizes a push, or replaces fresh verification on resume.
 
 ## Scope & Non-Duplication Boundaries
 - Entrypoint routing lives in [using-stackpowers](../skills/using-stackpowers/SKILL.md); implementation and review mechanics live in [execute-work](../skills/execute-work/SKILL.md) and [review-work](../skills/review-work/SKILL.md).

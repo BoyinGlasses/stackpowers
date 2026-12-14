@@ -23,6 +23,22 @@ Gate completion, PR readiness, stack shipping, and post-merge audits on fresh `H
 - **`ship-stack` (`E09`, `E27`):** Coordinate dependency-ordered multi-PR stack integration via `sp integration ship-stack` and [ship-pr-stack.md](../../playbooks/ship-pr-stack.md).
 - **`post-merge-audit`:** After authorized merge, run `sp integration audit --merge-sha <sha>` to confirm trunk inclusion, post-merge checks, and rollback/follow-up actions.
 
+## Picking up an older receipt (E07)
+The owner of `mini-app-csv-export` adds “Filtering preserves explicit `--columns name,note,id` order” in revision 2. Keep the same ID and the original revision 1 log. From the project directory, run:
+
+```sh
+sp gate evaluate --repo . --contract .stackpowers/contract.json --receipt .stackpowers/runs/r1/receipt.json
+```
+
+Expect `E07_STALE_EVIDENCE` for `contract_revision`, even at the same commit. Check that the driver reads the filtered CSV back and compares column order. Capture a new run instead of editing the old receipt:
+
+```sh
+sp verify run --repo . --contract .stackpowers/contract.json --driver verify/run-verify.mjs --out .stackpowers/runs/r2/receipt.json
+sp gate evaluate --repo . --contract .stackpowers/contract.json --receipt .stackpowers/runs/r2/receipt.json
+```
+
+Only use the new evidence if both commands pass. A legacy receipt without `verifier.path` can still identify a declared script by command and digest. If the selection is ambiguous, rerun it. Independent equivalence can justify an artifact identity change alone. It cannot excuse a missing HEAD, a contract ID or revision mismatch, or a changed or missing driver. A detached graph’s `--base-dir` locates files, not a Git candidate.
+
 ## Stop & Deferral Rules
 - Stop at `contract.endpoint` (`E13`); exit `2` on pending CI (`E26`) or missing forge/CI (`E10`); log out-of-scope suggestions to `.stackpowers/deferred-work.md` ([deferred-work.md](../../templates/deferred-work.md), `E25`).
 

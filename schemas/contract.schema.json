@@ -33,6 +33,11 @@
       "minLength": 1,
       "description": "Original user outcome and reason; immutable unless explicitly re-authorized."
     },
+    "intent_digest": {
+      "description": "New caller-assigned IDs bind the exact original intent separately. Keep stored IDs unchanged.",
+      "type": "string",
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    },
     "goal": {
       "type": "string",
       "minLength": 1

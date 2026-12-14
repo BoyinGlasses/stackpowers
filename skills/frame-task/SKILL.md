@@ -23,6 +23,15 @@ Capture the user's immutable `intent`, authorized `goal`, explicit `non_goals[]`
 4. **Preview (`sp contract init`):** Run `node bin/sp.mjs contract init --prompt "<intent>" --repo . --dry-run --json`. Check `endpoint`, explicit authority, `scope.allowed_paths`, `non_goals[]` and falsifiable `acceptance[]` against the source request. Remove `--dry-run` only for authorized new state. Read-only intake returns a proposal without writing. On conflict, unreadable state or an existing output, preserve its bytes and clarify the active task or obtain explicit revision authority instead of replacing it (`E01`, `E02`, `E13`).
 5. **Run `requirement-validation` & `intent-alignment` (`E16`):** Confirm every `acceptance[]` item is observable and falsifiable, check consistency with existing invariants, and verify `goal` and `acceptance[]` did not silently expand `intent`.
 
+## Revise a known task (`E07`, `E16`)
+`sp contract init` creates, never revises. Generated IDs distinguish requests beyond the first 42 slug characters. Read a stored `id` as-is, even without a hash suffix. A different intent needs a separate task, not a reused ID or an overwrite.
+
+For a new caller-assigned `--id`, preserve both the literal ID and its `intent_digest`. Pass the contract file to `verify run` or `evidence create` with `--contract` so the receipt carries the binding. Never backfill it on an old receipt.
+
+1. Obtain explicit owner approval for any change to acceptance, limits or required proof. Recheck the reviewed contract against disk. If it changed or approval is missing, stop without writing. Apply only the approved delta and increment `revision` in the same edit; keep the original `intent` and `id`.
+2. **Example:** The owner of `mini-app-csv-export` adds “Filtering preserves explicit --columns name,note,id order.” Append that check to `acceptance` and change `revision` from `1` to `2`. Leave scope, authority and the old receipt untouched.
+3. On [pickup](../../playbooks/checkpoint-resume.md), `sp evidence check-freshness --repo . --contract .stackpowers/contract.json --receipt .stackpowers/runs/r1/receipt.json --json` now exits `1` for `contract_revision`, even at the same HEAD with the same driver. Rerun verification against revision 2, save a new receipt under `.stackpowers/runs/r2/` and [check the gate](../finish-work/SKILL.md) before accepting it.
+
 ## Non-Duplication & Stop Rules
 - Do not duplicate the 10-step router ([using-stackpowers](../using-stackpowers/SKILL.md)) or [Cross-Cutting Policies](../../principles/policies.md).
 - Stop at planning if `contract.endpoint === "plan"`. Defer unrelated ideas inline; use [deferred-work.md](../../templates/deferred-work.md) only if writing it is explicitly in scope (`E25`).

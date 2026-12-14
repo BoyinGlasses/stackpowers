@@ -14,6 +14,7 @@ import { runGardenAudit } from '../tools/lib/garden.mjs';
 import { loadCheckpoint, reconcileCheckpoint, saveCheckpoint } from '../tools/lib/checkpoint.mjs';
 import { compileBrief, recallContext, recallGitHistory } from '../tools/lib/context-compiler.mjs';
 import { initContract } from '../tools/lib/contract-init.mjs';
+import { hasValidIntentBinding } from '../tools/lib/contract-identity.mjs';
 import { vetPerfBenchmark } from '../tools/lib/perf-vet.mjs';
 import { generateBudgetReport, routeBudget } from '../tools/lib/budget.mjs';
 import {
@@ -317,7 +318,7 @@ function usageText() {
     '  validate [--root <dir>] [--strict] [--json]',
     '  route-preflight --prompt <text> [--repo <dir>] [--root <dir>] [--host <name>] [--json]',
     '  contract init --prompt <text> [--repo <dir>] [--id <id>] [--owner <name>] [--host <name>] [--out <path>] [--dry-run] [--json]',
-    '  evidence create [options] [--out <path>] [--json]',
+    '  evidence create [options] [--contract <path>] [--out <path>] [--json]',
     '  evidence validate --receipt <path> [--base-dir <dir>] [--json]',
     '  evidence check-freshness --receipt <path> [--contract <path>] [--repo <dir>] [--head <sha>] [--verifier-path <p>] [--verifier-rev <rev>] [--json]',
     '  gate evaluate --contract <path> --receipt <path> [--repo <dir>] [--head <sha>] [--diff <path>] [--diff-base <ref>] [--history <path>] [--base-dir <dir>] [--json]',
@@ -522,13 +523,27 @@ async function main() {
           emit({ ok: false, error: msg }, jsonMode, [`Error: ${msg}`]);
           return 2;
         }
+        const contractPath = requireNonEmptyFlag(flags, 'contract', jsonMode, 'evidence create');
+        const repoDir = typeof flags.repo === 'string' ? flags.repo : null;
+        const contract = contractPath ? readJsonFile(contractPath, repoDir) : null;
+        const contractRevision = contractPath
+          ? parseIntFlag(flags, 'contract-revision', jsonMode, 'evidence create', { min: 1 }) ?? contract?.revision
+          : (flags['contract-revision'] ? Number(flags['contract-revision']) : 1);
+        if (contractPath && (contract?.id !== flags['contract-id'] ||
+            !Number.isSafeInteger(contractRevision) || contractRevision < 1 || contract.revision !== contractRevision ||
+            typeof contract.intent !== 'string' || !contract.intent.trim() || !hasValidIntentBinding(contract))) {
+          const msg = 'evidence create requires a matching contract ID, revision and valid intent binding';
+          emit({ ok: false, error: msg }, jsonMode, ['Error: ' + msg]);
+          return 2;
+        }
         const exitNum = Number(flags['exit-status']);
         const receipt = createReceipt({
           contractId: flags['contract-id'],
-          contractRevision: flags['contract-revision'] ? Number(flags['contract-revision']) : 1,
+          contractRevision,
+          contractIntentDigest: contract?.intent_digest,
           artifactKind: typeof flags['artifact-kind'] === 'string' ? flags['artifact-kind'] : 'git-commit',
           artifactIdentity: typeof flags['artifact-identity'] === 'string' ? flags['artifact-identity'] : null,
-          repoDir: typeof flags.repo === 'string' ? flags.repo : null,
+          repoDir,
           verifierId: flags['verifier-id'],
           verifierRevision: typeof flags['verifier-revision'] === 'string' ? flags['verifier-revision'] : null,
           verifierPath: typeof flags['verifier-path'] === 'string' ? flags['verifier-path'] : null,

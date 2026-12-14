@@ -1174,17 +1174,17 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
       return allowPayload;
     }
 
-    // Allow transparent stop when checkpoint explicitly records BLOCKED (E10 honesty)
+    // A handoff can pause only its own task, never count as proof. Prefer
+    // the canonical JSON even when invalid: an older Markdown twin may linger.
+    const { loadCheckpoint, matchesCheckpointTask, matchesReceiptTask, parseHandoffJson } =
+      await import('../tools/lib/checkpoint.mjs');
     const cpPath = path.join(repoRoot, '.stackpowers', 'checkpoint.json');
-    if (fs.existsSync(cpPath)) {
-      try {
-        const cp = JSON.parse(fs.readFileSync(cpPath, 'utf8'));
-        if (String(cp?.implementation_status?.stage || '').toUpperCase() === 'BLOCKED') {
-          return allowPayload;
-        }
-      } catch {
-        // ignore invalid checkpoint and check receipt
-      }
+    const loaded = loadCheckpoint({
+      filePath: fs.existsSync(cpPath) ? cpPath : path.join(repoRoot, '.stackpowers', 'checkpoint.md'),
+    });
+    if (loaded.valid && loaded.checkpoint.implementation_status.stage === 'blocked' &&
+        matchesCheckpointTask(loaded.checkpoint.goal_intent, contract)) {
+      return allowPayload;
     }
 
     if (await isDagWaveBoundaryStopAllowed(repoRoot, contract)) {
@@ -1203,7 +1203,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
 
     let receipt;
     try {
-      receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+      receipt = parseHandoffJson(fs.readFileSync(receiptPath, 'utf8'));
     } catch {
       return formatHookVerdict({
         host,
@@ -1213,9 +1213,18 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
       });
     }
 
-    // Honest BLOCKED receipt is allowed to stop cleanly (E10)
+    // An unavailable driver can itself be the blocker. Validate the record
+    // and task binding without requiring or granting PASS freshness.
     if (receipt?.verdict === 'BLOCKED') {
-      return allowPayload;
+      const { validateReceipt } = await import('../tools/lib/evidence.mjs');
+      if (matchesReceiptTask(receipt, contract) &&
+          validateReceipt(receipt, { baseDir: resolveReceiptBaseDir(receiptPath, repoRoot) }).valid) {
+        return allowPayload;
+      }
+      return formatHookVerdict({
+        host, eventName, mode,
+        reason: 'E07/E31: Record a valid BLOCKED receipt or checkpoint for the active task and contract revision.',
+      });
     }
 
     const { evaluateGate } = await import('../tools/lib/gate.mjs');
