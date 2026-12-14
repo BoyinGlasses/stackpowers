@@ -23,6 +23,20 @@ Gate completion, PR readiness, stack shipping, and post-merge audits on fresh `H
 - **`ship-stack` (`E09`, `E27`):** Coordinate dependency-ordered multi-PR stack integration via `sp integration ship-stack` and [ship-pr-stack.md](../../playbooks/ship-pr-stack.md).
 - **`post-merge-audit`:** After authorized merge, run `sp integration audit --merge-sha <sha>` to confirm trunk inclusion, post-merge checks, and rollback/follow-up actions.
 
+## Conflicting PR evidence (E10, E26)
+
+Run `sp integration check --repo . --pr 42 --trunk main --contract .stackpowers/contract.json --receipt .stackpowers/runs/r2/receipt.json --json` against the candidate checkout. Add `--ci <path>` only as a second source. Check the repository’s required jobs and reviews at the forge; the rollup is not a list of branch rules.
+
+| Evidence | Decision |
+| --- | --- |
+| `CLEAN`, but no live checks or a required job is missing | Block. A green file cannot supply a live result. With `require_ci: true`, a summary alone is not check evidence. |
+| Green file and live failure, or the reverse | Fail. Fix the failing check; do not select the greener source. |
+| Same job name, different workflows, runs or heads | Keep both results. Only distinct, completed, non-overlapping jobs of the same workflow run and head can supersede a failure. A flake warning alone proves nothing. |
+| Pending checks | Wait for the runner. Use `sp integration babysit` to distinguish waiting from missing evidence. |
+| Head changed during review, conflicting SHA fields, or wrong base | Stop. Refresh the PR and verify the candidate against the intended branch. |
+| Green checks, but `CLOSED`, draft, `DIRTY`, `REVIEW_REQUIRED` or unresolved threads | Not ready. Resolve the PR state or obtain the required review before checking again. |
+| Eligible `OPEN` PR, matching head and base, fresh proof, clear reviews and green checks | Ready within authority only. A queued merge or successful request does not prove [landing on the target](../../playbooks/route-pr-finishing.md#landing-proof-conflicts-e13-e32). |
+
 ## Picking up an older receipt (E07)
 The owner of `mini-app-csv-export` adds “Filtering preserves explicit `--columns name,note,id` order” in revision 2. Keep the same ID and the original revision 1 log. From the project directory, run:
 
