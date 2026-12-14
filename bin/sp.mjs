@@ -125,13 +125,16 @@ function readJsonFile(filePath, baseDir = null) {
   return JSON.parse(fs.readFileSync(abs, 'utf8'));
 }
 
+// Nested argument helpers already emitted the command-specific error before unwinding.
+class ReportedUsageError extends Error {}
+
 function resolveOptionalRepoDir(flags, jsonMode, cmdName) {
   if (flags.repo === undefined) return null;
   if (typeof flags.repo !== 'string' || !flags.repo.trim()) {
     emit({ ok: false, error: `${cmdName} --repo requires a valid directory path` }, jsonMode, [
       `Error: --repo requires a valid directory path`,
     ]);
-    process.exit(2);
+    throw new ReportedUsageError();
   }
   const resolved = path.resolve(flags.repo);
   if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
@@ -140,7 +143,7 @@ function resolveOptionalRepoDir(flags, jsonMode, cmdName) {
       jsonMode,
       [`Error: Repository directory does not exist: ${flags.repo}`],
     );
-    process.exit(2);
+    throw new ReportedUsageError();
   }
   return resolved;
 }
@@ -151,7 +154,7 @@ function requireNonEmptyFlag(flags, name, jsonMode, cmdName) {
     emit({ ok: false, error: `${cmdName} --${name} requires a non-empty value` }, jsonMode, [
       `Error: --${name} requires a non-empty value`,
     ]);
-    process.exit(2);
+    throw new ReportedUsageError();
   }
   return flags[name].trim();
 }
@@ -166,7 +169,7 @@ function parseIntFlag(flags, name, jsonMode, cmdName, { min = 0, max = Number.MA
       jsonMode,
       [`Error: --${name} must be an integer between ${min} and ${max} (got "${raw}")`],
     );
-    process.exit(2);
+    throw new ReportedUsageError();
   }
   return n;
 }
@@ -293,7 +296,7 @@ function emitCommandHelp(cmd, jsonMode) {
     jsonMode,
     lines,
   );
-  process.exit(0);
+  return 0;
 }
 
 function emit(result, jsonMode, humanLines = []) {
@@ -397,7 +400,7 @@ function resolveGraphArgAndLoad(flags, repoDir, jsonMode, cmdLabel) {
       ? `Task graph file not found: ${graphArg}`
       : `Task graph file not found: ${candidate} (pass --graph <path>)`;
     emit({ ok: false, error: msg, graph_file: candidate }, jsonMode, [`Error: ${msg}`]);
-    process.exit(2);
+    throw new ReportedUsageError();
   }
   const graph = readJsonFile(candidate, repoDir);
   return { graph, graphPath: candidate };
@@ -412,15 +415,15 @@ async function main() {
 
   if (flags.help && !cmd) {
     process.stdout.write(`${usageText()}\n`);
-    process.exit(0);
+    return 0;
   }
   if (flags.help && cmd && COMMAND_EXAMPLES[cmd]) {
-    emitCommandHelp(cmd, jsonMode);
+    return emitCommandHelp(cmd, jsonMode);
   }
 
   if (!cmd) {
     emit({ ok: false, error: 'Missing command', usage: usageText() }, jsonMode, [usageText()]);
-    process.exit(2);
+    return 2;
   }
 
   if (FUTURE_COMMANDS.has(cmd)) {
@@ -431,7 +434,7 @@ async function main() {
       message: `Command "${cmd}" is reserved for a later milestone (M2-M5) and is not implemented in M1.`,
     };
     emit(payload, jsonMode, [`[UNIMPLEMENTED] ${payload.message}`]);
-    process.exit(2);
+    return 2;
   }
 
   try {
@@ -444,7 +447,7 @@ async function main() {
         ...res.errors.map((e) => `  ERROR [${e.code}] ${e.message}`),
         ...res.warnings.map((w) => `  WARN  [${w.code}] ${w.message}`),
       ]);
-      process.exit(res.valid ? 0 : 1);
+      return res.valid ? 0 : 1;
     }
 
     if (cmd === 'route-preflight') {
@@ -454,7 +457,7 @@ async function main() {
           'Error: --prompt <text> is required',
           `Hint: ${hint}`,
         ]);
-        process.exit(2);
+        return 2;
       }
       const rootDir = requireNonEmptyFlag(flags, 'root', jsonMode, 'route-preflight') || DEFAULT_ROOT;
       const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'route-preflight') || process.cwd();
@@ -465,11 +468,11 @@ async function main() {
         ...res.ambiguity_reasons.map((r) => `  AMBIGUITY: ${r}`),
         ...res.notes.map((n) => `  NOTE: ${n}`),
       ]);
-      process.exit(flags.prompt.trim() ? 0 : 2);
+      return flags.prompt.trim() ? 0 : 2;
     }
 
     if (cmd === 'contract') {
-      if (flags.help) emitCommandHelp('contract', jsonMode);
+      if (flags.help) return emitCommandHelp('contract', jsonMode);
       if (!sub || sub !== 'init') {
         const hint = 'node bin/sp.mjs contract init --prompt "<task description>" --repo . --json';
         emit(
@@ -477,7 +480,7 @@ async function main() {
           jsonMode,
           ['Error: contract requires subcommand "init"', `Hint: ${hint}`],
         );
-        process.exit(2);
+        return 2;
       }
       if (typeof flags.prompt !== 'string') {
         const hint = 'node bin/sp.mjs contract init --prompt "<task description>" --repo . --json';
@@ -485,7 +488,7 @@ async function main() {
           'Error: --prompt <text> is required',
           `Hint: ${hint}`,
         ]);
-        process.exit(2);
+        return 2;
       }
       const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'contract init');
       const host = requireNonEmptyFlag(flags, 'host', jsonMode, 'contract init');
@@ -507,7 +510,7 @@ async function main() {
           : `Error: ${res.error}`,
         ...(res.hint ? [`Hint: ${res.hint}`] : []),
       ]);
-      process.exit(res.exitCode);
+      return res.exitCode;
     }
 
     if (cmd === 'evidence') {
@@ -517,7 +520,7 @@ async function main() {
         if (missing.length > 0 || flags['exit-status'] === undefined) {
           const msg = `Missing required flags for evidence create: ${[...missing, ...(flags['exit-status'] === undefined ? ['exit-status'] : [])].join(', ')}`;
           emit({ ok: false, error: msg }, jsonMode, [`Error: ${msg}`]);
-          process.exit(2);
+          return 2;
         }
         const exitNum = Number(flags['exit-status']);
         const receipt = createReceipt({
@@ -563,13 +566,13 @@ async function main() {
           `evidence create: valid=${validation.valid} verdict=${receipt.verdict}${typeof flags.out === 'string' ? ` out=${flags.out}` : ''}`,
           ...validation.errors.map((e) => `  ERROR [${e.code}] ${e.message}`),
         ]);
-        process.exit(validation.valid ? 0 : 1);
+        return validation.valid ? 0 : 1;
       }
 
       if (sub === 'validate') {
         if (typeof flags.receipt !== 'string') {
           emit({ ok: false, error: 'evidence validate requires --receipt <path>' }, jsonMode, ['Error: --receipt <path> is required']);
-          process.exit(2);
+          return 2;
         }
         const receipt = readJsonFile(flags.receipt);
         const baseDir = typeof flags['base-dir'] === 'string' ? path.resolve(flags['base-dir']) : path.dirname(path.resolve(flags.receipt));
@@ -578,13 +581,13 @@ async function main() {
           `evidence validate: valid=${res.valid} verdict=${res.verdict} pass_eligible=${res.pass_eligible}`,
           ...res.errors.map((e) => `  ERROR [${e.code}] ${e.message}`),
         ]);
-        process.exit(res.valid ? 0 : 1);
+        return res.valid ? 0 : 1;
       }
 
       if (sub === 'check-freshness') {
         if (typeof flags.receipt !== 'string') {
           emit({ ok: false, error: 'evidence check-freshness requires --receipt <path>' }, jsonMode, ['Error: --receipt <path> is required']);
-          process.exit(2);
+          return 2;
         }
         const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'evidence check-freshness');
         const receipt = readJsonFile(flags.receipt);
@@ -601,17 +604,17 @@ async function main() {
           `evidence check-freshness: fresh=${res.fresh} justified=${res.justified}`,
           ...res.mismatches.map((m) => `  MISMATCH [${m.field}] ${m.message}`),
         ]);
-        process.exit(res.fresh ? 0 : 1);
+        return res.fresh ? 0 : 1;
       }
 
       emit({ ok: false, error: `Unknown evidence subcommand: ${sub || '(none)'}` }, jsonMode, [`Unknown evidence subcommand: ${sub || '(none)'}`]);
-      process.exit(2);
+      return 2;
     }
 
     if (cmd === 'gate') {
       if (sub !== 'evaluate') {
         emit({ ok: false, error: `Unknown gate subcommand: ${sub || '(none)'}` }, jsonMode, [`Unknown gate subcommand: ${sub || '(none)'}`]);
-        process.exit(2);
+        return 2;
       }
       if (typeof flags.contract !== 'string' || typeof flags.receipt !== 'string') {
         const hint = 'node bin/sp.mjs gate evaluate --contract .stackpowers/contract.json --receipt .stackpowers/receipt.json --repo . --json';
@@ -619,25 +622,25 @@ async function main() {
           'Error: --contract <path> and --receipt <path> are required',
           `Hint: ${hint}`,
         ]);
-        process.exit(2);
+        return 2;
       }
       if (flags['diff-base'] !== undefined && (typeof flags['diff-base'] !== 'string' || !flags['diff-base'].trim())) {
         emit({ ok: false, error: 'gate evaluate --diff-base requires a non-empty git ref' }, jsonMode, [
           'Error: --diff-base requires a non-empty git ref',
         ]);
-        process.exit(2);
+        return 2;
       }
       if (flags.diff !== undefined && (typeof flags.diff !== 'string' || !flags.diff.trim())) {
         emit({ ok: false, error: 'gate evaluate --diff requires a non-empty file path' }, jsonMode, [
           'Error: --diff requires a non-empty file path',
         ]);
-        process.exit(2);
+        return 2;
       }
       if (flags.history !== undefined && (typeof flags.history !== 'string' || !flags.history.trim())) {
         emit({ ok: false, error: 'gate evaluate --history requires a non-empty file path' }, jsonMode, [
           'Error: --history requires a non-empty file path',
         ]);
-        process.exit(2);
+        return 2;
       }
       const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'gate evaluate');
       const contract = readJsonFile(flags.contract);
@@ -667,7 +670,7 @@ async function main() {
         `gate evaluate: verdict=${res.verdict} exit=${res.exitCode}${res.action_required ? ` action_required=${res.action_required}` : ''}`,
         ...res.violations.map((v) => `  VIOLATION [${v.code}] ${v.message || v.detail || ''}`),
       ]);
-      process.exit(res.exitCode);
+      return res.exitCode;
     }
 
     if (cmd === 'scope') {
@@ -679,18 +682,18 @@ async function main() {
           message: 'Bare "sp scope" requires a subcommand; use "sp scope review --contract <path>".',
         };
         emit(payload, jsonMode, [payload.message]);
-        process.exit(2);
+        return 2;
       }
       if (sub !== 'review') {
         emit({ ok: false, error: `Unknown scope subcommand: ${sub}` }, jsonMode, [`Unknown scope subcommand: ${sub}`]);
-        process.exit(2);
+        return 2;
       }
       const contractArg = requireNonEmptyFlag(flags, 'contract', jsonMode, 'scope review');
       if (!contractArg) {
         emit({ ok: false, error: 'scope review requires --contract <path>' }, jsonMode, [
           'Error: --contract <path> is required',
         ]);
-        process.exit(2);
+        return 2;
       }
       const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'scope review');
       const base = requireNonEmptyFlag(flags, 'base', jsonMode, 'scope review');
@@ -729,7 +732,7 @@ async function main() {
         `scope review: verdict=${res.verdict} missing=${res.missing?.length ?? 0} extra=${res.extra?.length ?? 0} misunderstood=${res.misunderstood?.length ?? 0} weakening=${res.threshold_weakening?.length ?? 0} blast=${res.blast_radius?.length ?? 0} deferred=${res.deferred_suggestions?.length ?? 0}`,
         ...(res.error ? [`  ERROR: ${res.error}`] : []),
       ]);
-      process.exit(res.exitCode);
+      return res.exitCode;
     }
 
     if (cmd === 'verify') {
@@ -742,7 +745,7 @@ async function main() {
           hint: 'node bin/sp.mjs verify run --driver verify/run.mjs --json',
         };
         emit(payload, jsonMode, [payload.message]);
-        process.exit(2);
+        return 2;
       }
 
       if (sub === 'run') {
@@ -779,7 +782,7 @@ async function main() {
           `verify run: verdict=${res.verdict}${res.runtime ? ` runtime=${res.runtime}` : ''}${res.dry_run ? ' dry_run=true' : ''}${res.negative_control ? ` negative_control_caught=${res.negative_control_caught}` : ''}${res.log_path ? ` log=${res.log_path}` : ''}${res.receipt_path ? ` receipt=${res.receipt_path}` : ''}`,
           ...(res.error ? [`  ERROR: ${res.error}`] : []),
         ]);
-        process.exit(res.exitCode);
+        return res.exitCode;
       }
 
       if (sub === 'fault-probe') {
@@ -808,7 +811,7 @@ async function main() {
           `verify fault-probe: verdict=${res.verdict} mode=${res.mode || mode}${res.code ? ` code=${res.code}` : ''}`,
           ...(res.error ? [`  ERROR: ${res.error}`] : []),
         ]);
-        process.exit(res.exitCode);
+        return res.exitCode;
       }
 
       if (sub === 'check-drift') {
@@ -820,7 +823,7 @@ async function main() {
             'Error: --feature-map <path> is required',
             `Hint: ${hint}`,
           ]);
-          process.exit(2);
+          return 2;
         }
         const receiptArg = requireNonEmptyFlag(flags, 'receipt', jsonMode, 'verify check-drift');
         const sinceSha = requireNonEmptyFlag(flags, 'since', jsonMode, 'verify check-drift');
@@ -832,7 +835,7 @@ async function main() {
           `verify check-drift: status=${res.status || res.verdict} reusable=${res.receipt_reusable ?? false} impacted=${res.impacted_features?.length ?? 0}`,
           ...(res.error ? [`  ERROR: ${res.error}`] : []),
         ]);
-        process.exit(res.exitCode);
+        return res.exitCode;
       }
 
       if (sub === 'statechart-check') {
@@ -843,7 +846,7 @@ async function main() {
             'Error: --model <path> is required',
             `Hint: ${hint}`,
           ]);
-          process.exit(2);
+          return 2;
         }
         const mermaidPath = requireNonEmptyFlag(flags, 'mermaid', jsonMode, 'verify statechart-check');
         const emitMermaidPath = requireNonEmptyFlag(flags, 'emit-mermaid', jsonMode, 'verify statechart-check');
@@ -863,15 +866,15 @@ async function main() {
           ...(res.error ? [`  ERROR: ${res.error}`] : []),
           ...(res.violations || []).map((v) => `  VIOLATION [${v.code}] ${v.message}`),
         ]);
-        process.exit(res.exitCode);
+        return res.exitCode;
       }
 
       emit({ ok: false, error: `Unknown verify subcommand: ${sub}` }, jsonMode, [`Unknown verify subcommand: ${sub}`]);
-      process.exit(2);
+      return 2;
     }
 
     if (cmd === 'checkpoint') {
-      if (flags.help) emitCommandHelp('checkpoint', jsonMode);
+      if (flags.help) return emitCommandHelp('checkpoint', jsonMode);
       if (!sub) {
         const payload = {
           ok: false,
@@ -880,7 +883,7 @@ async function main() {
           message: 'Bare "sp checkpoint" requires a subcommand; use save|load|reconcile.',
         };
         emit(payload, jsonMode, [payload.message]);
-        process.exit(2);
+        return 2;
       }
 
       const explicitRepoDir = resolveOptionalRepoDir(flags, jsonMode, `checkpoint ${sub}`);
@@ -922,7 +925,7 @@ async function main() {
           ...(res.error ? [`  ERROR: ${res.error}`] : []),
           ...(res.errors || []).map((e) => `  ERROR [${e.code || 'E08'}] ${e.message}`),
         ]);
-        process.exit(res.exitCode);
+        return res.exitCode;
       }
 
       if (sub === 'load') {
@@ -932,7 +935,7 @@ async function main() {
           ...(res.error ? [`  ERROR: ${res.error}`] : []),
           ...(res.errors || []).map((e) => `  ERROR [${e.code || 'E08'}] ${e.message}`),
         ]);
-        process.exit(res.exitCode);
+        return res.exitCode;
       }
 
       if (sub === 'reconcile') {
@@ -961,7 +964,7 @@ async function main() {
           ...(res.drift || []).map((d) => `  DRIFT [${d.code}] ${d.message}`),
           ...(res.warnings || []).map((w) => `  WARN  [${w.code}] ${w.message}`),
         ]);
-        process.exit(res.exitCode);
+        return res.exitCode;
       }
 
       emit(
@@ -969,11 +972,11 @@ async function main() {
         jsonMode,
         [`Unknown checkpoint subcommand: ${sub}`],
       );
-      process.exit(2);
+      return 2;
     }
 
     if (cmd === 'context') {
-      if (flags.help) emitCommandHelp('context', jsonMode);
+      if (flags.help) return emitCommandHelp('context', jsonMode);
       if (!sub) {
         const payload = {
           ok: false,
@@ -982,7 +985,7 @@ async function main() {
           message: 'Bare "sp context" requires a subcommand; use compile|recall.',
         };
         emit(payload, jsonMode, [payload.message]);
-        process.exit(2);
+        return 2;
       }
 
       const repoDir = resolveOptionalRepoDir(flags, jsonMode, `context ${sub}`);
@@ -993,7 +996,7 @@ async function main() {
           emit({ ok: false, error: 'context compile requires --task <id>' }, jsonMode, [
             'Error: --task <id> is required',
           ]);
-          process.exit(2);
+          return 2;
         }
         const cpArg = requireNonEmptyFlag(flags, 'checkpoint', jsonMode, 'context compile');
         const contractArg = requireNonEmptyFlag(flags, 'contract', jsonMode, 'context compile');
@@ -1011,7 +1014,7 @@ async function main() {
               jsonMode,
               [`Error: ${loaded.error || 'Checkpoint failed validation'}`],
             );
-            process.exit(loaded.exitCode);
+            return loaded.exitCode;
           }
           checkpoint = loaded.checkpoint;
         } else {
@@ -1051,7 +1054,7 @@ async function main() {
 
         if (!res.ok) {
           emit(res, jsonMode, [`Error: ${res.error}`]);
-          process.exit(res.exitCode);
+          return res.exitCode;
         }
 
         if (outArg) {
@@ -1070,7 +1073,7 @@ async function main() {
           `context compile: task=${res.task_id} bytes=${res.byte_count}/${res.max_bytes} truncated=${res.truncated}${res.out_file ? ` out=${res.out_file}` : ''}`,
           res.brief,
         ]);
-        process.exit(res.exitCode);
+        return res.exitCode;
       }
 
       if (sub === 'recall') {
@@ -1095,7 +1098,7 @@ async function main() {
               : `Error: ${res.error}`,
             ...(res.ok ? [res.brief] : []),
           ]);
-          process.exit(res.exitCode);
+          return res.exitCode;
         }
 
         const cpArg = requireNonEmptyFlag(flags, 'checkpoint', jsonMode, 'context recall');
@@ -1111,7 +1114,7 @@ async function main() {
               jsonMode,
               [`Error: ${loaded.error || 'Checkpoint failed validation'}`],
             );
-            process.exit(loaded.exitCode);
+            return loaded.exitCode;
           }
           checkpoint = loaded.checkpoint;
         } else {
@@ -1145,15 +1148,15 @@ async function main() {
             : `Error: ${res.error}`,
           ...(res.ok ? [res.brief] : []),
         ]);
-        process.exit(res.exitCode);
+        return res.exitCode;
       }
 
       emit({ ok: false, error: `Unknown context subcommand: ${sub}` }, jsonMode, [`Unknown context subcommand: ${sub}`]);
-      process.exit(2);
+      return 2;
     }
 
     if (cmd === 'budget') {
-      if (flags.help) emitCommandHelp('budget', jsonMode);
+      if (flags.help) return emitCommandHelp('budget', jsonMode);
       if (!sub) {
         const payload = {
           ok: false,
@@ -1162,7 +1165,7 @@ async function main() {
           message: 'Bare "sp budget" requires a subcommand; use route|report.',
         };
         emit(payload, jsonMode, [payload.message]);
-        process.exit(2);
+        return 2;
       }
 
       const repoDir = resolveOptionalRepoDir(flags, jsonMode, `budget ${sub}`);
@@ -1173,7 +1176,7 @@ async function main() {
           emit({ ok: false, error: 'budget route requires --step-type <tool|semantic>' }, jsonMode, [
             'Error: --step-type <tool|semantic> is required',
           ]);
-          process.exit(2);
+          return 2;
         }
         const risk = requireNonEmptyFlag(flags, 'risk', jsonMode, 'budget route') || 'med';
         const host = requireNonEmptyFlag(flags, 'host', jsonMode, 'budget route');
@@ -1196,7 +1199,7 @@ async function main() {
             jsonMode,
             [`Error: --escalate invalid value "${flags.escalate}": expected true|false`],
           );
-          process.exit(2);
+          return 2;
         }
 
         const res = routeBudget({
@@ -1218,7 +1221,7 @@ async function main() {
             ? `budget route: tier=${res.tier} executor=${res.executor} step_type=${res.step_type} risk=${res.risk} cost_per_accepted_pr=${res.cost_per_accepted_pr}`
             : `budget route: status=${res.status} ${res.reason || res.error}`,
         ]);
-        process.exit(res.exitCode);
+        return res.exitCode;
       }
 
       if (sub === 'report') {
@@ -1234,15 +1237,15 @@ async function main() {
         emit(res, jsonMode, [
           `budget report: cost_per_accepted_pr=${res.cost_per_accepted_pr} tokens_in=${res.metrics.tokens_in} tokens_out=${res.metrics.tokens_out} cost_usd=${res.metrics.cost_usd}${res.ledger ? ` invocations=${res.ledger.invocations_count} accepted=${res.ledger.accepted_tasks}` : ''}`,
         ]);
-        process.exit(res.exitCode);
+        return res.exitCode;
       }
 
       emit({ ok: false, error: `Unknown budget subcommand: ${sub}` }, jsonMode, [`Unknown budget subcommand: ${sub}`]);
-      process.exit(2);
+      return 2;
     }
 
     if (cmd === 'task') {
-      if (flags.help) emitCommandHelp('task', jsonMode);
+      if (flags.help) return emitCommandHelp('task', jsonMode);
       if (!sub) {
         const payload = {
           ok: false,
@@ -1251,7 +1254,7 @@ async function main() {
           message: 'Bare "sp task" requires a subcommand; use validate|ready|list|transition|check-stall.',
         };
         emit(payload, jsonMode, [payload.message]);
-        process.exit(2);
+        return 2;
       }
 
       const repoDir = resolveOptionalRepoDir(flags, jsonMode, `task ${sub}`);
@@ -1263,7 +1266,7 @@ async function main() {
           `task validate: valid=${res.valid} nodes=${res.node_count} cycle=${res.cycle_detected} conflicts=${res.ownership_conflicts.length}`,
           ...res.errors.map((e) => `  ERROR [${e.code}] ${e.message}`),
         ]);
-        process.exit(res.exitCode);
+        return res.exitCode;
       }
 
       if (sub === 'ready') {
@@ -1273,7 +1276,7 @@ async function main() {
           `task ready: graph=${res.graph_id || 'unknown'} ready=[${res.ready.join(', ')}]`,
           ...(res.errors || []).map((e) => `  ERROR [${e.code}] ${e.message}`),
         ]);
-        process.exit(res.exitCode);
+        return res.exitCode;
       }
 
       if (sub === 'list') {
@@ -1283,7 +1286,7 @@ async function main() {
           `task list: graph=${res.graph_id || 'unknown'} total=${res.node_count} ready=[${res.ready.join(', ')}]`,
           ...res.tasks.map((t) => `  ${t.id}: state=${t.state} owner=${t.owner || 'none'} branch=${t.branch}`),
         ]);
-        process.exit(res.exitCode);
+        return res.exitCode;
       }
 
       if (sub === 'transition') {
@@ -1294,7 +1297,7 @@ async function main() {
         if (!id || !to) {
           const msg = 'task transition requires --id <task-id> and --to <state>';
           emit({ ok: false, error: msg }, jsonMode, [`Error: ${msg}`]);
-          process.exit(2);
+          return 2;
         }
         const owner = requireNonEmptyFlag(flags, 'owner', jsonMode, 'task transition');
         const branch = requireNonEmptyFlag(flags, 'branch', jsonMode, 'task transition');
@@ -1334,7 +1337,7 @@ async function main() {
             : `task transition BLOCKED/FAILED (${res.id || id} stays ${res.state || 'unknown'}): ${res.error}`,
           ...(res.blockers || []).map((b) => `  BLOCKER: ${b}`),
         ]);
-        process.exit(res.exitCode);
+        return res.exitCode;
       }
 
       if (sub === 'check-stall') {
@@ -1356,15 +1359,15 @@ async function main() {
           ...res.stalled.map((s) => `  STALLED: ${s.id} (owner=${s.owner || 'none'}, age=${s.heartbeat_age_ms}ms)`),
           ...res.waiting.map((w) => `  WAITING: ${w.id} (${w.reason})`),
         ]);
-        process.exit(res.exitCode);
+        return res.exitCode;
       }
 
       emit({ ok: false, error: `Unknown task subcommand: ${sub}` }, jsonMode, [`Unknown task subcommand: ${sub}`]);
-      process.exit(2);
+      return 2;
     }
 
     if (cmd === 'graph') {
-      if (flags.help) emitCommandHelp('graph', jsonMode);
+      if (flags.help) return emitCommandHelp('graph', jsonMode);
       if (!sub) {
         const payload = {
           ok: false,
@@ -1373,7 +1376,7 @@ async function main() {
           message: 'Bare "sp graph" requires a subcommand; use validate|ready|status|invalidate|hold|reconcile.',
         };
         emit(payload, jsonMode, [payload.message]);
-        process.exit(2);
+        return 2;
       }
 
       const repoDir = resolveOptionalRepoDir(flags, jsonMode, `graph ${sub}`);
@@ -1385,7 +1388,7 @@ async function main() {
           `graph validate: valid=${res.valid} nodes=${res.node_count} cycle=${res.cycle_detected} conflicts=${res.ownership_conflicts.length}`,
           ...res.errors.map((e) => `  ERROR [${e.code}] ${e.message}`),
         ]);
-        process.exit(res.exitCode);
+        return res.exitCode;
       }
 
       if (sub === 'ready') {
@@ -1395,7 +1398,7 @@ async function main() {
           `graph ready: graph=${res.graph_id || 'unknown'} ready=[${res.ready.join(', ')}]`,
           ...(res.errors || []).map((e) => `  ERROR [${e.code}] ${e.message}`),
         ]);
-        process.exit(res.exitCode);
+        return res.exitCode;
       }
 
       if (sub === 'status') {
@@ -1416,7 +1419,7 @@ async function main() {
             : `graph status: graph=${res.graph_id || 'unknown'} valid=${res.valid} nodes=${res.node_count} ready=[${res.ready.join(', ')}] stalled=${res.stalled.length} waiting=${res.waiting.length}`,
           ...res.errors.map((e) => `  ERROR [${e.code}] ${e.message}`),
         ]);
-        process.exit(res.exitCode);
+        return res.exitCode;
       }
 
       if (sub === 'invalidate') {
@@ -1425,7 +1428,7 @@ async function main() {
         if (!id) {
           const msg = 'graph invalidate requires --id <task-id>';
           emit({ ok: false, error: msg }, jsonMode, [`Error: ${msg}`]);
-          process.exit(2);
+          return 2;
         }
         const reason = requireNonEmptyFlag(flags, 'reason', jsonMode, 'graph invalidate');
         const res = invalidateDownstream({ graph, graphPath, id, reason, dryRun });
@@ -1434,7 +1437,7 @@ async function main() {
             ? `graph invalidate: root=${res.target_id} invalidated=[${res.invalidated.join(', ')}] saved=${res.graph_file}`
             : `graph invalidate error: ${res.error}`,
         ]);
-        process.exit(res.exitCode);
+        return res.exitCode;
       }
 
       if (sub === 'hold') {
@@ -1455,7 +1458,7 @@ async function main() {
             ? `graph hold: held=${res.held} graph=${res.graph_id || 'unknown'} reason="${res.hold?.reason || ''}"`
             : `graph hold error: ${res.error}`,
         ]);
-        process.exit(res.exitCode);
+        return res.exitCode;
       }
 
       if (sub === 'reconcile') {
@@ -1468,15 +1471,15 @@ async function main() {
           `graph reconcile: reconciled=${res.reconciled} drifts=${res.drifts.length}`,
           ...res.drifts.map((d) => `  DRIFT [${d.code}] ${d.id}: ${d.message}`),
         ]);
-        process.exit(res.exitCode);
+        return res.exitCode;
       }
 
       emit({ ok: false, error: `Unknown graph subcommand: ${sub}` }, jsonMode, [`Unknown graph subcommand: ${sub}`]);
-      process.exit(2);
+      return 2;
     }
 
     if (cmd === 'integration') {
-      if (flags.help) emitCommandHelp('integration', jsonMode);
+      if (flags.help) return emitCommandHelp('integration', jsonMode);
       if (!sub) {
         const payload = {
           ok: false,
@@ -1485,7 +1488,7 @@ async function main() {
           message: 'Bare "sp integration" requires a subcommand; use check|babysit|ship-stack|audit.',
         };
         emit(payload, jsonMode, [payload.message]);
-        process.exit(2);
+        return 2;
       }
 
       const repoDir = resolveOptionalRepoDir(flags, jsonMode, `integration ${sub}`);
@@ -1528,7 +1531,7 @@ async function main() {
           ...(res.blockers || []).map((b) => `  BLOCKER: ${b}`),
           ...(res.warnings || []).map((w) => `  WARN: ${w}`),
         ]);
-        process.exit(res.exitCode);
+        return res.exitCode;
       }
 
       if (sub === 'ship-stack') {
@@ -1552,7 +1555,7 @@ async function main() {
           `integration ship-stack: ready=${res.ready} order=[${(res.order || []).join(', ')}]${res.blocked_at ? ` blocked_at=${res.blocked_at}` : ''}`,
           ...(res.results || []).flatMap((r) => (r.blockers || []).map((b) => `  BLOCKER [${r.id}]: ${b}`)),
         ]);
-        process.exit(res.exitCode);
+        return res.exitCode;
       }
 
       if (sub === 'audit') {
@@ -1573,19 +1576,19 @@ async function main() {
           `integration audit: ok=${res.ok} merged_into_trunk=${res.merged_into_trunk} trunk=${res.trunk}`,
           ...(res.blockers || []).map((b) => `  BLOCKER: ${b}`),
         ]);
-        process.exit(res.exitCode);
+        return res.exitCode;
       }
 
       emit({ ok: false, error: `Unknown integration subcommand: ${sub}` }, jsonMode, [`Unknown integration subcommand: ${sub}`]);
-      process.exit(2);
+      return 2;
     }
 
     if (cmd === 'eval') {
-      if (flags.help) emitCommandHelp('eval', jsonMode);
+      if (flags.help) return emitCommandHelp('eval', jsonMode);
       if (!sub) {
         const msg = 'Bare "sp eval" requires a subcommand; use run|list|baseline|ablate-prose.';
         emit({ ok: false, error: msg, command: 'eval' }, jsonMode, [msg]);
-        process.exit(2);
+        return 2;
       }
 
       if (sub === 'ablate-prose') {
@@ -1598,7 +1601,7 @@ async function main() {
             ? `eval ablate-prose: armA=${res.arms.arm_a_full.estimated_tokens}tok armB=${res.arms.arm_b_router_plus_t0.estimated_tokens}tok (-${res.arms.arm_b_router_plus_t0.token_reduction_vs_full_pct}%) armC=${res.arms.arm_c_minimal_rule.estimated_tokens}tok (-${res.arms.arm_c_minimal_rule.token_reduction_vs_full_pct}%) candidates=${res.ablation_candidates_count}`
             : `Error: ${res.error}`,
         ]);
-        process.exit(res.exitCode);
+        return res.exitCode;
       }
 
       const { listEvals, runEvals } = await import('../tools/lib/eval-runner.mjs');
@@ -1616,7 +1619,7 @@ async function main() {
             jsonMode,
             [`Error [BLOCKED]: ${msg}`],
           );
-          process.exit(2);
+          return 2;
         }
       }
 
@@ -1624,13 +1627,13 @@ async function main() {
         const res = listEvals({ rootDir, tier, filter });
         if (!res.ok) {
           emit(res, jsonMode, [`Error: ${res.error}`]);
-          process.exit(res.exitCode);
+          return res.exitCode;
         }
         emit(res, jsonMode, [
           `eval list (tier=${res.tier}): ${res.total} scenario(s)`,
           ...res.scenarios.map((s) => `  ${s.id} [${s.tiers.join(',')}] ${s.title}`),
         ]);
-        process.exit(0);
+        return 0;
       }
 
       if (sub === 'run') {
@@ -1642,7 +1645,7 @@ async function main() {
         }
         if (!res.ok && res.exitCode === 2) {
           emit(res, jsonMode, [`Error: ${res.error}`]);
-          process.exit(2);
+          return 2;
         }
         emit(res, jsonMode, [
           `eval run (${res.tier}): ${res.ok ? 'PASS' : 'FAIL'} (total=${res.total}, passed=${res.passed}, failed=${res.failed}, skipped=${res.skipped})`,
@@ -1651,7 +1654,7 @@ async function main() {
             .filter((r) => r.verdict !== 'PASS')
             .map((r) => `  FAIL ${r.eval_id}: ${r.failures.join('; ')}`),
         ]);
-        process.exit(res.exitCode);
+        return res.exitCode;
       }
 
       if (sub === 'baseline') {
@@ -1669,7 +1672,7 @@ async function main() {
         if (!fs.existsSync(rootDir) || !fs.statSync(rootDir).isDirectory()) {
           const msg = `Root directory does not exist: ${rootArg || rootDir}`;
           emit({ ok: false, verdict: 'BLOCKED', status: 'BLOCKED', command: 'eval', subcommand: 'baseline', root: rootDir, error: msg }, jsonMode, [`Error: ${msg}`]);
-          process.exit(2);
+          return 2;
         }
         if (!modulePath) {
           const msg = `Eval baseline unavailable in "${rootDir}": missing evals/baseline-comparison.mjs (lean single-host bundle excludes evals/).`;
@@ -1678,7 +1681,7 @@ async function main() {
             jsonMode,
             [`Error [BLOCKED]: ${msg}`],
           );
-          process.exit(2);
+          return 2;
         }
         const { runBaselineComparison } = await import(pathToFileURL(modulePath).href);
         const res = runBaselineComparison({ rootDir, inPath, outPath: dryRun ? null : outPath });
@@ -1688,7 +1691,7 @@ async function main() {
         }
         if (!res.ok && res.exitCode === 2) {
           emit(res, jsonMode, [`Error: ${res.error}`]);
-          process.exit(2);
+          return 2;
         }
         emit(res, jsonMode, [
           `eval baseline: ${res.ok ? 'PASS' : 'FAIL'}`,
@@ -1699,15 +1702,15 @@ async function main() {
           ),
           ...(res.out_path ? [`  saved=${res.out_path}`] : []),
         ]);
-        process.exit(res.exitCode ?? 0);
+        return res.exitCode ?? 0;
       }
 
       emit({ ok: false, error: `Unknown eval subcommand: ${sub}` }, jsonMode, [`Unknown eval subcommand: ${sub}`]);
-      process.exit(2);
+      return 2;
     }
 
     if (cmd === 'garden') {
-      if (flags.help) emitCommandHelp('garden', jsonMode);
+      if (flags.help) return emitCommandHelp('garden', jsonMode);
       if (!sub || sub !== 'audit') {
         const hint = 'node bin/sp.mjs garden audit --repo . --json';
         emit(
@@ -1715,7 +1718,7 @@ async function main() {
           jsonMode,
           [`Error: garden requires subcommand "audit"`, `Hint: ${hint}`],
         );
-        process.exit(2);
+        return 2;
       }
       const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'garden audit');
       const sinceRef = requireNonEmptyFlag(flags, 'since', jsonMode, 'garden audit');
@@ -1732,11 +1735,11 @@ async function main() {
         `garden audit (${res.mode || 'repo'}): contagion=${res.summary?.contagion_total ?? 0} fault_clusters=${res.summary?.fault_cluster_count ?? 0} rule_gaps=${res.summary?.rule_enforcer_gap_count ?? 0}${res.queue_file ? ` queue=${res.queue_file}` : ''}`,
         ...(res.error ? [`  ERROR: ${res.error}`] : []),
       ]);
-      process.exit(res.exitCode);
+      return res.exitCode;
     }
 
     if (cmd === 'perf') {
-      if (flags.help) emitCommandHelp('perf', jsonMode);
+      if (flags.help) return emitCommandHelp('perf', jsonMode);
       if (!sub || sub !== 'vet') {
         const hint = 'node bin/sp.mjs perf vet --report .stackpowers/perf-report.json --json';
         emit(
@@ -1744,7 +1747,7 @@ async function main() {
           jsonMode,
           ['Error: perf requires subcommand "vet"', `Hint: ${hint}`],
         );
-        process.exit(2);
+        return 2;
       }
       const reportPath = requireNonEmptyFlag(flags, 'report', jsonMode, 'perf vet');
       if (!reportPath) {
@@ -1753,7 +1756,7 @@ async function main() {
           'Error: --report <path> is required',
           `Hint: ${hint}`,
         ]);
-        process.exit(2);
+        return 2;
       }
       const res = vetPerfBenchmark({ reportPath });
       emit(res, jsonMode, [
@@ -1762,11 +1765,11 @@ async function main() {
         ...(res.reason ? [`  REASON: ${res.reason}`] : []),
         ...(res.violations || []).map((v) => `  VIOLATION [${v.code}] (${v.gate}) ${v.message}`),
       ]);
-      process.exit(res.exitCode);
+      return res.exitCode;
     }
 
     if (cmd === 'ketchup') {
-      if (flags.help) emitCommandHelp('ketchup', jsonMode);
+      if (flags.help) return emitCommandHelp('ketchup', jsonMode);
       const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'ketchup');
       const contractPath = requireNonEmptyFlag(flags, 'contract', jsonMode, 'ketchup');
       const checkpointPath = requireNonEmptyFlag(flags, 'checkpoint', jsonMode, 'ketchup');
@@ -1785,11 +1788,11 @@ async function main() {
       emit(res, jsonMode, [
         res.ok ? res.brief : `Error: ${res.error}`,
       ]);
-      process.exit(res.exitCode);
+      return res.exitCode;
     }
 
     if (cmd === 'swarm') {
-      if (flags.help) emitCommandHelp('swarm', jsonMode);
+      if (flags.help) return emitCommandHelp('swarm', jsonMode);
       const validSubs = new Set(['doctor', 'configure', 'explore', 'prepare', 'exec', 'run', 'status', 'cancel', 'steer', 'merge']);
       if (!sub || !validSubs.has(sub)) {
         const hint = 'node bin/sp.mjs swarm doctor --repo . --json';
@@ -1798,7 +1801,7 @@ async function main() {
           jsonMode,
           ['Error: swarm requires subcommand doctor|configure|explore|prepare|exec|run|status|cancel|steer|merge', `Hint: ${hint}`],
         );
-        process.exit(2);
+        return 2;
       }
 
       const repoDir = resolveOptionalRepoDir(flags, jsonMode, `swarm ${sub}`) || process.cwd();
@@ -1827,7 +1830,7 @@ async function main() {
             ? `swarm configure: scope=${res.scope} path=${res.profile_path} worker=${res.worker || 'unchanged'} reviewer=${res.reviewer || 'unchanged'} explorer=${res.explorer || 'unchanged'}${res.dry_run ? ' (dry-run)' : ''}`
             : `swarm configure: ERROR ${res.error}`,
         ]);
-        process.exit(res.exitCode ?? 0);
+        return res.exitCode ?? 0;
       }
 
       if (sub === 'explore') {
@@ -1836,7 +1839,7 @@ async function main() {
           emit({ ok: false, error: 'swarm explore requires --prompt "<question>"' }, jsonMode, [
             'Error: swarm explore requires --prompt "<question>"',
           ]);
-          process.exit(2);
+          return 2;
         }
         const pathsArg = requireNonEmptyFlag(flags, 'paths', jsonMode, 'swarm explore');
         const maxBytes = parseIntFlag(flags, 'max-bytes', jsonMode, 'swarm explore', { min: 512, max: 8192 });
@@ -1860,7 +1863,7 @@ async function main() {
                 : `swarm explore: actor=${res.actor_id} (${res.byte_count}B)${res.out_path ? ` -> ${res.out_path}` : ''}\n${res.map || ''}`)
             : `swarm explore: FAILED (${res.code || res.status || 'error'}): ${res.error}`,
         ]);
-        process.exit(res.exitCode ?? 0);
+        return res.exitCode ?? 0;
       }
 
       if (sub === 'doctor') {
@@ -1881,7 +1884,7 @@ async function main() {
           ...(res.warnings || []).map((w) => `  WARN: ${w}`),
           ...(res.error ? [`  ERROR: ${res.error}`] : []),
         ]);
-        process.exit(res.exitCode ?? 0);
+        return res.exitCode ?? 0;
       }
 
       if (sub === 'prepare') {
@@ -1905,14 +1908,14 @@ async function main() {
             : `swarm prepare: ERROR ${res.error || res.reason}`,
           ...(res.plans || []).map((p) => `  ${p.task_id}: actor=${p.actor_id} (${p.harness}) worktree=${p.worktree}`),
         ]);
-        process.exit(res.exitCode ?? 0);
+        return res.exitCode ?? 0;
       }
 
       if (sub === 'exec') {
         const taskId = requireNonEmptyFlag(flags, 'task', jsonMode, 'swarm exec');
         if (!taskId) {
           emit({ ok: false, error: 'swarm exec requires --task <id>' }, jsonMode, ['Error: swarm exec requires --task <id>']);
-          process.exit(2);
+          return 2;
         }
         const role = requireNonEmptyFlag(flags, 'role', jsonMode, 'swarm exec') || 'worker-owner';
         const tier = requireNonEmptyFlag(flags, 'tier', jsonMode, 'swarm exec');
@@ -1935,7 +1938,7 @@ async function main() {
             ? `swarm exec: task=${res.task_id} role=${res.role} state=${res.state || 'ok'}${res.verdict ? ` verdict=${res.verdict}` : ''}`
             : `swarm exec: task=${taskId} FAILED (${res.code || res.state || 'error'}): ${res.error || res.summary || 'failed'}`,
         ]);
-        process.exit(res.exitCode ?? 0);
+        return res.exitCode ?? 0;
       }
 
       if (sub === 'run') {
@@ -1964,7 +1967,7 @@ async function main() {
             : `swarm run: graph=${res.graph_id || 'unknown'} held=${res.held || false} all_accepted=${res.all_accepted || false}${res.error ? ` error=${res.error}` : ''}`,
           ...(res.node_states || []).map((n) => `  ${n.id}: state=${n.state} owner=${n.owner || 'none'}`),
         ]);
-        process.exit(res.exitCode ?? 0);
+        return res.exitCode ?? 0;
       }
 
       if (sub === 'status') {
@@ -1989,14 +1992,14 @@ async function main() {
               ...(res.nodes || []).map((n) => `  ${n.id}: ${n.state} owner=${n.owner || 'none'} branch=${n.branch}`),
             ];
         emit(res, jsonMode, boardLines);
-        process.exit(res.exitCode ?? 0);
+        return res.exitCode ?? 0;
       }
 
       if (sub === 'cancel') {
         const taskId = requireNonEmptyFlag(flags, 'task', jsonMode, 'swarm cancel');
         if (!taskId) {
           emit({ ok: false, error: 'swarm cancel requires --task <id>' }, jsonMode, ['Error: swarm cancel requires --task <id>']);
-          process.exit(2);
+          return 2;
         }
         const reasonArg = requireNonEmptyFlag(flags, 'reason', jsonMode, 'swarm cancel') || 'Canceled by orchestrator';
         const res = cancelSwarmTask({
@@ -2011,7 +2014,7 @@ async function main() {
             ? `swarm cancel: task=${res.task_id} state=${res.state || res.target_state} killed_pid=${res.killed_pid || res.would_kill_pid || 'none'}`
             : `swarm cancel: ERROR ${res.error}`,
         ]);
-        process.exit(res.exitCode ?? 0);
+        return res.exitCode ?? 0;
       }
 
       if (sub === 'steer') {
@@ -2021,7 +2024,7 @@ async function main() {
           emit({ ok: false, error: 'swarm steer requires --task <id> and --note "<instruction>"' }, jsonMode, [
             'Error: swarm steer requires --task <id> and --note "<instruction>"',
           ]);
-          process.exit(2);
+          return 2;
         }
         const res = steerSwarmTask({
           repoDir,
@@ -2036,7 +2039,7 @@ async function main() {
             ? `swarm steer: task=${res.task_id} state=${res.state} canceled=${res.canceled || false} note="${res.note}"`
             : `swarm steer: ERROR ${res.error}`,
         ]);
-        process.exit(res.exitCode ?? 0);
+        return res.exitCode ?? 0;
       }
 
       if (sub === 'merge') {
@@ -2057,16 +2060,18 @@ async function main() {
             ? `swarm merge: target=${res.target_branch} merged=${res.merged_count ?? (res.merge_order?.length || 0)}`
             : `swarm merge: BLOCKED (${res.code || 'error'}): ${res.error}`,
         ]);
-        process.exit(res.exitCode ?? 0);
+        return res.exitCode ?? 0;
       }
     }
 
     emit({ ok: false, error: `Unknown command: ${cmd}` }, jsonMode, [`Unknown command: ${cmd}`, usageText()]);
-    process.exit(2);
+    return 2;
   } catch (err) {
+    if (err instanceof ReportedUsageError) return 2;
     emit({ ok: false, error: err.message }, jsonMode, [`Error: ${err.message}`]);
-    process.exit(2);
+    return 2;
   }
 }
 
-main();
+// Let Node flush pending output, including slow pipes, before exiting.
+process.exitCode = await main();
