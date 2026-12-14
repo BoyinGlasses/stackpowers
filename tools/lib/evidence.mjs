@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { probeGitState } from './checkpoint.mjs';
+import { resolveGitWorktreeRoot } from './diff-core.mjs';
 
 export const REQUIRED_RECEIPT_FIELDS = [
   'contract_id',
@@ -494,7 +495,7 @@ function verifierMismatches({ receipt, contract, repoDir, verifierPath, verifier
   const file = testFile || invocation?.[2] || (declared && (!/\s/.test(declared) || path.isAbsolute(declared)) ? declared : null);
   // The digest authenticates the script, not the runtime or its arguments.
   // Normalize only a leading ./ on the script; an empty argument list is binding.
-  const observed = invocation && scriptCommand.exec(receipt?.command || '');
+  const observed = scriptCommand.exec(receipt?.command || '');
   const matchesCommand = invocation
     ? observed && invocation[1] === observed[1] &&
       invocation[2].replace(/^\.\//, '') === observed[2].replace(/^\.\//, '') &&
@@ -507,6 +508,21 @@ function verifierMismatches({ receipt, contract, repoDir, verifierPath, verifier
   const relative = repoDir && isNonEmptyString(recorded) ? path.resolve(base, recorded) : null;
   const source = file ? path.resolve(base, file) : explicit || relative;
   if (!source) return issues;
+  if (file && !invocation && !testFile && !isNonEmptyString(recorded)) {
+    // Pre-path receipts name the driver in the command. A matching digest alone
+    // cannot distinguish byte-identical files selected for different tasks.
+    const script = observed?.[2] || /^(?:node\s+--test\s+|(?:go|exec)\s+)?((?!-)\S+)$/.exec(receipt?.command || '')?.[1];
+    let invoked = script && path.resolve(base, script);
+    if (invoked && path.relative(source, invoked) && isContainedPath(invoked, base) && !fs.existsSync(invoked)) {
+      // Nested projects may have recorded the invocation from their Git root.
+      const root = resolveGitWorktreeRoot(base);
+      if (root) invoked = path.resolve(root, script);
+    }
+    if (!invoked || path.relative(source, invoked)) {
+      issues.push({ field: 'verifier.path', expected: file, actual: script || null, message: 'Receipt command does not identify the declared verifier file' });
+      return issues;
+    }
+  }
   if ((explicit && path.relative(source, explicit)) ||
       (relative && path.relative(source, relative))) {
     issues.push({ field: 'verifier.path', expected: file, actual: recorded || verifierPath, message: 'Verifier path differs from the expected driver' });
