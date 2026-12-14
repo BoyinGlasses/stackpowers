@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { checkFreshness, resolveContractOwner, resolveContractOwners, resolveGitHead, validateReceipt } from './evidence.mjs';
-import { normalizeWorktreeKey } from './task-graph.mjs';
+import { canonicalTrunkRef, normalizeWorktreeKey } from './task-graph.mjs';
 
 import { ENDPOINT_ORDER, endpointRank, resolveAuthority } from './authority.mjs';
 export { ENDPOINT_ORDER, endpointRank, resolveAuthority, resolveAllowedEndpoint } from './authority.mjs';
@@ -443,6 +443,11 @@ export function isMergedViaNonFirstParent(absRepo, targetSha, trunkSha) {
   return false;
 }
 
+function resolveTrunk(repoDir, trunk) {
+  const ref = canonicalTrunkRef(trunk);
+  return ref ? runGit(repoDir, ['show-ref', '--verify', '--hash', ref]) : { ok: false };
+}
+
 export function checkTrunkDrift(
   repoDir,
   prHead = null,
@@ -460,7 +465,7 @@ export function checkTrunkDrift(
     };
   }
   const absRepo = path.resolve(repoDir);
-  const trunkVerify = runGit(absRepo, ['rev-parse', '--verify', '--quiet', trunk]);
+  const trunkVerify = resolveTrunk(absRepo, trunk);
   if (!trunkVerify.ok || !trunkVerify.stdout) {
     return {
       ok: false,
@@ -854,8 +859,11 @@ export function checkIntegration({
       owner,
       ownerHistory,
     });
-    receiptFresh = freshness.fresh;
-    if (!freshness.fresh) {
+    const wrongKind = repoHead && RECEIPT_REQUIRED_ENDPOINTS.has(requestedEndpoint) &&
+      resolvedReceipt.artifact?.kind !== 'git-commit';
+    receiptFresh = freshness.fresh && !wrongKind;
+    if (wrongKind) blockers.push('Git shipping requires a git-commit receipt (E07).');
+    if (!receiptFresh) {
       headFresh = false;
       hasHardFailure = true;
       for (const m of freshness.mismatches) {
@@ -1476,7 +1484,7 @@ export function postMergeAudit({
   }
 
   const effectiveBaseDir = baseDir ? path.resolve(baseDir) : absRepo;
-  const trunkVerify = runGit(absRepo, ['rev-parse', '--verify', '--quiet', trunk]);
+  const trunkVerify = resolveTrunk(absRepo, trunk);
   if (!trunkVerify.ok || !trunkVerify.stdout) {
     return {
       ok: false,
@@ -1487,18 +1495,21 @@ export function postMergeAudit({
   }
 
   const head = resolveGitHead(absRepo);
-  const targetSha = mergeSha || head;
+  const targetSha = mergeSha ?? head;
   const blockers = [];
 
   let mergedIntoTrunk = false;
-  if (targetSha) {
-    const ancestorRes = runGit(absRepo, ['merge-base', '--is-ancestor', targetSha, trunkVerify.stdout]);
-    mergedIntoTrunk = ancestorRes.ok;
+  if (!targetSha) {
+    blockers.push('Repository has no HEAD commit.');
+  } else if (typeof targetSha !== 'string' || !/^(?:[\da-f]{40}|[\da-f]{64})$/i.test(targetSha)) {
+    blockers.push('Post-merge audit requires a full commit SHA.');
+  } else {
+    // --is-ancestor alone also accepts a tag object after peeling it.
+    const ancestorRes = runGit(absRepo, ['merge-base', targetSha, trunkVerify.stdout]);
+    mergedIntoTrunk = ancestorRes.ok && shasMatch(ancestorRes.stdout, targetSha);
     if (!mergedIntoTrunk) {
       blockers.push(`Target commit ${targetSha.slice(0, 8)} is not an ancestor of trunk "${trunk}".`);
     }
-  } else {
-    blockers.push('Repository has no HEAD commit.');
   }
 
   const contractLoaded = loadOptionalJson(contract, contractPath, effectiveBaseDir, 'Contract');
@@ -1520,6 +1531,9 @@ export function postMergeAudit({
     receiptValid = val.valid;
     if (!val.valid) {
       for (const e of val.errors) blockers.push(`Post-merge receipt invalid [${e.code}]: ${e.message}`);
+    } else if (receiptLoaded.data.artifact?.kind !== 'git-commit') {
+      receiptValid = false;
+      blockers.push('Post-merge audit requires a git-commit receipt (E07).');
     } else if (receiptLoaded.data.verdict !== 'PASS') {
       blockers.push(`Post-merge receipt verdict is ${receiptLoaded.data.verdict}, expected PASS.`);
     } else {
