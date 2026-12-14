@@ -393,7 +393,7 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
     if (urlMatch) {
       const [, ownerName, repoName, prNum] = urlMatch;
       const gqlQuery =
-        'query($owner:String!,$repo:String!,$num:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$num){reviewThreads(first:100){nodes{isResolved}pageInfo{hasNextPage}}}}}';
+        'query($owner:String!,$repo:String!,$num:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$num){headRefOid reviewThreads(first:100){nodes{isResolved}pageInfo{hasNextPage}}}}}';
       const gqlRes = execGh([
         'api',
         'graphql',
@@ -409,9 +409,21 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
       if (gqlRes.ok) {
         try {
           const gqlParsed = JSON.parse(gqlRes.stdout);
-          const page = gqlParsed?.data?.repository?.pullRequest?.reviewThreads;
+          const pull = gqlParsed?.data?.repository?.pullRequest;
+          const page = pull?.reviewThreads;
           if (gqlParsed?.errors == null || (Array.isArray(gqlParsed.errors) && gqlParsed.errors.length === 0)) {
             unresolvedThreads = unresolvedReviewCount(page?.nodes, page?.pageInfo?.hasNextPage === false);
+            if (unresolvedThreads === 0) {
+              // Never combine green checks from one revision with clear threads from another.
+              let reviewHead = pull.headRefOid;
+              if (reviewHead === undefined) {
+                const current = execGh(['pr', 'view', target, '--json', 'headRefOid']);
+                if (current.ok) reviewHead = JSON.parse(current.stdout)?.headRefOid;
+              }
+              if (!shasMatch(reviewHead, headRefOid)) {
+                return { ok: false, blocked: true, error: 'Blocked (E10): PR headRefOid changed or is unavailable during review lookup.' };
+              }
+            }
           }
         } catch {
           unresolvedThreads = 'unavailable';

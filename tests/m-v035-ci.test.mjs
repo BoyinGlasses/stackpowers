@@ -43,7 +43,9 @@ assert.equal(escape('a"b'), 'a""b');
   // Substitute only the forge transport. Run the actual integration CLI, Git and receipt checks.
   const win = process.platform === 'win32';
   const gh = path.join(makeTempDir('sp-forge-', { t }), win ? 'gh.cmd' : 'gh');
-  fs.writeFileSync(gh, win ? '@type ".stackpowers\\%1.json"\r\n' : '#!/bin/sh\ncat ".stackpowers/$1.json"\n', { mode: 0o755 });
+  fs.writeFileSync(gh, win
+    ? '@echo %*>.stackpowers\\request.txt\r\n@type ".stackpowers\\%1.json"\r\n'
+    : '#!/bin/sh\necho "$*" > .stackpowers/request.txt\ncat ".stackpowers/$1.json"\n', { mode: 0o755 });
   const ciPath = path.join(state, 'ci.json');
   const check = (pr = {}, ci = {}, command = 'check') => {
     writeJson(path.join(state, 'pr.json'), {
@@ -131,4 +133,21 @@ test('E10: a required check cannot stay anonymous in a report', (t) => {
   assert.equal(result.ready, false);
   assert.equal(result.ci_passed, false);
   assert.match(result.blockers.join(' '), /unnamed-check/);
+});
+
+test('E10: a head change during review lookup invalidates an otherwise green PR', (t) => {
+  const { check, repoDir, base, head } = candidate(t);
+  const review = (headRefOid) => {
+    const reviewThreads = { nodes: [], pageInfo: { hasNextPage: false } };
+    writeJson(path.join(repoDir, '.stackpowers', 'api.json'), {
+      data: { repository: { pullRequest: { headRefOid, reviewThreads } } },
+    });
+    return check({ url: 'https://github.com/example/project/pull/42', reviewThreads: undefined });
+  };
+  assert.equal(review(head).ready, true);
+  assert.match(fs.readFileSync(path.join(repoDir, '.stackpowers', 'request.txt'), 'utf8'), /api graphql.*headRefOid/);
+  const changed = review(base);
+  assert.equal(changed.ready, false);
+  assert.equal(changed.exitCode, 2);
+  assert.match(changed.blockers.join(' '), /headRefOid/);
 });
