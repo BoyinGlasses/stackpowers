@@ -531,6 +531,7 @@ export function checkFreshness({
   contract = null,
   repoDir = null,
   headSha = null,
+  verifierBaseDir = null,
   verifierPath = null,
   verifierRevision = null,
   owner = null,
@@ -624,7 +625,10 @@ export function checkFreshness({
     }
   }
 
-  mismatches.push(...verifierMismatches({ receipt, contract, repoDir, verifierPath, verifierRevision }));
+  // A detached graph can locate its driver files without supplying a Git candidate.
+  mismatches.push(...verifierMismatches({
+    receipt, contract, repoDir: repoDir || verifierBaseDir, verifierPath, verifierRevision,
+  }));
 
   if (mismatches.length === 0) {
     return { fresh: true, justified: false, mismatches: [], code: null };
