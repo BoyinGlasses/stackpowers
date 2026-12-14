@@ -1,0 +1,80 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { buildContractFixture, gitHeadSha, makeTempDir, makeTempGitRepo, runCmd, runSp, writeJson } from './e2e/_helpers.mjs';
+import { runVerifier } from '../tools/lib/verifier-runner.mjs';
+
+const green = {
+  __typename: 'CheckRun', name: 'test', workflowName: 'CI', status: 'COMPLETED', conclusion: 'SUCCESS',
+  detailsUrl: 'https://github.com/example/project/actions/runs/44/job/222',
+  startedAt: '2026-01-01T00:04:00Z', completedAt: '2026-01-01T00:05:00Z',
+};
+
+function candidate(t) {
+  const repoDir = makeTempGitRepo((dir) => {
+    fs.writeFileSync(path.join(dir, 'verify.mjs'), `import assert from 'node:assert/strict';
+import { escape } from './csv.mjs';
+assert.equal(escape('a"b'), 'a""b');
+`);
+  }, { t });
+  const git = (...args) => {
+    const result = runCmd('git', args, { cwd: repoDir });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const base = gitHeadSha(repoDir);
+  git('checkout', '-b', 'feature');
+  fs.writeFileSync(path.join(repoDir, 'csv.mjs'), `export const escape = s => s.replaceAll('"', '""');\n`);
+  git('add', 'csv.mjs');
+  git('commit', '-m', 'feat: escape quotes');
+  const head = gitHeadSha(repoDir);
+  const contract = buildContractFixture({
+    endpoint: 'merge-ready', verification: { strategy: 'node', driver: 'verify.mjs', require_ci: true },
+  });
+  const state = path.join(repoDir, '.stackpowers');
+  const contractPath = path.join(state, 'contract.json');
+  const outPath = path.join(state, 'receipt.json');
+  writeJson(contractPath, contract);
+  const verification = runVerifier({ repoDir, contract, driverPath: 'verify.mjs', outPath });
+  assert.equal(verification.verdict, 'PASS', verification.error);
+  assert.equal(verification.receipt.artifact.identity, head);
+
+  // Substitute only the forge transport. Run the actual integration CLI, Git and receipt checks.
+  const win = process.platform === 'win32';
+  const gh = path.join(makeTempDir('sp-forge-', { t }), win ? 'gh.cmd' : 'gh');
+  fs.writeFileSync(gh, win ? '@type ".stackpowers\\%1.json"\r\n' : '#!/bin/sh\ncat ".stackpowers/$1.json"\n', { mode: 0o755 });
+  const ciPath = path.join(state, 'ci.json');
+  const check = (pr = {}, ci = {}, command = 'check') => {
+    writeJson(path.join(state, 'pr.json'), {
+      number: 42, state: 'OPEN', isDraft: false, headRefOid: head, baseRefName: 'main',
+      mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED', reviewThreads: [],
+      statusCheckRollup: [green], ...pr,
+    });
+    writeJson(ciPath, { status: 'pass', head_sha: head, checks: ['test'], ...ci });
+    const res = runSp(['integration', command, '--repo', repoDir, '--contract', contractPath, '--receipt', outPath,
+      '--pr', '42', '--gh-bin', gh, '--ci', ciPath, '--json'], { cwd: repoDir });
+    assert.ok(res.json, res.stderr || res.stdout);
+    assert.equal(res.status, res.json.exitCode, res.stdout);
+    return res.json;
+  };
+  return { base, head, check, repoDir, git };
+}
+
+test('E10: a matching SHA cannot hide a conflicting head in the rollup or file', (t) => {
+  const { check, base, head } = candidate(t);
+  const bound = { ...green, commit: { oid: head }, head_sha: head };
+  const passing = check({ statusCheckRollup: [bound] }, { sha: head });
+  assert.equal(passing.ready, true, JSON.stringify(passing.blockers));
+  for (const result of [
+    check({ statusCheckRollup: [{ ...bound, head_sha: base }] }),
+    check({ statusCheckRollup: [{ ...bound, commit_sha: base }] }),
+    check({}, { sha: base }),
+    check({}, { checks: [{ name: 'test', status: 'pass', head_sha: head, commit_sha: base }] }),
+  ]) {
+    assert.equal(result.ready, false, JSON.stringify(result.ci_checks));
+    assert.equal(result.exitCode, 1);
+    assert.equal(result.ci_sha_fresh, false);
+    assert.match(result.blockers.join(' '), /Stale CI/);
+  }
+});

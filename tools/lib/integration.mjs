@@ -60,14 +60,15 @@ function normalizeCheckStatus(raw) {
 
 const CI_SHA_KEYS = ['head_sha', 'commit_sha', 'sha'];
 
-function extractCiSha(obj) {
+function extractCiSha(obj, expectedSha) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { present: false, value: null };
-  for (const key of CI_SHA_KEYS) {
-    if (Object.prototype.hasOwnProperty.call(obj, key) && obj[key] !== undefined && obj[key] !== null) {
-      return { present: true, value: obj[key] };
-    }
+  const values = CI_SHA_KEYS.filter((key) => Object.hasOwn(obj, key)).map((key) => obj[key]);
+  if (obj.commit && Object.hasOwn(obj.commit, 'oid')) values.push(obj.commit.oid);
+  // Keep a mismatch visible through rollup grouping and report evaluation.
+  for (const value of values) {
+    if (isNonEmptyString(expectedSha) && !shasMatch(value, expectedSha)) return { present: true, value };
   }
-  return { present: false, value: null };
+  return { present: values.length > 0, value: values[0] };
 }
 
 function shasMatch(actual, expected) {
@@ -96,7 +97,7 @@ export function evaluateCiStatus(ciData, { expectedSha = null } = {}) {
 
   const rawChecks = Array.isArray(ciData) ? ciData : Array.isArray(ciData.checks) ? ciData.checks : [];
   const topStatus = Array.isArray(ciData) ? null : normalizeCheckStatus(ciData.status);
-  const topShaInfo = extractCiSha(ciData);
+  const topShaInfo = extractCiSha(ciData, expectedSha);
   const ciSha = topShaInfo.present ? topShaInfo.value : null;
   let ciShaFresh = null;
   const staleShaBlockers = [];
@@ -142,7 +143,7 @@ export function evaluateCiStatus(ciData, { expectedSha = null } = {}) {
       else unknownChecks.push(name);
 
       if (isNonEmptyString(expectedSha)) {
-        const itemShaInfo = extractCiSha(item);
+        const itemShaInfo = extractCiSha(item, expectedSha);
         if (itemShaInfo.present) {
           if (!shasMatch(itemShaInfo.value, expectedSha)) {
             ciShaFresh = false;
@@ -341,7 +342,8 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
     if (!isNonEmptyString(name)) {
       return { ok: false, blocked: true, error: 'Blocked (E10): missing GitHub check name or status context.' };
     }
-    const commitOid = item.commit?.oid ?? extractCiSha(item).value ?? headRefOid;
+    const binding = extractCiSha(item, headRefOid);
+    const commitOid = binding.present ? binding.value : headRefOid;
     const workflow = item.workflowName || '';
     const runUrl = String(item.detailsUrl || '').match(/^(https?:\/\/[^/]+\/[^/]+\/[^/]+\/actions\/runs\/\d+)(?:\/|$)/i)?.[1];
     const key = JSON.stringify([item.__typename, workflow, name, commitOid, runUrl || item.detailsUrl || item.targetUrl]);
