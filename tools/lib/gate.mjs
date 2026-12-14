@@ -281,12 +281,23 @@ export function evaluateGate({
     };
   }
 
+  const premise = checkPremiseLoop(history);
+  const lock = premise.blocked ? {
+    code: 'E03_SAME_PREMISE_LOOP',
+    gate: premise.gate,
+    premise: premise.premise,
+    failed_attempts: premise.failed_attempts,
+    message: premise.message,
+  } : null;
+
   if (receipt.verdict === 'FAIL') {
+    const violations = [{ code: 'RECEIPT_FAIL', message: `Evidence receipt verdict is FAIL (${receipt.observed})` }];
+    if (lock) violations.push(lock);
     return {
       verdict: 'FAIL',
       exitCode: 1,
-      action_required: 'repair-and-reverify',
-      violations: [{ code: 'RECEIPT_FAIL', message: `Evidence receipt verdict is FAIL (${receipt.observed})` }],
+      action_required: premise.action_required ?? 'repair-and-reverify',
+      violations,
     };
   }
 
@@ -368,24 +379,8 @@ export function evaluateGate({
     }
   }
 
-  if (history) {
-    const premiseCheck = checkPremiseLoop(history);
-    if (premiseCheck.blocked) {
-      return {
-        verdict: 'BLOCKED',
-        exitCode: 2,
-        action_required: premiseCheck.action_required,
-        violations: [
-          {
-            code: 'E03_SAME_PREMISE_LOOP',
-            gate: premiseCheck.gate,
-            premise: premiseCheck.premise,
-            failed_attempts: premiseCheck.failed_attempts,
-            message: premiseCheck.message,
-          },
-        ],
-      };
-    }
+  if (lock) {
+    return { verdict: 'BLOCKED', exitCode: 2, action_required: premise.action_required, violations: [lock] };
   }
 
   return {

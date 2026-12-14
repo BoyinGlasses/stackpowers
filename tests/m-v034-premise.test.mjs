@@ -1,0 +1,61 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { verifyVariant } from '../fixtures/mini-app-csv/verify/run-verify.mjs';
+import { filterAndExportCsv } from '../fixtures/mini-app-csv/variants/false-green/src/csv-export.mjs';
+import { makeTempDir, readJson, runSp, writeJson } from './e2e/_helpers.mjs';
+
+const failed = { gate: 'csv-cli', premise: 'cli-uses-helper', verdict: 'FAIL' };
+const twice = [{ ...failed, attempt: 1 }, { ...failed, attempt: 2 }];
+const probe = { ...failed, type: 'premise_test' };
+
+test('E03: two failed repairs stop a third patch even with a genuine CSV FAIL receipt', (t) => {
+  const dir = makeTempDir('sp-premise-', { t });
+  const run = verifyVariant({ variant: 'false-green', logDir: dir });
+  assert.equal(run.unitTestPassed, true);
+  assert.equal(run.cliPassed, false);
+  assert.equal(run.receipt.verdict, 'FAIL');
+  assert.match(run.receipt.observed, /CLI CSV mismatch/);
+  const receipt = path.join(dir, 'receipt.json');
+  const history = path.join(dir, 'history.json');
+  writeJson(receipt, run.receipt);
+  const before = fs.readFileSync(receipt);
+  function evaluate(entries) {
+    writeJson(history, entries);
+    const result = runSp(['gate', 'evaluate', '--repo', 'fixtures/mini-app-csv',
+      '--contract', 'fixtures/mini-app-csv/contract.json', '--receipt', receipt,
+      '--base-dir', dir, '--history', history, '--json']);
+    assert.equal(result.status, 1, result.stderr || result.stdout);
+    assert.equal(result.json.verdict, 'FAIL');
+    assert.equal(result.json.violations[0].code, 'RECEIPT_FAIL');
+    assert.match(result.json.violations[0].message, /CLI CSV mismatch/);
+    assert.deepEqual(fs.readFileSync(receipt), before);
+    return result.json;
+  }
+
+  for (const entries of [[failed], [failed, { ...failed, gate: 'unit' }],
+    [failed, { ...failed, premise: 'wrong-arguments' }], [...twice, { ...probe, verdict: 'PASS' }]]) {
+    const ordinary = evaluate(entries);
+    assert.equal(ordinary.action_required, 'repair-and-reverify');
+    assert.equal(ordinary.violations.length, 1);
+  }
+  const stop = evaluate(twice);
+  assert.equal(stop.action_required, 'attack-the-premise');
+  const lock = stop.violations[1];
+  assert.equal(lock.code, 'E03_SAME_PREMISE_LOOP');
+  assert.equal(lock.gate, failed.gate);
+  assert.equal(lock.premise, failed.premise);
+  assert.equal(lock.failed_attempts, 2);
+
+  // Same data and options, different output: test the helper rather than trusting its mocked unit.
+  const rows = readJson(path.join(dir, 'rows.json'));
+  const helper = filterAndExportCsv(rows, { where: 'team=core', columns: ['name', 'note', 'id'] });
+  assert.equal(helper, 'name,note,id\n"Alice, Jr.","Says ""hi""\nline2",1\nCara,"comma,here",3\n');
+  const cli = fs.readFileSync(path.join(dir, 'filtered.csv'), 'utf8');
+  assert.match(cli, /2,Bob,plain,ops/);
+  assert.notEqual(cli, helper);
+  const replan = evaluate([...twice, probe]);
+  assert.equal(replan.action_required, 'discard-false-premise-and-replan');
+  assert.equal(replan.violations[1].code, 'E03_SAME_PREMISE_LOOP');
+});
