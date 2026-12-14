@@ -272,3 +272,35 @@ test('a pinned MERGE_READY target must still exist, not just a same-name tag', (
   git('branch', 'release/now', base);
   assert.equal(sp('graph', 'reconcile').exit, 0);
 });
+
+test('CLI distinguishes a known unlanded head from blocked HEAD or CI evidence', (t) => {
+  const { git, read, write, sp, transition, ciData } = candidate(t);
+  assert.equal(transition('MERGE_READY').exit, 0);
+  const before = read();
+  write('.stackpowers/ci.json', JSON.stringify({ ...ciData, state: 'QUEUED' }));
+  git('symbolic-ref', 'HEAD', 'refs/heads/unborn');
+  const unknown = transition('MERGED');
+  assert.equal(unknown.exit, 2, JSON.stringify(unknown.report));
+  assert.match(unknown.report.error, /valid HEAD/i);
+  assert.equal(read(), before);
+
+  git('symbolic-ref', 'HEAD', 'refs/heads/feature');
+  const unlanded = transition('MERGED');
+  assert.equal(unlanded.exit, 1, JSON.stringify(unlanded.report));
+  assert.match(unlanded.report.error, /E32: .*not included.*main/i);
+  assert.equal(read(), before);
+
+  git('checkout', 'main');
+  git('merge', '--ff-only', 'feature');
+  const queued = transition('MERGED');
+  assert.equal(queued.exit, 2, JSON.stringify(queued.report));
+  assert.equal(queued.report.integration.ci_status, 'pending');
+  assert.equal(read(), before);
+  const missing = sp('task', 'transition', '--id', 'A', '--to', 'MERGED');
+  assert.equal(missing.exit, 2, JSON.stringify(missing.report));
+  assert.equal(missing.report.integration.ci_status, 'unavailable');
+  assert.equal(read(), before);
+
+  write('.stackpowers/ci.json', JSON.stringify(ciData));
+  assert.equal(transition('MERGED').exit, 0);
+});

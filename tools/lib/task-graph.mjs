@@ -1344,17 +1344,21 @@ export function transitionTask({
       requireMergeParent: to === 'MERGE_READY',
       requireCi: !localDagCiOptional,
     });
+    if (to === 'MERGED') {
+      // Check feature -> trunk in the integration repo, not the task worktree.
+      // A CI wait cannot mask known non-inclusion; an unknown HEAD stays blocked.
+      const targetSha = resolveBranchSha(repoDir, trunkRef);
+      const waitWithRefs = intRes.blocked && intRes.head_fresh && branchSha && targetSha;
+      if ((intRes.exitCode === 0 || waitWithRefs) && !isCommitAncestor(repoDir, branchSha, targetSha)) {
+        return reject(1, `E32: Task "${id}" head is not included in trunk "${effectiveTrunk}".`);
+      }
+    }
     if (intRes.exitCode !== 0) {
       return reject(
         intRes.exitCode,
         `Integration gate blocked transition of "${id}" to ${to}: ${intRes.blockers.join('; ') || intRes.status}`,
         { blockers: intRes.blockers, integration: intRes },
       );
-    }
-    // Readiness tests trunk -> feature. Recording MERGED requires the reverse,
-    // in the integration repository, even when the task has its own worktree.
-    if (to === 'MERGED' && !isCommitAncestor(repoDir, branchSha, resolveBranchSha(repoDir, trunkRef))) {
-      return reject(1, `E32: Task "${id}" head is not included in trunk "${effectiveTrunk}".`);
     }
   }
 
