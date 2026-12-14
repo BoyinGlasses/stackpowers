@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { evaluateGateHook } from '../hooks/gate-hook.mjs';
+import { buildCheckpointFromContext } from '../tools/lib/checkpoint.mjs';
 
 const cli = fileURLToPath(new URL('../bin/sp.mjs', import.meta.url));
 const csv = JSON.parse(fs.readFileSync(new URL('../fixtures/mini-app-csv/contract.json', import.meta.url), 'utf8'));
@@ -135,4 +136,58 @@ test('only BLOCKED receipts echo a declared, nonempty task ID', async t => {
   const pass = verify(0);
   assert.equal(pass.verdict, 'PASS');
   assert.equal(Object.hasOwn(pass, 'task_id'), false);
+});
+
+test('resume preserves an old blocker instead of silently assigning it to a new task', t => {
+  const { cwd, file, write, contract, sp } = fixture(t);
+  const git = (...args) => {
+    const run = spawnSync('git', args, { cwd, encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+  };
+  git('init', '-b', 'main');
+  fs.writeFileSync(path.join(cwd, 'input.csv'), 'name\n');
+  git('add', 'input.csv');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'test: seed fixture');
+  const { checkpoint } = sp(0, 'checkpoint', 'save', '--stage', 'BLOCKED', '--next-step', 'Wait for input');
+  const bytes = () => fs.readFileSync(file('checkpoint.json'), 'utf8');
+  const initial = bytes();
+  assert.equal(sp(0, 'checkpoint', 'reconcile').reconciled, true);
+  for (const [change, code] of [
+    [{ revision: 2 }, 'CONTRACT_REVISION_DRIFT'],
+    [{ id: 'other-task' }, 'CONTRACT_ID_DRIFT'],
+    [{ task_id: 'csv-T2' }, 'TASK_ID_DRIFT'],
+  ]) {
+    write('contract.json', { ...contract, ...change });
+    const fresh = buildCheckpointFromContext({ contract: { ...contract, ...change }, existingCheckpoint: checkpoint });
+    assert.equal(fresh.implementation_status.stage, 'proposed');
+    const { drift } = sp(1, 'checkpoint', 'reconcile');
+    assert.ok(drift.some(d => d.code === code));
+    assert.equal(sp(1, 'checkpoint', 'save').saved, false);
+    assert.equal(bytes(), initial);
+  }
+
+  // A legacy unbound record remains readable for manual migration, never current.
+  write('contract.json', contract);
+  delete checkpoint.goal_intent.contract_id;
+  write('checkpoint.json', checkpoint);
+  assert.equal(sp(0, 'checkpoint', 'load').valid, true);
+  assert.ok(sp(1, 'checkpoint', 'reconcile').drift.some(d => d.code === 'CONTRACT_ID_DRIFT'));
+  assert.equal(sp(1, 'checkpoint', 'save').saved, false);
+  assert.equal(bytes(), JSON.stringify(checkpoint));
+  fs.writeFileSync(file('checkpoint.json'), '{');
+  assert.equal(sp(1, 'checkpoint', 'save').saved, false);
+  assert.equal(bytes(), '{');
+});
+
+test('a new checkpoint does not rediscover receipts from the previous revision', t => {
+  const { cwd, write, contract, sp } = fixture(t);
+  writeMissingInputDriver(cwd);
+  sp(2, 'verify', 'run', '--contract', '.stackpowers/contract.json',
+    '--driver', 'verify.mjs', '--out', '.stackpowers/runs/r1/receipt.json');
+  const before = sp(0, 'checkpoint', 'save', '--file', '.stackpowers/r1.json').checkpoint;
+  assert.equal(before.verified_state.items[0].verdict, 'BLOCKED');
+  write('contract.json', { ...contract, revision: 2 });
+  const after = sp(0, 'checkpoint', 'save').checkpoint;
+  assert.deepEqual(after.verified_state.items, []);
+  assert.equal(after.implementation_status.stage, 'proposed');
 });

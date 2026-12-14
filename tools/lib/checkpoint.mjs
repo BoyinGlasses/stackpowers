@@ -816,7 +816,7 @@ export function parseCheckpointMarkdown(markdown) {
   };
 }
 
-function discoverReceiptsInRepo(repoDir) {
+function discoverReceiptsInRepo(repoDir, contract) {
   const runsDir = path.join(path.resolve(repoDir), '.stackpowers', 'runs');
   if (!fs.existsSync(runsDir) || !fs.statSync(runsDir).isDirectory()) return [];
   const items = [];
@@ -827,6 +827,7 @@ function discoverReceiptsInRepo(repoDir) {
     if (!fs.existsSync(receiptPath)) continue;
     try {
       const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+      if (contract && !matchesTaskBinding(receipt, contract)) continue;
       if (
         isNonEmptyString(receipt.scenario) &&
         isNonEmptyString(receipt.command) &&
@@ -861,7 +862,8 @@ export function buildCheckpointFromContext({
   receipts = null,
 } = {}) {
   const git = probeGitState(repoDir);
-  const existing = isPlainObject(existingCheckpoint) ? existingCheckpoint : {};
+  const existing = existingCheckpoint && validateCheckpoint(existingCheckpoint).valid &&
+    (!contract || matchesTaskBinding(existingCheckpoint.goal_intent, contract)) ? existingCheckpoint : {};
 
   const contractAuthority = contract
     ? typeof contract.authority === 'string'
@@ -884,7 +886,7 @@ export function buildCheckpointFromContext({
     : existing.verified_state?.items && Array.isArray(existing.verified_state.items)
       ? existing.verified_state.items
       : repoDir
-        ? discoverReceiptsInRepo(repoDir)
+        ? discoverReceiptsInRepo(repoDir, contract)
         : [];
 
   const defaultFiles = [];
@@ -1024,29 +1026,20 @@ export function saveCheckpoint({
       };
     }
     checkpoint = readCheckpointRaw(inAbs);
-  } else if (contract) {
-    let existing = null;
-    if (fs.existsSync(outAbs)) {
-      try {
-        existing = readCheckpointRaw(outAbs);
-      } catch {
-        existing = null;
-      }
+  } else if (contract || fs.existsSync(outAbs)) {
+    const prior = fs.existsSync(outAbs) ? loadCheckpoint({ filePath: outAbs }) : null;
+    // Never turn an old blocker into a current one by replacing its identity.
+    if (prior && (!prior.valid || (contract && !matchesTaskBinding(prior.checkpoint.goal_intent, contract)))) {
+      const error = 'Checkpoint invalid or not bound to the current task. Preserve it and use a new --file after review.';
+      return {
+        ok: false, valid: false, saved: false, exitCode: 1, file: outAbs, error,
+        errors: prior.valid ? [{ code: 'E08_TASK_BINDING_DRIFT', message: error }] : prior.errors,
+      };
     }
     checkpoint = buildCheckpointFromContext({
       contract,
       repoDir,
-      existingCheckpoint: existing,
-      owner,
-      branch,
-      stage,
-      nextStep,
-    });
-  } else if (fs.existsSync(outAbs)) {
-    const existing = readCheckpointRaw(outAbs);
-    checkpoint = buildCheckpointFromContext({
-      repoDir,
-      existingCheckpoint: existing,
+      existingCheckpoint: prior?.checkpoint,
       owner,
       branch,
       stage,
@@ -1280,7 +1273,7 @@ export function reconcileCheckpoint({
   }
 
   if (contract) {
-    if (cp.goal_intent.contract_id && contract.id && cp.goal_intent.contract_id !== contract.id) {
+    if (!isNonEmptyString(contract.id) || cp.goal_intent.contract_id !== contract.id) {
       drift.push({
         code: 'CONTRACT_ID_DRIFT',
         field: 'goal_intent.contract_id',
@@ -1289,7 +1282,16 @@ export function reconcileCheckpoint({
         message: `Checkpoint contract_id (${cp.goal_intent.contract_id}) != contract.id (${contract.id})`,
       });
     }
-    if (Number.isInteger(contract.revision) && cp.goal_intent.contract_revision !== contract.revision) {
+    if ((contract.task_id !== undefined && !isNonEmptyString(contract.task_id)) || cp.goal_intent.task_id !== contract.task_id) {
+      drift.push({
+        code: 'TASK_ID_DRIFT',
+        field: 'goal_intent.task_id',
+        expected: contract.task_id ?? null,
+        actual: cp.goal_intent.task_id ?? null,
+        message: 'Checkpoint task_id does not match the active task',
+      });
+    }
+    if (!Number.isSafeInteger(contract.revision) || cp.goal_intent.contract_revision !== contract.revision) {
       drift.push({
         code: 'CONTRACT_REVISION_DRIFT',
         field: 'goal_intent.contract_revision',
