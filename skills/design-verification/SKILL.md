@@ -32,6 +32,11 @@ Design, calibrate, execute, and maintain real-product verification that distingu
 - **`regression-verification` (`E20`, `E24`):** Run targeted downstream consumer checks ([blast-radius.md](../../playbooks/blast-radius.md)), reusing unchanged receipts only when SHA/contract/verifier still match.
 - **`performance-verification` (`E18`):** Measure matched representative workloads against a recorded baseline with explicit units (`"unavailable"` for missing telemetry).
 
+## What one run proves (E06, E19)
+From the Stackpowers checkout, run `node fixtures/mini-app-csv/verify/run-verify.mjs --variant false-green --json`. The mocked unit test passes and the export process exits 0, but Bob from `ops` appears in a `team=core` file. The **verifier** must exit 1 for `CLI CSV mismatch`, not because it could not start. Compare the [positive control and persisted bytes](../../playbooks/create-verifier.md#csv-calibration).
+
+A feature map is a list of checks to perform, not a list of results. Bind each claim to the driver, arguments and output that exercised it. Distinct invocations in one map are `BLOCKED` in either order; run each separately. A shared invocation must report all mapped IDs in its top-level JSON `properties` for a full pass. Keep partial evidence `INCONCLUSIVE`. A passing export does not prove a different invocation or an untested library interface.
+
 ## Evidence Receipt & Freshness Rules (`E07`, `E31`)
 - Emit all 14 required fields ([evidence-receipt.json](../../templates/evidence-receipt.json)) bound to exact `git HEAD` SHA, `contract_revision`, and `verifier.revision` via `node bin/sp.mjs evidence create|validate|check-freshness` and `gate evaluate`.
 - Any new commit, rebase, or config change invalidates prior receipts unless a valid `equivalence_justification` is recorded (`E07`).
