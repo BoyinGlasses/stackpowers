@@ -29,6 +29,29 @@ Take an implemented pull request or branch through CI checks, review feedback tr
 5. **Re-verify at current `HEAD` (`sp verify run`, `sp evidence check-freshness`, `sp gate evaluate`):** Re-run real-product verification (`E06`), issue a fresh 14-field receipt anchored to the updated `HEAD` SHA (`E07`), and validate scope (`sp scope review`) and gates (`sp gate evaluate`).
 6. **Finish or integrate stack (`finish-work`, `E13`):** Invoke [finish-work](../skills/finish-work/SKILL.md) (or [Ship PR Stack](ship-pr-stack.md) for dependent stacks). Stop at `accepted` / `merge-ready`, or merge via [Forge Integration](../integrations/forge-github-gitlab.md) only when `merged` is explicitly authorized (`allow_merge === true`), then run `sp integration audit --merge-sha <sha>`.
 
+## Landing proof conflicts (E13, E32)
+
+An open PR can be ready while its head is still one commit ahead of the target. Check [conflicting PR evidence](../skills/finish-work/SKILL.md#conflicting-pr-evidence-e10-e26) first. A local graph records Git inclusion, not publication on a forge.
+
+| Observations | Decision |
+| --- | --- |
+| Green file but live CI is red, missing required checks, or for a different head | Do not advance. Resolve the live failure or obtain the missing evidence for this head. |
+| Checks pass but authority stops at `merge-ready` | Stop there. Neither an approved review nor a queue entry grants merge authority. |
+| Target is an ancestor of the candidate; the reverse is false | At most `MERGE_READY`. A merge request, queue acknowledgement, preview ref or successful command is not inclusion. |
+| Candidate, target or declared integration branch conflicts with the readiness record | Hold the transition. Confirm the intended branch, reverify the changed candidate and repeat readiness. Do not edit the recorded pins. |
+| Authorized fast-forward or merge commit includes the exact verified candidate on the intended branch | Audit that candidate, record `MERGED` and reconcile. Later target commits and source deletion do not invalidate that ancestry. |
+| Squash or rebase changed the commit ID | Matching file trees alone do not prove landing. Require a trusted provider record binding the original head and target to the actual landed commit, then verify that commit on the target. The local graph cannot infer this mapping from a CI file. Leave the original head unconfirmed. |
+
+For a local merge into `main`, use the full verified **candidate** SHA, not the current checkout or an unrelated merge commit:
+
+```sh
+sp integration audit --repo . --trunk refs/heads/main --merge-sha <candidate-sha> --contract <contract> --receipt <receipt> --json
+sp task transition --repo . --id <task> --to MERGED --trunk refs/heads/main --ci <ci-report> --json
+sp graph reconcile --repo . --json
+```
+
+Run each step only after the previous one succeeds. A bare branch name means a local branch, never a same-name tag. For a remote-tracking target use the full ref (for example, `refs/remotes/origin/main`) and verify it is current before making a remote claim.
+
 ## Scope & Non-Duplication Boundaries
 - Completion and shipping mechanics live in [finish-work](../skills/finish-work/SKILL.md); feedback verification lives in [review-work](../skills/review-work/SKILL.md); narrow repair mechanics live in [execute-work](../skills/execute-work/SKILL.md).
 - Do not bundle unrelated refactoring (`E02`, `E29`); defer out-of-scope cleanup to `.stackpowers/deferred-work.md` ([deferred-work.md](../templates/deferred-work.md)).
