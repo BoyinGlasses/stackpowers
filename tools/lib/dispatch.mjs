@@ -675,7 +675,8 @@ export function parseReviewVerdictFromText(text) {
     preface = raw.slice(0, marker.index);
     decision = { verdict: marker[1] };
   } else {
-    const fence = raw.match(/(?:^|\n)[ \t]*```(?:json)?\s*([\s\S]*?)```$/i);
+    // A preceding code sample is not part of the terminal decision.
+    const fence = raw.match(/(?:^|\n)[ \t]*```(?:json)?\s*(\{(?:(?!\n[ \t]*```)[\s\S])*\})\s*```$/i);
     try {
       if (fence) preface = raw.slice(0, fence.index);
       decision = JSON.parse(fence ? fence[1] : raw);

@@ -212,6 +212,8 @@ for (const [scenario, text, verdict, state] of [
   ['legacy blocker', '- Blocker: Wrong total\nVERDICT: PASS', 'INCONCLUSIVE', 'NEEDS_DECISION'],
   ['lens blocker', '## Correctness\nBlockers: Wrong total\n' + fenced, 'INCONCLUSIVE', 'NEEDS_DECISION'],
   ['structured approval', '## Correctness\nPASS\n' + fenced, 'PASS', 'ACCEPTED'],
+  ['reproduction then approval', '```sh\nnode verify.mjs\n```\n' + fenced, 'PASS', 'ACCEPTED'],
+  ['quoted approval then structured rejection', fenced + '\n```json\n{"verdict":"FAIL"}\n```', 'FAIL', 'NEEDS_FIX'],
   ['legacy approval', 'Blockers: none\nVERDICT: PASS', 'PASS', 'ACCEPTED'],
 ]) {
   test('review decision reaches the graph: ' + scenario, async (t) => {
