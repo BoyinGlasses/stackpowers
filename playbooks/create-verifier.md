@@ -21,7 +21,9 @@ Establish a deterministic, calibrated verification harness (`feature-map.json` +
 4. **Implement deterministic `T0` driver (`E21`):** Build a zero-LLM command script emitting structured pass/fail status, expected vs observed output, and disk log artifacts.
 5. **Calibrate against positive and negative controls (`E04`, `E19`, `E31`):**
    - Run against valid baseline/implementation -> expect `PASS`.
-   - The same driver must reject a broken variant. With `sp verify run --driver <path> --negative-control <path>`, the **combined** run passes only when the positive passes and the driver catches the defect on the second invocation. Read the target from `SP_NEGATIVE_CONTROL_PATH` or the appended argument. Emit JSON `{"verdict":"FAIL","observed":"…"}` and exit 1 for the intended mismatch. Native Node assertion failures are also accepted; inspect the assertion. A bare exit 1 or setup crash is not proof. A driver that passes on broken input fails calibration.
+   - Use `sp verify run --driver <path> --negative-control <path>`. The **combined** run passes only when the positive passes and the same driver rejects the broken input. A driver that passes on both fails calibration.
+   - Supply a readable file inside `--repo` when set. `SP_NEGATIVE_CONTROL_PATH` holds its absolute path. The appended argument is the same path for data, or a file URL for Node module targets (`.js`, `.mjs`, `.cjs`) so imports do not depend on the driver's directory.
+   - For the intended mismatch, emit JSON `{"verdict":"FAIL","observed":"…"}` and exit 1. Legacy Node value comparisons such as `assert.strictEqual` are also recognized. Inspect the observation or comparison: a bare exit 1, setup crash or generic `assert.ok` failure is not proof.
 6. **Emit and validate 14-field receipt (`E07`):** Record [evidence-receipt.json](../templates/evidence-receipt.json) via `node bin/sp.mjs evidence create` and `node bin/sp.mjs evidence validate`, binding current `HEAD` SHA, `contract_revision`, and `verifier.revision`.
 
 ## CSV calibration
