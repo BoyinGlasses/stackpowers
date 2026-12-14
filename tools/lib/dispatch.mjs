@@ -554,7 +554,7 @@ export function resolveActor({
       continue;
     }
 
-    if (independentRequired && roleKey === 'reviewer' && forbiddenSet.has(candidateId.toLowerCase())) {
+    if (independentRequired && roleKey === 'reviewer' && forbiddenSet.has(candidateId.trim().toLowerCase())) {
       rejected.push({ actor_id: candidateId, code: 'E05_SELF_APPROVAL', reason: 'Actor served as worker/owner/orchestrator on this task' });
       continue;
     }
@@ -643,6 +643,39 @@ export function killProcessTree(pid) {
   }
 }
 
+function hasNegativeReview(text) {
+  let fence = '';
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (fence) {
+      if (line === fence) fence = '';
+      continue;
+    }
+    if (line.startsWith('>')) continue;
+    const opening = line.match(/^(?:`{3,}|~{3,})/);
+    if (opening) {
+      fence = opening[0];
+      continue;
+    }
+
+    const statement = line.replace(/^(?:[-+*]|\d+[.)])\s+/, '').replace(/[*_`]/g, '').trim();
+    if (/^(?:#{1,6}\s+.*?[:=–—-]\s*)?(?:FAIL|BLOCKED|INCONCLUSIVE)(?:$|\s*[:;.=–—-])/i.test(statement)) return true;
+    const label = statement.match(/(?:\bblockers?\s*[:=–—-]|\[blockers?\])(.*)$/i);
+    if (label && !/^(?:none|0|\[\s*\])\.?$/i.test(label[1].trim())) return true;
+  }
+  return Boolean(fence); // Never approve a marker inside an unfinished sample.
+}
+
+function conflictingApproval(raw, decision, preface) {
+  // JSON.parse keeps only the last duplicate key. Count declarations in the
+  // original reply, including escaped field names and quoted decisions.
+  const source = raw.replace(/\\u([0-9a-f]{4})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+  const verdicts = source.match(/"verdict"\s*:|\bVERDICT\s*[:=]/gi);
+  const blockers = source.match(/"blockers?"\s*:/gi) || [];
+  if (verdicts?.length !== 1 || blockers.length !== Number(Object.hasOwn(decision, 'blockers'))) return true;
+  return hasNegativeReview(preface) || (typeof decision.summary === 'string' && hasNegativeReview(decision.summary));
+}
+
 export function parseReviewVerdictFromText(text) {
   const raw = String(text || '').trim();
   if (!raw) return { verdict: 'INCONCLUSIVE', blockers: [], summary: 'Empty reviewer output' };
@@ -652,11 +685,15 @@ export function parseReviewVerdictFromText(text) {
   const unknown = { verdict: 'INCONCLUSIVE', blockers: [], summary: raw.slice(0, 300) };
   const marker = raw.match(/(?:^|\n)[ \t]*VERDICT[ \t]*[:=][ \t]*(PASS|FAIL|INCONCLUSIVE|BLOCKED)$/i);
   let decision;
+  let preface = '';
   if (marker) {
+    preface = raw.slice(0, marker.index);
     decision = { verdict: marker[1] };
   } else {
-    const fence = raw.match(/(?:^|\n)[ \t]*```(?:json)?\s*([\s\S]*?)```$/i);
+    // A preceding code sample is not part of the terminal decision.
+    const fence = raw.match(/(?:^|\n)[ \t]*```(?:json)?\s*(\{(?:(?!\n[ \t]*```)[\s\S])*\})\s*```$/i);
     try {
+      if (fence) preface = raw.slice(0, fence.index);
       decision = JSON.parse(fence ? fence[1] : raw);
     } catch {
       return unknown;
@@ -667,8 +704,7 @@ export function parseReviewVerdictFromText(text) {
   if (!['PASS', 'FAIL', 'INCONCLUSIVE', 'BLOCKED'].includes(verdict)) return unknown;
   const { blockers = [], summary } = decision;
   if (verdict === 'PASS') {
-    const declarations = raw.match(/"verdict"\s*:|\bVERDICT\s*[:=]/gi);
-    if (declarations?.length !== 1 || !Array.isArray(blockers) || blockers.length) {
+    if (!Array.isArray(blockers) || blockers.length || conflictingApproval(raw, decision, preface)) {
       return { ...unknown, blockers: Array.isArray(blockers) ? blockers : [] };
     }
   }
@@ -721,6 +757,7 @@ function writeLiveStatusSafe(liveStatusPath, payload) {
 }
 
 function spawnMonitoredCli({
+  reviewer,
   command,
   args,
   cwd,
@@ -800,11 +837,70 @@ function spawnMonitoredCli({
     process.once('SIGINT', onSignal);
     process.once('SIGTERM', onSignal);
 
+    // Provisional text is only meaningful within its own complete turn.
+    // Keep the plain legacy format separate from event streams.
+    let hasEvents = false;
+    let invalidStream = false;
+    let pendingResult = false;
+    let resultSeen = false;
+    let reviewTurnId;
+    const hasDecision = (text) => isNonEmptyString(text) &&
+      (/"verdict"\s*:|\bVERDICT\s*[:=]/i.test(text) || hasNegativeReview(text));
+    const observeReview = (ev) => {
+      if (!isNonEmptyString(ev?.type)) {
+        invalidStream = true;
+        return;
+      }
+      hasEvents = true;
+      const failed = typeof ev.status === 'string' && /^(?:failed|error)$/i.test(ev.status.trim());
+      if (ev.is_error || ev.type === 'error' || ev.type === 'turn.failed' ||
+          /^error(?:_|$)/i.test(ev.subtype)) invalidStream = true;
+
+      if (harness === 'claude' || harness === 'agy') {
+        if (ev.type === 'result' || (harness === 'agy' && ev.type === 'step_finish')) {
+          const payload = harness === 'agy' && typeof ev.result !== 'string' ? ev.text : ev.result;
+          pendingResult = !isNonEmptyString(payload);
+          if (failed || resultSeen || (ev.type === 'result' && pendingResult)) invalidStream = true;
+          resultSeen = ev.type === 'result' || hasDecision(payload);
+        } else if (['assistant', 'turn', 'step_start'].includes(ev.type)) {
+          if (resultSeen) invalidStream = true;
+          pendingResult = true;
+        }
+        return;
+      }
+
+      const turn = harness === 'codex';
+      const message = turn ? ev.type === 'item.completed' && ev.item?.type === 'agent_message' : ev.type === 'text';
+      if (turn && (ev.type === 'turn.started' || ev.type === 'turn.completed' || message)) {
+        if (ev.type === 'turn.started') reviewTurnId = undefined;
+        if (isNonEmptyString(ev.turn_id) || Number.isSafeInteger(ev.turn_id)) {
+          if (reviewTurnId !== undefined && reviewTurnId !== ev.turn_id) invalidStream = true;
+          reviewTurnId = ev.turn_id;
+        }
+      }
+      if (ev.type === (turn ? 'turn.started' : 'step_start')) {
+        if (pendingResult || hasDecision(finalMessage)) invalidStream = true;
+        finalMessage = '';
+        pendingResult = true;
+      } else if (ev.type === (turn ? 'turn.completed' : 'step_finish')) {
+        if (failed || !pendingResult) invalidStream = true;
+        pendingResult = false;
+      } else if (message) {
+        const payload = turn ? ev.item.text : ev.part?.text;
+        if (!pendingResult || !isNonEmptyString(payload) || hasDecision(finalMessage)) invalidStream = true;
+      }
+    };
+
     const processJsonLine = (trimmed) => {
-      if (!trimmed.startsWith('{')) return;
+      if (!trimmed) return;
+      if (!trimmed.startsWith('{')) {
+        if (reviewer) observeReview(null);
+        return;
+      }
       const prevTurns = turns;
       try {
         const ev = JSON.parse(trimmed);
+        if (reviewer) observeReview(ev);
         if (harness === 'opencode') {
           if (ev.type === 'step_start') {
             turns++;
@@ -926,7 +1022,7 @@ function spawnMonitoredCli({
           emitProgress(turns > prevTurns ? `turn:${turns}` : String(ev.type), turns > prevTurns);
         }
       } catch {
-        // non-JSON output line
+        if (reviewer) observeReview(null);
       }
     };
 
@@ -965,7 +1061,8 @@ function spawnMonitoredCli({
       if (lineRemainder.trim()) processJsonLine(lineRemainder.trim());
       const durationMs = Math.max(0, Date.now() - startedAt);
       const combinedErr = `${infraErrorDetail || ''}\n${stderrBuf}`.trim();
-      const message = sanitizeSecrets(finalMessage || stdoutBuf.slice(-1000));
+      const incomplete = reviewer && hasEvents && (invalidStream || pendingResult || !finalMessage);
+      const message = incomplete ? 'Incomplete or ambiguous review stream' : sanitizeSecrets(finalMessage || stdoutBuf.slice(-1000));
       const truncated = message.length > 3000 || (!finalMessage && stdoutBuf.length > 1000);
 
       let status = 'ok';
@@ -998,6 +1095,7 @@ function spawnMonitoredCli({
 }
 
 async function runSingleAttempt({
+  role,
   actor,
   cwd,
   briefPath,
@@ -1104,6 +1202,7 @@ async function runSingleAttempt({
       env,
       stdinText: null,
       harness: 'opencode',
+      reviewer: role === 'reviewer',
       timeoutSec: actor.timeout_sec || 900,
       stallTimeoutSec: actor.stall_timeout_sec || 180,
       maxTurns: actor.max_turns || 60,
@@ -1133,6 +1232,7 @@ async function runSingleAttempt({
       env,
       stdinText: briefText,
       harness: 'codex',
+      reviewer: role === 'reviewer',
       timeoutSec: actor.timeout_sec || 600,
       stallTimeoutSec: actor.stall_timeout_sec || 180,
       maxTurns: actor.max_turns || 60,
@@ -1161,6 +1261,7 @@ async function runSingleAttempt({
       env,
       stdinText: briefText,
       harness: 'claude',
+      reviewer: role === 'reviewer',
       timeoutSec: actor.timeout_sec || 900,
       stallTimeoutSec: actor.stall_timeout_sec || 180,
       maxTurns: actor.max_turns || 60,
@@ -1189,6 +1290,7 @@ async function runSingleAttempt({
       env,
       stdinText: briefText,
       harness: 'agy',
+      reviewer: role === 'reviewer',
       timeoutSec: actor.timeout_sec || 900,
       stallTimeoutSec: actor.stall_timeout_sec || 180,
       maxTurns: actor.max_turns || 60,
@@ -1327,6 +1429,7 @@ export async function executeDispatch({
   }
 
   const primaryRes = await runSingleAttempt({
+    role,
     actor,
     cwd,
     briefPath,
@@ -1366,6 +1469,7 @@ export async function executeDispatch({
   if (primaryRes.status === 'infra_failed' && isNonEmptyString(actor.fallback_model) && actor.fallback_model !== actor.model) {
     const fbDispatchId = `${effectiveDispatchId}-fb`;
     const fbRes = await runSingleAttempt({
+      role,
       actor,
       cwd,
       briefPath,

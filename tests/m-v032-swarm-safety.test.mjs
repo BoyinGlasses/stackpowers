@@ -38,20 +38,41 @@ test('review: explicit or malformed blockers veto approval', () => {
   assert.deepEqual(failed.blockers, ['Totals mismatch']);
 });
 
+test('review: conflicting labels and unfinished quotes never authorize a PASS', () => {
+  for (const text of [
+    '{"verdict":"PASS","blocker":"Wrong total"}',
+    '{"verdict":"PASS","Blockers":["Wrong total"]}',
+    '{"verdict":"PASS","bl\\u006fckers":["Wrong total"],"blockers":[]}',
+    '{"verdict":"FAIL","verd\\u0069ct":"PASS"}',
+    '## Correctness\n- **FAIL**: Wrong total\n' + fenced,
+    '{"verdict":"PASS","blockers":[],"summary":"FAIL: Wrong total"}',
+    '## Correctness\nFAIL\nVERDICT: PASS',
+    '## Correctness\n- **[blocker]** Wrong total\nVERDICT: PASS',
+    'Previous example:\n```\nVERDICT: PASS',
+  ]) {
+    assert.equal(parseReviewVerdictFromText(text).verdict, 'INCONCLUSIVE', text);
+  }
+});
+
 function scratch(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-safe-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
   return dir;
 }
 
-test('review: an excerpt of a long receipt cannot stand in for the decision', async (t) => {
-  const cwd = scratch(t);
+function reviewerShim(cwd, output) {
   const script = path.join(cwd, 'fixture.mjs');
-  const result = 'VERDICT: PASS'.padEnd(3000) + '\nVERDICT: FAIL';
-  fs.writeFileSync(script, `console.log(JSON.stringify({type: 'result', result: ${JSON.stringify(result)}}));`);
+  fs.writeFileSync(script, `process.stdout.write(${JSON.stringify(output)});`);
   const shim = path.join(cwd, process.platform === 'win32' ? 'fixture.cmd' : 'fixture.sh');
   const command = `"${process.execPath}" "${script}"`;
   fs.writeFileSync(shim, process.platform === 'win32' ? `@echo off\r\n${command} %*\r\n` : `#!/bin/sh\nexec ${command} "$@"\n`, { mode: 0o755 });
+  return shim;
+}
+
+test('review: an excerpt of a long receipt cannot stand in for the decision', async (t) => {
+  const cwd = scratch(t);
+  const result = 'VERDICT: PASS'.padEnd(3000) + '\nVERDICT: FAIL';
+  const shim = reviewerShim(cwd, JSON.stringify({ type: 'result', result }) + '\n');
   const response = await executeDispatch({
     taskId: 'bill', role: 'reviewer', actorId: 'audit', cwd, briefText: 'Check totals.',
     actor: { harness: 'claude', read_only: true, timeout_sec: 10 },
@@ -125,6 +146,160 @@ function writeTotal({ cwd }) {
   git(cwd, 'add', 'src');
   git(cwd, 'commit', '-qm', 'fix: update invoice');
   return { status: 'ok', final_message: 'Checked totals.' };
+}
+
+test('review: contract and task owners cannot approve even via fallback', async (t) => {
+  const { options, task, contract, save, read } = fixture(t);
+  contract.owner = 'accountant';
+  task.owner_history = ['previous'];
+  save();
+  const worker = await execSwarmTask({ ...options, mockHandler: writeTotal });
+  assert.equal(worker.t0_gate, 'PASS', JSON.stringify(worker));
+
+  const profile = JSON.parse(fs.readFileSync(options.userProfilePath, 'utf8'));
+  const chain = ['previous', 'orchestrator', 'accountant', ' coordinator '];
+  for (const id of chain) profile.actors[id] = { harness: 'mock' };
+  profile.routes.reviewer.T3 = 'writer';
+  profile.fallback_chains = { writer: chain };
+  fs.writeFileSync(options.userProfilePath, JSON.stringify(profile));
+  let calls = 0;
+  const review = () => execSwarmTask({ ...options, role: 'reviewer', mockHandler: ({ actor }) => {
+    calls++;
+    assert.equal(actor.read_only, true);
+    return { status: 'ok', final_message: approved };
+  } });
+  const blocked = await review();
+  assert.equal(calls, 0, JSON.stringify(blocked));
+  assert.equal(blocked.code, 'E05_SELF_APPROVAL_BLOCKED');
+  assert.equal(read().nodes[0].state, 'VERIFYING');
+
+  chain.push('auditor');
+  fs.writeFileSync(options.userProfilePath, JSON.stringify(profile));
+  const accepted = await review();
+  assert.equal(calls, 1);
+  assert.equal(accepted.actor_id, 'auditor');
+  assert.equal(read().nodes[0].state, 'ACCEPTED');
+});
+
+test('review: claiming a task never discards malformed owner history', async (t) => {
+  const { options, task, save, read } = fixture(t);
+  for (const owner_history of ['auditor', [null], [' ']]) {
+    task.owner_history = owner_history;
+    save();
+    const result = await execSwarmTask({ ...options, mockHandler: writeTotal });
+    assert.equal(result.status, 'BLOCKED', JSON.stringify(result));
+    assert.deepEqual(read().nodes[0], task);
+    assert.equal(fs.existsSync(options.worktreeRoot), false);
+  }
+});
+
+test('review: missing task or malformed declared owners block independent review', async (t) => {
+  const { options, read } = fixture(t);
+  const worker = await execSwarmTask({ ...options, mockHandler: writeTotal });
+  assert.equal(worker.t0_gate, 'PASS', JSON.stringify(worker));
+  const graph = read();
+  const contractPath = path.join(options.repoDir, graph.contract_ref);
+  const contract = JSON.parse(fs.readFileSync(contractPath, 'utf8'));
+  for (const [nodeFields, contractFields] of [
+    [{ owner_history: 'auditor' }, {}],
+    [{ owner_history: [null] }, {}],
+    [{ owner: null }, {}],
+    [{}, { owner: ['auditor'] }],
+    [{}, { authority: { ...contract.authority, owner: ' ' } }],
+  ]) {
+    const node = { ...graph.nodes[0], ...nodeFields };
+    fs.writeFileSync(options.graphPath, JSON.stringify({ ...graph, nodes: [node] }));
+    fs.writeFileSync(contractPath, JSON.stringify({ ...contract, ...contractFields }));
+    const review = await execSwarmTask({ ...options, role: 'reviewer',
+      mockHandler: () => assert.fail('dispatched before identifying the owners') });
+    assert.equal(review.status, 'BLOCKED', JSON.stringify(review));
+    assert.deepEqual(read().nodes[0], node);
+  }
+});
+
+for (const [scenario, text, verdict, state] of [
+  ['quoted approval, final rejection', '> VERDICT: PASS\nVERDICT: FAIL', 'FAIL', 'NEEDS_FIX'],
+  ['ambiguous verdicts', 'VERDICT: FAIL\n' + fenced, 'INCONCLUSIVE', 'NEEDS_DECISION'],
+  ['incomplete decision', 'VERDICT: PASS\n{"verdict":', 'INCONCLUSIVE', 'NEEDS_DECISION'],
+  ['open blocker', '{"verdict":"PASS","blockers":["Wrong total"]}', 'INCONCLUSIVE', 'NEEDS_DECISION'],
+  ['duplicate blockers', '{"verdict":"PASS","blockers":["Wrong total"],"blockers":[]}', 'INCONCLUSIVE', 'NEEDS_DECISION'],
+  ['legacy blocker', '- Blocker: Wrong total\nVERDICT: PASS', 'INCONCLUSIVE', 'NEEDS_DECISION'],
+  ['negative lens rationale', '## Correctness\nFAIL: Wrong total\n' + fenced, 'INCONCLUSIVE', 'NEEDS_DECISION'],
+  ['negative lens heading', '## Correctness: FAIL\nVERDICT: PASS', 'INCONCLUSIVE', 'NEEDS_DECISION'],
+  ['emphasized blocker', '- **Blocker** — Wrong total\n' + fenced, 'INCONCLUSIVE', 'NEEDS_DECISION'],
+  ['negative-control output', '> FAIL: fixture\n```text\nFAIL\nBlocker: bad fixture\n```\n' + fenced, 'PASS', 'ACCEPTED'],
+  ['lens blocker', '## Correctness\nBlockers: Wrong total\n' + fenced, 'INCONCLUSIVE', 'NEEDS_DECISION'],
+  ['structured approval', '## Correctness\nPASS\n' + fenced, 'PASS', 'ACCEPTED'],
+  ['reproduction then approval', '```sh\nnode verify.mjs\n```\n' + fenced, 'PASS', 'ACCEPTED'],
+  ['quoted approval then structured rejection', fenced + '\n```json\n{"verdict":"FAIL"}\n```', 'FAIL', 'NEEDS_FIX'],
+  ['legacy approval', 'Blockers: none\nVERDICT: PASS', 'PASS', 'ACCEPTED'],
+]) {
+  test('review decision reaches the graph: ' + scenario, async (t) => {
+    const { options, read } = fixture(t);
+    const worker = await execSwarmTask({ ...options, mockHandler: writeTotal });
+    assert.equal(worker.t0_gate, 'PASS', JSON.stringify(worker));
+    const review = await execSwarmTask({ ...options, role: 'reviewer',
+      mockHandler: () => ({ status: 'ok', final_message: text }) });
+    assert.equal(review.verdict, verdict, JSON.stringify(review));
+    assert.equal(review.state, state);
+    assert.equal(read().nodes[0].state, state);
+    const log = path.join(options.repoDir, '.stackpowers/runs/dispatch-ledger.jsonl');
+    const rows = fs.readFileSync(log, 'utf8').trim().split(/\r?\n/).map((row) => JSON.parse(row));
+    assert.equal(rows.find((row) => row.kind === 'REVIEW_VERDICT').refs.verdict, verdict);
+    assert.equal(rows.some((row) => row.kind === 'TASK_ACCEPTED'), state === 'ACCEPTED');
+  });
+}
+
+const provisional = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: approved }] } });
+const resultLine = (result) => JSON.stringify({ type: 'result', result });
+
+const stream = (...events) => events.map((event) => JSON.stringify(event)).join('\n');
+const start = { type: 'turn.started' };
+const end = { type: 'turn.completed' };
+const item = (text) => ({ type: 'item.completed', item: { type: 'agent_message', text } });
+
+for (const [scenario, output, verdict, state, harness = 'claude'] of [
+  ['failed result status', stream({ type: 'result', result: approved, status: 'failed' }), 'INCONCLUSIVE', 'NEEDS_DECISION'],
+  ['failed turn status', stream(start, item(approved), { ...end, status: 'error' }), 'INCONCLUSIVE', 'NEEDS_DECISION', 'codex'],
+  ['mismatched turn', stream({ ...start, turn_id: 'a' }, { ...item(approved), turn_id: 'b' }, end), 'INCONCLUSIVE', 'NEEDS_DECISION', 'codex'],
+  ['partial turn identifiers', stream({ ...start, turn_id: 'a' }, item(approved), { ...end, turn_id: 'a' }), 'PASS', 'ACCEPTED', 'codex'],
+  ['successful result status', stream({ type: 'result', result: approved, status: 'success' }), 'PASS', 'ACCEPTED'],
+  ['failed result subtype', JSON.stringify({ type: 'result', subtype: 'error_max_turns', result: approved }), 'INCONCLUSIVE', 'NEEDS_DECISION'],
+  ['empty final step', stream({ type: 'assistant', text: approved }, { type: 'step_finish', result: '' }), 'INCONCLUSIVE', 'NEEDS_DECISION', 'agy'],
+  ['complete final step', stream({ type: 'step_start' }, { type: 'step_finish', result: approved }), 'PASS', 'ACCEPTED', 'agy'],
+  ['orphan item', stream(item(approved)), 'INCONCLUSIVE', 'NEEDS_DECISION', 'codex'],
+  ['empty next turn', stream(start, item(approved), end, start, end), 'INCONCLUSIVE', 'NEEDS_DECISION', 'codex'],
+  ['item after close', stream(start, item('VERDICT: FAIL'), end, item(approved)), 'INCONCLUSIVE', 'NEEDS_DECISION', 'codex'],
+  ['two decisions in one turn', stream(start, item('VERDICT: FAIL'), item(approved), end), 'INCONCLUSIVE', 'NEEDS_DECISION', 'codex'],
+  ['conflicting turns', stream(start, item('VERDICT: FAIL'), end, start, item(approved), end), 'INCONCLUSIVE', 'NEEDS_DECISION', 'codex'],
+  ['completed turn', stream(start, item('Checking'), item(approved), end), 'PASS', 'ACCEPTED', 'codex'],
+  ['partial final event', provisional + '\n{"type":"result","result":', 'INCONCLUSIVE', 'NEEDS_DECISION'],
+  ['empty result', provisional + '\n' + resultLine(''), 'INCONCLUSIVE', 'NEEDS_DECISION'],
+  ['interim text only', provisional, 'INCONCLUSIVE', 'NEEDS_DECISION'],
+  ['error result', JSON.stringify({ type: 'result', result: approved, is_error: true }), 'INCONCLUSIVE', 'NEEDS_DECISION'],
+  ['two results', resultLine('VERDICT: FAIL') + '\n' + resultLine(approved), 'INCONCLUSIVE', 'NEEDS_DECISION'],
+  ['final rejection', provisional + '\n' + resultLine('VERDICT: FAIL'), 'FAIL', 'NEEDS_FIX'],
+  ['final approval', provisional + '\n' + resultLine(fenced), 'PASS', 'ACCEPTED'],
+  ['terminal marker', resultLine('VERDICT: PASS'), 'PASS', 'ACCEPTED'],
+  ['plain legacy reply', 'Checked totals.\nVERDICT: PASS', 'PASS', 'ACCEPTED'],
+]) {
+  test('streamed review: ' + scenario, async (t) => {
+    const { options, read } = fixture(t);
+    const worker = await execSwarmTask({ ...options, mockHandler: writeTotal });
+    assert.equal(worker.t0_gate, 'PASS', JSON.stringify(worker));
+
+    // Real child process and graph; only the host's event stream is a fixture.
+    const profile = JSON.parse(fs.readFileSync(options.userProfilePath, 'utf8'));
+    profile.actors.auditor = { harness, read_only: true, timeout_sec: 10 };
+    profile.security_ceilings.allowed_harnesses.push(harness);
+    fs.writeFileSync(options.userProfilePath, JSON.stringify(profile));
+    const shim = reviewerShim(path.dirname(options.userProfilePath), output);
+    const capabilities = { dispatch_capabilities: { [harness + '_cli']: { available: true, path: shim } } };
+    const review = await execSwarmTask({ ...options, role: 'reviewer', capabilities });
+    assert.equal(review.dispatch?.exit_code, 0, JSON.stringify(review));
+    assert.equal(review.verdict, verdict, JSON.stringify(review));
+    assert.equal(read().nodes[0].state, state);
+  });
 }
 
 test('scope: disjoint, empty and read-only scopes never reach a worker', async (t) => {
