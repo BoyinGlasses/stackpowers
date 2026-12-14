@@ -54,14 +54,23 @@ function isNonEmptyString(val) {
   return typeof val === 'string' && val.trim().length > 0;
 }
 
-function resolveGitRefSha(repoDir, ref) {
-  if (!repoDir || !isNonEmptyString(ref)) return null;
-  const trimmed = ref.trim();
-  if (trimmed.startsWith('-')) return null;
+// Only branch refs can be integration targets. Resolve with show-ref --verify:
+// rev-parse can select a tag ahead of the same-named branch or expand a revision.
+export function canonicalTrunkRef(trunk) {
+  if (!isNonEmptyString(trunk)) return null;
+  const name = trunk.trim();
+  const ref = name.startsWith('refs/') ? name : `refs/heads/${name}`;
+  if (!/^refs\/(?:heads|remotes\/[^/]+)\/[^/-]/.test(ref) ||
+      /\/HEAD$|[\s~^:]|@\{|\.\./.test(ref) || /^(?:[\da-f]{40}|[\da-f]{64})$/i.test(name)) return null;
+  return ref;
+}
+
+function resolveBranchSha(repoDir, ref) {
+  if (!repoDir || !ref) return null;
   try {
     const out = execFileSync(
       'git',
-      ['-C', repoDir, 'rev-parse', '--verify', '--quiet', `${trimmed}^{commit}`],
+      ['-C', repoDir, 'show-ref', '--verify', '--hash', ref],
       { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 3000, shell: false },
     ).trim();
     return out || null;
@@ -1150,33 +1159,23 @@ export function transitionTask({
       ? workingGraph.integration_branch.trim()
       : 'main';
 
+  const shipping = to === 'MERGE_READY' || to === 'MERGED';
+  const trunkRef = shipping ? canonicalTrunkRef(effectiveTrunk) : null;
+  const trunkSha = resolveBranchSha(effectiveRepoDir, trunkRef);
   let branchSha = null;
   let recoveredDeletedMergedBranch = false;
   if (effectiveRepoDir && isNonEmptyString(nextBranch)) {
     const branchName = nextBranch.trim();
-    if (!branchName.startsWith('-')) {
-      try {
-        const out = execFileSync(
-          'git',
-          ['-C', effectiveRepoDir, 'rev-parse', '--verify', '--quiet', `refs/heads/${branchName}`],
-          { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 3000, shell: false },
-        ).trim();
-        if (out) branchSha = out;
-      } catch {
-        branchSha = null;
-      }
-    }
-    if (!branchSha && (to === 'MERGE_READY' || to === 'MERGED') && isNonEmptyString(resolvedReceipt?.artifact?.identity)) {
-      const receiptIdentity = resolvedReceipt.artifact.identity.trim();
-      if (/^[0-9a-f]{7,64}$/i.test(receiptIdentity) && isCommitAncestor(effectiveRepoDir, receiptIdentity, effectiveTrunk)) {
-        const candidateSha = resolveGitRefSha(effectiveRepoDir, receiptIdentity) || receiptIdentity;
-        const trunkCommitSha = resolveGitRefSha(effectiveRepoDir, effectiveTrunk);
+    if (!branchName.startsWith('-')) branchSha = resolveBranchSha(effectiveRepoDir, `refs/heads/${branchName}`);
+    if (!branchSha && shipping && isNonEmptyString(resolvedReceipt?.artifact?.identity)) {
+      const candidateSha = resolvedReceipt.artifact.identity.trim();
+      if (/^(?:[\da-f]{40}|[\da-f]{64})$/i.test(candidateSha) && isCommitAncestor(effectiveRepoDir, candidateSha, trunkSha)) {
         const canRecover =
           to === 'MERGED' ||
           Boolean(
-            trunkCommitSha &&
-              candidateSha !== trunkCommitSha &&
-              isMergedViaNonFirstParent(effectiveRepoDir, candidateSha, trunkCommitSha),
+            trunkSha &&
+              candidateSha !== trunkSha &&
+              isMergedViaNonFirstParent(effectiveRepoDir, candidateSha, trunkSha),
           );
         if (canRecover) {
           branchSha = candidateSha;
@@ -1291,11 +1290,13 @@ export function transitionTask({
     }
   }
 
-  if (to === 'MERGE_READY' || to === 'MERGED') {
+  if (shipping) {
+    if (effectiveRepoDir && !trunkSha) {
+      return reject(1, `E32: Trunk branch "${effectiveTrunk}" does not exist in ${effectiveRepoDir}.`);
+    }
     const targetEndpoint = to === 'MERGED' ? 'merged' : 'merge-ready';
     const requireCiExplicit =
       typeof resolvedContract?.verification === 'object' && resolvedContract?.verification?.require_ci === true;
-    const trunkSha = effectiveRepoDir ? resolveGitRefSha(effectiveRepoDir, effectiveTrunk) : null;
     const branchMergedAdvance = Boolean(
       effectiveRepoDir &&
         branchSha &&
@@ -1316,7 +1317,7 @@ export function transitionTask({
       repoDir: effectiveRepoDir,
       prHead: branchSha,
       expectedHead: branchSha,
-      trunk: effectiveTrunk,
+      trunk: trunkRef,
       endpoint: targetEndpoint,
       ciData,
       ciPath,
@@ -1341,7 +1342,7 @@ export function transitionTask({
     }
     // Readiness tests trunk -> feature. Recording MERGED requires the reverse,
     // in the integration repository, even when the task has its own worktree.
-    if (to === 'MERGED' && !isCommitAncestor(repoDir || effectiveRepoDir, branchSha, effectiveTrunk)) {
+    if (to === 'MERGED' && !isCommitAncestor(repoDir, branchSha, resolveBranchSha(repoDir, trunkRef))) {
       return reject(1, `E32: Task "${id}" head is not included in trunk "${effectiveTrunk}".`);
     }
   }
@@ -1449,18 +1450,7 @@ export function reconcileGraph(graph, { repoDir = null, baseDir = null } = {}) {
     let branchSha = null;
     if (nodeRepoDir && isNonEmptyString(node.branch)) {
       const branchName = node.branch.trim();
-      if (!branchName.startsWith('-')) {
-        try {
-          const out = execFileSync(
-            'git',
-            ['-C', nodeRepoDir, 'rev-parse', '--verify', '--quiet', `refs/heads/${branchName}`],
-            { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 3000, shell: false },
-          ).trim();
-          if (out) branchSha = out;
-        } catch {
-          branchSha = null;
-        }
-      }
+      if (!branchName.startsWith('-')) branchSha = resolveBranchSha(nodeRepoDir, `refs/heads/${branchName}`);
       if (!branchSha && ACTIVE_BRANCH_STATES.has(node.state)) {
         nodeIssues.push({ code: 'BRANCH_MISSING', message: `Active branch "${node.branch}" does not exist in ${nodeRepoDir}` });
       }
@@ -1558,7 +1548,7 @@ export function reconcileGraph(graph, { repoDir = null, baseDir = null } = {}) {
                 const target = node.merged_into ?? graph.integration_branch ?? 'main';
                 effectiveHeadSha = node.merged_sha ?? branchSha ?? rLoaded.data.artifact.identity;
                 if (!/^[0-9a-f]{7,64}$/i.test(effectiveHeadSha) ||
-                    !isCommitAncestor(nodeRepoDir, effectiveHeadSha, target)) {
+                    !isCommitAncestor(nodeRepoDir, effectiveHeadSha, resolveBranchSha(nodeRepoDir, canonicalTrunkRef(target)))) {
                   nodeIssues.push({ code: 'EVIDENCE_STALE', message: `Merged head is not included in trunk "${target}".` });
                 }
               }
