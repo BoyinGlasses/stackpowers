@@ -2,6 +2,30 @@
 
 All notable changes to Stackpowers are documented in this file.
 
+## [0.3.5] - 2026-12-15
+
+A green check can show that a change is ready. It cannot prove permission to merge, or that the commit landed on the intended branch. This patch separates those decisions in PR checks, task transitions and stack merges.
+
+### CI and review evidence
+
+- `sp integration check` rejects contradictory head SHAs and failing conclusions hidden by a passing status. A green report cannot cancel a failing live check. When CI is required, a summary without check evidence is not enough.
+- A successful retry can supersede a failure only when distinct, completed attempts of the same job, workflow run and head can be ordered reliably. If attempt numbers are present, they must agree with that order.
+- If the PR head changes during review lookup, refresh the evidence. See [Conflicting PR evidence](skills/finish-work/SKILL.md#conflicting-pr-evidence-e10-e26) for how to distinguish a pending check from missing proof.
+
+### Landing on the intended branch
+
+- A readiness decision records the candidate and target. A new head needs a new decision. A same-name tag, a preview ref or a different branch that happens to contain the commit cannot replace the recorded target.
+- Recording `MERGED` requires the verified Git commit to be reachable from that target. A queue acknowledgement is not a merge. Even while CI is pending, a known absence from the target is a failure; missing evidence remains blocked.
+- `sp integration audit` checks a full commit ID and a Git commit receipt. A matching tree alone does not prove a squash or rebase preserved the original candidate. See [Landing proof conflicts](playbooks/route-pr-finishing.md#landing-proof-conflicts-e13-e32).
+
+### Partial stacks and merge authority
+
+- `sp integration ship-stack` reports the inspection `order` separately from `merge_order`. A pending leaf can pass inspection without becoming a merge candidate. Unresolved dependencies still block the stack.
+- Before checkout, `sp swarm merge` checks the local target, candidate heads, receipts and contracts. A CLI request can narrow the graph's merge grant, not create one. Each candidate also needs its own permission. Opting out of CI at graph level supplies no passing check to a stricter task.
+- Dry runs report plans, not completed merges. A partial merge names the remaining tasks and returns `stack_landed=false`. An empty eligible set returns `NO_MERGE_CANDIDATES` without switching branches. See [a ready stack with a pending leaf](playbooks/ship-pr-stack.md#a-ready-stack-with-a-pending-leaf).
+
+Local Git checks establish local ancestry, not remote publication. The regression fixtures exercise controlled provider responses and temporary Git repositories, not live model sessions.
+
 ## [0.3.4] - 2026-12-15
 
 A CSV export can pass its unit tests, exit successfully and still include rows the user filtered out. This patch tightens what a verifier can claim, what counts as an independent review and when a failed repair needs a new plan.
