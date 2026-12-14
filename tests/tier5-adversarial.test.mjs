@@ -3037,10 +3037,15 @@ test('Tier5 R9-F3: shipStack, computeReadyQueue, listTasks, and getGraphStatus e
     writeFreshPassReceipt(wtDir, `.stackpowers/runs/t5/rcpt-${sub}.json`, contract, { headSha: gitHead(wtDir), actor: 'ind-verifier' });
   }
 
-  const absUpperWt = `${path.join(repoDir, 'WT', 'SHARED').toUpperCase()}${path.sep}`;
-  assert.equal(normalizeWorktreeKey('wt/shared', repoDir), normalizeWorktreeKey(absUpperWt, repoDir));
+  const absWt = `${path.join(repoDir, 'wt', 'shared')}${path.sep}`;
+  const sharedKey = normalizeWorktreeKey('wt/shared', repoDir);
+  assert.equal(sharedKey, normalizeWorktreeKey(absWt, repoDir));
+  const aliasWt = process.platform === 'win32' ? absWt.toUpperCase() : absWt;
+  if (process.platform === 'win32') {
+    assert.equal(sharedKey, normalizeWorktreeKey(aliasWt, repoDir));
+  }
 
-  // 1. Competing ACCEPTED nodes with "wt/shared" vs "<ABS_UPPER>\\" fail shipStack, task ready, task list, graph ready, graph status
+  // 1. An absolute alias with a trailing separator (also case-folded on Windows) must conflict.
   const conflictGraph = {
     graph_id: 'r9-f3-conflict',
     contract_ref: '.stackpowers/contract.json',
@@ -3063,7 +3068,7 @@ test('Tier5 R9-F3: shipStack, computeReadyQueue, listTasks, and getGraphStatus e
         state: 'ACCEPTED',
         owner: 'w2',
         branch: 'feat/other',
-        worktree: absUpperWt,
+        worktree: aliasWt,
         depends_on: [],
         contract_ref: '.stackpowers/contract.json',
         evidence_ref: '.stackpowers/runs/t5/rcpt-shared.json',
@@ -3108,13 +3113,25 @@ test('Tier5 R9-F3: shipStack, computeReadyQueue, listTasks, and getGraphStatus e
   assert.deepEqual(readyLockQueue.ready, []);
   assert.ok(readyLockQueue.blocked.some((b) => b.id === 't2' && b.reasons.some((r) => /locked by active writer/i.test(r))));
 
+  if (process.platform !== 'win32') {
+    const distinctWt = path.join(repoDir, 'wt', 'SHARED');
+    assert.notEqual(sharedKey, normalizeWorktreeKey(distinctWt, repoDir));
+    const distinctQueue = computeReadyQueue({
+      ...readyLockGraph,
+      nodes: [readyLockGraph.nodes[0], { ...readyLockGraph.nodes[1], worktree: distinctWt }],
+    }, { repoDir });
+    assert.equal(distinctQueue.exitCode, 0);
+    assert.deepEqual(distinctQueue.ready, ['t2']);
+    assert.deepEqual(distinctQueue.blocked, []);
+  }
+
   const readyWithPending = computeReadyQueue(
     {
       graph_id: 'r9-f3-ready-pending',
       contract_ref: '.stackpowers/contract.json',
       nodes: [
         { ...conflictGraph.nodes[0], state: 'RUNNING' },
-        { id: 't3', title: 'Pending same wt', state: 'PENDING', owner: null, branch: 'feat/p', worktree: absUpperWt, depends_on: [], contract_ref: '.stackpowers/contract.json', evidence_ref: null, invalidated_by: [] },
+        { id: 't3', title: 'Pending same wt', state: 'PENDING', owner: null, branch: 'feat/p', worktree: aliasWt, depends_on: [], contract_ref: '.stackpowers/contract.json', evidence_ref: null, invalidated_by: [] },
       ],
     },
     { repoDir },
