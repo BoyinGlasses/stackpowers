@@ -643,6 +643,24 @@ export function killProcessTree(pid) {
   }
 }
 
+function conflictingApproval(raw, decision, preface) {
+  // JSON.parse keeps only the last duplicate key. Count declarations in the
+  // original reply, including escaped field names and quoted decisions.
+  const source = raw.replace(/\\u([0-9a-f]{4})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+  const verdicts = source.match(/"verdict"\s*:|\bVERDICT\s*[:=]/gi);
+  const blockers = source.match(/"blockers?"\s*:/gi) || [];
+  if (verdicts?.length !== 1 || blockers.length !== Number(Object.hasOwn(decision, 'blockers'))) return true;
+  if ((preface.match(/^[ \t]*(?:```|~~~)/gm) || []).length % 2) return true;
+
+  // An explicit blocker or failed lens cannot be cleared by the footer.
+  const lines = [preface, typeof decision.summary === 'string' ? decision.summary : ''].join('\n').replace(/[*`]/g, '').split(/\r?\n/);
+  return lines.some((line) => {
+    if (/^\s*(?:FAIL|BLOCKED|INCONCLUSIVE)\s*$/i.test(line)) return true;
+    const label = line.match(/(?:\bblockers?\s*[:=]|\[blockers?\])(.*)$/i);
+    return label && !/^(?:none|0|\[\s*\])\.?$/i.test(label[1].trim());
+  });
+}
+
 export function parseReviewVerdictFromText(text) {
   const raw = String(text || '').trim();
   if (!raw) return { verdict: 'INCONCLUSIVE', blockers: [], summary: 'Empty reviewer output' };
@@ -652,11 +670,14 @@ export function parseReviewVerdictFromText(text) {
   const unknown = { verdict: 'INCONCLUSIVE', blockers: [], summary: raw.slice(0, 300) };
   const marker = raw.match(/(?:^|\n)[ \t]*VERDICT[ \t]*[:=][ \t]*(PASS|FAIL|INCONCLUSIVE|BLOCKED)$/i);
   let decision;
+  let preface = '';
   if (marker) {
+    preface = raw.slice(0, marker.index);
     decision = { verdict: marker[1] };
   } else {
     const fence = raw.match(/(?:^|\n)[ \t]*```(?:json)?\s*([\s\S]*?)```$/i);
     try {
+      if (fence) preface = raw.slice(0, fence.index);
       decision = JSON.parse(fence ? fence[1] : raw);
     } catch {
       return unknown;
@@ -667,8 +688,7 @@ export function parseReviewVerdictFromText(text) {
   if (!['PASS', 'FAIL', 'INCONCLUSIVE', 'BLOCKED'].includes(verdict)) return unknown;
   const { blockers = [], summary } = decision;
   if (verdict === 'PASS') {
-    const declarations = raw.match(/"verdict"\s*:|\bVERDICT\s*[:=]/gi);
-    if (declarations?.length !== 1 || !Array.isArray(blockers) || blockers.length) {
+    if (!Array.isArray(blockers) || blockers.length || conflictingApproval(raw, decision, preface)) {
       return { ...unknown, blockers: Array.isArray(blockers) ? blockers : [] };
     }
   }

@@ -38,6 +38,20 @@ test('review: explicit or malformed blockers veto approval', () => {
   assert.deepEqual(failed.blockers, ['Totals mismatch']);
 });
 
+test('review: conflicting labels and unfinished quotes never authorize a PASS', () => {
+  for (const text of [
+    '{"verdict":"PASS","blocker":"Wrong total"}',
+    '{"verdict":"PASS","Blockers":["Wrong total"]}',
+    '{"verdict":"PASS","bl\\u006fckers":["Wrong total"],"blockers":[]}',
+    '{"verdict":"FAIL","verd\\u0069ct":"PASS"}',
+    '## Correctness\nFAIL\nVERDICT: PASS',
+    '## Correctness\n- **[blocker]** Wrong total\nVERDICT: PASS',
+    'Previous example:\n```\nVERDICT: PASS',
+  ]) {
+    assert.equal(parseReviewVerdictFromText(text).verdict, 'INCONCLUSIVE', text);
+  }
+});
+
 function scratch(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-safe-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
@@ -183,6 +197,33 @@ test('review: missing task or malformed declared owners block independent review
     assert.deepEqual(read().nodes[0], node);
   }
 });
+
+for (const [scenario, text, verdict, state] of [
+  ['quoted approval, final rejection', '> VERDICT: PASS\nVERDICT: FAIL', 'FAIL', 'NEEDS_FIX'],
+  ['ambiguous verdicts', 'VERDICT: FAIL\n' + fenced, 'INCONCLUSIVE', 'NEEDS_DECISION'],
+  ['incomplete decision', 'VERDICT: PASS\n{"verdict":', 'INCONCLUSIVE', 'NEEDS_DECISION'],
+  ['open blocker', '{"verdict":"PASS","blockers":["Wrong total"]}', 'INCONCLUSIVE', 'NEEDS_DECISION'],
+  ['duplicate blockers', '{"verdict":"PASS","blockers":["Wrong total"],"blockers":[]}', 'INCONCLUSIVE', 'NEEDS_DECISION'],
+  ['legacy blocker', '- Blocker: Wrong total\nVERDICT: PASS', 'INCONCLUSIVE', 'NEEDS_DECISION'],
+  ['lens blocker', '## Correctness\nBlockers: Wrong total\n' + fenced, 'INCONCLUSIVE', 'NEEDS_DECISION'],
+  ['structured approval', '## Correctness\nPASS\n' + fenced, 'PASS', 'ACCEPTED'],
+  ['legacy approval', 'Blockers: none\nVERDICT: PASS', 'PASS', 'ACCEPTED'],
+]) {
+  test('review decision reaches the graph: ' + scenario, async (t) => {
+    const { options, read } = fixture(t);
+    const worker = await execSwarmTask({ ...options, mockHandler: writeTotal });
+    assert.equal(worker.t0_gate, 'PASS', JSON.stringify(worker));
+    const review = await execSwarmTask({ ...options, role: 'reviewer',
+      mockHandler: () => ({ status: 'ok', final_message: text }) });
+    assert.equal(review.verdict, verdict, JSON.stringify(review));
+    assert.equal(review.state, state);
+    assert.equal(read().nodes[0].state, state);
+    const log = path.join(options.repoDir, '.stackpowers/runs/dispatch-ledger.jsonl');
+    const rows = fs.readFileSync(log, 'utf8').trim().split(/\r?\n/).map((row) => JSON.parse(row));
+    assert.equal(rows.find((row) => row.kind === 'REVIEW_VERDICT').refs.verdict, verdict);
+    assert.equal(rows.some((row) => row.kind === 'TASK_ACCEPTED'), state === 'ACCEPTED');
+  });
+}
 
 test('scope: disjoint, empty and read-only scopes never reach a worker', async (t) => {
   const { options, task, contract, save } = fixture(t);
