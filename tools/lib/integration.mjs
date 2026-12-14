@@ -58,16 +58,22 @@ function normalizeCheckStatus(raw) {
   return 'unknown';
 }
 
+function checkOutcome(status, conclusion, state) {
+  const signals = [status, conclusion, state].map(normalizeCheckStatus);
+  return ['fail', 'pending', 'unknown', 'pass'].find((signal) => signals.includes(signal)) ?? null;
+}
+
 const CI_SHA_KEYS = ['head_sha', 'commit_sha', 'sha'];
 
-function extractCiSha(obj) {
+function extractCiSha(obj, expectedSha) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { present: false, value: null };
-  for (const key of CI_SHA_KEYS) {
-    if (Object.prototype.hasOwnProperty.call(obj, key) && obj[key] !== undefined && obj[key] !== null) {
-      return { present: true, value: obj[key] };
-    }
+  const values = CI_SHA_KEYS.filter((key) => Object.hasOwn(obj, key)).map((key) => obj[key]);
+  if (obj.commit && Object.hasOwn(obj.commit, 'oid')) values.push(obj.commit.oid);
+  // Keep a mismatch visible through rollup grouping and report evaluation.
+  for (const value of values) {
+    if (isNonEmptyString(expectedSha) && !shasMatch(value, expectedSha)) return { present: true, value };
   }
-  return { present: false, value: null };
+  return { present: values.length > 0, value: values[0] };
 }
 
 function shasMatch(actual, expected) {
@@ -75,7 +81,7 @@ function shasMatch(actual, expected) {
     && actual.trim().toLowerCase() === expected.trim().toLowerCase();
 }
 
-export function evaluateCiStatus(ciData, { expectedSha = null } = {}) {
+export function evaluateCiStatus(ciData, { expectedSha = null, requireChecks = false } = {}) {
   if (ciData === null || ciData === undefined) {
     return {
       ci_status: 'unavailable',
@@ -95,8 +101,8 @@ export function evaluateCiStatus(ciData, { expectedSha = null } = {}) {
   }
 
   const rawChecks = Array.isArray(ciData) ? ciData : Array.isArray(ciData.checks) ? ciData.checks : [];
-  const topStatus = Array.isArray(ciData) ? null : normalizeCheckStatus(ciData.status);
-  const topShaInfo = extractCiSha(ciData);
+  const topStatus = Array.isArray(ciData) ? null : checkOutcome(ciData.status, ciData.conclusion, ciData.state);
+  const topShaInfo = extractCiSha(ciData, expectedSha);
   const ciSha = topShaInfo.present ? topShaInfo.value : null;
   let ciShaFresh = null;
   const staleShaBlockers = [];
@@ -132,9 +138,13 @@ export function evaluateCiStatus(ciData, { expectedSha = null } = {}) {
     }
 
     if (item && typeof item === 'object') {
-      const name = String(item.name || item.check || item.id || 'unnamed-check');
-      const rawState = item.status ?? item.conclusion ?? item.state ?? null;
-      const st = normalizeCheckStatus(rawState);
+      const identity = item.name || item.check || item.id;
+      if (requireChecks && !isNonEmptyString(identity) && !Number.isInteger(identity)) {
+        unknownChecks.push('unnamed-check');
+        continue;
+      }
+      const name = String(identity || 'unnamed-check');
+      const st = checkOutcome(item.status, item.conclusion, item.state);
       normalizedChecks.push({ name, status: st || 'unknown', ...(item.workflow ? { workflow: item.workflow } : {}) });
       if (st === 'fail') failedChecks.push(name);
       else if (st === 'pending') pendingChecks.push(name);
@@ -142,7 +152,7 @@ export function evaluateCiStatus(ciData, { expectedSha = null } = {}) {
       else unknownChecks.push(name);
 
       if (isNonEmptyString(expectedSha)) {
-        const itemShaInfo = extractCiSha(item);
+        const itemShaInfo = extractCiSha(item, expectedSha);
         if (itemShaInfo.present) {
           if (!shasMatch(itemShaInfo.value, expectedSha)) {
             ciShaFresh = false;
@@ -218,7 +228,7 @@ export function evaluateCiStatus(ciData, { expectedSha = null } = {}) {
     };
   }
 
-  if (topStatus === 'pass' || (passedChecks.length > 0 && topStatus === null)) {
+  if (passedChecks.length > 0 || (!requireChecks && topStatus === 'pass')) {
     return {
       ci_status: 'pass',
       ci_passed: true,
@@ -233,7 +243,7 @@ export function evaluateCiStatus(ciData, { expectedSha = null } = {}) {
     ci_passed: false,
     ...shaFields,
     checks: normalizedChecks,
-    blockers: ['CI report contains neither status nor checks'],
+    blockers: [requireChecks ? 'Required CI checks are unavailable (E10).' : 'CI report contains neither status nor checks'],
   };
 }
 
@@ -265,6 +275,18 @@ function unresolvedReviewCount(nodes, complete) {
   const open = nodes.filter((thread) => !thread.isResolved).length;
   // A partial page can prove an open thread, never that all threads are resolved.
   return open > 0 || complete ? open : 'unavailable';
+}
+
+// Only the legacy, entirely unnumbered shape can rely on chronology alone.
+function retryAttempt(item, runUrl, urlAttempt) {
+  for (const id of [item.runId, item.run_id]) {
+    if (id !== undefined && String(id) !== runUrl?.split('/').at(-1)) return NaN;
+  }
+  const fields = [urlAttempt, item.runAttempt, item.run_attempt].filter((x) => x !== undefined);
+  if (!fields.length) return null;
+  const attempt = Number(fields[0]);
+  return Number.isSafeInteger(attempt) && attempt > 0 && fields.every((value) => String(value) === String(attempt))
+    ? attempt : NaN;
 }
 
 export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
@@ -341,16 +363,22 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
     if (!isNonEmptyString(name)) {
       return { ok: false, blocked: true, error: 'Blocked (E10): missing GitHub check name or status context.' };
     }
-    const commitOid = item.commit?.oid ?? extractCiSha(item).value ?? headRefOid;
+    const binding = extractCiSha(item, headRefOid);
+    const commitOid = binding.present ? binding.value : headRefOid;
     const workflow = item.workflowName || '';
-    const runUrl = String(item.detailsUrl || '').match(/^(https?:\/\/[^/]+\/[^/]+\/[^/]+\/actions\/runs\/\d+)(?:\/|$)/i)?.[1];
+    const job = String(item.detailsUrl || '').match(
+      /^(https?:\/\/[^/]+\/[^/]+\/[^/]+\/actions\/runs\/\d+)\/(?:attempts\/(\d+)\/)?job\/(\d+)(?:[/?#]|$)/i,
+    );
+    const runUrl = job?.[1];
+    const attempt = retryAttempt(item, runUrl, job?.[2]);
+    const jobId = item.__typename === 'CheckRun' && item.status === 'COMPLETED' && isNonEmptyString(workflow)
+      ? job?.[3] : null;
     const key = JSON.stringify([item.__typename, workflow, name, commitOid, runUrl || item.detailsUrl || item.targetUrl]);
-    const status = normalizeCheckStatus(item.status) === 'pending'
-      ? 'pending'
-      : normalizeCheckStatus(item.conclusion || item.state || item.status) || 'unknown';
+    // GitHub's COMPLETED describes lifecycle, not success.
+    const status = checkOutcome(item.status === 'COMPLETED' ? null : item.status, item.conclusion, item.state) || 'unknown';
     const check = { name, status, head_sha: commitOid, ...(workflow ? { workflow } : {}) };
     if (!byRun.has(key)) byRun.set(key, []);
-    byRun.get(key).push({ check, runUrl, start: Date.parse(item.startedAt), end: Date.parse(item.completedAt) });
+    byRun.get(key).push({ check, jobId, attempt, start: Date.parse(item.startedAt), end: Date.parse(item.completedAt) });
   }
 
   const synthesizedChecks = [];
@@ -359,11 +387,15 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
     runs.sort((a, b) => a.end - b.end);
     const latest = runs.at(-1);
     const prior = runs.slice(0, -1);
-    const recovered = latest.check.status === 'pass' &&
+    const ordered = runs.every((r) => r.attempt === null) ||
+      runs.every((r, i) => Number.isSafeInteger(r.attempt) && (i === 0 || runs[i - 1].attempt < r.attempt));
+    const recovered = ordered && latest.check.status === 'pass' &&
       prior.some((r) => r.check.status === 'fail' && r.end < latest.end);
     if (recovered) flakyReruns.push(latest.check.name);
-    const verifiedRetry = recovered && latest.runUrl && latest.start <= latest.end &&
-      prior.every((r) => ['pass', 'fail'].includes(r.check.status) && r.end < latest.start);
+    // A plausible flake is diagnostic. Only distinct, ordered jobs can clear red.
+    const verifiedRetry = recovered && new Set(runs.map((r) => r.jobId)).size === runs.length &&
+      runs.every((r, i) => r.jobId && ['pass', 'fail'].includes(r.check.status) &&
+        r.start <= r.end && (i === 0 || runs[i - 1].end < r.start));
     if (verifiedRetry) synthesizedChecks.push(latest.check);
     else synthesizedChecks.push(...runs.map((r) => r.check));
   }
@@ -379,7 +411,7 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
     if (urlMatch) {
       const [, ownerName, repoName, prNum] = urlMatch;
       const gqlQuery =
-        'query($owner:String!,$repo:String!,$num:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$num){reviewThreads(first:100){nodes{isResolved}pageInfo{hasNextPage}}}}}';
+        'query($owner:String!,$repo:String!,$num:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$num){headRefOid reviewThreads(first:100){nodes{isResolved}pageInfo{hasNextPage}}}}}';
       const gqlRes = execGh([
         'api',
         'graphql',
@@ -395,9 +427,21 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
       if (gqlRes.ok) {
         try {
           const gqlParsed = JSON.parse(gqlRes.stdout);
-          const page = gqlParsed?.data?.repository?.pullRequest?.reviewThreads;
+          const pull = gqlParsed?.data?.repository?.pullRequest;
+          const page = pull?.reviewThreads;
           if (gqlParsed?.errors == null || (Array.isArray(gqlParsed.errors) && gqlParsed.errors.length === 0)) {
             unresolvedThreads = unresolvedReviewCount(page?.nodes, page?.pageInfo?.hasNextPage === false);
+            if (unresolvedThreads === 0) {
+              // Never combine green checks from one revision with clear threads from another.
+              let reviewHead = pull.headRefOid;
+              if (reviewHead === undefined) {
+                const current = execGh(['pr', 'view', target, '--json', 'headRefOid']);
+                if (current.ok) reviewHead = JSON.parse(current.stdout)?.headRefOid;
+              }
+              if (!shasMatch(reviewHead, headRefOid)) {
+                return { ok: false, blocked: true, error: 'Blocked (E10): PR headRefOid changed or is unavailable during review lookup.' };
+              }
+            }
           }
         } catch {
           unresolvedThreads = 'unavailable';
@@ -970,16 +1014,17 @@ export function checkIntegration({
   }
 
   // CI check & Forge availability honesty (E10, E26, E07/E32 SHA freshness)
+  const requireChecks = resolvedContract?.verification?.require_ci === true;
   const effectiveRequireCi =
     Boolean(requireCi) ||
     ciLoaded.ciData !== null ||
     isNonEmptyString(ciPath) ||
     Boolean(pr !== null && pr !== undefined && String(pr).trim() !== '') ||
-    (typeof resolvedContract?.verification === 'object' && resolvedContract?.verification?.require_ci === true);
+    requireChecks;
   // A file may supplement a live probe, never replace or certify it.
   const reports = livePrReport ? [liveCiData] : [];
   if (!livePrReport || ciData != null || isNonEmptyString(ciPath)) reports.push(ciLoaded.ciData);
-  const evaluations = reports.map((data) => evaluateCiStatus(data, { expectedSha: resolvedPrSha }));
+  const evaluations = reports.map((data) => evaluateCiStatus(data, { expectedSha: resolvedPrSha, requireChecks }));
   const ciEval = evaluations.find((e) => e.ci_status === 'fail')
     ?? evaluations.find((e) => e.ci_status === 'unavailable')
     ?? evaluations.find((e) => e.ci_status === 'pending')
