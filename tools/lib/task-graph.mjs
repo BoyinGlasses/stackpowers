@@ -1573,6 +1573,9 @@ export function reconcileGraph(graph, { repoDir = null, baseDir = null } = {}) {
                     !matchesReadyCandidate(node, effectiveHeadSha, trunkRef)) {
                   nodeIssues.push({ code: 'EVIDENCE_STALE', message: 'Task head or target conflicts with the readiness decision.' });
                 }
+                if (!landed && Object.hasOwn(node, 'ready_into') && !resolveBranchSha(absRepo, trunkRef)) {
+                  nodeIssues.push({ code: 'EVIDENCE_STALE', message: `Ready target branch "${target}" is missing.` });
+                }
                 if (landed && !isCommitAncestor(nodeRepoDir, effectiveHeadSha, resolveBranchSha(nodeRepoDir, trunkRef))) {
                   nodeIssues.push({ code: 'EVIDENCE_STALE', message: `Merged head is not included in trunk "${target}".` });
                 }

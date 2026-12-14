@@ -256,3 +256,19 @@ test('damaged landing pins and annotated tag objects cannot impersonate a landed
   const result = transitionTask({ repoDir, graph, id: 'A', to: 'MERGED', ciData: { ...ciData, head_sha: tag } });
   assert.equal(result.ok, false);
 });
+
+test('a pinned MERGE_READY target must still exist, not just a same-name tag', (t) => {
+  const { git, base, read, sp, transition } = candidate(t);
+  git('branch', 'release/now', base);
+  assert.equal(transition('MERGE_READY', '--trunk', 'release/now').exit, 0);
+  const before = read();
+  assert.equal(sp('graph', 'reconcile').exit, 0);
+  git('tag', 'release/now', base);
+  git('branch', '-d', 'release/now');
+  const result = sp('graph', 'reconcile');
+  assert.equal(result.exit, 1, JSON.stringify(result.report));
+  assert.ok(result.report.drifts.some((d) => d.code === 'EVIDENCE_STALE' && /release\/now/.test(d.message)));
+  assert.equal(read(), before);
+  git('branch', 'release/now', base);
+  assert.equal(sp('graph', 'reconcile').exit, 0);
+});
