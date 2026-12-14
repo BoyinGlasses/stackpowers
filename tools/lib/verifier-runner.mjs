@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createReceipt, isIgnorableUntrackedStateLine, resolveGitHead, validateReceipt } from './evidence.mjs';
 import { probeGitState } from './checkpoint.mjs';
@@ -78,10 +79,12 @@ function interpretChildResult(res) {
 
 function featureDriver(feat) {
   if (typeof feat?.driver?.command === 'string' && feat.driver.command.trim()) {
+    const { args = [] } = feat.driver;
+    if (!Array.isArray(args) || args.some((arg) => typeof arg !== 'string' || arg.includes('\0'))) return null;
     return {
       driverPath: path.normalize(feat.driver.command.trim()),
       runtime: feat.driver.runtime || null,
-      extraArgs: Array.isArray(feat.driver.args) ? feat.driver.args.map(String) : [],
+      extraArgs: args,
     };
   }
   // Support simple argv recipes only. Never run shell text or silently discard variant arguments.
@@ -103,6 +106,21 @@ function resolvePathAgainst(baseDir, inputPath) {
   return path.resolve(baseDir || process.cwd(), trimmed);
 }
 
+function readableControl(file, repo) {
+  try {
+    const target = fs.realpathSync(file);
+    if (repo) {
+      const rel = path.relative(fs.realpathSync(repo), target);
+      if (path.isAbsolute(rel) || rel === '..' || rel.startsWith('..' + path.sep)) return null;
+    }
+    if (!fs.statSync(target).isFile()) return null;
+    fs.accessSync(target, fs.constants.R_OK);
+    return target;
+  } catch {
+    return null;
+  }
+}
+
 export function runVerifier({
   driverPath = null,
   verifySpec = null,
@@ -113,6 +131,7 @@ export function runVerifier({
   negativeControlPath = null,
   contract = null,
   featureMap = null,
+  featureMapPath = null,
   repoDir = null,
   outPath = null,
   actor = 'verifier-runner',
@@ -137,16 +156,20 @@ export function runVerifier({
   const baseResolveDir = resolvedRepo || process.cwd();
   const hasVerifySpec = Boolean(verifySpec && typeof verifySpec === 'object' && typeof verifySpec.command === 'string' && verifySpec.command.trim());
   const features = Array.isArray(featureMap?.features) ? featureMap.features : [];
-  const featureIds = features.map((f) => f?.id).filter(Boolean);
+  const featureIds = features.map((f) => f?.id).filter((id) => typeof id === 'string' && id.trim());
   const specs = features.map(featureDriver);
   const mapSpec = specs[0];
-  if (features.length) {
-    // One invocation cannot attest to different commands, arguments or runtimes.
-    const explicit = resolvePathAgainst(baseResolveDir, driverPath);
-    const mapped = resolvePathAgainst(baseResolveDir, mapSpec?.driverPath);
-    const matchesDriver = !explicit || explicit === mapped ||
-      (!resolvedRepo && mapSpec && !path.isAbsolute(mapSpec.driverPath) && explicit.endsWith(path.sep + mapSpec.driverPath));
-    if (!mapSpec || featureIds.length !== features.length || new Set(specs.map((s) => JSON.stringify(s))).size !== 1 ||
+  const explicit = resolvePathAgainst(baseResolveDir, driverPath);
+  let mapRoot = baseResolveDir;
+  if (featureMap !== null || featureMapPath) {
+    // Without --repo, resolve a portable map from its own project, never by suffix.
+    if (!resolvedRepo && featureMapPath) {
+      const dir = path.dirname(path.resolve(featureMapPath));
+      mapRoot = path.basename(dir) === '.stackpowers' ? path.dirname(dir) : dir;
+    }
+    const mapped = resolvePathAgainst(mapRoot, mapSpec?.driverPath);
+    const matchesDriver = !explicit || explicit === mapped;
+    if (!mapSpec || new Set(featureIds).size !== features.length || new Set(specs.map((s) => JSON.stringify(s))).size !== 1 ||
         hasVerifySpec || !matchesDriver || (runtime && mapSpec.runtime && runtime !== mapSpec.runtime) || driverArgs?.length) {
       return {
         ok: false,
@@ -182,7 +205,7 @@ export function runVerifier({
 
   let absDriver = null;
   if (!hasVerifySpec) {
-    absDriver = resolvePathAgainst(baseResolveDir, effectiveDriverArg);
+    absDriver = explicit || resolvePathAgainst(mapRoot, effectiveDriverArg);
     if (effectiveRuntime !== 'cargo' && (!absDriver || !fs.existsSync(absDriver) || !fs.statSync(absDriver).isFile())) {
       return {
         ok: false,
@@ -218,8 +241,8 @@ export function runVerifier({
         error: 'Invalid empty --negative-control path',
       };
     }
-    absNeg = resolvePathAgainst(baseResolveDir, negativeControlPath);
-    if (!absNeg || !fs.existsSync(absNeg) || !fs.statSync(absNeg).isFile()) {
+    absNeg = readableControl(resolvePathAgainst(baseResolveDir, negativeControlPath), resolvedRepo);
+    if (!absNeg) {
       return {
         ok: false,
         verdict: 'BLOCKED',
@@ -227,7 +250,7 @@ export function runVerifier({
         driver: effectiveDriverArg,
         negative_control: negativeControlPath,
         negative_control_caught: false,
-        error: `Negative control file not found: ${negativeControlPath}`,
+        error: `Negative control file not found or unreadable within scope: ${negativeControlPath}`,
       };
     }
   }
@@ -355,43 +378,53 @@ export function runVerifier({
   const driverOutcome = interpretChildResult(driverProc);
 
   // Phase 3: Negative control calibration (Mode A — driver must catch negative control itself)
+  let overallVerdict = driverOutcome.verdict;
+  let overallExitCode = driverOutcome.exitCode;
   let negativeControlCaught = null;
   let negDetails = '';
   if (absNeg) {
-    let relPosixNeg = path.relative(path.dirname(absDriver), absNeg).replace(/\\/g, '/');
-    if (!relPosixNeg.startsWith('.')) relPosixNeg = `./${relPosixNeg}`;
-
-    const negInv = resolveRuntimeInvocation(absDriver, {
-      runtime: effectiveRuntime,
-      extraArgs: [...baseExtraArgs, relPosixNeg],
-    });
-    const negRun = spawnSync(negInv.command, negInv.args, {
-      cwd: execCwd,
-      env: { ...process.env, SP_NEGATIVE_CONTROL_PATH: absNeg },
-      encoding: 'utf8',
-      shell: false,
-      timeout: timeoutMs,
-    });
-    const out1 = interpretChildResult(negRun);
-    negativeControlCaught = out1.verdict === 'FAIL' || out1.exitCode === 1;
-    negDetails = `negative_control mode=driver-arg exit=${out1.status} verdict=${out1.verdict} caught=${negativeControlCaught}`;
+    // Data drivers open argv from cwd; module drivers use import.meta.url.
+    // Both forms must refer to the same readable file as the environment.
+    const controlArg = posInv.runtime === 'node' && /\.[cm]?js$/i.test(absNeg)
+      ? pathToFileURL(absNeg).href : absNeg;
+    const negRun = readableControl(absNeg, resolvedRepo) === absNeg
+      ? spawnSync(posInv.command, [...posInv.args, controlArg], {
+          cwd: execCwd,
+          env: { ...childEnv, SP_NEGATIVE_CONTROL_PATH: absNeg },
+          encoding: 'utf8',
+          shell: false,
+          timeout: timeoutMs,
+        })
+      : { error: new Error('Negative control became unavailable') };
+    const neg = interpretChildResult(negRun);
+    // Preserve legacy Node value comparisons, not generic assert.ok setup checks.
+    const comparison = posInv.runtime === 'node' && !neg.parsedJson &&
+      /^AssertionError \[ERR_ASSERTION\]/m.test(negRun.stderr) &&
+      /^\s+operator: '(strictEqual|deepStrictEqual|notStrictEqual|notDeepStrictEqual|match|doesNotMatch)'/m.exec(negRun.stderr);
+    negativeControlCaught = negRun.status === 1 && (neg.parsedJson?.verdict === 'FAIL' || Boolean(comparison));
+    negDetails = `negative_control mode=driver-arg exit=${neg.status} verdict=${neg.verdict} caught=${negativeControlCaught}`;
+    if (comparison) negDetails += '\nnegative_comparison=' + comparison[1];
+    const observed = neg.parsedJson?.receipt?.observed ?? neg.parsedJson?.observed;
+    if (typeof observed === 'string') negDetails += '\nnegative_observed=' + sanitizeSecrets(observed);
+    if (!negativeControlCaught && overallVerdict === 'PASS') {
+      // A clean pass on broken input disproves the verifier. A broken run does not.
+      overallVerdict = neg.verdict === 'BLOCKED' ? 'BLOCKED' : 'INCONCLUSIVE';
+      if (neg.verdict === 'PASS') overallVerdict = 'FAIL';
+      overallExitCode = overallVerdict === 'FAIL' ? 1 : 2;
+    }
   }
 
-  let overallVerdict = driverOutcome.verdict;
-  let overallExitCode = driverOutcome.exitCode;
-  if (absNeg && negativeControlCaught === false && overallVerdict === 'PASS') {
-    overallVerdict = 'FAIL';
-    overallExitCode = 1;
-  }
-
-  // A successful single-purpose driver establishes its mapped feature. A shared
-  // driver must also identify which features it actually checked on this run.
+  // A single-purpose driver may omit properties on a conclusive run. A
+  // shared driver must name the mapped features it actually checked.
   const reported = driverOutcome.parsedJson?.properties;
-  const covered = featureIds.length === 1 && reported === undefined
+  const claims = Array.isArray(reported) && reported.every((id) => typeof id === 'string' && id.trim())
+    ? reported : [];
+  const conclusive = driverOutcome.verdict === 'PASS' || driverOutcome.parsedJson?.verdict === 'FAIL';
+  const covered = featureIds.length === 1 && reported === undefined && conclusive
     ? featureIds
-    : featureIds.filter((id) => Array.isArray(reported) && reported.includes(id));
+    : featureIds.filter((id) => claims.includes(id));
   const uncovered = featureIds.filter((id) => !covered.includes(id));
-  if (overallVerdict === 'PASS' && uncovered.length) {
+  if (overallVerdict === 'PASS' && (uncovered.length || (reported !== undefined && !claims.length))) {
     overallVerdict = 'INCONCLUSIVE';
     overallExitCode = 2;
   }
@@ -472,16 +505,21 @@ export function runVerifier({
   const artifactKind = headSha && !isDirtyGitRepo ? 'git-commit' : 'working-tree';
   const artifactIdentity = headSha ? (isDirtyGitRepo ? `working-tree@${headSha}` : headSha) : 'working-tree';
 
-  const properties = covered.length > 0 ? covered : ['real-product-path'];
+  // The receipt requires a nonempty property, even for a blocked run.
+  const observedProperties = featureIds.length ? covered : claims;
+  const properties = observedProperties.length ? observedProperties : ['driver-exit-status'];
 
-  const commandStr = hasVerifySpec
-    ? [effectiveDriverArg, ...baseExtraArgs].join(' ')
-    : [posInv.runtime, effectiveDriverArg, ...baseExtraArgs, ...(negativeControlPath ? ['--negative-control', negativeControlPath] : [])].join(' ');
+  // Freshness compares command strings. Keep plain tokens unchanged but
+  // distinguish one argument containing spaces from multiple arguments.
+  const tokens = hasVerifySpec
+    ? [effectiveDriverArg, ...baseExtraArgs]
+    : [posInv.runtime, effectiveDriverArg, ...baseExtraArgs, ...(negativeControlPath ? ['--negative-control', negativeControlPath] : [])];
+  const commandStr = tokens.map((arg) => !arg || /[\s"']/.test(arg) ? JSON.stringify(arg) : arg).join(' ');
   const verifierSpecDigest = hasVerifySpec
     ? `sha256:${crypto.createHash('sha256').update(JSON.stringify({ command: effectiveDriverArg, args: baseExtraArgs })).digest('hex')}`
     : null;
   const expectedStr = absNeg
-    ? 'Positive driver exits 0 with PASS and negative control fails (non-zero)'
+    ? 'Positive driver exits 0 with PASS and rejects the negative control (FAIL or value comparison, exit 1)'
     : 'Positive driver exits 0 with PASS';
   const observedStr = survivalError
     ? survivalError

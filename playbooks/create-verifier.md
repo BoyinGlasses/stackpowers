@@ -21,8 +21,24 @@ Establish a deterministic, calibrated verification harness (`feature-map.json` +
 4. **Implement deterministic `T0` driver (`E21`):** Build a zero-LLM command script emitting structured pass/fail status, expected vs observed output, and disk log artifacts.
 5. **Calibrate against positive and negative controls (`E04`, `E19`, `E31`):**
    - Run against valid baseline/implementation -> expect `PASS`.
-   - Run against an intentionally broken variant (or `sp verify run --driver <path> --negative-control <path>` via `tools/lib/verifier-runner.mjs`) -> expect `FAIL`. If negative control passes, the verifier is hollow and must be fixed.
+   - Use `sp verify run --driver <path> --negative-control <path>`. The **combined** run passes only when the positive passes and the same driver rejects the broken input. A driver that passes on both fails calibration.
+   - Supply a readable file inside `--repo` when set. `SP_NEGATIVE_CONTROL_PATH` holds its absolute path. The appended argument is the same path for data, or a file URL for Node module targets (`.js`, `.mjs`, `.cjs`) so imports do not depend on the driver's directory.
+   - For the intended mismatch, emit JSON `{"verdict":"FAIL","observed":"…"}` and exit 1. Legacy Node value comparisons such as `assert.strictEqual` are also recognized. Inspect the observation or comparison: a bare exit 1, setup crash or generic `assert.ok` failure is not proof.
 6. **Emit and validate 14-field receipt (`E07`):** Record [evidence-receipt.json](../templates/evidence-receipt.json) via `node bin/sp.mjs evidence create` and `node bin/sp.mjs evidence validate`, binding current `HEAD` SHA, `contract_revision`, and `verifier.revision`.
+
+## CSV calibration
+Run both commands from the Stackpowers checkout. Keep the runs separate:
+
+```sh
+node fixtures/mini-app-csv/verify/run-verify.mjs --variant positive --json
+node fixtures/mini-app-csv/verify/run-verify.mjs --variant false-green --json
+```
+
+Inspect `filtered.csv` and `empty.csv` next to each returned `logPath`. The first run exits 0: `--where team=core --columns name,note,id` yields Alice and Cara in that column order, quotes `"Alice, Jr."`, doubles embedded quotes and preserves the newline. An unmatched filter writes only `id,name` and a newline.
+
+The second verifier exits 1 with `CLI CSV mismatch`. The unit test passed and the CLI exited 0, yet both files contain Bob from `ops` and the unquoted comma. Keep that failure for [diagnosis](systematic-debugging.md) and [review](../skills/review-work/SKILL.md). A missing input or a different exception is not this result.
+
+Use a separate map and output directory for each invocation. Keep `driver.args` as an array, or use a simple recipe such as `node verify/run-verify.mjs --variant positive`. Relative drivers resolve against `--repo`, otherwise the map directory (its parent for `.stackpowers/feature-map.json`). Reversing two distinct drivers in one map still yields `BLOCKED` and no new receipt. Every ID in `uncovered_features` remains unproved. The fallback `driver-exit-status` alone is not a product assertion.
 
 ## Scope & Non-Duplication Boundaries
 - Canonical verification design method lives in `design-verification` (`skills/design-verification/SKILL.md`); principles live in [Prove It Works](../principles/prove-it-works.md) and [Test Behavior](../principles/test-behavior.md).
