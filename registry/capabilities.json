@@ -1750,6 +1750,17 @@
       "upstream_decision": "improve"
     },
     {
+      "id": "contract-identity",
+      "kind": "tool",
+      "path": "tools/lib/contract-identity.mjs",
+      "routes": ["*"],
+      "rigor_min": "verified",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["caller-assigned contract ID", "receipt intent binding"]
+    },
+    {
       "id": "contract-init",
       "kind": "tool",
       "path": "tools/lib/contract-init.mjs",
