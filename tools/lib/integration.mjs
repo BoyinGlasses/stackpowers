@@ -1267,6 +1267,15 @@ export function shipStack({
       };
     }
     seenNodeIds.add(trimmedId);
+    for (const field of ['depends_on', 'invalidated_by']) {
+      if (!Array.isArray(n[field]) || !n[field].every(isNonEmptyString)) {
+        return {
+          ok: false, exitCode: 1, ready: false, blocked_at: n.id, merge_order: [],
+          error: `SCHEMA_BAD_FIELD: Task "${n.id}" ${field} must be an array of non-empty IDs.`,
+          results: [],
+        };
+      }
+    }
   }
 
   if (!isNonEmptyString(graph.contract_ref)) {
@@ -1321,7 +1330,10 @@ export function shipStack({
   let blockedAt = null;
 
   for (const node of order) {
-    if (node.state === 'MERGED') {
+    const unmetDeps = node.depends_on.filter((id) =>
+      !['ACCEPTED', 'MERGE_READY', 'MERGED'].includes(stateById.get(id)));
+    // Historical rows skip readiness checks, not dependency or invalidation gates.
+    if (node.state === 'MERGED' && !unmetDeps.length && !node.invalidated_by.length) {
       results.push({ id: node.id, state: node.state, ready: true, exitCode: 0, skipped: true });
       continue;
     }
@@ -1371,12 +1383,7 @@ export function shipStack({
       continue;
     }
 
-    const unmetDeps = (node.depends_on || []).filter((d) => {
-      const st = stateById.get(d);
-      return !['ACCEPTED', 'MERGE_READY', 'MERGED'].includes(st);
-    });
-
-    if (node.invalidated_by && node.invalidated_by.length > 0) {
+    if (node.invalidated_by.length > 0) {
       const entry = {
         id: node.id,
         state: node.state,
@@ -1455,7 +1462,8 @@ export function shipStack({
           prHead: branchSha,
           expectedHead: branchSha,
           trunk: effectiveTrunk,
-          endpoint,
+          // PENDING is inspected, never executed. Every actual candidate needs its own grant.
+          endpoint: node.state === 'PENDING' && endpoint === 'merged' ? 'merge-ready' : endpoint,
           authority,
           ciPath,
           ciData,
@@ -1492,7 +1500,13 @@ export function shipStack({
     ok: overallExit === 0,
     exitCode: overallExit,
     ready: overallExit === 0,
+    // Inspection visits every node. Only ready, accepted work can enter the plan.
     order: order.map((n) => n.id),
+    pending: order.filter((n) => n.state === 'PENDING').map((n) => n.id),
+    merge_order: overallExit === 0 && endpointRank(endpoint) >= endpointRank('merge-ready')
+      ? order.filter((n) => n.state === 'ACCEPTED' || n.state === 'MERGE_READY')
+        .map(({ id, branch }) => ({ id, branch }))
+      : [],
     blocked_at: blockedAt,
     results,
   };

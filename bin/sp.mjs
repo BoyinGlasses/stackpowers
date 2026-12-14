@@ -1590,7 +1590,9 @@ async function main() {
         });
         if (dryRun) res.dry_run = true;
         emit(res, jsonMode, [
-          `integration ship-stack: ready=${res.ready} order=[${(res.order || []).join(', ')}]${res.blocked_at ? ` blocked_at=${res.blocked_at}` : ''}`,
+          `integration ship-stack: ready=${res.ready} order=[${(res.order || []).join(', ')}] ` +
+            `candidates=[${(res.merge_order || []).map((n) => n.id).join(', ')}] pending=[${(res.pending || []).join(', ')}]` +
+            (res.blocked_at ? ` blocked_at=${res.blocked_at}` : ''),
           ...(res.results || []).flatMap((r) => (r.blockers || []).map((b) => `  BLOCKER [${r.id}]: ${b}`)),
         ]);
         return res.exitCode;
@@ -2095,7 +2097,9 @@ async function main() {
         });
         emit(res, jsonMode, [
           res.ok
-            ? `swarm merge: target=${res.target_branch} merged=${res.merged_count ?? (res.merge_order?.length || 0)}`
+            ? `swarm merge: target=${res.target_branch} ` + (res.dry_run
+                ? `dry-run planned=${res.merge_order.length} pending=[${res.pending.join(', ')}]`
+                : `merged=${res.merged_count} pending=[${res.pending.join(', ')}] stack_landed=${res.stack_landed}`)
             : `swarm merge: BLOCKED (${res.code || 'error'}): ${res.error}`,
         ]);
         return res.exitCode ?? 0;

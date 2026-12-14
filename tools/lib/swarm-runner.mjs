@@ -1911,6 +1911,7 @@ export function mergeSwarm({
     graphPath: absGraph,
     repoDir: absRepo,
     trunk: branchCheck.value,
+    endpoint: 'merged',
     authority: 'merged',
     ciPath,
     ciData: effectiveCiData,
@@ -1937,28 +1938,35 @@ export function mergeSwarm({
         drifts: prior.drifts, error: 'Cannot confirm previously merged slices' };
     }
   }
-  const orderedIds = Array.isArray(shipRes.order) ? shipRes.order : graph.nodes.map((n) => n.id);
-  const mergeCandidates = orderedIds
-    .map((id) => graph.nodes.find((n) => n && n.id === id))
-    .filter((n) => n && (n.state === 'ACCEPTED' || n.state === 'MERGE_READY'));
+  const { merge_order, pending } = shipRes;
 
   if (dryRun) {
     return {
       ok: true,
       dry_run: true,
       target_branch: branchCheck.value,
-      merge_order: mergeCandidates.map((n) => ({ id: n.id, branch: n.branch })),
+      merge_order,
+      pending,
       ship_stack: shipRes,
     };
   }
 
-  const merged = [];
-  const checkoutRes = runGit(absRepo, ['checkout', branchCheck.value]);
-  if (!checkoutRes.ok) {
-    return { ok: false, exitCode: 1, error: `Failed to checkout target branch "${branchCheck.value}": ${checkoutRes.stderr}` };
+  if (!merge_order.length && (pending.length || !historical.length)) {
+    return { ok: false, exitCode: 2, status: 'BLOCKED', code: 'NO_MERGE_CANDIDATES',
+      error: 'No accepted or merge-ready tasks to merge', pending, stack_landed: false,
+      merged_count: 0, merged: [] };
+  }
+  if (merge_order.length) {
+    const checkoutRes = runGit(absRepo, ['checkout', branchCheck.value]);
+    if (!checkoutRes.ok) {
+      return { ok: false, exitCode: 1, error: `Failed to checkout target branch "${branchCheck.value}": ${checkoutRes.stderr}` };
+    }
   }
 
-  for (const node of mergeCandidates) {
+  const merged = [];
+  const byId = new Map(graph.nodes.map((node) => [node.id, node]));
+  for (const { id } of merge_order) {
+    const node = byId.get(id);
     const wtPath = node.worktree;
     const nodeBranchSha = runGit(absRepo, ['rev-parse', '--verify', '--quiet', `refs/heads/${node.branch}`]).stdout;
     let receiptObj;
@@ -2088,6 +2096,11 @@ export function mergeSwarm({
     merged.push({ id: node.id, branch: node.branch, merged_sha: nodeBranchSha });
   }
 
+  // A successful batch need not have landed the entire persisted stack.
+  const latest = JSON.parse(fs.readFileSync(absGraph, 'utf8'));
+  const stackLanded = historical.length + merged.length === byId.size &&
+    latest.graph_id === graph.graph_id && latest.nodes.length === byId.size &&
+    latest.nodes.every((n) => byId.has(n.id) && n.state === 'MERGED');
   return {
     ok: true,
     exitCode: 0,
@@ -2095,7 +2108,9 @@ export function mergeSwarm({
     target_branch: branchCheck.value,
     merged_count: merged.length,
     merged,
-    head: resolveGitHead(absRepo),
+    pending,
+    stack_landed: stackLanded,
+    head: runGit(absRepo, ['rev-parse', '--verify', `refs/heads/${branchCheck.value}`]).stdout,
   };
 }
 
