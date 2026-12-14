@@ -671,7 +671,16 @@ async function main() {
           throw new Error(`gate evaluate --history[${index}] requires a non-empty premise and optional gate name`);
         }
         const probe = entry.type === 'premise_test' || entry.attack_the_premise === true || entry.premise_tested === true;
-        if (!(probe && entry.verdict === undefined) && !['PASS', 'FAIL', 'BLOCKED', 'INCONCLUSIVE'].includes(entry.verdict)) {
+        if (entry.premise_holds !== undefined) {
+          if (!probe || typeof entry.premise_holds !== 'boolean') {
+            throw new Error(`gate evaluate --history[${index}] requires premise_holds to be a boolean on a premise test`);
+          }
+          if (entry.verdict === undefined) continue;
+          if (entry.verdict !== (entry.premise_holds ? 'PASS' : 'FAIL')) {
+            throw new Error(`gate evaluate --history[${index}] verdict conflicts with premise_holds`);
+          }
+        }
+        if (!['PASS', 'FAIL', 'BLOCKED', 'INCONCLUSIVE'].includes(entry.verdict)) {
           throw new Error(`gate evaluate --history[${index}] requires PASS, FAIL, BLOCKED or INCONCLUSIVE`);
         }
       }

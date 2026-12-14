@@ -119,7 +119,19 @@ test('E03: explicit malformed --history is not a clean history for a fresh CSV P
   const confirmed = { premise: failed.premise, attack_the_premise: true, premise_holds: true };
   assert.equal(evaluate([...defaults, confirmed]).json.verdict, 'PASS');
 
-  for (const bad of [{ history: twice }, null, [null], [failed, { verdict: 'FAIL' }], [failed, { ...failed, verdict: 'fail' }]]) {
+  const marker = { premise: failed.premise, type: 'premise_test' };
+  assert.equal(evaluate([...defaults, { ...marker, premise_holds: false }]).json.action_required, 'discard-false-premise-and-replan');
+  assert.equal(evaluate([...defaults, { ...marker, verdict: 'PASS', premise_holds: true }]).json.verdict, 'PASS');
+  const legacy = { premise: failed.premise, premise_tested: true, premise_holds: true };
+  assert.equal(evaluate([...defaults, legacy]).json.verdict, 'PASS');
+  assert.equal(evaluate([...defaults, { ...marker, verdict: 'INCONCLUSIVE' }]).json.verdict, 'BLOCKED');
+
+  for (const bad of [
+    { history: twice }, null, [null], [failed, { verdict: 'FAIL' }], [failed, { ...failed, verdict: 'fail' }],
+    [marker], [{ ...marker, premise_holds: 'false' }], [{ ...probe, premise_holds: 'false' }],
+    [{ ...marker, verdict: 'PASS', premise_holds: false }], [{ ...probe, premise_holds: true }],
+    [{ ...legacy, premise_holds: null }], [{ premise: failed.premise, attack_the_premise: true }],
+  ]) {
     const invalid = evaluate(bad);
     assert.equal(invalid.status, 2, invalid.stdout);
     assert.equal(invalid.json.ok, false);
