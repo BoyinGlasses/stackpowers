@@ -1022,6 +1022,22 @@ export function saveCheckpoint({
       : path.resolve(filePath)
     : path.join(repoDir ? path.resolve(repoDir) : process.cwd(), '.stackpowers', 'checkpoint.json');
 
+  const resolvedMdOut = mdOutPath ? path.resolve(repoDir || process.cwd(), mdOutPath) : null;
+  const refuse = (file, errors = []) => {
+    const error = 'Checkpoint invalid or not bound to this task. Preserve it and use a new --file after review.';
+    return {
+      ok: false, valid: false, saved: false, exitCode: 1, file, error,
+      errors: errors.length ? errors : [{ code: 'E08_TASK_BINDING_DRIFT', message: error }],
+    };
+  };
+  const destinations = [];
+  for (const filePath of [outAbs, resolvedMdOut]) {
+    if (!filePath || !fs.existsSync(filePath)) continue;
+    const loaded = loadCheckpoint({ filePath });
+    if (!loaded.valid) return refuse(filePath, loaded.errors);
+    destinations.push(loaded);
+  }
+
   let checkpoint = null;
   if (inputCheckpoint) {
     checkpoint = structuredClone(inputCheckpoint);
@@ -1039,20 +1055,11 @@ export function saveCheckpoint({
       };
     }
     checkpoint = readCheckpointRaw(inAbs);
-  } else if (contract || fs.existsSync(outAbs)) {
-    const prior = fs.existsSync(outAbs) ? loadCheckpoint({ filePath: outAbs }) : null;
-    // Never turn an old blocker into a current one by replacing its identity.
-    if (prior && (!prior.valid || (contract && !matchesTaskBinding(prior.checkpoint.goal_intent, contract)))) {
-      const error = 'Checkpoint invalid or not bound to the current task. Preserve it and use a new --file after review.';
-      return {
-        ok: false, valid: false, saved: false, exitCode: 1, file: outAbs, error,
-        errors: prior.valid ? [{ code: 'E08_TASK_BINDING_DRIFT', message: error }] : prior.errors,
-      };
-    }
+  } else if (contract || destinations.length) {
     checkpoint = buildCheckpointFromContext({
       contract,
       repoDir,
-      existingCheckpoint: prior?.checkpoint,
+      existingCheckpoint: destinations[0]?.checkpoint,
       owner,
       branch,
       stage,
@@ -1100,9 +1107,13 @@ export function saveCheckpoint({
     };
   }
 
-  let resolvedMdOut = null;
-  if (mdOutPath) {
-    resolvedMdOut = !path.isAbsolute(mdOutPath) && repoDir ? path.resolve(repoDir, mdOutPath) : path.resolve(mdOutPath);
+  // An import must agree with both the declared contract and every destination,
+  // including when --in omits --contract and is just converting file formats.
+  const goal = checkpoint.goal_intent;
+  const binding = contract ?? { id: goal.contract_id, revision: goal.contract_revision, task_id: goal.task_id };
+  if (contract && (inputCheckpoint || inputPath) && !matchesTaskBinding(goal, contract)) return refuse(outAbs);
+  for (const previous of destinations) {
+    if (!matchesTaskBinding(previous.checkpoint.goal_intent, binding)) return refuse(previous.file);
   }
 
   if (!dryRun) {

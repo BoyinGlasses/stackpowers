@@ -210,3 +210,44 @@ test('Stop rejects truncated or ambiguous Markdown and conflicting task labels',
   write('checkpoint.json', { ...checkpoint, task_id: 'other-task' });
   assert.equal((await event()).decision, 'block');
 });
+
+test('checkpoint save preflights both destinations before updating a Markdown-only handoff', t => {
+  const { file, write, contract, sp } = fixture(t);
+  const md = '.stackpowers/checkpoint.md';
+  sp(0, 'checkpoint', 'save', '--file', md, '--stage', 'blocked', '--next-step', 'Recover input');
+  const original = fs.readFileSync(file('checkpoint.md'));
+  write('contract.json', { ...contract, revision: 2 });
+  assert.equal(sp(1, 'checkpoint', 'save', '--md', md).saved, false);
+  assert.equal(fs.existsSync(file('checkpoint.json')), false);
+  assert.deepEqual(fs.readFileSync(file('checkpoint.md')), original);
+
+  write('contract.json', contract);
+  const { checkpoint } = sp(0, 'checkpoint', 'save', '--md', md);
+  assert.equal(checkpoint.budget_next_step.authorized_next_step, 'Recover input');
+  assert.equal(checkpoint.implementation_status.stage, 'blocked');
+  const json = fs.readFileSync(file('checkpoint.json'));
+  fs.writeFileSync(file('checkpoint.md'), 'incomplete');
+  assert.equal(sp(1, 'checkpoint', 'save', '--md', md, '--next-step', 'New input').saved, false);
+  assert.deepEqual(fs.readFileSync(file('checkpoint.json')), json);
+  assert.equal(fs.readFileSync(file('checkpoint.md'), 'utf8'), 'incomplete');
+});
+
+test('an explicit checkpoint import cannot overwrite a different task', t => {
+  const { file, write, contract, sp } = fixture(t);
+  const legacy = '.stackpowers/r1.json';
+  sp(0, 'checkpoint', 'save', '--file', legacy, '--stage', 'blocked');
+  write('contract.json', { ...contract, revision: 2 });
+  sp(0, 'checkpoint', 'save', '--next-step', 'New task');
+  const current = fs.readFileSync(file('checkpoint.json'));
+  const args = ['checkpoint', 'save', '--in', legacy];
+  assert.equal(sp(1, ...args, '--contract', '.stackpowers/contract.json').saved, false);
+  assert.equal(sp(1, ...args).saved, false);
+  assert.deepEqual(fs.readFileSync(file('checkpoint.json')), current);
+  assert.equal(sp(1, ...args, '--contract', '.stackpowers/contract.json', '--file', '.stackpowers/new.json').saved, false);
+  assert.equal(fs.existsSync(file('new.json')), false);
+  const copy = sp(0, ...args, '--file', '.stackpowers/archive.md');
+  assert.equal(copy.checkpoint.goal_intent.contract_revision, 1);
+  const same = sp(0, 'checkpoint', 'save', '--in', '.stackpowers/checkpoint.json',
+    '--contract', '.stackpowers/contract.json', '--md', '.stackpowers/checkpoint.md');
+  assert.deepEqual(same.checkpoint, JSON.parse(current));
+});
