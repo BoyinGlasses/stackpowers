@@ -259,6 +259,11 @@ const end = { type: 'turn.completed' };
 const item = (text) => ({ type: 'item.completed', item: { type: 'agent_message', text } });
 
 for (const [scenario, output, verdict, state, harness = 'claude'] of [
+  ['failed result status', stream({ type: 'result', result: approved, status: 'failed' }), 'INCONCLUSIVE', 'NEEDS_DECISION'],
+  ['failed turn status', stream(start, item(approved), { ...end, status: 'error' }), 'INCONCLUSIVE', 'NEEDS_DECISION', 'codex'],
+  ['mismatched turn', stream({ ...start, turn_id: 'a' }, { ...item(approved), turn_id: 'b' }, end), 'INCONCLUSIVE', 'NEEDS_DECISION', 'codex'],
+  ['partial turn identifiers', stream({ ...start, turn_id: 'a' }, item(approved), { ...end, turn_id: 'a' }), 'PASS', 'ACCEPTED', 'codex'],
+  ['successful result status', stream({ type: 'result', result: approved, status: 'success' }), 'PASS', 'ACCEPTED'],
   ['failed result subtype', JSON.stringify({ type: 'result', subtype: 'error_max_turns', result: approved }), 'INCONCLUSIVE', 'NEEDS_DECISION'],
   ['empty final step', stream({ type: 'assistant', text: approved }, { type: 'step_finish', result: '' }), 'INCONCLUSIVE', 'NEEDS_DECISION', 'agy'],
   ['complete final step', stream({ type: 'step_start' }, { type: 'step_finish', result: approved }), 'PASS', 'ACCEPTED', 'agy'],

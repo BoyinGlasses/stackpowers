@@ -843,6 +843,7 @@ function spawnMonitoredCli({
     let invalidStream = false;
     let pendingResult = false;
     let resultSeen = false;
+    let reviewTurnId;
     const hasDecision = (text) => isNonEmptyString(text) &&
       (/"verdict"\s*:|\bVERDICT\s*[:=]/i.test(text) || hasNegativeReview(text));
     const observeReview = (ev) => {
@@ -851,6 +852,7 @@ function spawnMonitoredCli({
         return;
       }
       hasEvents = true;
+      const failed = typeof ev.status === 'string' && /^(?:failed|error)$/i.test(ev.status.trim());
       if (ev.is_error || ev.type === 'error' || ev.type === 'turn.failed' ||
           /^error(?:_|$)/i.test(ev.subtype)) invalidStream = true;
 
@@ -858,7 +860,7 @@ function spawnMonitoredCli({
         if (ev.type === 'result' || (harness === 'agy' && ev.type === 'step_finish')) {
           const payload = harness === 'agy' && typeof ev.result !== 'string' ? ev.text : ev.result;
           pendingResult = !isNonEmptyString(payload);
-          if (resultSeen || (ev.type === 'result' && pendingResult)) invalidStream = true;
+          if (failed || resultSeen || (ev.type === 'result' && pendingResult)) invalidStream = true;
           resultSeen = ev.type === 'result' || hasDecision(payload);
         } else if (['assistant', 'turn', 'step_start'].includes(ev.type)) {
           if (resultSeen) invalidStream = true;
@@ -868,14 +870,22 @@ function spawnMonitoredCli({
       }
 
       const turn = harness === 'codex';
+      const message = turn ? ev.type === 'item.completed' && ev.item?.type === 'agent_message' : ev.type === 'text';
+      if (turn && (ev.type === 'turn.started' || ev.type === 'turn.completed' || message)) {
+        if (ev.type === 'turn.started') reviewTurnId = undefined;
+        if (isNonEmptyString(ev.turn_id) || Number.isSafeInteger(ev.turn_id)) {
+          if (reviewTurnId !== undefined && reviewTurnId !== ev.turn_id) invalidStream = true;
+          reviewTurnId = ev.turn_id;
+        }
+      }
       if (ev.type === (turn ? 'turn.started' : 'step_start')) {
         if (pendingResult || hasDecision(finalMessage)) invalidStream = true;
         finalMessage = '';
         pendingResult = true;
       } else if (ev.type === (turn ? 'turn.completed' : 'step_finish')) {
-        if (!pendingResult) invalidStream = true;
+        if (failed || !pendingResult) invalidStream = true;
         pendingResult = false;
-      } else if (turn ? ev.type === 'item.completed' && ev.item?.type === 'agent_message' : ev.type === 'text') {
+      } else if (message) {
         const payload = turn ? ev.item.text : ev.part?.text;
         if (!pendingResult || !isNonEmptyString(payload) || hasDecision(finalMessage)) invalidStream = true;
       }
