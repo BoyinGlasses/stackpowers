@@ -23,13 +23,16 @@ Coordinate dependency-ordered integration of stacked branches or pull requests w
    ```bash
    node bin/sp.mjs integration ship-stack --graph .stackpowers/task-graph.json --repo <dir> --trunk <ref> --endpoint <accepted|merge-ready|merged> --authority <auth> --ci <path> --json
    ```
-   - Halt at `blocked_at` if any base PR fails head freshness, CI, or authority checks.
+   - `order` is the full inspection order, not the merge list. Use `merge_order` only after readiness succeeds. It contains eligible `ACCEPTED` and `MERGE_READY` tasks in dependency order. Readiness neither merges branches nor grants permission to merge.
+   - Halt at `blocked_at` on missing or unresolved dependencies, invalidation, ownership conflicts, stale evidence or a failed CI or authority check. A `MERGED` label does not excuse broken dependencies.
    - Exit `2` as `waiting` when CI is `pending` (`E26`) or when forge/CI telemetry is absent (`E10`).
 3. **Propagate trunk drift & rebases (`E27`, `E32`):** **When** trunk advances or an upstream PR is rebased/updated, invalidate affected downstream nodes and require fresh verification at the new `HEAD` before integration:
    ```bash
    node bin/sp.mjs graph invalidate --graph .stackpowers/task-graph.json --id <upstream-id> --reason "upstream rebase or trunk drift" --json
    node bin/sp.mjs evidence check-freshness --receipt <path> --repo <dir> --contract <path> --json
-   node bin/sp.mjs task transition --graph .stackpowers/task-graph.json --id <downstream-id> --to MERGE_READY --receipt <path> --contract <path> --ci <path> --trunk <ref> --repo <dir> --clear-invalidation --json
+   # After the repaired downstream task reaches VERIFYING, bind its new receipt.
+   node bin/sp.mjs task transition --graph .stackpowers/task-graph.json --id <downstream-id> --to ACCEPTED --evidence <path> --contract <path> --repo <dir> --json
+   node bin/sp.mjs task transition --graph .stackpowers/task-graph.json --id <downstream-id> --to MERGE_READY --ci <path> --trunk <ref> --repo <dir> --json
    ```
 4. **Execute authorized integration in topological order (`E13`):**
    - If `endpoint` is `merge-ready`, transition verified stack nodes to `MERGE_READY` and stop without merging.
@@ -39,6 +42,19 @@ Coordinate dependency-ordered integration of stacked branches or pull requests w
    ```bash
    node bin/sp.mjs integration audit --repo <dir> --trunk <ref> --merge-sha <sha> --contract <path> --receipt <path> --json
    ```
+
+## A ready stack with a pending leaf
+
+Suppose B depends on A. A is `ACCEPTED`, B is `PENDING`, and both branches have fresh receipts and passing checks.
+
+| Operation | What the result proves |
+| --- | --- |
+| `sp integration ship-stack` | `ready=true` and `order=[A, B]` mean both were inspected. Only A appears in `merge_order`. B still needs its own proof for inspection. |
+| `sp swarm merge --dry-run` with merge authority | One planned merge, no checkout or writes. A needs permission to merge; B needs only readiness permission. |
+| Authorized local `sp swarm merge` | `merged_count=1`, `pending=[B]`, `stack_landed=false`. Only A gets a merge event. An audit for A does not prove B landed. |
+| B is the only remaining unmerged task | With all inspection checks passing, executing an empty plan returns `NO_MERGE_CANDIDATES` (exit 2) without switching branches. |
+
+If A is instead `PENDING` and B depends on it, stop before any merge. A passing check on B cannot resolve that dependency. A clean `graph reconcile` reports consistent recorded state, not completion of pending work.
 
 ## Scope & Non-Duplication Boundaries
 - Completion policies and capability definitions live in [finish-work](../skills/finish-work/SKILL.md); graph scheduling lives in [orchestrate-program](../skills/orchestrate-program/SKILL.md).
