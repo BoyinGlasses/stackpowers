@@ -195,3 +195,64 @@ test('legacy unpinned transitions still support explicit branches, not a conflic
     assert.match(denied.error, /E13/);
   }
 });
+
+test('a successful queue request or simulated provider result is not landing proof', (t) => {
+  const { git, base, head, transition, write, read } = candidate(t);
+  assert.equal(transition('MERGE_READY').exit, 0);
+  const before = read();
+  for (const result of [
+    { state: 'QUEUED', accepted: true },
+    { state: 'MERGED', baseRefName: 'other', headRefOid: head },
+    { state: 'MERGED', baseRefName: 'main', headRefOid: base },
+    { state: 'MERGED', baseRefName: 'main', headRefOid: head, mergeCommit: { oid: head } },
+  ]) {
+    write('.stackpowers/ci.json', JSON.stringify({ status: 'pass', head_sha: head, checks: ['unit'], ...result }));
+    assert.equal(transition('MERGED').exit, 1);
+    assert.equal(read(), before);
+  }
+  git('checkout', 'main');
+  git('merge', '--squash', 'feature');
+  git('commit', '-m', 'feat: reproduce the same tree with a new identity');
+  assert.equal(git('rev-parse', 'main^{tree}'), git('rev-parse', 'feature^{tree}'));
+  assert.notEqual(git('rev-parse', 'main'), head);
+  assert.equal(transition('MERGED').exit, 1, 'tree equality alone does not bind the old head to this commit');
+  assert.equal(read(), before);
+});
+
+test('a PR or fixture receipt cannot substitute for a Git commit at landing', (t) => {
+  const { repoDir, git, graph, receipt, ciData, write } = candidate(t);
+  git('checkout', 'main');
+  git('merge', '--ff-only', 'feature');
+  graph.nodes[0].state = 'MERGE_READY';
+  const args = { repoDir, graph, id: 'A', to: 'MERGED', ciData };
+  const merged = transitionTask(args);
+  assert.equal(merged.ok, true, merged.error);
+  for (const kind of ['pr', 'fixture', 'build']) {
+    const wrong = { ...receipt, artifact: { ...receipt.artifact, kind } };
+    write(graph.nodes[0].evidence_ref, JSON.stringify(wrong));
+    assert.equal(transitionTask(args).ok, false, kind);
+    assert.equal(reconcileGraph(merged.graph, { repoDir }).reconciled, false, kind);
+  }
+});
+
+test('damaged landing pins and annotated tag objects cannot impersonate a landed commit', (t) => {
+  const { repoDir, git, head, graph, receipt, ciData, write } = candidate(t);
+  git('checkout', 'main');
+  git('merge', '--ff-only', 'feature');
+  git('branch', '-d', 'feature');
+  const node = graph.nodes[0];
+  node.state = 'MERGED';
+  assert.equal(reconcileGraph(graph, { repoDir }).reconciled, true, 'legacy: verified full receipt only');
+  for (const invalid of [{ merged_sha: null }, { merged_into: null }, { merged_sha: head.slice(0, 12) }]) {
+    const changed = { ...graph, nodes: [{ ...node, ...invalid }] };
+    assert.equal(reconcileGraph(changed, { repoDir }).reconciled, false, JSON.stringify(invalid));
+  }
+  git('tag', '-a', 'test-object', '-m', 'fixture tag', head);
+  const tag = git('rev-parse', 'refs/tags/test-object');
+  assert.notEqual(tag, head);
+  write(node.evidence_ref, JSON.stringify({ ...receipt, artifact: { kind: 'git-commit', identity: tag } }));
+  assert.equal(reconcileGraph(graph, { repoDir }).reconciled, false);
+  node.state = 'MERGE_READY';
+  const result = transitionTask({ repoDir, graph, id: 'A', to: 'MERGED', ciData: { ...ciData, head_sha: tag } });
+  assert.equal(result.ok, false);
+});
