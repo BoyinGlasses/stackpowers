@@ -859,8 +859,11 @@ export function checkIntegration({
       owner,
       ownerHistory,
     });
-    receiptFresh = freshness.fresh;
-    if (!freshness.fresh) {
+    const wrongKind = repoHead && RECEIPT_REQUIRED_ENDPOINTS.has(requestedEndpoint) &&
+      resolvedReceipt.artifact?.kind !== 'git-commit';
+    receiptFresh = freshness.fresh && !wrongKind;
+    if (wrongKind) blockers.push('Git shipping requires a git-commit receipt (E07).');
+    if (!receiptFresh) {
       headFresh = false;
       hasHardFailure = true;
       for (const m of freshness.mismatches) {
@@ -1528,6 +1531,9 @@ export function postMergeAudit({
     receiptValid = val.valid;
     if (!val.valid) {
       for (const e of val.errors) blockers.push(`Post-merge receipt invalid [${e.code}]: ${e.message}`);
+    } else if (receiptLoaded.data.artifact?.kind !== 'git-commit') {
+      receiptValid = false;
+      blockers.push('Post-merge audit requires a git-commit receipt (E07).');
     } else if (receiptLoaded.data.verdict !== 'PASS') {
       blockers.push(`Post-merge receipt verdict is ${receiptLoaded.data.verdict}, expected PASS.`);
     } else {

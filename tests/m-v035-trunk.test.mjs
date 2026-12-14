@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import fs from 'node:fs';
 import test from 'node:test';
-import { gitHeadSha, makeTempGitRepo, runCmd, runSp } from './e2e/_helpers.mjs';
-import { checkTrunkDrift } from '../tools/lib/integration.mjs';
+import { buildContractFixture, gitHeadSha, makeTempGitRepo, runCmd, runSp } from './e2e/_helpers.mjs';
+import { runVerifier } from '../tools/lib/verifier-runner.mjs';
+import { checkIntegration, checkTrunkDrift, postMergeAudit } from '../tools/lib/integration.mjs';
 
 function candidate(t) {
   const repo = makeTempGitRepo((dir) => fs.writeFileSync(path.join(dir, 'base'), 'base\n'), { t });
@@ -54,5 +55,37 @@ test('E32: audit verifies the exact commit, never a moving ref or peeled tag obj
   assert.equal(audit('main').ok, true);
   for (const ref of ['main', 'HEAD', head.slice(0, 10), git('rev-parse', 'refs/tags/annotated')]) {
     assert.equal(audit('main', ref).ok, false, ref);
+  }
+});
+
+test('E07: non-commit artifacts cannot authorize Git shipping or audit by copying the SHA', (t) => {
+  const { repo, git } = candidate(t);
+  fs.writeFileSync(path.join(repo, 'verify.mjs'), `import assert from 'node:assert/strict';
+import fs from 'node:fs';
+assert.equal(fs.readFileSync('change', 'utf8').trim(), 'candidate');
+`);
+  git('add', 'verify.mjs');
+  git('commit', '-m', 'test: verify the candidate');
+  git('checkout', 'main');
+  git('merge', '--ff-only', 'candidate');
+  const head = gitHeadSha(repo);
+  const contract = buildContractFixture({
+    endpoint: 'merge-ready', verification: { strategy: 'node', driver: 'verify.mjs' },
+  });
+  const verified = runVerifier({
+    repoDir: repo, contract, driverPath: 'verify.mjs', outPath: path.join(repo, '.stackpowers', 'receipt.json'),
+  });
+  assert.equal(verified.verdict, 'PASS', verified.error);
+  assert.deepEqual(verified.receipt.artifact, { kind: 'git-commit', identity: head });
+  const opts = { repoDir: repo, contract, mergeSha: head, ciData: { status: 'pass', checks: ['unit'], head_sha: head } };
+  for (const check of [checkIntegration, postMergeAudit]) {
+    const control = check({ ...opts, receipt: verified.receipt });
+    assert.equal(control.ok, true, JSON.stringify(control.blockers));
+    for (const kind of ['fixture', 'pr', 'build']) {
+      const receipt = { ...verified.receipt, artifact: { kind, identity: head } };
+      const result = check({ ...opts, receipt });
+      assert.equal(result.ok, false, check.name + ': ' + kind);
+      assert.match(result.blockers.join(' '), /git-commit/);
+    }
   }
 });
