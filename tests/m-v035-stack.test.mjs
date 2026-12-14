@@ -109,3 +109,60 @@ test('E27: unresolved edges block inspection and execution before any checkout',
     assert.deepEqual(readJson(graphPath), graph);
   }
 });
+
+test('E09: a pending leaf stays unmerged even with passing branch proof and CI', (t) => {
+  const { repo, git, a, b, graph, graphPath, cli, merge } = stack(t);
+  const base = git('rev-parse', 'main');
+  const preview = cli([...merge, '--dry-run']);
+  assert.deepEqual(preview.merge_order, [{ id: 'A', branch: a.branch }]);
+  assert.equal(git('branch', '--show-current'), b.branch);
+  assert.equal(git('rev-parse', 'main'), base);
+  assert.deepEqual(readJson(graphPath), graph);
+  const result = cli(merge);
+  assert.equal(result.merged_count, 1);
+  assert.deepEqual(result.merged, [{ id: 'A', branch: a.branch, merged_sha: git('rev-parse', a.branch) }]);
+  assert.equal(git('show', 'main:fields.csv'), 'id,name');
+  const [leaf, landed] = readJson(graphPath).nodes;
+  assert.deepEqual(leaf, b);
+  assert.equal(landed.state, 'MERGED');
+  const events = fs.readFileSync(path.join(repo, '.stackpowers/runs/dispatch-ledger.jsonl'), 'utf8')
+    .trim().split(/\r?\n/).map(JSON.parse);
+  assert.deepEqual(events.filter((e) => e.kind === 'MERGED').map((e) => e.task_id), ['A']);
+  for (const node of [a, b]) {
+    const audit = cli(['integration', 'audit', '--trunk', 'main', '--merge-sha', git('rev-parse', node.branch),
+      '--receipt', node.evidence_ref, '--contract', node.contract_ref], node === a ? 0 : 1);
+    assert.equal(audit.merged_into_trunk, node === a);
+  }
+  assert.equal(cli(['graph', 'reconcile']).reconciled, true);
+  assert.deepEqual(preview.pending, ['B']);
+  assert.deepEqual(result.pending, ['B']);
+  assert.equal(result.stack_landed, false);
+});
+
+test('E09: no eligible candidates means no checkout or completion claim', (t) => {
+  const { git, b, graph, graphPath, save, cli, merge } = stack(t);
+  graph.nodes = [{ ...b, depends_on: [] }];
+  save();
+  const before = git('rev-parse', 'main');
+  assert.deepEqual(cli([...merge, '--dry-run']).merge_order, []);
+  const result = cli(merge, 2);
+  assert.equal(result.code, 'NO_MERGE_CANDIDATES');
+  assert.equal(result.stack_landed, false);
+  assert.deepEqual(result.pending, ['B']);
+  assert.equal(git('branch', '--show-current'), b.branch);
+  assert.equal(git('rev-parse', 'main'), before);
+  assert.deepEqual(readJson(graphPath), graph);
+});
+
+test('E09: a fully eligible stack lands both commits in dependency order', (t) => {
+  const { git, b, graphPath, save, cli, merge } = stack(t);
+  b.state = 'MERGE_READY';
+  save();
+  const result = cli(merge);
+  assert.deepEqual(result.merged.map((n) => n.id), ['A', 'B']);
+  assert.equal(git('show', 'main:fields.csv'), 'id,name,note');
+  assert.deepEqual(readJson(graphPath).nodes.map((n) => n.state), ['MERGED', 'MERGED']);
+  assert.equal(cli(['graph', 'reconcile']).reconciled, true);
+  assert.deepEqual(result.pending, []);
+  assert.equal(result.stack_landed, true);
+});
