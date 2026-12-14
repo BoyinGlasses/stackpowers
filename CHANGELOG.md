@@ -2,6 +2,28 @@
 
 All notable changes to Stackpowers are documented in this file.
 
+## [0.3.4] - 2026-12-15
+
+A CSV export can pass its unit tests, exit successfully and still include rows the user filtered out. This patch tightens what a verifier can claim, what counts as an independent review and when a failed repair needs a new plan.
+
+### Verifier coverage and negative controls
+
+- `sp verify run` now resolves relative feature-map drivers against `--repo`, or against the map directory when no repository is supplied (the parent of `.stackpowers` for a map stored there). A matching filename suffix is not enough. Driver arguments must be strings, and receipts preserve argument boundaries.
+- Run distinct commands or variants separately. Combining them in one map is `BLOCKED`, in either order, without a new receipt. A shared invocation must report every mapped ID in its JSON `properties` for a complete pass. Partial coverage stays `INCONCLUSIVE`; the fallback `driver-exit-status` is not a product assertion.
+- A negative control must be readable and, when `--repo` is set, inside that repository. The same invocation receives the control as an absolute path or a Node module file URL. A passing driver that also accepts broken input fails calibration. A setup crash or bare exit 1 is not a successful control. See [Create Verifier](playbooks/create-verifier.md#csv-calibration) for the expected mismatch, supported Node comparisons and recorded observations.
+
+### Independent reviews
+
+- Reviewer selection excludes the orchestrator, contract owners and current or previous task owners, including fallback candidates. Missing task ownership or malformed ownership records block independent review. A new worker claim cannot silently discard invalid owner history.
+- Give one final decision. A clean JSON verdict or legacy terminal `VERDICT: PASS` can still advance with fresh passing evidence. Conflicting verdicts, unresolved blockers and incomplete review streams cannot approve a change. [Review Work](skills/review-work/SKILL.md) shows how to separate a quoted result from the actual conclusion.
+
+### Repeated failures
+
+- Supply the chronological attempt log to `sp gate evaluate --history <path>`. Two failed repairs at the same gate under the same premise require a discriminating test. A failed receipt remains `FAIL` (exit 1), with the premise action alongside the failure. An otherwise passing receipt remains `BLOCKED` (exit 2) until the issue is resolved.
+- A confirming premise test clears only its own unresolved retry lock. A falsified premise requires replanning; another ordinary retry cannot clear it. Malformed history or contradictory test outcomes are usage errors. [Systematic Debugging](playbooks/systematic-debugging.md) walks through the CSV diagnosis. The gate checks the supplied history, not whether a recorded test actually ran.
+
+The CSV examples use the source checkout. Lean host bundles omit fixtures. The review stream tests use controlled inputs, not live model sessions. Node.js 20+ and the dependency-free runtime are unchanged.
+
 ## [0.3.3] - 2026-12-15
 
 A receipt for one task must not verify another just because they share an ID, commit and verifier. This patch also keeps a blocked handoff from pausing a different task.
