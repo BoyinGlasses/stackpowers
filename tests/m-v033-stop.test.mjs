@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { evaluateGateHook } from '../hooks/gate-hook.mjs';
+import { buildCheckpointFromContext } from '../tools/lib/checkpoint.mjs';
 
 const cli = fileURLToPath(new URL('../bin/sp.mjs', import.meta.url));
 const csv = JSON.parse(fs.readFileSync(new URL('../fixtures/mini-app-csv/contract.json', import.meta.url), 'utf8'));
@@ -135,4 +136,155 @@ test('only BLOCKED receipts echo a declared, nonempty task ID', async t => {
   const pass = verify(0);
   assert.equal(pass.verdict, 'PASS');
   assert.equal(Object.hasOwn(pass, 'task_id'), false);
+});
+
+test('resume preserves an old blocker instead of silently assigning it to a new task', t => {
+  const { cwd, file, write, contract, sp } = fixture(t);
+  const git = (...args) => {
+    const run = spawnSync('git', args, { cwd, encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+  };
+  git('init', '-b', 'main');
+  fs.writeFileSync(path.join(cwd, 'input.csv'), 'name\n');
+  git('add', 'input.csv');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'test: seed fixture');
+  const { checkpoint } = sp(0, 'checkpoint', 'save', '--stage', 'BLOCKED', '--next-step', 'Wait for input');
+  const bytes = () => fs.readFileSync(file('checkpoint.json'), 'utf8');
+  const initial = bytes();
+  assert.equal(sp(0, 'checkpoint', 'reconcile').reconciled, true);
+  for (const [change, code] of [
+    [{ revision: 2 }, 'CONTRACT_REVISION_DRIFT'],
+    [{ id: 'other-task' }, 'CONTRACT_ID_DRIFT'],
+    [{ task_id: 'csv-T2' }, 'TASK_ID_DRIFT'],
+  ]) {
+    write('contract.json', { ...contract, ...change });
+    const fresh = buildCheckpointFromContext({ contract: { ...contract, ...change }, existingCheckpoint: checkpoint });
+    assert.equal(fresh.implementation_status.stage, 'proposed');
+    const { drift } = sp(1, 'checkpoint', 'reconcile');
+    assert.ok(drift.some(d => d.code === code));
+    assert.equal(sp(1, 'checkpoint', 'save').saved, false);
+    assert.equal(bytes(), initial);
+  }
+
+  // A legacy unbound record remains readable for manual migration, never current.
+  write('contract.json', contract);
+  delete checkpoint.goal_intent.contract_id;
+  write('checkpoint.json', checkpoint);
+  assert.equal(sp(0, 'checkpoint', 'load').valid, true);
+  assert.ok(sp(1, 'checkpoint', 'reconcile').drift.some(d => d.code === 'CONTRACT_ID_DRIFT'));
+  assert.equal(sp(1, 'checkpoint', 'save').saved, false);
+  assert.equal(bytes(), JSON.stringify(checkpoint));
+  fs.writeFileSync(file('checkpoint.json'), '{');
+  assert.equal(sp(1, 'checkpoint', 'save').saved, false);
+  assert.equal(bytes(), '{');
+});
+
+test('a new checkpoint does not rediscover receipts from the previous revision', t => {
+  const { cwd, write, contract, sp } = fixture(t);
+  writeMissingInputDriver(cwd);
+  sp(2, 'verify', 'run', '--contract', '.stackpowers/contract.json',
+    '--driver', 'verify.mjs', '--out', '.stackpowers/runs/r1/receipt.json');
+  const before = sp(0, 'checkpoint', 'save', '--file', '.stackpowers/r1.json').checkpoint;
+  assert.equal(before.verified_state.items[0].verdict, 'BLOCKED');
+  write('contract.json', { ...contract, revision: 2 });
+  const after = sp(0, 'checkpoint', 'save').checkpoint;
+  assert.deepEqual(after.verified_state.items, []);
+  assert.equal(after.implementation_status.stage, 'proposed');
+});
+
+test('Stop rejects truncated or ambiguous Markdown and conflicting task labels', async t => {
+  const { file, write, event, sp } = fixture(t);
+  const { checkpoint } = sp(0, 'checkpoint', 'save', '--stage', 'BLOCKED', '--file', '.stackpowers/checkpoint.md');
+  const markdown = fs.readFileSync(file('checkpoint.md'), 'utf8');
+  assert.deepEqual(await event(), {});
+  for (const invalid of [
+    markdown.split('## 10.')[0],
+    markdown.replace('## 5.', '- **Stage:** proposed\n## 5.'),
+    markdown.replace('## 5.', '## 4. Conflicting stage\n- **Stage:** blocked\n## 5.'),
+    markdown.replace('(rev `1`)', '(rev `1`) (rev `2`)'),
+  ]) {
+    assert.notEqual(invalid, markdown);
+    fs.writeFileSync(file('checkpoint.md'), invalid);
+    assert.equal((await event()).decision, 'block');
+  }
+  write('checkpoint.json', { ...checkpoint, task_id: 'other-task' });
+  assert.equal((await event()).decision, 'block');
+});
+
+test('checkpoint save preflights both destinations before updating a Markdown-only handoff', t => {
+  const { file, write, contract, sp } = fixture(t);
+  const md = '.stackpowers/checkpoint.md';
+  sp(0, 'checkpoint', 'save', '--file', md, '--stage', 'blocked', '--next-step', 'Recover input');
+  const original = fs.readFileSync(file('checkpoint.md'));
+  write('contract.json', { ...contract, revision: 2 });
+  assert.equal(sp(1, 'checkpoint', 'save', '--md', md).saved, false);
+  assert.equal(fs.existsSync(file('checkpoint.json')), false);
+  assert.deepEqual(fs.readFileSync(file('checkpoint.md')), original);
+
+  write('contract.json', contract);
+  const { checkpoint } = sp(0, 'checkpoint', 'save', '--md', md);
+  assert.equal(checkpoint.budget_next_step.authorized_next_step, 'Recover input');
+  assert.equal(checkpoint.implementation_status.stage, 'blocked');
+  const json = fs.readFileSync(file('checkpoint.json'));
+  fs.writeFileSync(file('checkpoint.md'), 'incomplete');
+  assert.equal(sp(1, 'checkpoint', 'save', '--md', md, '--next-step', 'New input').saved, false);
+  assert.deepEqual(fs.readFileSync(file('checkpoint.json')), json);
+  assert.equal(fs.readFileSync(file('checkpoint.md'), 'utf8'), 'incomplete');
+});
+
+test('an explicit checkpoint import cannot overwrite a different task', t => {
+  const { file, write, contract, sp } = fixture(t);
+  const legacy = '.stackpowers/r1.json';
+  sp(0, 'checkpoint', 'save', '--file', legacy, '--stage', 'blocked');
+  write('contract.json', { ...contract, revision: 2 });
+  sp(0, 'checkpoint', 'save', '--next-step', 'New task');
+  const current = fs.readFileSync(file('checkpoint.json'));
+  const args = ['checkpoint', 'save', '--in', legacy];
+  assert.equal(sp(1, ...args, '--contract', '.stackpowers/contract.json').saved, false);
+  assert.equal(sp(1, ...args).saved, false);
+  assert.deepEqual(fs.readFileSync(file('checkpoint.json')), current);
+  assert.equal(sp(1, ...args, '--contract', '.stackpowers/contract.json', '--file', '.stackpowers/new.json').saved, false);
+  assert.equal(fs.existsSync(file('new.json')), false);
+  const copy = sp(0, ...args, '--file', '.stackpowers/archive.md');
+  assert.equal(copy.checkpoint.goal_intent.contract_revision, 1);
+  const same = sp(0, 'checkpoint', 'save', '--in', '.stackpowers/checkpoint.json',
+    '--contract', '.stackpowers/contract.json', '--md', '.stackpowers/checkpoint.md');
+  assert.deepEqual(same.checkpoint, JSON.parse(current));
+});
+
+test('Stop rejects ambiguous JSON checkpoint bindings without confusing text or sibling objects', async t => {
+  const { file, write, contract, sp, event } = fixture(t);
+  write('contract.json', { ...contract, task_id: 'csv-T2' });
+  const { checkpoint: cp } = sp(0, 'checkpoint', 'save', '--stage', 'blocked',
+    '--next-step', 'Read {"stage":"proposed"} then check input', '--md', '.stackpowers/checkpoint.md');
+  const json = JSON.stringify({ ...cp, notes: [{ stage: 'A' }, { stage: 'B' }] });
+  fs.writeFileSync(file('checkpoint.json'), json);
+  assert.deepEqual(await event(), {});
+  for (const invalid of [
+    json.replace('"contract_id":', '"contract_id":"other","contract_id":'),
+    json.replace('"task_id":', '"task_id":"csv-T1","task_id":'),
+    json.replace('"contract_revision":', '"contract_revision":2,"contract_revision":'),
+    json.replace('"stage":', '"\\u0073tage":"proposed","stage":'),
+    JSON.stringify({ ...cp, contract_id: 'other' }),
+    JSON.stringify({ ...cp, contract_revision: 2 }),
+    'incomplete JSON\n' + fs.readFileSync(file('checkpoint.md'), 'utf8'),
+  ]) {
+    assert.notEqual(invalid, json);
+    fs.writeFileSync(file('checkpoint.json'), invalid);
+    assert.equal((await event()).decision, 'block');
+    assert.equal(sp(1, 'checkpoint', 'load').valid, false);
+  }
+});
+
+test('a repeated receipt revision cannot select the current task', async t => {
+  const { cwd, file, event, sp } = fixture(t);
+  writeMissingInputDriver(cwd);
+  const { receipt } = sp(2, 'verify', 'run', '--contract', '.stackpowers/contract.json',
+    '--driver', 'verify.mjs', '--out', '.stackpowers/receipt.json');
+  assert.deepEqual(await event(), {});
+  const original = JSON.stringify(receipt);
+  const duplicate = original.replace('"contract_revision":', '"contract_revision":2,"contract_revision":');
+  assert.notEqual(duplicate, original);
+  fs.writeFileSync(file('receipt.json'), duplicate);
+  assert.equal((await event()).decision, 'block');
 });
