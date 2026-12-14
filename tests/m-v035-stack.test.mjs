@@ -11,6 +11,8 @@ import { buildContractFixture, makeTempDir, makeTempGitRepo, readJson, runSp, wr
 function stack(t) {
   const repo = makeTempGitRepo((dir) => {
     fs.writeFileSync(path.join(dir, '.gitignore'), '.stackpowers/\n');
+    // Receipts bind exact verifier bytes across Git worktree checkouts.
+    fs.writeFileSync(path.join(dir, '.gitattributes'), '/verify.mjs text eol=lf\n');
     fs.writeFileSync(path.join(dir, 'verify.mjs'), [
       "import assert from 'node:assert/strict';",
       "import fs from 'node:fs';",
@@ -312,6 +314,7 @@ test('E13: a worker agreement cannot widen or replace the control-plane grant', 
   const { repo, git, a, b, graph, graphPath, save, cli, merge } = stack(t);
   const worker = makeTempDir('sp-worker-', { t });
   git('worktree', 'add', worker, a.branch);
+  assert.deepEqual(fs.readFileSync(path.join(worker, 'verify.mjs')), fs.readFileSync(path.join(repo, 'verify.mjs')));
   fs.cpSync(path.join(repo, '.stackpowers'), path.join(worker, '.stackpowers'), { recursive: true });
   a.worktree = worker;
   a.contract_ref = '.stackpowers/candidate.json';
@@ -372,6 +375,7 @@ test('E07: a genuine per-slice contract stays bound through audit and transition
   const { repo, git, a, b, graph, graphPath, save, cli, merge } = stack(t);
   const worker = makeTempDir('sp-ids-', { t });
   git('worktree', 'add', worker, a.branch);
+  assert.deepEqual(fs.readFileSync(path.join(worker, 'verify.mjs')), fs.readFileSync(path.join(repo, 'verify.mjs')));
   const active = readJson(path.join(repo, graph.contract_ref));
   const contract = { ...active, id: 'separate-ids', revision: active.revision + 1,
     owner: 'owner-ids', authority: { ...active.authority, owner: 'owner-ids' } };
