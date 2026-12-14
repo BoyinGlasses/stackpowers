@@ -862,14 +862,21 @@ export async function execSwarmTask({
       };
     }
 
+    const independentRequired = contract?.verification?.independent_required !== false;
+    const { owner_history: ownerHistory = [] } = node;
+    const malformedOwner = [contract?.owner, contract?.authority?.owner]
+      .some((id) => id !== undefined && !isNonEmptyString(id));
+    if (independentRequired && (!isNonEmptyString(node.owner) || malformedOwner ||
+        !Array.isArray(ownerHistory) || !ownerHistory.every(isNonEmptyString))) {
+      return { ok: false, exitCode: 2, status: 'BLOCKED', task_id: taskId,
+        code: 'E05_OWNER_UNKNOWN', error: 'Cannot establish independent review with missing or invalid owner records' };
+    }
     const forbiddenReviewers = [
       node.owner,
-      ...(Array.isArray(node.owner_history) ? node.owner_history : []),
+      ...(Array.isArray(ownerHistory) ? ownerHistory : []),
       ...resolveContractOwners(contract),
       'orchestrator',
-    ].filter(Boolean);
-
-    const independentRequired = contract?.verification?.independent_required !== false;
+    ];
     const actorRes = resolveActor({
       profiles,
       role: 'reviewer',

@@ -160,6 +160,30 @@ test('review: contract and task owners cannot approve even via fallback', async 
   assert.equal(read().nodes[0].state, 'ACCEPTED');
 });
 
+test('review: missing task or malformed declared owners block independent review', async (t) => {
+  const { options, read } = fixture(t);
+  const worker = await execSwarmTask({ ...options, mockHandler: writeTotal });
+  assert.equal(worker.t0_gate, 'PASS', JSON.stringify(worker));
+  const graph = read();
+  const contractPath = path.join(options.repoDir, graph.contract_ref);
+  const contract = JSON.parse(fs.readFileSync(contractPath, 'utf8'));
+  for (const [nodeFields, contractFields] of [
+    [{ owner_history: 'auditor' }, {}],
+    [{ owner_history: [null] }, {}],
+    [{ owner: null }, {}],
+    [{}, { owner: ['auditor'] }],
+    [{}, { authority: { ...contract.authority, owner: ' ' } }],
+  ]) {
+    const node = { ...graph.nodes[0], ...nodeFields };
+    fs.writeFileSync(options.graphPath, JSON.stringify({ ...graph, nodes: [node] }));
+    fs.writeFileSync(contractPath, JSON.stringify({ ...contract, ...contractFields }));
+    const review = await execSwarmTask({ ...options, role: 'reviewer',
+      mockHandler: () => assert.fail('dispatched before identifying the owners') });
+    assert.equal(review.status, 'BLOCKED', JSON.stringify(review));
+    assert.deepEqual(read().nodes[0], node);
+  }
+});
+
 test('scope: disjoint, empty and read-only scopes never reach a worker', async (t) => {
   const { options, task, contract, save } = fixture(t);
   for (const [parent, child, forbid = false, allowWrite = true] of [
