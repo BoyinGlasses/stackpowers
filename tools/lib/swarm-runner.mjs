@@ -1262,11 +1262,11 @@ export function prepareSwarm({
     ? 1
     : Math.max(1, Number(maxConcurrency) || profiles.defaults?.max_concurrency || 3);
 
-  const selectedIds = candidateIds.slice(0, effectiveConcurrency);
   const plans = [];
   const exhausted = [];
 
-  for (const taskId of selectedIds) {
+  for (const taskId of candidateIds) {
+    if (plans.length >= effectiveConcurrency) break;
     const node = graph.nodes.find((n) => n.id === taskId);
     const contractRes = loadControlPlaneContract(absRepo, graph, node);
     if (!contractRes.ok) {
