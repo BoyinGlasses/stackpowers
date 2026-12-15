@@ -483,13 +483,14 @@ export function runVerifier({
   ];
   fs.writeFileSync(logPath, `${logLines.join('\n')}\n`, 'utf8');
 
-  const realLogPath = safeRealPath(logPath);
+  const resolvedLogPath = path.resolve(logPath);
+  const realLogPath = safeRealPath(resolvedLogPath);
   const realRepoPath = resolvedRepo ? safeRealPath(resolvedRepo) : null;
   const repoKey = normalizePathKey(realRepoPath);
   const logKey = normalizePathKey(realLogPath);
   const logInsideRepo = Boolean(repoKey && (logKey === repoKey || logKey.startsWith(`${repoKey}${path.sep}`)));
-  const baseForValidation = logInsideRepo ? realRepoPath : logDir;
-  const artifactRef = logInsideRepo ? path.relative(realRepoPath, realLogPath).replace(/\\/g, '/') : realLogPath;
+  const baseForValidation = logInsideRepo ? realRepoPath : safeRealPath(logDir);
+  const artifactRef = logInsideRepo ? path.relative(realRepoPath, realLogPath).replace(/\\/g, '/') : resolvedLogPath;
 
   const extraDriverArtifacts = Array.isArray(driverOutcome.parsedJson?.artifacts)
     ? driverOutcome.parsedJson.artifacts.filter((a) => typeof a === 'string' && a.trim())
