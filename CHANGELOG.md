@@ -2,6 +2,26 @@
 
 All notable changes to Stackpowers are documented in this file.
 
+## [0.3.8] - 2026-12-16
+
+Reliable tools still fail if their instructions misdirect a decision or overstate what was tested. This final patch in the 0.3.x series audits guidance and CLI examples against real flags, freezes the comparative behavioral evaluation pilot without unauthorized spend, and qualifies the release candidate with explicit per-host support boundaries.
+
+### Guidance accuracy and replay safety
+
+- Verified all 11 route links in [routes.md](skills/using-stackpowers/references/routes.md).
+- Gated `sp scope review` and `sp gate evaluate` on active contract and receipt presence in [Review-Only Route](playbooks/route-review-only.md) and [Review Work](skills/review-work/SKILL.md) so reviews without a contract stay strictly read-only.
+- Added `[--replay-driver <path>] [--require-replay]` and an explicit counterexample warning to [Formal Verification](playbooks/formal-verification.md), and fixed missing required CLI flags (`--prompt`, `--driver`, `--repo`, `--trunk`, `--contract`, `--receipt`, `--negative-control`) across integrations, playbooks, skills, lenses, docs, and host adapters (`tests/m-v038-guidance.test.mjs`).
+
+### Frozen behavioral evaluation pilot
+
+- Froze the 18-session comparative pilot in `evals/records/pilot-0.3.8.json` (Vietnamese 2-turn Search and CSV false-green scripts across 3 conditions × 3 fresh replicates, blind grading and contamination rules, safety veto, `paid_spend_authorized: false`, strict 4-way separation of deterministic CLI, simulated, live, and not-executed results, and literal `"unavailable"` for unmeasured spend and ratios), keeping 0.4–0.6 conditional bets outside 0.3.x release gates.
+- Referenced the frozen pilot specification from [Improve Workflow](skills/improve-workflow/SKILL.md), [Evaluate Workflow](playbooks/evaluate-workflow.md), and `evals/README.md` (`tests/m-v038-pilot.test.mjs`).
+
+### Release qualification and support boundaries
+
+- Closes the 0.3.x series across milestones A–U (findings 01–11 P1, 12–16 P2, and the DEP dependency-input decision). Rollback target: `v0.3.7`.
+- Qualification ran locally on Windows against controlled fixtures and temporary Git repositories, with no live LLM trials on this revision and no configured GitHub Actions CI. Per-host support: Claude Code `manifest-and-hook-validated`, Antigravity and Codex CLI validated with historical-only `481c5a6` live transcripts, OpenCode `unverified-live`, and Cursor `static-packaged` (`unsupported` for live hook execution).
+
 ## [0.3.7] - 2026-12-16
 
 A fresh session must be able to reconstruct what landed even after worktrees are deleted or a merge crashes mid-flight. This patch isolates and retains proof atomically before cleanup, enforces explicit integrated-base code inputs without auto branch composition, and recovers interrupted merges without duplicate commits or lost worktrees.
