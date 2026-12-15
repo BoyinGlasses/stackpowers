@@ -584,3 +584,80 @@ test('N: stale canceled worker tags DISPATCH_RESULT stale:true without poisoning
   const prep = prepareSwarm({ ...fx.baseOpts, dryRun: true });
   assert.equal(prep.ok, true);
 });
+
+test('N: cancelSwarmTask rejects --dispatch-id on claimless dry-run and never clobbers live file or PID when canceling READY', async (t) => {
+  const fx = makeSwarmFixture(t);
+
+  // 1. Dry-run and real cancel MUST both reject --dispatch-id when active claim is null (READY)
+  const dryWrong = cancelSwarmTask({
+    repoDir: fx.repoDir,
+    graphPath: fx.graphPath,
+    taskId: 'slice-a',
+    dispatchId: 'dsp-nonexistent',
+    dryRun: true,
+  });
+  assert.equal(dryWrong.ok, false);
+  assert.equal(dryWrong.code, 'WORKER_CLAIM_BLOCKED');
+
+  const realWrong = cancelSwarmTask({
+    repoDir: fx.repoDir,
+    graphPath: fx.graphPath,
+    taskId: 'slice-a',
+    dispatchId: 'dsp-nonexistent',
+  });
+  assert.equal(realWrong.ok, false);
+  assert.equal(realWrong.code, 'WORKER_CLAIM_BLOCKED');
+  assert.equal(fx.readGraph().nodes.find((n) => n.id === 'slice-a').state, 'READY');
+
+  // 2. Canceling a READY node (canceledDispatchId === null) must NOT touch live/<task>.json or kill any live PID
+  const sleeper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  t.after(() => {
+    try { sleeper.kill(); } catch {}
+  });
+  assert.ok(Number.isInteger(sleeper.pid) && sleeper.pid > 1);
+
+  fs.mkdirSync(fx.liveDir, { recursive: true });
+  const livePath = path.join(fx.liveDir, 'slice-a.json');
+  const livePayload = {
+    task_id: 'slice-a',
+    dispatch_id: 'dsp-unrelated-live',
+    status: 'running',
+    pid: sleeper.pid,
+    last_event: 'running',
+  };
+  fs.writeFileSync(livePath, `${JSON.stringify(livePayload, null, 2)}\n`, 'utf8');
+  fs.mkdirSync(path.dirname(fx.ledgerPath), { recursive: true });
+  fs.appendFileSync(
+    fx.ledgerPath,
+    `${JSON.stringify({ seq: 1, kind: 'DISPATCH_STARTED', task_id: 'slice-a', dispatch_id: 'dsp-unrelated-live' })}\n`,
+    'utf8',
+  );
+
+  const dryReady = cancelSwarmTask({
+    repoDir: fx.repoDir,
+    graphPath: fx.graphPath,
+    taskId: 'slice-a',
+    dryRun: true,
+  });
+  assert.equal(dryReady.ok, true);
+  assert.equal(dryReady.canceled_dispatch_id, null);
+  assert.equal(dryReady.would_kill_pid, null);
+
+  const cancelReady = cancelSwarmTask({
+    repoDir: fx.repoDir,
+    graphPath: fx.graphPath,
+    taskId: 'slice-a',
+    reason: 'Cancel READY node without clobbering live telemetry',
+  });
+  assert.equal(cancelReady.ok, true, JSON.stringify(cancelReady));
+  assert.equal(cancelReady.state, 'NEEDS_FIX');
+  assert.equal(cancelReady.canceled_dispatch_id, null);
+  assert.equal(cancelReady.killed_pid, null);
+
+  const liveAfter = JSON.parse(fs.readFileSync(livePath, 'utf8'));
+  assert.equal(liveAfter.dispatch_id, 'dsp-unrelated-live');
+  assert.equal(liveAfter.status, 'running');
+  assert.equal(liveAfter.pid, sleeper.pid);
+  // Process must still be alive (signal 0 succeeds)
+  assert.doesNotThrow(() => process.kill(sleeper.pid, 0));
+});
