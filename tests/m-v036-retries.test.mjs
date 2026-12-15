@@ -345,3 +345,27 @@ test('O: same-premise stop and retry budget cap apply independently; disjoint si
   assert.equal(states['slice-a'], 'NEEDS_DECISION');
   assert.equal(states['slice-b'], 'ACCEPTED');
 });
+
+test('O: prepareSwarm selects runnable disjoint sibling under maxConcurrency=1 when earlier candidate is exhausted', (t) => {
+  const fx = makeRetryFixture(t, { maxRetries: 0, twoSlices: true });
+  const graph = fx.readGraph();
+  graph.nodes[0].product_attempts = 1; // slice-a exhausted under max_retries=0 (maxAttempts=1)
+  fs.writeFileSync(fx.graphPath, JSON.stringify(graph, null, 2));
+
+  const prep = prepareSwarm({
+    ...fx.baseOpts,
+    maxConcurrency: 1,
+    noPilot: true,
+    dryRun: true,
+  });
+
+  assert.equal(prep.ok, true, JSON.stringify(prep));
+  assert.deepEqual(
+    prep.exhausted.map((e) => ({ task_id: e.task_id, code: e.code })),
+    [{ task_id: 'slice-a', code: 'RETRY_BUDGET_EXHAUSTED' }],
+  );
+  assert.deepEqual(
+    prep.plans.map((p) => p.task_id),
+    ['slice-b'],
+  );
+});
