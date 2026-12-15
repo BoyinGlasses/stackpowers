@@ -298,6 +298,13 @@ export function mutateProductContent(content, filePath = '', hunks = []) {
   return collectForIndices(lines.map((_, idx) => idx));
 }
 
+function buildProbeEnv(extra = {}) {
+  const env = { ...process.env, PYTHONDONTWRITEBYTECODE: '1', ...extra };
+  delete env.NODE_TEST_CONTEXT;
+  delete env.NODE_TEST_WORKER_ID;
+  return env;
+}
+
 export function runFaultProbe({
   repoDir = null,
   driverPath = null,
@@ -407,7 +414,7 @@ export function runFaultProbe({
 
   const posProc = spawnSync(headInv.command, headInv.args, {
     cwd: resolvedRepo,
-    env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
+    env: buildProbeEnv(),
     encoding: 'utf8',
     shell: false,
     timeout: timeoutMs,
@@ -438,7 +445,7 @@ export function runFaultProbe({
   if (effectiveMode === 'negative-control') {
     let absNeg = null;
     const extraArgs = [];
-    const env = { ...process.env };
+    const env = buildProbeEnv();
     if (negativeControlPath) {
       absNeg = path.isAbsolute(negativeControlPath)
         ? path.resolve(negativeControlPath)
@@ -633,7 +640,7 @@ export function runFaultProbe({
       });
       const baseProc = spawnSync(baseInv.command, baseInv.args, {
         cwd: tmpCwd,
-        env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
+        env: buildProbeEnv(),
         encoding: 'utf8',
         shell: false,
         timeout: timeoutMs,
@@ -712,7 +719,7 @@ export function runFaultProbe({
         });
         const proc = spawnSync(inv.command, inv.args, {
           cwd: tmpCwd,
-          env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
+          env: buildProbeEnv(),
           encoding: 'utf8',
           shell: false,
           timeout: timeoutMs,
