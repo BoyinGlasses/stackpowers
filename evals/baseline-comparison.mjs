@@ -239,7 +239,7 @@ function makeUnexecutedVariant(name, totalChecks, reason) {
 
 function buildCapabilityAudit() {
   return {
-    methodology: 'Static file-cited capability presence across installed artifacts and UPSTREAM.md provenance; unexecuted upstreams are never scored with fabricated runtime outcomes.',
+    methodology: 'Static file-cited capability presence across repository artifacts and UPSTREAM.md provenance; unexecuted upstreams are never scored with fabricated runtime outcomes.',
     capabilities: {
       deterministic_cli_verifier: {
         baseline_unit_only: false,
@@ -249,7 +249,7 @@ function buildCapabilityAudit() {
         evidence_sources: [
           'fixtures/mini-app-csv/verify/run-verify.mjs',
           'tools/lib/verifier-runner.mjs',
-          '~/.gemini/config/plugins/superpowers/skills/verification-before-completion/SKILL.md',
+          'obra/superpowers:skills/verification-before-completion/SKILL.md',
           'UPSTREAM.md',
         ],
       },
@@ -261,7 +261,7 @@ function buildCapabilityAudit() {
         evidence_sources: [
           'tools/lib/scope-diff.mjs',
           'bin/sp.mjs',
-          '~/.gemini/config/plugins/superpowers/skills/subagent-driven-development/implementer-prompt.md',
+          'obra/superpowers:skills/subagent-driven-development/implementer-prompt.md',
           'UPSTREAM.md',
         ],
       },
@@ -285,7 +285,7 @@ function buildCapabilityAudit() {
         evidence_sources: [
           'tools/lib/task-graph.mjs',
           'schemas/task-graph.schema.json',
-          '~/.gemini/config/plugins/superpowers/skills/subagent-driven-development/SKILL.md',
+          'obra/superpowers:skills/subagent-driven-development/SKILL.md',
           'UPSTREAM.md',
         ],
       },
@@ -297,7 +297,7 @@ function buildCapabilityAudit() {
         evidence_sources: [
           'tools/lib/integration.mjs',
           'bin/sp.mjs',
-          '~/.gemini/config/plugins/superpowers/skills/finishing-a-development-branch/SKILL.md',
+          'obra/superpowers:skills/finishing-a-development-branch/SKILL.md',
           'UPSTREAM.md',
         ],
       },
@@ -309,7 +309,7 @@ function buildCapabilityAudit() {
         evidence_sources: [
           'tools/lib/trigger-lint.mjs',
           'skills/using-stackpowers/SKILL.md',
-          '~/.gemini/config/plugins/superpowers/skills/using-superpowers/SKILL.md',
+          'obra/superpowers:skills/using-superpowers/SKILL.md',
           'UPSTREAM.md',
         ],
       },
@@ -595,7 +595,7 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
     superpowers: makeUnexecutedVariant(
       'superpowers',
       totalRubricChecks,
-      'Installed plugin (v7.0.2 at ~/.gemini/config/plugins/superpowers) provides markdown skills and session/packaging scripts with no deterministic offline CLI verifier/scope/gate/DAG tools; requires controlled live LLM A/B trials.',
+      'Upstream obra/superpowers plugin (see UPSTREAM.md) provides markdown skills and session/packaging scripts with no deterministic offline CLI verifier/scope/gate/DAG tools; requires controlled live LLM A/B trials.',
     ),
     pstack: makeUnexecutedVariant(
       'pstack',
