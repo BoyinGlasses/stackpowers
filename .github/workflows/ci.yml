@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify (${{ matrix.os }}, Node ${{ matrix.node-version }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node-version: [22]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: Configure Git identity for fixture repositories
+        run: |
+          git config --global user.name "Stackpowers CI"
+          git config --global user.email "ci@stackpowers.local"
+
+      - name: Run full test suite
+        run: npm test
+
+      - name: Validate plugin manifests strictly
+        run: node bin/sp.mjs validate --strict --json
+
+      - name: Run deterministic evaluation suite (E01-E32)
+        run: node bin/sp.mjs eval run --tier all --json
+
+      - name: Run guardrail baseline comparison
+        run: node bin/sp.mjs eval baseline --json
+
+      - name: Package and verify release bundles
+        run: node -e "const fs=require('fs'),os=require('os'),path=require('path'),cp=require('child_process');const out=fs.mkdtempSync(path.join(os.tmpdir(),'sp-ci-release-'));try{const r=cp.spawnSync(process.execPath,['tools/package-release.mjs','--out',out,'--verify-hosts','--json'],{stdio:'inherit'});process.exit(r.status??1);}finally{fs.rmSync(out,{recursive:true,force:true});}"
