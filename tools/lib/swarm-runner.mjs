@@ -266,6 +266,32 @@ export function validateTaskIdSlug(taskId) {
   return { ok: true, value: trimmed };
 }
 
+function buildGraphRunSlug(graphId) {
+  const raw = isNonEmptyString(graphId) ? graphId.trim() : 'graph';
+  const cleaned =
+    raw
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, '-')
+      .replace(/^\.+|\.+$/g, '')
+      .replace(/-+/g, '-')
+      .slice(0, 32) || 'graph';
+  const safeBase =
+    WINDOWS_RESERVED_NAME_RE.test(cleaned) || cleaned.includes('..')
+      ? `g-${cleaned.replace(/\.\./g, '-')}`
+      : cleaned;
+  const hash = crypto.createHash('sha256').update(raw).digest('hex').slice(0, 8);
+  return `${safeBase}-${hash}`;
+}
+
+export function buildRunReceiptRelPath(graphId, taskId, attempt, claimId = null) {
+  const graphSlug = buildGraphRunSlug(graphId);
+  const nonce =
+    isNonEmptyString(claimId) && claimId.includes('-')
+      ? claimId.trim().split('-').at(-1)
+      : crypto.randomBytes(4).toString('hex');
+  return `.stackpowers/runs/${graphSlug}/${taskId}/a${attempt}-${nonce}/receipt.json`;
+}
+
 export function validateGitBranchRef(repoDir, ref) {
   if (!isNonEmptyString(ref)) {
     return { ok: false, error: 'Git branch/ref must be a non-empty string' };
@@ -2061,8 +2087,8 @@ export async function execSwarmTask({
     });
   }
 
-  // runVerifier writes verify.log beside the receipt, so isolate both by attempt.
-  const relReceipt = `.stackpowers/runs/${claim.id}/receipt.json`;
+  // runVerifier writes verify.log beside the receipt, so isolate both by graph, task, and attempt.
+  const relReceipt = buildRunReceiptRelPath(graph.graph_id, taskId, attempt, claim.id);
   const absReceipt = path.join(wtPath, relReceipt);
   const verifyRes = runVerifier({
     driverPath,
