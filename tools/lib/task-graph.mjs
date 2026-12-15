@@ -1503,7 +1503,7 @@ export function transitionTask({
       receipt: resolvedReceipt,
       contract: resolvedContract,
       repoDir: effectiveRepoDir,
-      verifierBaseDir: effectiveBase,
+      verifierBaseDir: effectiveRepoDir || effectiveBase,
       headSha: branchSha,
       owner: nextOwner ?? node.owner ?? null,
       ownerHistory: [
@@ -1820,7 +1820,7 @@ export function reconcileGraph(graph, { repoDir = null, baseDir = null, nodeIds 
                 receipt: rLoaded.data,
                 contract: resolvedContract,
                 repoDir: nodeRepoDir,
-                verifierBaseDir: effectiveBase,
+                verifierBaseDir: nodeRepoDir || effectiveBase,
                 headSha: effectiveHeadSha,
                 owner: node.owner ?? null,
                 ownerHistory: Array.isArray(node.owner_history) ? node.owner_history : [],

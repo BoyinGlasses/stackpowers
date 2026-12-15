@@ -580,15 +580,14 @@ export function checkFreshness({
         message: `Receipt contract_revision (${receipt?.contract_revision}) != contract.revision (${contract.revision})`,
       });
     }
-  }
-
-  if (!matchesReceiptIntent(receipt, contract)) {
-    mismatches.push({
-      field: 'contract_intent_digest',
-      expected: contract?.intent_digest ?? null,
-      actual: receipt?.contract_intent_digest ?? null,
-      message: 'Receipt and contract must bind the same current intent.',
-    });
+    if (!matchesReceiptIntent(receipt, contract)) {
+      mismatches.push({
+        field: 'contract_intent_digest',
+        expected: contract?.intent_digest ?? null,
+        actual: receipt?.contract_intent_digest ?? null,
+        message: 'Receipt and contract must bind the same current intent.',
+      });
+    }
   }
 
   const gitState = repoDir ? probeRepoCleanliness(repoDir) : null;
@@ -658,9 +657,9 @@ export function checkFreshness({
     }
   }
 
-  // A detached graph can locate its driver files without supplying a Git candidate.
+  // Prefer an explicit verifier base (e.g. worker worktree or detached --base-dir) before repoDir.
   mismatches.push(...verifierMismatches({
-    receipt, contract, repoDir: repoDir || verifierBaseDir, verifierPath, verifierRevision,
+    receipt, contract, repoDir: verifierBaseDir || repoDir, verifierPath, verifierRevision,
   }));
 
   if (mismatches.length === 0) {
