@@ -10,7 +10,7 @@ Does the implementation deliver everything required by the contract without miss
 - **Skip:** Obvious single-edit `direct` tasks unless unrequested layers or extra dependencies appear (`E01`, `E02`).
 
 ## What to Inspect
-- Actual `git diff` and `sp scope review --json` (`T0`) output against `contract.goal`, `non_goals[]`, `scope.allowed_paths`, and `.stackpowers/deferred-work.md`.
+- Actual `git diff` and, when an active contract exists, `sp scope review --contract <path> --repo <dir> --json` (`T0`) output against `contract.goal`, `non_goals[]`, `scope.allowed_paths`, and `.stackpowers/deferred-work.md`.
 - Classify gaps strictly into **Missing**, **Extra**, or **Misunderstood**.
 - Check `E17` fairness: do not reject a necessary contract-preserving refactor solely on file or `LOC` count.
 
