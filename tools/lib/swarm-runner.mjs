@@ -31,7 +31,7 @@ import {
   withFileLockSync,
   writeFileAtomicSync,
 } from './store-lock.mjs';
-import { appendDecisionLog, canonicalTrunkRef, computeReadyQueue, reconcileGraph, transitionTask, validateTaskGraph } from './task-graph.mjs';
+import { appendDecisionLog, canonicalTrunkRef, computeReadyQueue, inspectBaseInputs, reconcileGraph, transitionTask, validateTaskGraph } from './task-graph.mjs';
 import { runVerifier } from './verifier-runner.mjs';
 
 const TASK_ID_SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -1097,6 +1097,44 @@ export function prepareWorktreeLocked({
     }
     const resolvedBaseSha = baseShaRes.stdout;
 
+    const wtExists = fs.existsSync(wtRes.worktreePath) && fs.existsSync(path.join(wtRes.worktreePath, '.git'));
+    const branchHeadRes = runGit(absRepo, ['show-ref', '--verify', '--hash', `refs/heads/${branchCheck.value}`]);
+    const branchExists = branchHeadRes.ok && Boolean(branchHeadRes.stdout);
+    const inspectedCandidateSha =
+      !reset && wtExists
+        ? (resolveGitHead(wtRes.worktreePath) || resolvedBaseSha)
+        : !reset && branchExists
+          ? branchHeadRes.stdout
+          : resolvedBaseSha;
+    const baseInputs = inspectBaseInputs(graph, node, {
+      repoDir: absRepo,
+      baseRef: effectiveBaseRef,
+      candidateSha: inspectedCandidateSha,
+    });
+    if (!baseInputs.ok) {
+      return {
+        ok: false,
+        exitCode: 2,
+        status: 'BLOCKED',
+        code: 'MISSING_INTEGRATED_INPUTS',
+        task_id: taskId,
+        base_ref: baseInputs.base_ref,
+        base_sha: baseInputs.base_sha,
+        missing_inputs: baseInputs.missing_required,
+        base_inputs: baseInputs,
+        error: `Task "${taskId}" requires integrated upstream input(s) [${baseInputs.missing_required.join(', ')}] on base "${baseInputs.base_ref}" (${(inspectedCandidateSha || '').slice(0, 8)})${!reset && (wtExists || branchExists) ? '; reset or rebase onto a verified integrated base' : ''}`,
+      };
+    }
+
+    const persistedBaseInputs = {
+      base_ref: baseInputs.base_ref,
+      base_sha: reset || !node.base_sha ? resolvedBaseSha : node.base_sha,
+      verified_integrated_base: baseInputs.verified_integrated_base,
+      missing_from_base: baseInputs.missing_from_base,
+      input_paths: baseInputs.input_paths,
+      dependencies: baseInputs.dependencies,
+    };
+
     if (dryRun) {
       return {
         ok: true,
@@ -1105,20 +1143,19 @@ export function prepareWorktreeLocked({
         worktree: wtRes.worktreePath,
         branch: branchCheck.value,
         base_sha: node.base_sha || resolvedBaseSha,
+        base_inputs: persistedBaseInputs,
       };
     }
 
     fs.mkdirSync(wtRes.baseDir, { recursive: true });
     runGit(absRepo, ['worktree', 'prune']);
 
-    const wtExists = fs.existsSync(wtRes.worktreePath) && fs.existsSync(path.join(wtRes.worktreePath, '.git'));
     if (wtExists && reset) {
       cleanupLinkedWorktreeDeps(wtRes.worktreePath);
       runGit(absRepo, ['worktree', 'remove', '--force', '--', wtRes.worktreePath]);
       runGit(absRepo, ['worktree', 'prune']);
     }
 
-    const branchExists = runGit(absRepo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branchCheck.value}`]).ok;
     if (!wtExists || reset) {
       let addRes;
       if (branchExists && !reset) {
@@ -1140,6 +1177,7 @@ export function prepareWorktreeLocked({
       if (target) {
         target.worktree = wtRes.worktreePath;
         target.base_sha = effectiveBaseSha;
+        target.base_inputs = persistedBaseInputs;
         target.updated_at = new Date().toISOString();
       }
       latest.updated_at = new Date().toISOString();
@@ -1154,6 +1192,7 @@ export function prepareWorktreeLocked({
       worktree: wtRes.worktreePath,
       branch: branchCheck.value,
       base_sha: effectiveBaseSha,
+      base_inputs: persistedBaseInputs,
       linked_deps: linkedDeps,
       reused: wtExists && !reset,
     };
@@ -1231,6 +1270,7 @@ function buildReviewerBriefText({ taskId, node, contract, wtPath, receipt }) {
 export function prepareSwarm({
   repoDir,
   graphPath = null,
+  baseRef = null,
   profilePath = null,
   userProfilePath = null,
   trustRepoProfile = false,
@@ -1281,8 +1321,28 @@ export function prepareSwarm({
   if (!profRes.ok) return profRes;
   const profiles = profRes.profiles;
 
-  const readyInfo = computeReadyQueue(graph, { repoDir: absRepo });
-  const retryNodes = graph.nodes.filter((n) => n && n.state === 'NEEDS_FIX').map((n) => n.id);
+  const readyInfo = computeReadyQueue(graph, { repoDir: absRepo, baseRef });
+  const blockedInputs = readyInfo.blocked.filter((b) => b.code === 'MISSING_INTEGRATED_INPUTS');
+  const retryNodes = [];
+  for (const n of graph.nodes) {
+    if (!n || n.state !== 'NEEDS_FIX') continue;
+    if (Array.isArray(n.input_dependencies) && n.input_dependencies.length > 0) {
+      const retryBase = inspectBaseInputs(graph, n, { repoDir: absRepo, baseRef });
+      if (!retryBase.ok) {
+        blockedInputs.push({
+          id: n.id,
+          state: n.state,
+          code: 'MISSING_INTEGRATED_INPUTS',
+          missing_inputs: retryBase.missing_required,
+          base_ref: retryBase.base_ref,
+          base_sha: retryBase.base_sha,
+          reasons: [`missing required integrated input(s) on base "${retryBase.base_ref}": [${retryBase.missing_required.join(', ')}]`],
+        });
+        continue;
+      }
+    }
+    retryNodes.push(n.id);
+  }
   const candidateIds = [...new Set([...readyInfo.ready, ...retryNodes])];
 
   const acceptedCount = graph.nodes.filter((n) => n && SATISFIED_STATES.has(n.state)).length;
@@ -1330,6 +1390,7 @@ export function prepareSwarm({
       repoDir: absRepo,
       graphPath: absGraph,
       taskId,
+      baseRef,
       worktreeRoot,
       reset,
       dryRun,
@@ -1339,11 +1400,15 @@ export function prepareSwarm({
 
     const attempt = consumed + 1;
     const failureSummary = getLastFailureSummary(ledgerPath, taskId);
+    const briefGraph = {
+      ...graph,
+      nodes: graph.nodes.map((n) => (n && n.id === taskId ? { ...n, base_sha: wtRes.base_sha, base_inputs: wtRes.base_inputs } : n)),
+    };
     const briefText = buildWorkerBriefText({
       taskId,
       contract: contractRes.contract,
       policies: scope.policies,
-      graph,
+      graph: briefGraph,
       ledgerPath,
       failureSummary,
       branch: node.branch,
@@ -1363,7 +1428,7 @@ export function prepareSwarm({
         harness: actorRes.actor.harness,
         model: actorRes.actor.model || null,
         summary: `Prepared external worktree and brief (${Buffer.byteLength(briefText, 'utf8')}B) for ${taskId}`,
-        refs: { branch: node.branch, worktree: wtRes.worktree, brief_path: briefPath },
+        refs: { branch: node.branch, worktree: wtRes.worktree, brief_path: briefPath, base_inputs: wtRes.base_inputs },
       });
     }
 
@@ -1377,6 +1442,8 @@ export function prepareSwarm({
       model: actorRes.actor.model || null,
       branch: node.branch,
       worktree: wtRes.worktree,
+      base_sha: wtRes.base_sha,
+      base_inputs: wtRes.base_inputs,
       brief_path: briefPath,
       exec_command: `node bin/sp.mjs swarm exec --graph ${JSON.stringify(absGraph)} --task ${taskId} --role worker-owner${workerSpec ? ` --worker ${JSON.stringify(workerSpec)}` : ''}${reviewerSpec ? ` --reviewer ${JSON.stringify(reviewerSpec)}` : ''} --repo ${JSON.stringify(absRepo)} --json`,
     });
@@ -1392,6 +1459,7 @@ export function prepareSwarm({
     ready_count: candidateIds.length,
     plans,
     ...(exhausted.length > 0 ? { exhausted } : {}),
+    ...(blockedInputs.length > 0 ? { blocked_inputs: blockedInputs } : {}),
   };
 }
 
@@ -1399,6 +1467,7 @@ export async function execSwarmTask({
   repoDir,
   graphPath = null,
   taskId,
+  baseRef = null,
   role = 'worker-owner',
   tier = null,
   profilePath = null,
@@ -1753,6 +1822,42 @@ export async function execSwarmTask({
   const scope = workerScope(absRepo, contract, node);
   if (!scope.ok) return scope;
 
+  // Verify required upstream code inputs are present on the selected base (or reused worktree/branch) BEFORE claiming RUNNING.
+  if (Array.isArray(node.input_dependencies) && node.input_dependencies.length > 0) {
+    const wtProbe = resolveExternalWorktreePath(absRepo, taskId, worktreeRoot);
+    const reusedWt =
+      !reset && wtProbe.ok && fs.existsSync(wtProbe.worktreePath) && fs.existsSync(path.join(wtProbe.worktreePath, '.git'))
+        ? wtProbe.worktreePath
+        : null;
+    const branchHead =
+      !reset && !reusedWt && isNonEmptyString(node.branch) && !node.branch.trim().startsWith('-')
+        ? runGit(absRepo, ['show-ref', '--verify', '--hash', `refs/heads/${node.branch.trim()}`]).stdout || null
+        : null;
+    const preCandidateSha = reusedWt ? resolveGitHead(reusedWt) : branchHead;
+    const preBaseCheck = inspectBaseInputs(graph, node, {
+      repoDir: absRepo,
+      baseRef,
+      ...(preCandidateSha ? { candidateSha: preCandidateSha } : {}),
+    });
+    if (!preBaseCheck.ok) {
+      return {
+        ok: false,
+        exitCode: 2,
+        ...(dryRun ? { dry_run: true } : {}),
+        status: 'BLOCKED',
+        code: 'MISSING_INTEGRATED_INPUTS',
+        task_id: taskId,
+        role: 'worker-owner',
+        state: node.state,
+        base_ref: preBaseCheck.base_ref,
+        base_sha: preBaseCheck.base_sha,
+        missing_inputs: preBaseCheck.missing_required,
+        base_inputs: preBaseCheck,
+        error: `Task "${taskId}" requires integrated upstream input(s) [${preBaseCheck.missing_required.join(', ')}] on base "${preBaseCheck.base_ref}"${reusedWt || branchHead ? '; reset or rebase onto a verified integrated base' : ''}`,
+      };
+    }
+  }
+
   const retryPolicy = resolveMaxProductAttempts(contract, node);
   const consumedBefore = countTaskAttempts(ledgerPath, taskId, 'worker-owner', node);
   if (retryPolicy.maxAttempts !== null && consumedBefore >= retryPolicy.maxAttempts) {
@@ -1808,7 +1913,7 @@ export async function execSwarmTask({
   let wtRes;
   try {
     wtRes = prepareWorktreeLocked({
-      repoDir: absRepo, graphPath: absGraph, taskId, claim: dryRun ? null : claim,
+      repoDir: absRepo, graphPath: absGraph, taskId, baseRef, claim: dryRun ? null : claim,
       worktreeRoot, reset, dryRun, autoLinkDeps: profiles.defaults?.auto_link_deps !== false,
     });
   } catch (err) {
@@ -1819,11 +1924,15 @@ export async function execSwarmTask({
   const baseSha = wtRes.base_sha;
 
   const failureSummary = getLastFailureSummary(ledgerPath, taskId);
+  const briefGraph = {
+    ...graph,
+    nodes: graph.nodes.map((n) => (n && n.id === taskId ? { ...n, base_sha: baseSha, base_inputs: wtRes.base_inputs } : n)),
+  };
   const briefText = buildWorkerBriefText({
     taskId,
     contract,
     policies: scope.policies,
-    graph,
+    graph: briefGraph,
     ledgerPath,
     failureSummary,
     branch: node.branch,
@@ -1840,6 +1949,8 @@ export async function execSwarmTask({
       actor_id: actorRes.actor_id,
       worktree: wtPath,
       branch: node.branch,
+      base_sha: baseSha,
+      base_inputs: wtRes.base_inputs,
       brief_path: briefPath,
     };
   }
@@ -2133,6 +2244,7 @@ export async function execSwarmTask({
       head_sha: resolveGitHead(wtPath),
       changed_files: fence.changed_files,
       receipt: relReceipt,
+      base_inputs: wtRes.base_inputs,
     },
   });
 
@@ -2161,6 +2273,7 @@ export async function execSwarmTask({
     state: 'VERIFYING',
     t0_gate: 'PASS',
     evidence_ref: relReceipt,
+    base_inputs: wtRes.base_inputs,
     changed_files: fence.changed_files,
     handoff_note: handoffNote,
     next_command: `node bin/sp.mjs swarm exec --graph ${JSON.stringify(absGraph)} --task ${taskId} --role reviewer${reviewerSpec ? ` --reviewer ${JSON.stringify(reviewerSpec)}` : ''} --repo ${JSON.stringify(absRepo)} --json`,
@@ -2175,6 +2288,7 @@ function sleepMs(ms) {
 export async function runSwarm({
   repoDir,
   graphPath = null,
+  baseRef = null,
   profilePath = null,
   userProfilePath = null,
   trustRepoProfile = false,
@@ -2200,6 +2314,7 @@ export async function runSwarm({
     return prepareSwarm({
       repoDir: absRepo,
       graphPath: absGraph,
+      baseRef,
       profilePath,
       userProfilePath,
       trustRepoProfile,
@@ -2249,6 +2364,7 @@ export async function runSwarm({
         repoDir: absRepo,
         graphPath: absGraph,
         taskId,
+        baseRef,
         role: 'worker-owner',
         profilePath,
         userProfilePath,
@@ -2312,8 +2428,17 @@ export async function runSwarm({
     const pilotMode = !noPilot && graph.nodes.length >= 3 && acceptedCount === 0;
     const cap = pilotMode ? 1 : activeConcCap;
 
-    const readyQueue = computeReadyQueue(graph, { repoDir: absRepo }).ready;
-    const retryQueue = graph.nodes.filter((n) => n && n.state === 'NEEDS_FIX').map((n) => n.id);
+    const readyInfo = computeReadyQueue(graph, { repoDir: absRepo, baseRef });
+    const readyQueue = readyInfo.ready;
+    const retryQueue = graph.nodes
+      .filter((n) => {
+        if (!n || n.state !== 'NEEDS_FIX') return false;
+        if (Array.isArray(n.input_dependencies) && n.input_dependencies.length > 0) {
+          return inspectBaseInputs(graph, n, { repoDir: absRepo, baseRef }).ok;
+        }
+        return true;
+      })
+      .map((n) => n.id);
     const runnable = [];
     for (const candidateId of [...new Set([...readyQueue, ...retryQueue])]) {
       if (inFlight.has(candidateId)) continue;
@@ -2389,6 +2514,8 @@ export async function runSwarm({
   }
 
   const finalGraph = JSON.parse(fs.readFileSync(absGraph, 'utf8'));
+  const finalReady = computeReadyQueue(finalGraph, { repoDir: absRepo, baseRef });
+  const blockedOnInputs = (finalReady.blocked || []).filter((b) => b.code === 'MISSING_INTEGRATED_INPUTS');
   const allAccepted =
     Array.isArray(finalGraph.nodes) &&
     finalGraph.nodes.length > 0 &&
@@ -2397,14 +2524,21 @@ export async function runSwarm({
 
   return {
     ok: allAccepted && !held,
-    exitCode: allAccepted && !held ? 0 : held ? 2 : 1,
+    exitCode: allAccepted && !held ? 0 : held || blockedOnInputs.length > 0 ? 2 : 1,
     graph_id: finalGraph.graph_id,
     held,
     all_accepted: allAccepted,
     rounds_completed: rounds,
     concurrency_final: activeConcCap,
     adaptive_backoffs: backoffEvents,
-    node_states: finalGraph.nodes.map((n) => ({ id: n.id, state: n.state, owner: n.owner, evidence_ref: n.evidence_ref })),
+    node_states: finalGraph.nodes.map((n) => ({
+      id: n.id,
+      state: n.state,
+      owner: n.owner,
+      evidence_ref: n.evidence_ref,
+      ...(n.base_inputs ? { base_inputs: n.base_inputs } : {}),
+    })),
+    ...(blockedOnInputs.length > 0 ? { code: 'MISSING_INTEGRATED_INPUTS', blocked_inputs: blockedOnInputs } : {}),
     results,
     budget,
   };
