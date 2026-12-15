@@ -1126,9 +1126,10 @@ export function prepareWorktreeLocked({
       };
     }
 
+    const effectiveBaseSha = reset ? resolvedBaseSha : (node.base_sha || inspectedCandidateSha);
     const persistedBaseInputs = {
       base_ref: baseInputs.base_ref,
-      base_sha: reset || !node.base_sha ? resolvedBaseSha : node.base_sha,
+      base_sha: baseInputs.base_sha || inspectedCandidateSha,
       verified_integrated_base: baseInputs.verified_integrated_base,
       missing_from_base: baseInputs.missing_from_base,
       input_paths: baseInputs.input_paths,
@@ -1142,7 +1143,7 @@ export function prepareWorktreeLocked({
         task_id: taskId,
         worktree: wtRes.worktreePath,
         branch: branchCheck.value,
-        base_sha: node.base_sha || resolvedBaseSha,
+        base_sha: effectiveBaseSha,
         base_inputs: persistedBaseInputs,
       };
     }
@@ -1170,7 +1171,6 @@ export function prepareWorktreeLocked({
 
     const linkedDeps = autoLinkDeps ? linkWorktreeDependencies(absRepo, wtRes.worktreePath) : [];
 
-    const effectiveBaseSha = reset || !node.base_sha ? resolvedBaseSha : node.base_sha;
     const registered = updateJsonAtomicSync(absGraph, (latest) => {
       const target = latest.nodes?.find((n) => n && n.id === taskId);
       if (claim && !ownsClaim(target, claim)) return latest;
