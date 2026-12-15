@@ -369,3 +369,43 @@ test('O: prepareSwarm selects runnable disjoint sibling under maxConcurrency=1 w
     ['slice-b'],
   );
 });
+
+test('O: blocked worker dispatch (e.g. E10 missing binary) transitions to BLOCKED without burning product_attempts', async (t) => {
+  const fx = makeRetryFixture(t, { maxRetries: 0 });
+  const blockedRes = await execSwarmTask({
+    ...fx.baseOpts,
+    taskId: 'slice-a',
+    mockHandler: async () => ({ status: 'blocked', error: 'E10_CLI_ABSENT: Harness binary missing' }),
+  });
+
+  assert.equal(blockedRes.ok, false);
+  assert.equal(blockedRes.state, 'BLOCKED');
+  assert.equal(blockedRes.code, 'WORKER_BLOCKED');
+  assert.equal(blockedRes.attempts_consumed, 0);
+
+  const nodeAfterBlock = fx.readGraph().nodes[0];
+  assert.equal(nodeAfterBlock.state, 'BLOCKED');
+  assert.equal(nodeAfterBlock.product_attempts, undefined);
+  assert.equal(nodeAfterBlock.worker_dispatch_id, undefined);
+  assert.equal(nodeAfterBlock.worker_claim, undefined);
+
+  const { records } = readNdjsonSafe(fx.ledgerPath);
+  assert.equal(records.some((r) => r.kind === 'T0_GATE_FAIL' && r.task_id === 'slice-a'), false);
+
+  // After operator restores binary and reopens BLOCKED -> READY, task still gets its primary attempt under max_retries=0
+  const g = fx.readGraph();
+  g.nodes[0].state = 'READY';
+  fs.writeFileSync(fx.graphPath, JSON.stringify(g, null, 2));
+
+  const resumed = await execSwarmTask({
+    ...fx.baseOpts,
+    taskId: 'slice-a',
+    mockHandler: async ({ cwd }) => {
+      commitFile(cwd, 'src/a.txt', 'ok\n');
+      return { status: 'ok', final_message: 'completed after binary restored' };
+    },
+  });
+  assert.equal(resumed.ok, true, JSON.stringify(resumed));
+  assert.equal(resumed.state, 'VERIFYING');
+  assert.equal(fx.readGraph().nodes[0].product_attempts, 1);
+});
