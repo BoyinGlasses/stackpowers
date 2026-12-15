@@ -164,10 +164,72 @@ export function probeRepoCleanliness(repoDir) {
   };
 }
 
+export function computeBufferSha256(buf) {
+  if (!buf) return null;
+  return `sha256:${crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16)}`;
+}
+
 export function computeFileSha256(filePath) {
   if (!filePath || !fs.existsSync(filePath)) return null;
   const buf = fs.readFileSync(filePath);
-  return `sha256:${crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16)}`;
+  return computeBufferSha256(buf);
+}
+
+function safeRealPath(p) {
+  if (!p || typeof p !== 'string') return null;
+  const resolved = path.resolve(p);
+  try {
+    return fs.realpathSync.native(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+function sameResolvedPath(a, b) {
+  if (!a || !b) return false;
+  const ra = safeRealPath(a);
+  const rb = safeRealPath(b);
+  return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
+}
+
+function computeGitBlobSha256({ base, source, verifierRef, expectedDigest = null }) {
+  if (!isNonEmptyString(verifierRef) || !isContainedPath(source, base)) return null;
+  const cleanRef = verifierRef.trim();
+  if (cleanRef.startsWith('-')) return null;
+  const gitRoot = resolveGitWorktreeRoot(base);
+  if (!gitRoot) return null;
+  const realGitRoot = safeRealPath(gitRoot);
+  const realBase = safeRealPath(base);
+  const relBaseFromGit = path.relative(realGitRoot, realBase);
+  if (relBaseFromGit.startsWith('..') || path.isAbsolute(relBaseFromGit)) return null;
+  const relSourceFromBase = path.relative(path.resolve(base), path.resolve(source));
+  if (!relSourceFromBase || relSourceFromBase.startsWith('..') || path.isAbsolute(relSourceFromBase)) return null;
+  const relFromGit = relBaseFromGit
+    ? path.posix.join(relBaseFromGit.replace(/\\/g, '/'), relSourceFromBase.replace(/\\/g, '/'))
+    : relSourceFromBase.replace(/\\/g, '/');
+  if (!relFromGit || relFromGit.startsWith('..') || relFromGit.startsWith('/')) return null;
+  try {
+    const lsOut = execFileSync('git', ['-C', gitRoot, 'ls-tree', cleanRef, '--', relFromGit], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 5000,
+      shell: false,
+    }).trim();
+    if (!/^100(?:644|755) blob [0-9a-f]{40,64}\t/.test(lsOut)) return null;
+    const buf = execFileSync('git', ['-C', gitRoot, 'show', `${cleanRef}:${relFromGit}`], {
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 5000,
+      shell: false,
+    });
+    const rawDigest = computeBufferSha256(buf);
+    if (expectedDigest && rawDigest !== expectedDigest && process.platform === 'win32' && !buf.includes(0)) {
+      const crlfBuf = Buffer.from(buf.toString('utf8').replace(/\r?\n/g, '\r\n'), 'utf8');
+      if (computeBufferSha256(crlfBuf) === expectedDigest) return expectedDigest;
+    }
+    return rawDigest;
+  } catch {
+    return null;
+  }
 }
 
 export function createReceipt({
@@ -197,6 +259,8 @@ export function createReceipt({
   const resolvedVerifierRev =
     verifierRevision || (verifierFile ? computeFileSha256(verifierFile) : null) || '1';
 
+  const realRepo = repoDir ? safeRealPath(repoDir) : null;
+  const realVerifier = verifierFile ? safeRealPath(verifierFile) : null;
   const receipt = {
     contract_id: contractId,
     contract_revision: Number(contractRevision),
@@ -208,8 +272,8 @@ export function createReceipt({
     verifier: {
       id: verifierId,
       revision: resolvedVerifierRev,
-      ...(repoDir && verifierFile && isContainedPath(verifierFile, repoDir)
-        ? { path: path.relative(repoDir, verifierFile).replace(/\\/g, '/') }
+      ...(realRepo && realVerifier && isContainedPath(realVerifier, realRepo)
+        ? { path: path.relative(realRepo, realVerifier).replace(/\\/g, '/') }
         : {}),
     },
     scenario,
@@ -476,7 +540,7 @@ export function validateReceipt(receipt, { baseDir = process.cwd() } = {}) {
   };
 }
 
-function verifierMismatches({ receipt, contract, repoDir, verifierPath, verifierRevision }) {
+function verifierMismatches({ receipt, contract, repoDir, verifierPath, verifierRevision, verifierRef = null }) {
   const issues = [];
   const actual = receipt?.verifier?.revision;
   const checkRevision = (expected) => {
@@ -521,29 +585,33 @@ function verifierMismatches({ receipt, contract, repoDir, verifierPath, verifier
     // cannot distinguish byte-identical files selected for different tasks.
     const script = observed?.[2] || /^(?:node\s+--test\s+|(?:go|exec)\s+)?((?!-)\S+)$/.exec(receipt?.command || '')?.[1];
     let invoked = script && path.resolve(base, script);
-    if (invoked && path.relative(source, invoked) && isContainedPath(invoked, base) && !fs.existsSync(invoked)) {
+    if (invoked && !sameResolvedPath(source, invoked) && isContainedPath(safeRealPath(invoked), safeRealPath(base)) && !fs.existsSync(invoked)) {
       // Nested projects may have recorded the invocation from their Git root.
       const root = resolveGitWorktreeRoot(base);
       if (root) invoked = path.resolve(root, script);
     }
-    if (!invoked || path.relative(source, invoked)) {
+    if (!invoked || !sameResolvedPath(source, invoked)) {
       issues.push({ field: 'verifier.path', expected: file, actual: script || null, message: 'Receipt command does not identify the declared verifier file' });
       return issues;
     }
   }
-  if ((explicit && path.relative(source, explicit)) ||
-      (relative && path.relative(source, relative))) {
+  if ((explicit && !sameResolvedPath(source, explicit)) ||
+      (relative && !sameResolvedPath(source, relative))) {
     issues.push({ field: 'verifier.path', expected: file, actual: recorded || verifierPath, message: 'Verifier path differs from the expected driver' });
     return issues;
   }
   let digest = null;
-  try {
-    // Automatic checks only inspect the candidate tree; external files need an explicit path.
-    if ((explicit || isContainedPath(fs.realpathSync.native(source), fs.realpathSync.native(base))) && fs.statSync(source).isFile()) {
-      digest = computeFileSha256(source);
+  if (isNonEmptyString(verifierRef) && !explicit) {
+    digest = computeGitBlobSha256({ base, source, verifierRef, expectedDigest: actual });
+  } else {
+    try {
+      // Automatic checks only inspect the candidate tree; external files need an explicit path.
+      if ((explicit || isContainedPath(fs.realpathSync.native(source), fs.realpathSync.native(base))) && fs.statSync(source).isFile()) {
+        digest = computeFileSha256(source);
+      }
+    } catch {
+      // An unreadable or missing driver cannot validate a prior result.
     }
-  } catch {
-    // An unreadable or missing driver cannot validate a prior result.
   }
   if (digest) checkRevision(digest);
   else issues.push({ field: 'verifier.path', expected: file || verifierPath, actual: null, message: 'Current verifier file is missing or unreadable' });
@@ -558,6 +626,7 @@ export function checkFreshness({
   verifierBaseDir = null,
   verifierPath = null,
   verifierRevision = null,
+  verifierRef = null,
   owner = null,
   ownerHistory = [],
 } = {}) {
@@ -659,7 +728,7 @@ export function checkFreshness({
 
   // Prefer an explicit verifier base (e.g. worker worktree or detached --base-dir) before repoDir.
   mismatches.push(...verifierMismatches({
-    receipt, contract, repoDir: verifierBaseDir || repoDir, verifierPath, verifierRevision,
+    receipt, contract, repoDir: verifierBaseDir || repoDir, verifierPath, verifierRevision, verifierRef,
   }));
 
   if (mismatches.length === 0) {
