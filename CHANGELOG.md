@@ -2,6 +2,22 @@
 
 All notable changes to Stackpowers are documented in this file.
 
+## [0.3.10] - 2026-12-16
+
+Adversarial security and correctness hardening follow-up on `0.3.9` before opening `0.4.0`.
+
+### Security and hook integrity fixes
+
+- Hardened unified diff target parsing in `hooks/gate-hook.mjs` (`extractPatchTargetEdits`): unquote git C-escaped paths before stripping `a/`/`b/` prefixes (closing a read-only `E15` bypass via quoted `+++ "b/../protected/..."` headers), track unified diff `@@` hunk line counts and header pairing so hunk lines beginning with `--- ` or `+++ ` are never misparsed as file targets, and extract paths from `diff --git` / `rename` / `copy` headers so pure-rename, binary, and empty-file patches are handled cleanly on OpenCode.
+- Updated the `MultiEdit` outer-target guard in `hooks/gate-hook.mjs` to accept `filePath`, `path`, `Path`, `TargetFile`, and `target_file` alongside `file_path` so OpenCode V2 `multiedit` calls are not false-blocked in clean repositories.
+- Added commit-tree `verifierRef` blob hashing in `tools/lib/evidence.mjs` (forwarded through `tools/lib/gate.mjs`, `hooks/gate-hook.mjs`, and `tools/lib/task-graph.mjs`) with 3-way `merge-base` resolution for DAG wave `Stop` and `PreToolUse` `git merge` hooks when `node.worktree` is absent (`null`). This blocks spoofed `main` verifier digests against branch-weakened verifiers, allows unmerged branch-added verifiers after worktree cleanup, and allows multi-wave `Stop` and `reconcileGraph` checks after later waves update a shared verifier on `main`.
+- Forwarded `node.owner` and `node.owner_history` into `checkFreshness` on the swarm reviewer dispatch path (`tools/lib/swarm-runner.mjs`) so prior task owners cannot self-approve `equivalence_justification`.
+
+### Cross-platform verifier and fault-probe hardening
+
+- Extended `tools/lib/fault-probe.mjs` to parse leading runtime flags (for example `node --test verify.test.mjs`) and quoted driver paths containing spaces (while rejecting inline eval flags such as `-e`/`-c`/`--eval`), set `PYTHONDONTWRITEBYTECODE=1` on the positive HEAD probe, and strip `NODE_TEST_CONTEXT` / `NODE_TEST_WORKER_ID` from child environments in both `fault-probe.mjs` and `verifier-runner.mjs` so nested `node --test` invocations never silently skip tests and exit `0`.
+- Canonicalized symlink, junction, and Windows 8.3 short paths with `fs.realpathSync.native` across `tools/lib/evidence.mjs`, `tools/lib/verifier-runner.mjs`, `tools/lib/swarm-runner.mjs`, `tools/lib/checkpoint.mjs`, and `tools/lib/manifest-validator.mjs` (`tests/m-v0310-hardening.test.mjs`). Rollback target: `v0.3.9`.
+
 ## [0.3.9] - 2026-12-16
 
 Pre-0.4.0 hardening pass closing gate, hook, scope, freshness, cross-platform, schema, and CI verification gaps found during end-to-end review of `0.3.8`.
