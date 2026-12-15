@@ -495,7 +495,9 @@ export function validateReceipt(receipt, { baseDir = process.cwd() } = {}) {
           continue;
         }
         const resolved = path.isAbsolute(artPath) ? path.resolve(artPath) : path.resolve(resolvedBase, artPath);
-        if (!isContainedPath(resolved, resolvedBase)) {
+        const lexContained = isContainedPath(resolved, resolvedBase);
+        const absRealContained = path.isAbsolute(artPath) && isContainedPath(safeRealPath(resolved), realBase);
+        if (!lexContained && !absRealContained) {
           errors.push({
             code: 'E31_ARTIFACT_PATH_TRAVERSAL',
             field: 'artifacts',
