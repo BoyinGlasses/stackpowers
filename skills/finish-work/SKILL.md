@@ -21,7 +21,7 @@ Gate completion, PR readiness, stack shipping, and post-merge audits on fresh `H
 - **`babysit-pr` & Live GitHub Probe (`E10`, `E26`):** Inspect CI rollups, unresolved threads, and trunk drift via `sp integration babysit [--pr <num|url>]` (returns `BLOCKED` exit `2` per `E10` when `gh` is offline/unauthed, and separates CI flake reruns from real failures). Treat `pending` CI (exit `2`) as `waiting` without tight LLM polling; triage bot comments via [bot-review-triage.md](../../playbooks/bot-review-triage.md).
 - **`ship-pr`, Smart Rebase & `/unslop` Hygiene (`E07`, `E13`, `E32`):** Run `sp integration check [--pr <num|url>] [--smart-rebase]` to verify head freshness, review threads, Smart Rebase impact (skipping pointless rebases on disjoint trunk files; escalating after `>= 3` forced rebases), and explicit `authority`; strip AI-slop filler (`/unslop`) from PR descriptions before invoking `git`/`gh`.
 - **`ship-stack` (`E09`, `E27`):** Coordinate dependency-ordered multi-PR stack integration via `sp integration ship-stack` and [ship-pr-stack.md](../../playbooks/ship-pr-stack.md).
-- **`post-merge-audit`:** After authorized merge, run `sp integration audit --merge-sha <sha>` to confirm trunk inclusion, post-merge checks, and rollback/follow-up actions.
+- **`post-merge-audit`:** After authorized merge, run `sp integration audit --repo <dir> --trunk <ref> --merge-sha <sha>` to confirm trunk inclusion, post-merge checks, and rollback/follow-up actions.
 
 ## Conflicting PR evidence (E10, E26)
 
