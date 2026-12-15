@@ -1802,6 +1802,36 @@ export function reconcileGraph(graph, { repoDir = null, baseDir = null } = {}) {
               if (!fresh.fresh) {
                 nodeIssues.push({ code: 'EVIDENCE_STALE', message: fresh.mismatches.map((m) => m.message).join('; ') });
               }
+              if (absRepo && effectiveHeadSha && (node.state === 'ACCEPTED' || node.state === 'MERGE_READY')) {
+                const mergeTarget = isNonEmptyString(node.ready_into)
+                  ? node.ready_into.trim()
+                  : isNonEmptyString(graph.integration_branch)
+                    ? graph.integration_branch.trim()
+                    : null;
+                const mergeTargetRef = mergeTarget ? canonicalTrunkRef(mergeTarget) : null;
+                const mergeTargetSha = mergeTargetRef ? resolveBranchSha(absRepo, mergeTargetRef) : null;
+                const sameBranchAsTarget =
+                  Boolean(mergeTargetRef && isNonEmptyString(node.branch) && canonicalTrunkRef(node.branch) === mergeTargetRef);
+                if (mergeTargetSha && !sameBranchAsTarget) {
+                  const nonFirstParent = isMergedViaNonFirstParent(absRepo, effectiveHeadSha, mergeTargetSha);
+                  const includedWithBaseAdvance =
+                    !nonFirstParent &&
+                    isNonEmptyString(node.base_sha) &&
+                    node.base_sha.trim() !== effectiveHeadSha &&
+                    isCommitAncestor(absRepo, effectiveHeadSha, mergeTargetSha);
+                  if (nonFirstParent || includedWithBaseAdvance) {
+                    nodeIssues.push({
+                      code: 'MERGE_STATE_DRIFT',
+                      certain_merge_parent: nonFirstParent,
+                      target_branch: mergeTarget,
+                      merged_sha: effectiveHeadSha,
+                      message: nonFirstParent
+                        ? `Task "${node.id}" is ${node.state} in graph, but commit ${effectiveHeadSha.slice(0, 8)} is already merged into "${mergeTarget}"; resume mergeSwarm to reconcile without duplicate merge.`
+                        : `Task "${node.id}" is ${node.state} in graph, and commit ${effectiveHeadSha.slice(0, 8)} is an ancestor of "${mergeTarget}" without a merge-commit parent; reconciliation is uncertain (preserve worktree).`,
+                    });
+                  }
+                }
+              }
               if (absRepo && effectiveHeadSha && Array.isArray(node.input_dependencies) && node.input_dependencies.length > 0) {
                 const depInputCheck = inspectBaseInputs(graph, node, { repoDir: absRepo, candidateSha: effectiveHeadSha });
                 if (!depInputCheck.ok) {
