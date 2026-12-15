@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { isMergeAuthorized } from './authority.mjs';
 import { resolveGitHead } from './evidence.mjs';
 
 function readJsonIfExists(filePath) {
@@ -91,7 +92,7 @@ export function generateKetchupBrief({
     for (const n of graph.nodes) {
       if (n?.state === 'NEEDS_DECISION') {
         oneWayDoors.push(`Task ${n.id}: ${n.waiting_reason || n.title || 'awaiting architectural decision'}`);
-      } else if (n?.state === 'MERGE_READY' && contract?.authority?.allow_merge !== true) {
+      } else if (n?.state === 'MERGE_READY' && !isMergeAuthorized(contract)) {
         oneWayDoors.push(`Task ${n.id}: MERGE_READY awaiting human merge approval (E13)`);
       }
     }
@@ -101,13 +102,13 @@ export function generateKetchupBrief({
       if (typeof b === 'string' && b.trim()) oneWayDoors.push(b.trim());
     }
   }
-  if (contract && contract.authority?.allow_merge !== true && receipt?.verdict === 'PASS') {
+  if (contract && !isMergeAuthorized(contract) && receipt?.verdict === 'PASS') {
     if (!oneWayDoors.some((d) => /merge approval/i.test(d))) {
       oneWayDoors.push(`Contract ${contract.id}: verified PASS, awaiting human merge sign-off`);
     }
   }
 
-  const goalSummary = String(contract?.goal || checkpoint?.goal || 'No active contract').slice(0, 90);
+  const goalSummary = String(contract?.goal || checkpoint?.goal_intent?.goal || checkpoint?.goal || 'No active contract').slice(0, 90);
   const headLabel = headSha ? headSha.slice(0, 8) : 'no-git';
   let statusLine = `Status: HEAD=${headLabel} verdict=${receipt?.verdict || 'UNVERIFIED'}`;
   if (graph && Array.isArray(graph.nodes)) {
