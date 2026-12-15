@@ -78,13 +78,13 @@ function tryAcquireLock(lockPath, nonce, leaseMs) {
     return { acquired: true, retryable: false };
   } catch (err) {
     if (err?.code === 'EEXIST') {
-      // Check whether existing lock is stale (expired lease AND dead PID)
+      // Check whether existing lock is stale (dead owner PID or doubly-expired lease)
       try {
         const raw = fs.readFileSync(lockPath, 'utf8');
         const info = JSON.parse(raw);
         const ageMs = Date.now() - Number(info?.acquired_at || 0);
-        const ownerDead = Number.isInteger(info?.pid) && !isProcessAlive(info.pid);
-        if (ageMs >= leaseMs && (ownerDead || ageMs >= leaseMs * 2)) {
+        const ownerDead = Number.isInteger(info?.pid) && info.pid > 0 && !isProcessAlive(info.pid);
+        if (ownerDead || ageMs >= leaseMs * 2) {
           const stalePath = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
           try {
             fs.renameSync(lockPath, stalePath);

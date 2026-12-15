@@ -2,6 +2,29 @@
 
 All notable changes to Stackpowers are documented in this file.
 
+## [0.3.6] - 2026-12-15
+
+Parallel execution needs strict boundaries: one writer per task, edits inside both contract and task scope, and retry limits that survive restarts. This patch enforces worker scope intersections, atomic claim ownership with dead-process recovery, and persistent retry budgets while keeping disjoint sibling tasks runnable.
+
+### Worker scope intersection and denials
+
+- Worker diffs must satisfy both `contract.scope.allowed_paths` and `node.allowed_paths`. Traversal (`..`), leading-slash, and Windows drive-qualified paths are rejected before matching.
+- Renames are validated on both source and destination paths. Explicit read-only scopes and `!pattern` or `denied_paths` denials take precedence over allows, and an absent task `allowed_paths` inherits the contract scope.
+
+### Atomic claims, recovery, and late-result isolation
+
+- `sp swarm exec` and `sp swarm run` acquire atomic per-task `worker_claim` (`RUNNING`) and `reviewer_claim` (`VERIFYING`) locks with `owner_pid` metadata, releasing short graph locks before spawning processes. `store-lock.mjs` reclaims lock files held by dead processes before lease expiry.
+- Added `sp swarm recover --task <id> [--role auto|worker-owner|reviewer] [--dry-run] [--json]` and automatic dead-claim recovery in `sp swarm run`. Legacy `RUNNING` claims lacking `owner_pid` fail closed with `STALE_OWNER_UNKNOWN` instead of launching a second writer.
+- `sp swarm cancel --task <id> [--dispatch-id <id>]` revokes the matching claim atomically before signaling the child process. Fallback invocations record `DISPATCH_STARTED`, and late outputs from canceled or superseded workers or reviewers are rejected without corrupting graph state, `live/<task>.json`, or retry counters while preserving physical `E11` cost entries in the dispatch ledger. See [Cross-Harness Swarm](playbooks/cross-harness-swarm.md) and [Managing swarm claims, recovery, and retries](docs/cli-reference.md#managing-swarm-claims-recovery-and-retries).
+
+### Persistent retry budgets and transport separation
+
+- `contract.budget.max_retries` (and optional narrower `node.max_retries`) enforces `1 + max_retries` product attempts across rounds and restarts (`max_retries: 0` allows one primary attempt), persisted on `node.product_attempts` and the dispatch ledger (`RETRY_BUDGET_EXHAUSTED` -> `NEEDS_DECISION`).
+- Pure transport failures (`infra_failed`) and `blocked` dispatches do not consume product retries or trip the `E03` same-premise loop; transport failures are bounded separately (`INFRA_RETRY_EXHAUSTED` -> `BLOCKED`), while a `fallback_model` completing product work counts as one attempt.
+- Busy, canceled, stalled, or exhausted tasks stay isolated so disjoint sibling tasks remain runnable in `sp swarm prepare` and `sp swarm run`. See [Orchestrate Program](skills/orchestrate-program/SKILL.md) and [Autonomous Run Route](playbooks/route-autonomous-run.md).
+
+Verification ran locally on Windows against controlled fixtures and temporary Git repositories, with no live model sessions and no configured GitHub Actions CI run.
+
 ## [0.3.5] - 2026-12-15
 
 A green check can show that a change is ready. It cannot prove permission to merge, or that the commit landed on the intended branch. This patch separates those decisions in PR checks, task transitions and stack merges.

@@ -9,7 +9,9 @@ export function escapeRegex(str) {
 }
 
 export function normalizePosix(p) {
-  return String(p || '').replace(/\\/g, '/').replace(/^\.\//, '');
+  const raw = String(p || '').replace(/\\/g, '/');
+  if (!raw || raw === './') return '';
+  return raw === '.' ? '.' : path.posix.normalize(raw).replace(/^\.\//, '').replace(/^\.$/, '');
 }
 
 export function unquoteGitPath(rawToken) {
@@ -287,18 +289,21 @@ export function globToRegex(pattern) {
   return new RegExp(`^${body}$`);
 }
 
-export function pathMatchesAllowed(filePath, allowedPatterns, { caseInsensitive = process.platform === 'win32' } = {}) {
+export function pathMatchesAllowed(filePath, allowedPatterns, { caseInsensitive = process.platform === 'win32', deniedPatterns = [] } = {}) {
+  if (!Array.isArray(allowedPatterns) || !allowedPatterns.length) return false;
   const norm = normalizePosix(filePath);
+  if (!norm || norm === '..' || norm.startsWith('../') || norm.startsWith('/') || /^[a-zA-Z]:(?:\/|$)/.test(norm)) return false;
   const cmp = caseInsensitive ? norm.toLowerCase() : norm;
-  return allowedPatterns.some((pat) => {
-    const p = normalizePosix(pat);
-    if (!p) return false;
+  const hit = (raw) => {
+    const p = normalizePosix(raw);
     const pCmp = caseInsensitive ? p.toLowerCase() : p;
-    if (cmp === pCmp) return true;
-    if (pCmp.endsWith('/') && cmp.startsWith(pCmp)) return true;
-    if (!pCmp.includes('*') && cmp.startsWith(`${pCmp}/`)) return true;
-    return globToRegex(pCmp).test(cmp);
-  });
+    return Boolean(p) && (cmp === pCmp || (pCmp.endsWith('/') && cmp.startsWith(pCmp)) || (!pCmp.includes('*') && cmp.startsWith(`${pCmp}/`)) || globToRegex(pCmp).test(cmp));
+  };
+  const clean = (arr) => (Array.isArray(arr) ? arr : []).filter((x) => typeof x === 'string').map((x) => x.trim()).filter(Boolean);
+  const items = clean(allowedPatterns);
+  const pos = items.filter((s) => !s.startsWith('!'));
+  const neg = [...items.filter((s) => s.startsWith('!')).map((s) => s.slice(1).trim()), ...clean(deniedPatterns).map((s) => s.replace(/^!/, '').trim())].filter(Boolean);
+  return pos.length > 0 && !neg.some(hit) && pos.some(hit);
 }
 
 export function resolveGitWorktreeRoot(dir) {

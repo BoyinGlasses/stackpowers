@@ -757,9 +757,20 @@ function buildScrubbedChildEnv(harness) {
   return clean;
 }
 
-function writeLiveStatusSafe(liveStatusPath, payload) {
+function writeLiveStatusSafe(liveStatusPath, payload, { allowedDispatchIds = null, canWrite = null, requireMatchingId = false } = {}) {
   if (!isNonEmptyString(liveStatusPath)) return;
   try {
+    if (typeof canWrite === 'function' && !canWrite()) return;
+    if (requireMatchingId && Array.isArray(allowedDispatchIds) && allowedDispatchIds.length > 0 && fs.existsSync(liveStatusPath)) {
+      try {
+        const existing = JSON.parse(fs.readFileSync(liveStatusPath, 'utf8'));
+        if (existing && isNonEmptyString(existing.dispatch_id) && !allowedDispatchIds.includes(existing.dispatch_id)) {
+          return;
+        }
+      } catch {
+        // overwrite corrupt live file only if caller still holds ownership
+      }
+    }
     writeFileAtomicSync(liveStatusPath, `${JSON.stringify(payload, null, 2)}\n`);
   } catch {
     // Non-fatal: telemetry watchboard failure must never fail worker execution
@@ -1343,6 +1354,7 @@ export async function executeDispatch({
   allowUnverifiedReadOnly = false,
   dryRun = false,
   capabilities = null,
+  shouldContinue = null,
 } = {}) {
   const effectiveDispatchId =
     dispatchId || `dsp-${taskId}-a${attempt}-${crypto.randomBytes(4).toString('hex')}`;
@@ -1368,50 +1380,61 @@ export async function executeDispatch({
   }
 
   const startedAtIso = new Date().toISOString();
-  const makeLiveReporter = (dispId, modelUsed) => (prog) => {
-    writeLiveStatusSafe(liveStatusPath, {
-      task_id: taskId,
-      dispatch_id: dispId,
-      role,
-      tier,
-      attempt,
-      actor: actorId,
-      harness: actor.harness,
-      model: modelUsed || null,
-      parent_pid: process.pid,
-      pid: prog.pid ?? null,
-      status: prog.status || 'running',
-      turns: prog.turns ?? 0,
-      max_turns: prog.max_turns ?? actor.max_turns ?? 60,
-      elapsed_ms: prog.elapsed_ms ?? 0,
-      last_event: prog.last_event || 'running',
-      started_at: startedAtIso,
-      updated_at: new Date().toISOString(),
-    });
+  const ownedIds = [effectiveDispatchId, `${effectiveDispatchId}-fb`];
+  const makeLiveReporter = (dispId, modelUsed, parentDispId = parentDispatchId, { initial = false } = {}) => (prog) => {
+    writeLiveStatusSafe(
+      liveStatusPath,
+      {
+        task_id: taskId,
+        dispatch_id: dispId,
+        parent_dispatch_id: parentDispId || null,
+        role,
+        tier,
+        attempt,
+        actor: actorId,
+        harness: actor.harness,
+        model: modelUsed || null,
+        parent_pid: process.pid,
+        pid: prog.pid ?? null,
+        status: prog.status || 'running',
+        turns: prog.turns ?? 0,
+        max_turns: prog.max_turns ?? actor.max_turns ?? 60,
+        elapsed_ms: prog.elapsed_ms ?? 0,
+        last_event: prog.last_event || 'running',
+        started_at: startedAtIso,
+        updated_at: new Date().toISOString(),
+      },
+      { allowedDispatchIds: ownedIds, canWrite: shouldContinue, requireMatchingId: !initial },
+    );
   };
-  const finalizeLiveStatus = (dispId, modelUsed, res) => {
-    writeLiveStatusSafe(liveStatusPath, {
-      task_id: taskId,
-      dispatch_id: dispId,
-      role,
-      tier,
-      attempt,
-      actor: actorId,
-      harness: actor.harness,
-      model: modelUsed || null,
-      pid: null,
-      status: res.status,
-      turns: res.turns ?? 0,
-      max_turns: actor.max_turns ?? 60,
-      elapsed_ms: res.duration_ms ?? 0,
-      last_event: res.status,
-      started_at: startedAtIso,
-      updated_at: new Date().toISOString(),
-      finished_at: new Date().toISOString(),
-    });
+  const finalizeLiveStatus = (dispId, modelUsed, res, parentDispId = parentDispatchId) => {
+    writeLiveStatusSafe(
+      liveStatusPath,
+      {
+        task_id: taskId,
+        dispatch_id: dispId,
+        parent_dispatch_id: parentDispId || null,
+        role,
+        tier,
+        attempt,
+        actor: actorId,
+        harness: actor.harness,
+        model: modelUsed || null,
+        pid: null,
+        status: res.status,
+        turns: res.turns ?? 0,
+        max_turns: actor.max_turns ?? 60,
+        elapsed_ms: res.duration_ms ?? 0,
+        last_event: res.status,
+        started_at: startedAtIso,
+        updated_at: new Date().toISOString(),
+        finished_at: new Date().toISOString(),
+      },
+      { allowedDispatchIds: ownedIds, canWrite: shouldContinue, requireMatchingId: true },
+    );
   };
 
-  makeLiveReporter(effectiveDispatchId, actor.model)({
+  makeLiveReporter(effectiveDispatchId, actor.model, parentDispatchId, { initial: true })({
     pid: null,
     turns: 0,
     max_turns: actor.max_turns || 60,
@@ -1453,6 +1476,7 @@ export async function executeDispatch({
   finalizeLiveStatus(effectiveDispatchId, actor.model, primaryRes);
 
   if (ledgerPath) {
+    const isStale = typeof shouldContinue === 'function' && !shouldContinue();
     recordDispatchEvent(ledgerPath, {
       kind: 'DISPATCH_RESULT',
       graph_id: graphId,
@@ -1467,6 +1491,7 @@ export async function executeDispatch({
       harness: actor.harness,
       model: actor.model || null,
       status: primaryRes.status,
+      ...(isStale ? { stale: true } : {}),
       summary: primaryRes.error || primaryRes.final_message.slice(0, 200) || `status=${primaryRes.status}`,
       tokens_in: primaryRes.tokens_in,
       tokens_out: primaryRes.tokens_out,
@@ -1476,8 +1501,38 @@ export async function executeDispatch({
   }
 
   // Automatic provider/model fallback on infrastructure failure (preserving primary row in ledger!)
-  if (primaryRes.status === 'infra_failed' && isNonEmptyString(actor.fallback_model) && actor.fallback_model !== actor.model) {
+  if (
+    primaryRes.status === 'infra_failed' &&
+    isNonEmptyString(actor.fallback_model) &&
+    actor.fallback_model !== actor.model &&
+    (typeof shouldContinue !== 'function' || shouldContinue())
+  ) {
     const fbDispatchId = `${effectiveDispatchId}-fb`;
+    makeLiveReporter(fbDispatchId, actor.fallback_model, effectiveDispatchId)({
+      pid: null,
+      turns: 0,
+      max_turns: actor.max_turns || 60,
+      elapsed_ms: 0,
+      last_event: 'fallback_starting',
+      status: 'running',
+    });
+    if (ledgerPath) {
+      recordDispatchEvent(ledgerPath, {
+        kind: 'DISPATCH_STARTED',
+        graph_id: graphId,
+        task_id: taskId,
+        dispatch_id: fbDispatchId,
+        parent_dispatch_id: effectiveDispatchId,
+        attempt,
+        attempt_kind: 'infra_fallback',
+        role,
+        tier,
+        actor: actorId,
+        harness: actor.harness,
+        model: actor.fallback_model,
+        summary: `Dispatched fallback ${role} (${actorId}/${actor.harness}:${actor.fallback_model}) attempt=${attempt}`,
+      });
+    }
     const fbRes = await runSingleAttempt({
       role,
       actor,
@@ -1488,11 +1543,12 @@ export async function executeDispatch({
       mockHandler,
       allowUnverifiedReadOnly,
       capabilities,
-      onProgress: makeLiveReporter(fbDispatchId, actor.fallback_model),
+      onProgress: makeLiveReporter(fbDispatchId, actor.fallback_model, effectiveDispatchId),
     });
-    finalizeLiveStatus(fbDispatchId, actor.fallback_model, fbRes);
+    finalizeLiveStatus(fbDispatchId, actor.fallback_model, fbRes, effectiveDispatchId);
 
     if (ledgerPath) {
+      const isStale = typeof shouldContinue === 'function' && !shouldContinue();
       recordDispatchEvent(ledgerPath, {
         kind: 'DISPATCH_RESULT',
         graph_id: graphId,
@@ -1507,6 +1563,7 @@ export async function executeDispatch({
         harness: actor.harness,
         model: actor.fallback_model,
         status: fbRes.status,
+        ...(isStale ? { stale: true } : {}),
         summary: fbRes.error || fbRes.final_message.slice(0, 200) || `fallback status=${fbRes.status}`,
         tokens_in: fbRes.tokens_in,
         tokens_out: fbRes.tokens_out,
