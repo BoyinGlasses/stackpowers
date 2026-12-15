@@ -19,7 +19,7 @@ import {
 } from './dispatch.mjs';
 import { AUTO_LINKED_DEP_DIRS, checkFreshness, isAutoLinkedWorktreeDep, resolveContractOwners, resolveGitHead, validateReceipt } from './evidence.mjs';
 import { checkPremiseLoop } from './gate.mjs';
-import { evaluateCiStatus, parseCiReport, postMergeAudit, shipStack } from './integration.mjs';
+import { evaluateCiStatus, isMergedViaNonFirstParent, parseCiReport, postMergeAudit, shipStack } from './integration.mjs';
 import {
   containsRawCredentials,
   copyFileAtomicExclSync,
@@ -2945,6 +2945,15 @@ export function retainWorkerEvidence(
         code: 'EVIDENCE_CREDENTIAL_REJECTED',
       });
     }
+    if (source !== dest) {
+      const to = path.resolve(dest, ref);
+      if (!isInsideDir(to, path.join(dest, '.stackpowers', 'runs'))) throw new Error('Invalid proof destination');
+      if (fs.existsSync(to)) {
+        if (!fs.lstatSync(to).isFile() || !fs.readFileSync(from).equals(fs.readFileSync(to))) {
+          throw new Error(`Conflicting proof file: ${ref}`);
+        }
+      }
+    }
   }
   if (inspectOnly || source === dest) return receipt;
 
@@ -2981,6 +2990,24 @@ export function retainWorkerEvidence(
   return retained;
 }
 
+function isGitCommitAncestor(repoDir, ancestorSha, descendantSha) {
+  if (!repoDir || !isNonEmptyString(ancestorSha) || !isNonEmptyString(descendantSha)) return false;
+  const mb = runGit(repoDir, ['merge-base', ancestorSha.trim(), descendantSha.trim()]);
+  return mb.ok && mb.stdout === ancestorSha.trim();
+}
+
+function hasRecordedMergedEvent(ledgerPath, graphId, taskId, mergedSha) {
+  const { records } = readNdjsonSafe(ledgerPath);
+  return records.some(
+    (r) =>
+      r &&
+      r.kind === 'MERGED' &&
+      r.graph_id === graphId &&
+      r.task_id === taskId &&
+      r.refs?.merged_sha === mergedSha,
+  );
+}
+
 export function mergeSwarm({
   repoDir,
   graphPath = null,
@@ -2994,6 +3021,7 @@ export function mergeSwarm({
   dryRun = false,
   cleanupWorktrees = undefined,
   onRetentionTempWritten = null,
+  onAfterGitMerge = null,
 } = {}) {
   const { absRepo, absGraph, ledgerPath, gitLockPath } = resolveGraphAndLedgerPaths(repoDir, graphPath);
   if (!fs.existsSync(absGraph)) {
@@ -3042,14 +3070,116 @@ export function mergeSwarm({
   // Git checks out a fully qualified ref detached. Validate the exact local
   // target first, then switch using only the branch name.
   const targetRef = canonicalTrunkRef(effectiveTarget);
+  const targetHeadRes = targetRef?.startsWith('refs/heads/')
+    ? runGit(absRepo, ['show-ref', '--verify', '--hash', targetRef])
+    : { ok: false, stdout: '' };
   if (!targetRef?.startsWith('refs/heads/') ||
       (graph.integration_branch != null && canonicalTrunkRef(graph.integration_branch) !== targetRef) ||
-      !runGit(absRepo, ['show-ref', '--verify', '--hash', targetRef]).ok) {
+      !targetHeadRes.ok || !targetHeadRes.stdout) {
     return { ok: false, exitCode: 2, status: 'BLOCKED', code: 'E32_TARGET_INVALID',
       error: 'Merge requires an existing local branch matching the declared target' };
   }
+  const targetSha = targetHeadRes.stdout;
   const branchCheck = validateGitBranchRef(absRepo, targetRef.slice('refs/heads/'.length));
   if (!branchCheck.ok) return { ok: false, exitCode: 2, error: branchCheck.error };
+
+  // Inspect existing recorded MERGED / MERGE_READY decisions BEFORE shipStack or checkout.
+  const decisions = (graph.nodes || []).filter((node) => node && (node.state === 'MERGED' || node.state === 'MERGE_READY'));
+  const historical = decisions.filter((node) => node.state === 'MERGED');
+  if (decisions.length) {
+    const prior = reconcileGraph(
+      { ...graph, integration_branch: targetRef },
+      { repoDir: absRepo, nodeIds: decisions.map((n) => n.id) },
+    );
+    if (!prior.reconciled) {
+      const landed = prior.drifts.some((d) => d.state === 'MERGED');
+      if (landed) {
+        return {
+          ok: false,
+          exitCode: 1,
+          status: 'BLOCKED',
+          code: 'MERGED_EVIDENCE_INVALID',
+          drifts: prior.drifts,
+          error: 'Cannot confirm the recorded slice head and target',
+        };
+      }
+      const uncertainMergeDrift = prior.drifts.find(
+        (d) => d.code === 'MERGE_STATE_DRIFT' && d.certain_merge_parent !== true,
+      );
+      const nonRecoverableDrifts = prior.drifts.filter(
+        (d) => !(d.code === 'MERGE_STATE_DRIFT' && d.certain_merge_parent === true),
+      );
+      if (nonRecoverableDrifts.length > 0) {
+        return {
+          ok: false,
+          exitCode: 1,
+          status: 'BLOCKED',
+          code: uncertainMergeDrift && nonRecoverableDrifts.every((d) => d.code === 'MERGE_STATE_DRIFT')
+            ? 'MERGE_RECOVERY_UNCERTAIN'
+            : 'MERGE_READY_EVIDENCE_INVALID',
+          worktrees_preserved: true,
+          drifts: prior.drifts,
+          error: uncertainMergeDrift
+            ? uncertainMergeDrift.message
+            : 'Cannot confirm the recorded slice head and target',
+        };
+      }
+    }
+  }
+
+  // Target-first inspection of ACCEPTED / MERGE_READY nodes to detect interrupted merges cleanly.
+  const knownGraphMergedShas = new Set();
+  for (const h of historical) {
+    if (isNonEmptyString(h.merged_sha)) {
+      knownGraphMergedShas.add(h.merged_sha.trim());
+    } else if (isNonEmptyString(h.evidence_ref)) {
+      const evPath = path.resolve(absRepo, h.evidence_ref);
+      if (fs.existsSync(evPath)) {
+        try {
+          const rec = JSON.parse(fs.readFileSync(evPath, 'utf8'));
+          if (rec?.artifact?.kind === 'git-commit' && isNonEmptyString(rec?.artifact?.identity)) {
+            knownGraphMergedShas.add(rec.artifact.identity.trim());
+          }
+        } catch {
+          // ignored; already validated by prior reconcileGraph
+        }
+      }
+    }
+  }
+
+  const recoveryByNode = new Map();
+  for (const node of graph.nodes || []) {
+    if (!node || (node.state !== 'ACCEPTED' && node.state !== 'MERGE_READY')) continue;
+    const branchSha =
+      isNonEmptyString(node.branch) && !node.branch.trim().startsWith('-')
+        ? runGit(absRepo, ['show-ref', '--verify', '--hash', `refs/heads/${node.branch.trim()}`]).stdout
+        : '';
+    if (!branchSha) continue;
+    const sameBranchAsTarget = canonicalTrunkRef(node.branch) === targetRef;
+    if (sameBranchAsTarget) continue;
+    const nonFirstParent = isMergedViaNonFirstParent(absRepo, branchSha, targetSha);
+    if (nonFirstParent) {
+      recoveryByNode.set(node.id, { action: 'reconcile', head: branchSha });
+      knownGraphMergedShas.add(branchSha);
+      continue;
+    }
+    if (
+      isNonEmptyString(node.base_sha) &&
+      node.base_sha.trim() !== branchSha &&
+      isGitCommitAncestor(absRepo, branchSha, targetSha)
+    ) {
+      return {
+        ok: false,
+        exitCode: 1,
+        status: 'BLOCKED',
+        code: 'MERGE_RECOVERY_UNCERTAIN',
+        blocked_task: node.id,
+        worktree_preserved: Boolean(node.worktree),
+        error: `Task "${node.id}" commit ${branchSha.slice(0, 8)} is an ancestor of "${branchCheck.value}" without a merge-commit parent; refusing ambiguous recovery and preserving worktree.`,
+      };
+    }
+    recoveryByNode.set(node.id, { action: 'merge', head: branchSha });
+  }
 
   // A local opt-out skips CI, never supplies a passing CI check to a stricter slice.
   const graphCi = contractRes.contract.verification?.require_ci;
@@ -3066,6 +3196,8 @@ export function mergeSwarm({
     requireCi: graphCi !== false,
     ciPath,
     ciData: effectiveCiData,
+    allowMergedAncestry: true,
+    intraGraphMergedShas: knownGraphMergedShas,
   });
 
   if (!shipRes.ok) {
@@ -3079,20 +3211,23 @@ export function mergeSwarm({
     };
   }
 
-  // Check every recorded decision against this target before the first merge.
-  const decisions = graph.nodes.filter((node) => node.state === 'MERGED' || node.state === 'MERGE_READY');
-  const historical = decisions.filter((node) => node.state === 'MERGED');
-  if (decisions.length) {
-    const prior = reconcileGraph({ ...graph, integration_branch: targetRef, nodes: decisions }, { repoDir: absRepo });
-    if (!prior.reconciled) {
-      const landed = prior.drifts.some((d) => d.state === 'MERGED');
-      return { ok: false, exitCode: 1, status: 'BLOCKED',
-        code: landed ? 'MERGED_EVIDENCE_INVALID' : 'MERGE_READY_EVIDENCE_INVALID',
-        drifts: prior.drifts, error: 'Cannot confirm the recorded slice head and target' };
+  const { merge_order: rawShipOrder, pending } = shipRes;
+  const plan = rawShipOrder.map(({ id, branch }) => {
+    const recInfo = recoveryByNode.get(id);
+    if (recInfo?.action === 'reconcile') {
+      return { id, branch, action: 'reconcile', merged_sha: recInfo.head };
     }
-  }
-  const { merge_order, pending } = shipRes;
-  if (merge_order.length && graphCi === true && !evaluateCiStatus(effectiveCiData, { requireChecks: true }).ci_passed) {
+    return { id, branch, action: 'merge' };
+  });
+  const reconcile_order = plan
+    .filter((p) => p.action === 'reconcile')
+    .map(({ id, branch, merged_sha }) => ({ id, branch, merged_sha }));
+  const merge_order = plan
+    .filter((p) => p.action === 'merge')
+    .map(({ id, branch }) => ({ id, branch }));
+  const leftoverMergedWorktrees = historical.filter((n) => isNonEmptyString(n.worktree));
+
+  if (plan.length && graphCi === true && !evaluateCiStatus(effectiveCiData, { requireChecks: true }).ci_passed) {
     return { ok: false, exitCode: 2, status: 'BLOCKED', code: 'E26_REQUIRED_CI',
       error: 'The graph requires named passing CI checks' };
   }
@@ -3101,7 +3236,8 @@ export function mergeSwarm({
   // Bind that same agreement to audit and both transitions after checkout.
   const byId = new Map(graph.nodes.map((node) => [node.id, node]));
   const candidates = new Map();
-  for (const { id } of merge_order) {
+  for (const item of plan) {
+    const { id } = item;
     const node = byId.get(id);
     const active = loadControlPlaneContract(absRepo, graph, node);
     const grant = resolveAuthority({ contract: active.contract });
@@ -3123,9 +3259,9 @@ export function mergeSwarm({
       retainWorkerEvidence(absRepo, node, head, { inspectOnly: true });
     } catch (err) {
       return { ok: false, exitCode: 1, status: 'BLOCKED', code: err?.code === 'EVIDENCE_CREDENTIAL_REJECTED' ? 'EVIDENCE_CREDENTIAL_REJECTED' : 'EVIDENCE_RETENTION_FAILED',
-        blocked_task: id, merged: [], error: err.message };
+        blocked_task: id, merged: [], reconciled: [], worktrees_preserved: true, error: err.message };
     }
-    candidates.set(id, { contract: active.contract, head });
+    candidates.set(id, { contract: active.contract, head, action: item.action });
   }
 
   if (dryRun) {
@@ -3134,15 +3270,18 @@ export function mergeSwarm({
       dry_run: true,
       target_branch: branchCheck.value,
       merge_order,
+      reconcile_order,
+      plan,
       pending,
+      ...(leftoverMergedWorktrees.length > 0 ? { cleanup_pending: leftoverMergedWorktrees.map((n) => n.id) } : {}),
       ship_stack: shipRes,
     };
   }
 
-  if (!merge_order.length && (pending.length || !historical.length)) {
+  if (!plan.length && !leftoverMergedWorktrees.length && (pending.length || !historical.length)) {
     return { ok: false, exitCode: 2, status: 'BLOCKED', code: 'NO_MERGE_CANDIDATES',
       error: 'No accepted or merge-ready tasks to merge', pending, stack_landed: false,
-      merged_count: 0, merged: [] };
+      merged_count: 0, merged: [], reconciled_count: 0, reconciled: [] };
   }
   if (merge_order.length) {
     const checkoutRes = runGit(absRepo, ['checkout', branchCheck.value]);
@@ -3152,9 +3291,12 @@ export function mergeSwarm({
   }
 
   const merged = [];
-  for (const { id } of merge_order) {
-    const node = byId.get(id);
-    const { contract, head } = candidates.get(id);
+  const reconciled = [];
+  const cleanedWorktrees = [];
+
+  for (const item of plan) {
+    const node = byId.get(item.id);
+    const { contract, head, action } = candidates.get(item.id);
     const wtPath = node.worktree;
     const nodeBranchSha = runGit(absRepo, ['show-ref', '--verify', '--hash', `refs/heads/${node.branch}`]).stdout;
     let receiptObj;
@@ -3162,21 +3304,52 @@ export function mergeSwarm({
       if (nodeBranchSha !== head) throw new Error('Slice head changed after preflight');
       receiptObj = retainWorkerEvidence(absRepo, node, nodeBranchSha, { onTempWritten: onRetentionTempWritten });
     } catch (err) {
-      return { ok: false, exitCode: 1, status: 'BLOCKED', code: err?.code === 'EVIDENCE_CREDENTIAL_REJECTED' ? 'EVIDENCE_CREDENTIAL_REJECTED' : 'EVIDENCE_RETENTION_FAILED',
-        blocked_task: node.id, merged, error: err.message };
-    }
-    const mergeRes = runGit(absRepo, ['merge', '--no-ff', '--no-edit', nodeBranchSha]);
-    if (!mergeRes.ok) {
-      runGit(absRepo, ['merge', '--abort']);
       return {
         ok: false,
         exitCode: 1,
         status: 'BLOCKED',
-        code: 'MERGE_CONFLICT',
+        code: err?.code === 'EVIDENCE_CREDENTIAL_REJECTED' ? 'EVIDENCE_CREDENTIAL_REJECTED' : 'EVIDENCE_RETENTION_FAILED',
         blocked_task: node.id,
         merged,
-        error: `Merge conflict merging "${node.branch}" into "${branchCheck.value}"; aborted cleanly`,
+        reconciled,
+        worktrees_preserved: true,
+        error: err.message,
       };
+    }
+
+    if (action === 'reconcile') {
+      const liveTargetSha = runGit(absRepo, ['show-ref', '--verify', '--hash', targetRef]).stdout;
+      if (!isMergedViaNonFirstParent(absRepo, nodeBranchSha, liveTargetSha)) {
+        return {
+          ok: false,
+          exitCode: 1,
+          status: 'BLOCKED',
+          code: 'MERGE_RECOVERY_UNCERTAIN',
+          blocked_task: node.id,
+          merged,
+          reconciled,
+          worktree_preserved: Boolean(wtPath),
+          error: `Cannot verify merge-commit inclusion of "${node.branch}" (${nodeBranchSha.slice(0, 8)}) in "${branchCheck.value}"; preserving worktree.`,
+        };
+      }
+    } else {
+      const mergeRes = runGit(absRepo, ['merge', '--no-ff', '--no-edit', nodeBranchSha]);
+      if (!mergeRes.ok) {
+        runGit(absRepo, ['merge', '--abort']);
+        return {
+          ok: false,
+          exitCode: 1,
+          status: 'BLOCKED',
+          code: 'MERGE_CONFLICT',
+          blocked_task: node.id,
+          merged,
+          reconciled,
+          error: `Merge conflict merging "${node.branch}" into "${branchCheck.value}"; aborted cleanly`,
+        };
+      }
+      if (typeof onAfterGitMerge === 'function') {
+        onAfterGitMerge({ taskId: node.id, branch: node.branch, mergedSha: nodeBranchSha, targetBranch: branchCheck.value });
+      }
     }
 
     // Run integration.mjs:postMergeAudit to verify trunk ancestry
@@ -3196,11 +3369,13 @@ export function mergeSwarm({
         status: 'FAIL',
         code: 'POST_MERGE_AUDIT_FAILED',
         blocked_task: node.id,
+        merged,
+        reconciled,
         audit: auditRes,
       };
     }
 
-    // Transition ACCEPTED -> MERGE_READY -> MERGED cleanly per ALLOWED_TRANSITIONS, then clear worktree & remove cleanly
+    // Transition ACCEPTED -> MERGE_READY -> MERGED cleanly per ALLOWED_TRANSITIONS, then revalidate retained proof before cleanup
     if (node.state === 'ACCEPTED') {
       const promoteRes = transitionTask({
         graphPath: absGraph,
@@ -3215,7 +3390,9 @@ export function mergeSwarm({
         ciData: effectiveCiData,
         trunk: branchCheck.value,
         repoDir: absRepo,
-        reason: `Promoted for topological merge into ${branchCheck.value}`,
+        reason: action === 'reconcile'
+          ? `Reconciled already-landed merge into ${branchCheck.value}`
+          : `Promoted for topological merge into ${branchCheck.value}`,
       });
       if (!promoteRes.ok) {
         return {
@@ -3224,6 +3401,8 @@ export function mergeSwarm({
           status: 'FAIL',
           code: 'TRANSITION_MERGE_READY_FAILED',
           blocked_task: node.id,
+          merged,
+          reconciled,
           error: promoteRes.error,
         };
       }
@@ -3241,7 +3420,9 @@ export function mergeSwarm({
       ciData: effectiveCiData,
       trunk: branchCheck.value,
       repoDir: absRepo,
-      reason: `Merged ${node.branch} into ${branchCheck.value}`,
+      reason: action === 'reconcile'
+        ? `Reconciled already-merged ${node.branch} into ${branchCheck.value} without duplicate merge`
+        : `Merged ${node.branch} into ${branchCheck.value}`,
     });
     if (!mergedTrans.ok) {
       return {
@@ -3250,15 +3431,37 @@ export function mergeSwarm({
         status: 'FAIL',
         code: 'TRANSITION_MERGED_FAILED',
         blocked_task: node.id,
+        merged,
+        reconciled,
         error: mergedTrans.error,
       };
     }
 
     if (effectiveCleanupWorktrees && wtPath) {
+      // Revalidate retained repo-local proof before removing the source worktree.
+      const preCleanupGraph = JSON.parse(fs.readFileSync(absGraph, 'utf8'));
+      const preCleanupNode = preCleanupGraph.nodes?.find((n) => n && n.id === node.id);
+      const preCleanupRec = preCleanupNode
+        ? reconcileGraph({ ...preCleanupGraph, integration_branch: targetRef }, { repoDir: absRepo, nodeIds: [node.id] })
+        : { reconciled: false, drifts: [{ id: node.id, code: 'NODE_MISSING', message: 'Node missing before cleanup' }] };
+      if (!preCleanupRec.reconciled) {
+        return {
+          ok: false,
+          exitCode: 1,
+          status: 'BLOCKED',
+          code: 'MERGE_RECOVERY_UNCERTAIN',
+          blocked_task: node.id,
+          merged,
+          reconciled,
+          worktree_preserved: true,
+          drifts: preCleanupRec.drifts,
+          error: `Retained proof verification failed before cleanup for "${node.id}"; worktree preserved.`,
+        };
+      }
       const removed = removeWorktreeLocked(absRepo, gitLockPath, wtPath);
       if (!removed.ok) {
         return { ok: false, exitCode: 1, status: 'BLOCKED', code: 'WORKTREE_CLEANUP_FAILED',
-          blocked_task: node.id, merged, error: removed.error };
+          blocked_task: node.id, merged, reconciled, error: removed.error };
       }
       updateJsonAtomicSync(absGraph, (latest) => {
         const target = latest.nodes?.find((n) => n && n.id === node.id);
@@ -3268,28 +3471,94 @@ export function mergeSwarm({
         }
         return latest;
       });
+      cleanedWorktrees.push(node.id);
     }
 
-    recordDispatchEvent(ledgerPath, {
-      kind: 'MERGED',
-      graph_id: graph.graph_id,
-      task_id: node.id,
-      role: 'integration',
-      tier: 'T0',
-      actor: 'swarm-merge',
-      status: 'ok',
-      summary: `Merged ${node.branch} into ${branchCheck.value} (head=${resolveGitHead(absRepo)})`,
-      refs: { branch: node.branch, target_branch: branchCheck.value, merged_sha: nodeBranchSha },
-    });
+    if (!hasRecordedMergedEvent(ledgerPath, graph.graph_id, node.id, nodeBranchSha)) {
+      recordDispatchEvent(ledgerPath, {
+        kind: 'MERGED',
+        graph_id: graph.graph_id,
+        task_id: node.id,
+        role: 'integration',
+        tier: 'T0',
+        actor: 'swarm-merge',
+        status: 'ok',
+        summary: action === 'reconcile'
+          ? `Reconciled already-merged ${node.branch} into ${branchCheck.value} without duplicate merge`
+          : `Merged ${node.branch} into ${branchCheck.value} (head=${resolveGitHead(absRepo)})`,
+        refs: {
+          branch: node.branch,
+          target_branch: branchCheck.value,
+          merged_sha: nodeBranchSha,
+          ...(action === 'reconcile' ? { reconciled_after_crash: true, duplicate_merge_avoided: true } : {}),
+        },
+      });
+    }
 
-    merged.push({ id: node.id, branch: node.branch, merged_sha: nodeBranchSha });
+    if (action === 'reconcile') {
+      reconciled.push({ id: node.id, branch: node.branch, merged_sha: nodeBranchSha, reconciled_after_crash: true });
+    } else {
+      merged.push({ id: node.id, branch: node.branch, merged_sha: nodeBranchSha });
+    }
+  }
+
+  // Crash window 3: clean up leftover worktrees on already-MERGED nodes ONLY when retained proof reconciles cleanly.
+  if (effectiveCleanupWorktrees && leftoverMergedWorktrees.length > 0) {
+    const snapGraph = JSON.parse(fs.readFileSync(absGraph, 'utf8'));
+    for (const histNode of leftoverMergedWorktrees) {
+      const latestHist = snapGraph.nodes?.find((n) => n && n.id === histNode.id);
+      if (!latestHist || latestHist.state !== 'MERGED' || !isNonEmptyString(latestHist.worktree)) continue;
+      const histRec = reconcileGraph(
+        { ...snapGraph, integration_branch: targetRef },
+        { repoDir: absRepo, nodeIds: [latestHist.id] },
+      );
+      if (!histRec.reconciled) {
+        return {
+          ok: false,
+          exitCode: 1,
+          status: 'BLOCKED',
+          code: 'MERGE_RECOVERY_UNCERTAIN',
+          blocked_task: latestHist.id,
+          merged,
+          reconciled,
+          worktree_preserved: true,
+          drifts: histRec.drifts,
+          error: `Historical MERGED node "${latestHist.id}" failed reconciliation; preserving worktree.`,
+        };
+      }
+      const removed = removeWorktreeLocked(absRepo, gitLockPath, latestHist.worktree);
+      if (!removed.ok) {
+        return {
+          ok: false,
+          exitCode: 1,
+          status: 'BLOCKED',
+          code: 'WORKTREE_CLEANUP_FAILED',
+          blocked_task: latestHist.id,
+          merged,
+          reconciled,
+          error: removed.error,
+        };
+      }
+      updateJsonAtomicSync(absGraph, (latest) => {
+        const target = latest.nodes?.find((n) => n && n.id === latestHist.id);
+        if (target?.state === 'MERGED' && target.worktree === latestHist.worktree && target.evidence_ref === latestHist.evidence_ref) {
+          target.worktree = null;
+          target.updated_at = new Date().toISOString();
+        }
+        return latest;
+      });
+      cleanedWorktrees.push(latestHist.id);
+    }
   }
 
   // A successful batch need not have landed the entire persisted stack.
   const latest = JSON.parse(fs.readFileSync(absGraph, 'utf8'));
   const postDecisions = (latest.nodes || []).filter((n) => n && (n.state === 'MERGED' || n.state === 'MERGE_READY'));
   if (postDecisions.length > 0) {
-    const postRec = reconcileGraph({ ...latest, integration_branch: targetRef, nodes: postDecisions }, { repoDir: absRepo });
+    const postRec = reconcileGraph(
+      { ...latest, integration_branch: targetRef },
+      { repoDir: absRepo, nodeIds: postDecisions.map((n) => n.id) },
+    );
     if (!postRec.reconciled) {
       return {
         ok: false,
@@ -3300,6 +3569,8 @@ export function mergeSwarm({
         target_branch: branchCheck.value,
         merged_count: merged.length,
         merged,
+        reconciled_count: reconciled.length,
+        reconciled,
         pending,
         stack_landed: false,
         drifts: postRec.drifts,
@@ -3307,7 +3578,7 @@ export function mergeSwarm({
       };
     }
   }
-  const stackLanded = historical.length + merged.length === byId.size &&
+  const stackLanded = historical.length + merged.length + reconciled.length === byId.size &&
     latest.graph_id === graph.graph_id && latest.nodes.length === byId.size &&
     latest.nodes.every((n) => byId.has(n.id) && n.state === 'MERGED');
   return {
@@ -3318,6 +3589,9 @@ export function mergeSwarm({
     cleanup_worktrees: effectiveCleanupWorktrees,
     merged_count: merged.length,
     merged,
+    reconciled_count: reconciled.length,
+    reconciled,
+    ...(cleanedWorktrees.length > 0 ? { cleaned_worktrees: cleanedWorktrees } : {}),
     pending,
     stack_landed: stackLanded,
     head: runGit(absRepo, ['show-ref', '--verify', '--hash', targetRef]).stdout,

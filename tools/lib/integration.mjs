@@ -1215,6 +1215,32 @@ const NON_SHIPPABLE_SHIP_STATES = new Set([
   'NEEDS_DECISION',
 ]);
 
+function isIntraGraphBatchDriftOnly(absRepo, branchSha, trunk, intraGraphMergedShas, node) {
+  if (!absRepo || !branchSha || !intraGraphMergedShas || intraGraphMergedShas.size === 0) return false;
+  const trunkVerify = resolveTrunk(absRepo, trunk);
+  if (!trunkVerify.ok || !trunkVerify.stdout) return false;
+  const trunkSha = trunkVerify.stdout;
+  if (shasMatch(branchSha, trunkSha)) return false;
+  if (runGit(absRepo, ['merge-base', '--is-ancestor', trunkSha, branchSha]).ok) return false;
+  if (Array.isArray(node?.input_dependencies) && node.input_dependencies.length > 0) {
+    // Nodes declaring code input_dependencies must never waive trunk drift for unmerged inputs.
+    return false;
+  }
+  const mbRes = runGit(absRepo, ['merge-base', branchSha, trunkSha]);
+  if (!mbRes.ok || !mbRes.stdout) return false;
+  const revRes = runGit(absRepo, ['rev-list', '--first-parent', '--parents', `${mbRes.stdout}..${trunkSha}`]);
+  if (!revRes.ok || !revRes.stdout) return false;
+  const lines = revRes.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (lines.length === 0) return false;
+  for (const line of lines) {
+    const parts = line.split(/\s+/);
+    if (parts.length < 3) return false;
+    const mergedParents = parts.slice(2);
+    if (!mergedParents.some((p) => intraGraphMergedShas.has(p))) return false;
+  }
+  return true;
+}
+
 export function shipStack({
   graph,
   repoDir = null,
@@ -1225,6 +1251,8 @@ export function shipStack({
   ciData = null,
   requireCi = true,
   baseDir = null,
+  allowMergedAncestry = false,
+  intraGraphMergedShas = null,
 } = {}) {
   if (!graph || !Array.isArray(graph.nodes)) {
     return {
@@ -1501,6 +1529,17 @@ export function shipStack({
       }
     }
 
+    const waiveIntraGraphDrift =
+      !worktreeMissing &&
+      node.state !== 'PENDING' &&
+      isIntraGraphBatchDriftOnly(
+        repoDir ? path.resolve(repoDir) : targetRepoDir,
+        branchSha,
+        effectiveTrunk,
+        intraGraphMergedShas,
+        node,
+      );
+
     const checkRes = worktreeMissing
       ? { ready: false, exitCode: 1, blockers: [] }
       : checkIntegration({
@@ -1514,6 +1553,9 @@ export function shipStack({
           ciPath,
           ciData,
           requireCi,
+          smartRebase: waiveIntraGraphDrift,
+          allowMergedAncestry: Boolean(allowMergedAncestry && node.state !== 'PENDING'),
+          requireMergeParent: Boolean(allowMergedAncestry && node.state !== 'PENDING'),
           contractPath: contractRefRes.ok ? contractRefRes.path : null,
           receiptPath: receiptRefRes.ok ? receiptRefRes.path : null,
           baseDir: targetRepoDir || resolvedBase,

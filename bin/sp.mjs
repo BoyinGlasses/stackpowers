@@ -2129,8 +2129,8 @@ async function main() {
         emit(res, jsonMode, [
           res.ok
             ? `swarm merge: target=${res.target_branch} ` + (res.dry_run
-                ? `dry-run planned=${res.merge_order.length} pending=[${res.pending.join(', ')}]`
-                : `merged=${res.merged_count} pending=[${res.pending.join(', ')}] stack_landed=${res.stack_landed}`)
+                ? `dry-run planned=${res.merge_order.length}${res.reconcile_order?.length ? ` reconcile=${res.reconcile_order.length}` : ''} pending=[${res.pending.join(', ')}]`
+                : `merged=${res.merged_count}${res.reconciled_count ? ` reconciled=${res.reconciled_count}` : ''} pending=[${res.pending.join(', ')}] stack_landed=${res.stack_landed}`)
             : `swarm merge: BLOCKED (${res.code || 'error'}): ${res.error}`,
         ]);
         return res.exitCode ?? 0;

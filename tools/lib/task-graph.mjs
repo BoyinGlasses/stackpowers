@@ -1646,17 +1646,19 @@ export function transitionTask({
   };
 }
 
-export function reconcileGraph(graph, { repoDir = null, baseDir = null } = {}) {
+export function reconcileGraph(graph, { repoDir = null, baseDir = null, nodeIds = null } = {}) {
   if (!graph || !Array.isArray(graph.nodes)) {
     return { ok: false, exitCode: 2, error: 'Invalid graph object', drifts: [] };
   }
 
   const absRepo = repoDir ? path.resolve(repoDir) : null;
   const effectiveBase = baseDir ? path.resolve(baseDir) : absRepo || process.cwd();
+  const filterSet = Array.isArray(nodeIds) ? new Set(nodeIds) : nodeIds instanceof Set ? nodeIds : null;
   const drifts = [];
   const nodeReports = [];
 
   for (const node of graph.nodes) {
+    if (filterSet && !filterSet.has(node?.id)) continue;
     const nodeIssues = [];
     if (node.state === 'MERGED' && !absRepo) {
       nodeIssues.push({ code: 'EVIDENCE_STALE', message: 'Cannot verify target inclusion without a repository.' });
