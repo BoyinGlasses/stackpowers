@@ -42,6 +42,24 @@ Suppose the owner adds “Filtering preserves explicit `--columns name,note,id` 
 
 **Stop is not acceptance.** Only a valid checkpoint or receipt matching the active ID, revision and any explicit `task_id` can pause this way. For a reused literal ID, compare the checkpoint’s original intent with the contract text and verify the receipt’s intent digest. Legacy pairs without digests cannot override contradictory text. Stop reads `checkpoint.json` first; `checkpoint.md` is used only when JSON is absent. A blocked handoff never supplies `PASS`, authorizes a push, or replaces fresh verification on resume.
 
+## Recover after a partial merge or missing proof (E08/E32)
+When a session stops between a Git merge into the target branch and `task-graph.json` persistence, inspect the target branch and durable run store first—never reset a user branch to make an audit pass:
+
+1. **Detect landed-but-unpersisted merges (`sp graph reconcile` & `--dry-run`):**
+   ```bash
+   node bin/sp.mjs graph reconcile --graph .stackpowers/task-graph.json --repo <dir> --json
+   node bin/sp.mjs swarm merge --graph .stackpowers/task-graph.json --repo <dir> --dry-run --json
+   ```
+   - `MERGE_STATE_DRIFT` (`certain_merge_parent: true`) means a slice still marked `ACCEPTED` or `MERGE_READY` is already merged into the target via a `--no-ff` merge commit.
+   - The `--dry-run` plan separates already-included slices (`reconcile_order`) from unmerged slices (`merge_order`) so the dry-run plan, durable graph, Git history, and retained proof agree.
+2. **Resume without duplicate merges or overwritten evidence:**
+   - Run `sp swarm merge` with matching authority (`E13`). `reconcile_order` nodes revalidate retained repo-local proof (rejecting conflicting bytes without overwrite), run `postMergeAudit`, persist `MERGED`, and only remove their worktrees after post-persistence `reconcileGraph` confirms every artifact survives in the main repository.
+   - Disjoint sibling slices from the same interrupted batch continue merging in topological order; external trunk commits or overlapping changes still block (`E32`).
+3. **Preserve recoverable worktrees whenever reconciliation is uncertain:**
+   - If target inclusion lacks a merge-commit parent (e.g., manual fast-forward or squash ambiguity -> `MERGE_RECOVERY_UNCERTAIN`), proof conflicts (`EVIDENCE_RETENTION_FAILED`), or credentials appear in an artifact (`EVIDENCE_CREDENTIAL_REJECTED`), suspend worktree cleanup and leave the original worktree intact for inspection.
+4. **Graph says `MERGED` but proof disappeared (`EVIDENCE_MISSING` / `EVIDENCE_INVALID`):**
+   - Preserve the historical `MERGED` record in `task-graph.json`, surface the evidence gap, and block any clean verification summary (`reconciled=false`, `MERGED_EVIDENCE_INVALID`). Recover the missing artifacts or collect fresh verification for the current state with explicit provenance.
+
 ## Scope & Non-Duplication Boundaries
 - Entrypoint routing lives in [using-stackpowers](../skills/using-stackpowers/SKILL.md); implementation and review mechanics live in [execute-work](../skills/execute-work/SKILL.md) and [review-work](../skills/review-work/SKILL.md).
 - Deterministic serialization and reconciliation live in `tools/lib/checkpoint.mjs` and `tools/lib/context-compiler.mjs`.
