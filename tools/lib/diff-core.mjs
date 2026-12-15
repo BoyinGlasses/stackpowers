@@ -292,7 +292,7 @@ export function globToRegex(pattern) {
 export function pathMatchesAllowed(filePath, allowedPatterns, { caseInsensitive = process.platform === 'win32', deniedPatterns = [] } = {}) {
   if (!Array.isArray(allowedPatterns) || !allowedPatterns.length) return false;
   const norm = normalizePosix(filePath);
-  if (!norm || norm === '..' || norm.startsWith('../')) return false;
+  if (!norm || norm === '..' || norm.startsWith('../') || norm.startsWith('/') || /^[a-zA-Z]:(?:\/|$)/.test(norm)) return false;
   const cmp = caseInsensitive ? norm.toLowerCase() : norm;
   const hit = (raw) => {
     const p = normalizePosix(raw);
