@@ -129,6 +129,27 @@ function buildPrioritySections({ taskId, checkpoint, contract, taskGraph, ledger
     headerLines.push(
       `DAG Node: state=${activeNode.state || 'unknown'} branch=${activeNode.branch || 'none'} deps=${Array.isArray(activeNode.depends_on) && activeNode.depends_on.length > 0 ? activeNode.depends_on.join(',') : 'none'}`,
     );
+    if (activeNode.base_inputs && typeof activeNode.base_inputs === 'object') {
+      const bi = activeNode.base_inputs;
+      const baseShort = isNonEmptyString(bi.base_sha) ? bi.base_sha.slice(0, 12) : 'unresolved';
+      headerLines.push(
+        `Base Inputs: ref=${bi.base_ref || 'HEAD'} sha=${baseShort} verified_integrated_base=${Boolean(bi.verified_integrated_base)}`,
+      );
+      if (Array.isArray(bi.dependencies) && bi.dependencies.length > 0) {
+        for (const dep of bi.dependencies) {
+          const rev = isNonEmptyString(dep.revision) ? dep.revision.slice(0, 12) : 'none';
+          const pathsStr = Array.isArray(dep.paths) && dep.paths.length > 0 ? ` paths=${dep.paths.join(',')}` : '';
+          headerLines.push(
+            `- Upstream ${dep.id}: state=${dep.state} rev=${rev} included_in_base=${dep.included_in_base} required=${Boolean(dep.required_in_base)}${pathsStr}`,
+          );
+        }
+      }
+      if (Array.isArray(bi.missing_from_base) && bi.missing_from_base.length > 0) {
+        headerLines.push(
+          `- Missing From Base: [${bi.missing_from_base.join(', ')}] (ordering-only; do NOT claim integration coverage for unmerged upstream changes)`,
+        );
+      }
+    }
   }
   sections.push({ name: 'header', text: headerLines.join('\n') });
 
@@ -166,9 +187,10 @@ function buildPrioritySections({ taskId, checkpoint, contract, taskGraph, ledger
     sections.push({ name: 'acceptance', text: lines.join('\n') });
   }
 
-  // 4. Files to Read (slice allowed_paths first, then checkpoint & contract allowed_paths)
+  // 4. Files to Read (slice allowed_paths and declared input_paths first, then checkpoint & contract allowed_paths)
   const filesToRead = dedupeStrings([
     ...(Array.isArray(activeNode?.allowed_paths) ? activeNode.allowed_paths : []),
+    ...(Array.isArray(activeNode?.input_paths) ? activeNode.input_paths : []),
     ...(Array.isArray(checkpoint?.files_to_read) ? checkpoint.files_to_read : []),
     ...(Array.isArray(contract?.scope?.allowed_paths) ? contract.scope.allowed_paths : []),
   ]);

@@ -2,6 +2,29 @@
 
 All notable changes to Stackpowers are documented in this file.
 
+## [0.3.7] - 2026-12-16
+
+A fresh session must be able to reconstruct what landed even after worktrees are deleted or a merge crashes mid-flight. This patch isolates and retains proof atomically before cleanup, enforces explicit integrated-base code inputs without auto branch composition, and recovers interrupted merges without duplicate commits or lost worktrees.
+
+### Durable evidence retention and credential exclusion
+
+- Run-store paths now isolate receipts and artifacts by `graph_id/task_id/attempt` while preserving relative references and legacy readability.
+- `retainWorkerEvidence` copies artifacts atomically via exclusive temp-file publish so an interrupted copy leaves the original worktree recoverable and rejects destination conflicts without overwrite. Raw credential files and secret payloads are rejected (`EVIDENCE_CREDENTIAL_REJECTED`) without false-blocking local log paths.
+- `sp swarm merge` honors `profiles.defaults.cleanup_worktree_on_merge` (failing closed on profile load errors via `PROFILE_LOAD_FAILED`) and runs a final post-cleanup `reconcileGraph` gate so missing required artifacts block clean success.
+
+### Dependency input semantics without auto branch composition
+
+- Existing `depends_on` ordering-only semantics remain fully compatible. Nodes may declare optional `input_dependencies` (subset of `depends_on`) and `input_paths`; `prepareWorktreeLocked` records `base_inputs` (including on reused worktrees and branches).
+- `computeReadyQueue`, `transitionTask`, `shipStack`, `prepareSwarm`, `execSwarmTask`, `runSwarm`, and `mergeSwarm` enforce verified integrated-base ancestry (`MISSING_INTEGRATED_INPUTS` / `INPUT_DEPENDENCY_DRIFT`) rather than composing branches automatically.
+- Exposed `--base <ref>` on `sp task ready|transition`, `sp graph ready`, and `sp swarm prepare|exec|run`.
+
+### Interrupted merge recovery
+
+- `reconcileGraph` inspects the target branch for `ACCEPTED` and `MERGE_READY` nodes and flags landed-but-unpersisted merges as `MERGE_STATE_DRIFT`.
+- `sp swarm merge` classifies targets first (`reconcile_order` vs `merge_order`, matching `--dry-run`), reconciles interrupted merges without duplicating Git merges, overwriting proof, or skipping remaining tasks, requires first-parent exclusion in `isMergedViaNonFirstParent` (and `.every(...)` on intra-graph batch merges), and preserves recoverable worktrees whenever inclusion or proof is uncertain (`MERGE_RECOVERY_UNCERTAIN`). See [Checkpoint and Resume](playbooks/checkpoint-resume.md) and [Cross-Harness Swarm](playbooks/cross-harness-swarm.md).
+
+Verification ran locally on Windows against controlled fixtures and temporary Git repositories, with no live model sessions and no configured GitHub Actions CI run.
+
 ## [0.3.6] - 2026-12-15
 
 Parallel execution needs strict boundaries: one writer per task, edits inside both contract and task scope, and retry limits that survive restarts. This patch enforces worker scope intersections, atomic claim ownership with dead-process recovery, and persistent retry budgets while keeping disjoint sibling tasks runnable.

@@ -35,8 +35,9 @@ Users never need to write `profiles.json` by hand. Translate brief natural-langu
    node bin/sp.mjs swarm explore --prompt "Map module boundaries and test files" --paths src/,tests/ --explorer <spec> --repo <dir> --json
    ```
    - Runs inside an isolated detached worktree, verifies zero mutations post-run (`EXPLORER_WRITE_VIOLATION` on write attempts), and emits a bounded `<=2KB` map so the orchestrator frames the DAG cleanly without reading raw files.
-3. **Frame contract & disjoint slice DAG:**
+3. **Frame contract & disjoint slice DAG (`DEP` / `E27`):**
    - Create `.stackpowers/contract.json` (`sp contract init`) and `.stackpowers/task-graph.json` with disjoint `allowed_paths[]` and shell-free `verifier_driver` or `verify_spec: { command, args[] }` per node.
+   - **Dependency semantics (`depends_on` vs `input_dependencies`):** `depends_on` orders work and preserves compatibility with `ACCEPTED` upstream slices; every dispatched slice records `base_inputs` (base SHA + per-dependency inclusion) in the graph and worker brief without implying upstream code is on the base. When downstream slice `C` actually consumes code changed by upstream `A` and `B`, declare `input_dependencies: ["slice-a", "slice-b"]` (and optional `input_paths[]`): `C` holds cleanly (`MISSING_INTEGRATED_INPUTS`, no automatic branch composition) until `A` and `B` are present on the selected verified integrated base (e.g., after an authorized wave-1 `sp swarm merge` or explicit verified `baseRef`).
 4. **Prepare external worktrees & compiled `<=4KB` briefs (`sp swarm prepare`):**
    ```bash
    node bin/sp.mjs swarm prepare --graph .stackpowers/task-graph.json --repo <dir> --json
@@ -65,11 +66,13 @@ Users never need to write `profiles.json` by hand. Translate brief natural-langu
    - **`sp swarm cancel --task <id> [--dispatch-id <id>]`:** Revokes the active worker or reviewer claim atomically in the graph (`NEEDS_FIX`) before killing the matching child PID. Pass `--dispatch-id <id>` to prevent canceling a newer replacement attempt if the target already turned over.
    - **`sp swarm recover --task <id> [--role auto|worker-owner|reviewer] [--dry-run] [--json]`:** Reclaims a provably dead worker claim (`RUNNING -> NEEDS_FIX`) or releases a dead reviewer claim (`VERIFYING`). Refuses legacy `RUNNING` claims lacking `owner_pid` with `STALE_OWNER_UNKNOWN` (exit `2`; reconcile or cancel explicitly) and refuses live claims with `WORKER_STILL_ALIVE` (exit `1`).
    - Missing cost telemetry stays `"unavailable"` alongside `observed_partial_cost_usd` and `missing_cost_actors[]` (`E10`/`E11`).
-7. **Topological integration (`sp swarm merge`):**
+7. **Topological integration, durable proof retention & crash recovery (`sp swarm merge`):**
    ```bash
    node bin/sp.mjs swarm merge --graph .stackpowers/task-graph.json --repo <dir> --dry-run --json
    ```
-   - Delegates gating to `integration.mjs:shipStack`, merges via `--no-ff` only when `contract.authority`/`endpoint` allows `merged` (`E13`), runs `postMergeAudit`, transitions `MERGED`, and removes external worktrees cleanly.
+   - Delegates gating to `integration.mjs:shipStack`, isolates run-store proof by graph/task/attempt (`.stackpowers/runs/<graph-slug>/<task-id>/a<attempt>-<nonce>/`), copies receipts and referenced artifacts atomically via temp-file + exclusive publish before removing worktrees, rejects conflicting bytes (`EVIDENCE_RETENTION_FAILED`) and credential files/payloads (`EVIDENCE_CREDENTIAL_REJECTED`), honors `defaults.cleanup_worktree_on_merge` / `--no-cleanup`, and verifies post-cleanup `reconcileGraph` before reporting success (`E07`/`E31`).
+   - Merges via `--no-ff` only when `contract.authority`/`endpoint` allows `merged` (`E13`). If interrupted after a Git merge and before graph persistence, `--dry-run` and resume classify already-landed slices under `reconcile_order` to finish without duplicate merges, while preserving recoverable worktrees on any uncertainty (`MERGE_RECOVERY_UNCERTAIN`; see [Checkpoint & Resume](checkpoint-resume.md)).
+   - Multi-wave `input_dependencies` graphs: wave-1 `sp swarm merge` defers unstarted `PENDING` downstream nodes (`evidence_ref: null`) waiting on unmerged `input_dependencies` (`stack_landed: false`, listed in `pending[]`), enabling wave-2 `sp swarm run` on the verified integrated target branch.
 
 ## Scope & Non-Duplication Boundaries
 - General DAG/ownership rules live in [orchestrate-program](../skills/orchestrate-program/SKILL.md) and [Program Orchestration Route](route-program-orchestration.md); tier policy lives in [Model & Reasoning Routing](model-routing.md); shipping authority lives in [Ship PR Stack](ship-pr-stack.md).

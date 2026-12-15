@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { checkFreshness, resolveContractOwner, resolveContractOwners, resolveGitHead, validateReceipt } from './evidence.mjs';
-import { canonicalTrunkRef, normalizeWorktreeKey } from './task-graph.mjs';
+import { canonicalTrunkRef, inspectBaseInputs, normalizeWorktreeKey } from './task-graph.mjs';
 
 import { ENDPOINT_ORDER, endpointRank, resolveAuthority } from './authority.mjs';
 export { ENDPOINT_ORDER, endpointRank, resolveAuthority, resolveAllowedEndpoint } from './authority.mjs';
@@ -478,6 +478,12 @@ export function isMergedViaNonFirstParent(absRepo, targetSha, trunkSha) {
   if (!mergesRes.ok || !mergesRes.stdout) return false;
   for (const line of mergesRes.stdout.split(/\r?\n/)) {
     const parts = line.trim().split(/\s+/);
+    if (parts.length < 3) continue;
+    const firstParent = parts[1];
+    // Reject merges where targetSha was already on the first-parent line (fast-forward or 0-commit branch).
+    if (firstParent === targetSha || runGit(absRepo, ['merge-base', '--is-ancestor', targetSha, firstParent]).ok) {
+      continue;
+    }
     for (let i = 2; i < parts.length; i++) {
       if (parts[i] === targetSha || runGit(absRepo, ['merge-base', '--is-ancestor', targetSha, parts[i]]).ok) {
         return true;
@@ -1215,6 +1221,32 @@ const NON_SHIPPABLE_SHIP_STATES = new Set([
   'NEEDS_DECISION',
 ]);
 
+function isIntraGraphBatchDriftOnly(absRepo, branchSha, trunk, intraGraphMergedShas, node) {
+  if (!absRepo || !branchSha || !intraGraphMergedShas || intraGraphMergedShas.size === 0) return false;
+  const trunkVerify = resolveTrunk(absRepo, trunk);
+  if (!trunkVerify.ok || !trunkVerify.stdout) return false;
+  const trunkSha = trunkVerify.stdout;
+  if (shasMatch(branchSha, trunkSha)) return false;
+  if (runGit(absRepo, ['merge-base', '--is-ancestor', trunkSha, branchSha]).ok) return false;
+  if (Array.isArray(node?.input_dependencies) && node.input_dependencies.length > 0) {
+    // Nodes declaring code input_dependencies must never waive trunk drift for unmerged inputs.
+    return false;
+  }
+  const mbRes = runGit(absRepo, ['merge-base', branchSha, trunkSha]);
+  if (!mbRes.ok || !mbRes.stdout) return false;
+  const revRes = runGit(absRepo, ['rev-list', '--first-parent', '--parents', `${mbRes.stdout}..${trunkSha}`]);
+  if (!revRes.ok || !revRes.stdout) return false;
+  const lines = revRes.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (lines.length === 0) return false;
+  for (const line of lines) {
+    const parts = line.split(/\s+/);
+    if (parts.length < 3) return false;
+    const mergedParents = parts.slice(2);
+    if (!mergedParents.every((p) => intraGraphMergedShas.has(p))) return false;
+  }
+  return true;
+}
+
 export function shipStack({
   graph,
   repoDir = null,
@@ -1225,6 +1257,8 @@ export function shipStack({
   ciData = null,
   requireCi = true,
   baseDir = null,
+  allowMergedAncestry = false,
+  intraGraphMergedShas = null,
 } = {}) {
   if (!graph || !Array.isArray(graph.nodes)) {
     return {
@@ -1412,6 +1446,51 @@ export function shipStack({
       continue;
     }
 
+    if (
+      node.input_dependencies !== undefined &&
+      (!Array.isArray(node.input_dependencies) ||
+        !node.input_dependencies.every(isNonEmptyString) ||
+        node.input_dependencies.some((depId) => !node.depends_on.includes(depId)))
+    ) {
+      const entry = {
+        id: node.id,
+        state: node.state,
+        ready: false,
+        exitCode: 1,
+        blockers: [
+          ...ownershipBlockers,
+          `INVALID_INPUT_DEPENDENCY: Task "${node.id}" input_dependencies must be an array of IDs listed in depends_on.`,
+        ],
+      };
+      results.push(entry);
+      if (!blockedAt) blockedAt = node.id;
+      overallExit = 1;
+      continue;
+    }
+
+    const requiredInputDeps = Array.isArray(node.input_dependencies) ? node.input_dependencies : [];
+    if (
+      node.state === 'PENDING' &&
+      requiredInputDeps.length > 0 &&
+      node.evidence_ref === null &&
+      !isNonEmptyString(node.worktree) &&
+      ownershipBlockers.length === 0
+    ) {
+      const unmergedInputDeps = requiredInputDeps.filter((depId) => stateById.get(depId) !== 'MERGED');
+      results.push({
+        id: node.id,
+        state: node.state,
+        branch: node.branch,
+        ready: true,
+        exitCode: 0,
+        skipped: true,
+        deferred_pending_wave: true,
+        waiting_for_integrated_inputs: unmergedInputDeps,
+        blockers: [],
+      });
+      continue;
+    }
+
     let targetRepoDir = repoDir ? path.resolve(repoDir) : null;
     const preBlockers = [...ownershipBlockers];
     let worktreeMissing = false;
@@ -1456,6 +1535,36 @@ export function shipStack({
       }
     }
 
+    if (
+      !worktreeMissing &&
+      node.state !== 'PENDING' &&
+      node.state !== 'MERGED' &&
+      requiredInputDeps.length > 0 &&
+      branchSha &&
+      (repoDir || targetRepoDir)
+    ) {
+      const inputDepCheck = inspectBaseInputs(graph, node, {
+        repoDir: repoDir ? path.resolve(repoDir) : targetRepoDir,
+        candidateSha: branchSha,
+      });
+      if (!inputDepCheck.ok) {
+        preBlockers.push(
+          `INPUT_DEPENDENCY_DRIFT: Task "${node.id}" commit ${branchSha.slice(0, 8)} is missing required upstream input revision(s): [${inputDepCheck.missing_required.join(', ')}].`,
+        );
+      }
+    }
+
+    const waiveIntraGraphDrift =
+      !worktreeMissing &&
+      node.state !== 'PENDING' &&
+      isIntraGraphBatchDriftOnly(
+        repoDir ? path.resolve(repoDir) : targetRepoDir,
+        branchSha,
+        effectiveTrunk,
+        intraGraphMergedShas,
+        node,
+      );
+
     const checkRes = worktreeMissing
       ? { ready: false, exitCode: 1, blockers: [] }
       : checkIntegration({
@@ -1469,6 +1578,9 @@ export function shipStack({
           ciPath,
           ciData,
           requireCi,
+          smartRebase: waiveIntraGraphDrift,
+          allowMergedAncestry: Boolean(allowMergedAncestry && node.state !== 'PENDING'),
+          requireMergeParent: Boolean(allowMergedAncestry && node.state !== 'PENDING'),
           contractPath: contractRefRes.ok ? contractRefRes.path : null,
           receiptPath: receiptRefRes.ok ? receiptRefRes.path : null,
           baseDir: targetRepoDir || resolvedBase,

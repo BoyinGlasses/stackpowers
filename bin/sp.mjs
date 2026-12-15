@@ -337,12 +337,12 @@ function usageText() {
     '  budget route --step-type <tool|semantic> [--risk <low|med|high>] [--host <name>] [--metrics <path>] [--receipt <path>] [--contract <path>] [--repo <dir>] [--head <sha>] [--verifier-path <p>] [--verifier-rev <rev>] [--escalate] [--json]',
     '  budget report [--metrics <path>] [--ledger <path>] [--repo <dir>] [--json]',
     '  task validate --graph <path> [--repo <dir>] [--json]',
-    '  task ready --graph <path> [--repo <dir>] [--json]',
+    '  task ready --graph <path> [--base <ref>] [--repo <dir>] [--json]',
     '  task list [--graph <path>] [--repo <dir>] [--json]',
-    '  task transition --graph <path> --id <id> --to <state> [--owner <name>] [--branch <name>] [--worktree <path>] [--evidence <path>] [--receipt <path>] [--contract <path>] [--ci <path>] [--trunk <ref>] [--repo <dir>] [--reason <text>] [--clear-invalidation] [--json]',
+    '  task transition --graph <path> --id <id> --to <state> [--owner <name>] [--branch <name>] [--worktree <path>] [--evidence <path>] [--receipt <path>] [--contract <path>] [--ci <path>] [--trunk <ref>] [--base <ref>] [--repo <dir>] [--reason <text>] [--clear-invalidation] [--json]',
     '  task check-stall --graph <path> [--stale-ms <n>] [--ci <path>] [--now <iso>] [--json]',
     '  graph validate --graph <path> [--repo <dir>] [--json]',
-    '  graph ready --graph <path> [--repo <dir>] [--json]',
+    '  graph ready --graph <path> [--base <ref>] [--repo <dir>] [--json]',
     '  graph status [--graph <path>] [--repo <dir>] [--stale-ms <n>] [--ci <path>] [--now <iso>] [--json]',
     '  graph invalidate --graph <path> --id <id> [--reason <text>] [--dry-run] [--json]',
     '  graph hold --graph <path> [--reason <text>] [--release] [--actor <name>] [--repo <dir>] [--dry-run] [--json]',
@@ -361,9 +361,9 @@ function usageText() {
     '  swarm doctor [--worker <harness[:model][#effort][@agent]>] [--reviewer <spec>] [--explorer <spec>] [--profile <path>] [--trust-repo-profile] [--live] [--repo <dir>] [--json]',
     '  swarm configure [--worker <spec>] [--reviewer <spec>] [--explorer <spec>] [--max-concurrency <n>] [--scope <user|repo>] [--repo <dir>] [--dry-run] [--json]',
     '  swarm explore --prompt <text> [--paths <csv>] [--explorer <spec>] [--max-bytes <n>] [--out <path>] [--profile <path>] [--trust-repo-profile] [--worktree-root <dir>] [--repo <dir>] [--dry-run] [--json]',
-    '  swarm prepare [--graph <path>] [--worker <spec>] [--reviewer <spec>] [--profile <path>] [--trust-repo-profile] [--max-concurrency <n>] [--no-pilot] [--worktree-root <dir>] [--reset] [--repo <dir>] [--dry-run] [--json]',
-    '  swarm exec --task <id> [--role <worker-owner|reviewer>] [--tier <T1..T4>] [--worker <spec>] [--reviewer <spec>] [--graph <path>] [--profile <path>] [--trust-repo-profile] [--worktree-root <dir>] [--reset] [--repo <dir>] [--dry-run] [--json]',
-    '  swarm run [--graph <path>] [--worker <spec>] [--reviewer <spec>] [--profile <path>] [--trust-repo-profile] [--max-concurrency <n>] [--stagger-ms <n>] [--backoff-ms <n>] [--no-pilot] [--max-rounds <n>] [--worktree-root <dir>] [--repo <dir>] [--dry-run] [--json]',
+    '  swarm prepare [--graph <path>] [--base <ref>] [--worker <spec>] [--reviewer <spec>] [--profile <path>] [--trust-repo-profile] [--max-concurrency <n>] [--no-pilot] [--worktree-root <dir>] [--reset] [--repo <dir>] [--dry-run] [--json]',
+    '  swarm exec --task <id> [--role <worker-owner|reviewer>] [--tier <T1..T4>] [--base <ref>] [--worker <spec>] [--reviewer <spec>] [--graph <path>] [--profile <path>] [--trust-repo-profile] [--worktree-root <dir>] [--reset] [--repo <dir>] [--dry-run] [--json]',
+    '  swarm run [--graph <path>] [--base <ref>] [--worker <spec>] [--reviewer <spec>] [--profile <path>] [--trust-repo-profile] [--max-concurrency <n>] [--stagger-ms <n>] [--backoff-ms <n>] [--no-pilot] [--max-rounds <n>] [--worktree-root <dir>] [--repo <dir>] [--dry-run] [--json]',
     '  swarm status [--graph <path>] [--limit <n>] [--board] [--repo <dir>] [--json]',
     '  swarm cancel --task <id> [--dispatch-id <id>] [--reason <text>] [--graph <path>] [--repo <dir>] [--dry-run] [--json]',
     '  swarm recover --task <id> [--role <auto|worker-owner|reviewer>] [--reason <text>] [--graph <path>] [--repo <dir>] [--dry-run] [--json]',
@@ -1312,7 +1312,8 @@ async function main() {
 
       if (sub === 'ready') {
         const { graph } = resolveGraphArgAndLoad(flags, repoDir, jsonMode, 'task ready');
-        const res = computeReadyQueue(graph, { repoDir });
+        const baseRef = requireNonEmptyFlag(flags, 'base', jsonMode, 'task ready');
+        const res = computeReadyQueue(graph, { repoDir, baseRef });
         emit(res, jsonMode, [
           `task ready: graph=${res.graph_id || 'unknown'} ready=[${res.ready.join(', ')}]`,
           ...(res.errors || []).map((e) => `  ERROR [${e.code}] ${e.message}`),
@@ -1349,6 +1350,7 @@ async function main() {
         const contractArg = requireNonEmptyFlag(flags, 'contract', jsonMode, 'task transition');
         const ciArg = requireNonEmptyFlag(flags, 'ci', jsonMode, 'task transition');
         const trunk = requireNonEmptyFlag(flags, 'trunk', jsonMode, 'task transition');
+        const baseRef = requireNonEmptyFlag(flags, 'base', jsonMode, 'task transition');
         const baseDirArg = requireNonEmptyFlag(flags, 'base-dir', jsonMode, 'task transition');
         const reason = requireNonEmptyFlag(flags, 'reason', jsonMode, 'task transition');
         const clearInvalidation = parseBooleanFlag(flags['clear-invalidation'], false);
@@ -1366,6 +1368,7 @@ async function main() {
           contractPath: contractArg,
           ciPath: ciArg,
           trunk,
+          baseRef,
           repoDir: effectiveRepoDir,
           baseDir: baseDirArg,
           reason,
@@ -1434,7 +1437,8 @@ async function main() {
 
       if (sub === 'ready') {
         const { graph } = resolveGraphArgAndLoad(flags, repoDir, jsonMode, 'graph ready');
-        const res = computeReadyQueue(graph, { repoDir });
+        const baseRef = requireNonEmptyFlag(flags, 'base', jsonMode, 'graph ready');
+        const res = computeReadyQueue(graph, { repoDir, baseRef });
         emit(res, jsonMode, [
           `graph ready: graph=${res.graph_id || 'unknown'} ready=[${res.ready.join(', ')}]`,
           ...(res.errors || []).map((e) => `  ERROR [${e.code}] ${e.message}`),
@@ -1932,9 +1936,11 @@ async function main() {
 
       if (sub === 'prepare') {
         const maxConc = parseIntFlag(flags, 'max-concurrency', jsonMode, 'swarm prepare', { min: 1, max: 16 });
+        const baseRef = requireNonEmptyFlag(flags, 'base', jsonMode, 'swarm prepare');
         const res = prepareSwarm({
           repoDir,
           graphPath,
+          baseRef,
           profilePath,
           trustRepoProfile,
           workerSpec,
@@ -1962,10 +1968,12 @@ async function main() {
         }
         const role = requireNonEmptyFlag(flags, 'role', jsonMode, 'swarm exec') || 'worker-owner';
         const tier = requireNonEmptyFlag(flags, 'tier', jsonMode, 'swarm exec');
+        const baseRef = requireNonEmptyFlag(flags, 'base', jsonMode, 'swarm exec');
         const res = await execSwarmTask({
           repoDir,
           graphPath,
           taskId,
+          baseRef,
           role,
           tier,
           profilePath,
@@ -1989,9 +1997,11 @@ async function main() {
         const maxRounds = parseIntFlag(flags, 'max-rounds', jsonMode, 'swarm run', { min: 1, max: 500 });
         const staggerMs = parseIntFlag(flags, 'stagger-ms', jsonMode, 'swarm run', { min: 0, max: 30000 });
         const backoffMs = parseIntFlag(flags, 'backoff-ms', jsonMode, 'swarm run', { min: 0, max: 60000 });
+        const baseRef = requireNonEmptyFlag(flags, 'base', jsonMode, 'swarm run');
         const res = await runSwarm({
           repoDir,
           graphPath,
+          baseRef,
           profilePath,
           trustRepoProfile,
           workerSpec,
@@ -2121,14 +2131,16 @@ async function main() {
           targetBranch,
           authority,
           ciPath,
+          profilePath,
+          trustRepoProfile,
           dryRun,
-          cleanupWorktrees: !Boolean(flags['no-cleanup']),
+          cleanupWorktrees: flags['no-cleanup'] ? false : undefined,
         });
         emit(res, jsonMode, [
           res.ok
             ? `swarm merge: target=${res.target_branch} ` + (res.dry_run
-                ? `dry-run planned=${res.merge_order.length} pending=[${res.pending.join(', ')}]`
-                : `merged=${res.merged_count} pending=[${res.pending.join(', ')}] stack_landed=${res.stack_landed}`)
+                ? `dry-run planned=${res.merge_order.length}${res.reconcile_order?.length ? ` reconcile=${res.reconcile_order.length}` : ''} pending=[${res.pending.join(', ')}]`
+                : `merged=${res.merged_count}${res.reconciled_count ? ` reconciled=${res.reconciled_count}` : ''} pending=[${res.pending.join(', ')}] stack_landed=${res.stack_landed}`)
             : `swarm merge: BLOCKED (${res.code || 'error'}): ${res.error}`,
         ]);
         return res.exitCode ?? 0;
