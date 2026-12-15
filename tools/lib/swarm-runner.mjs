@@ -3273,6 +3273,24 @@ export function mergeSwarm({
     // A readiness-equivalent proof is not necessarily retainable for this
     // exact Git head. Check the entire batch without copying any files.
     const head = runGit(absRepo, ['show-ref', '--verify', '--hash', `refs/heads/${node.branch}`]).stdout;
+    if (Array.isArray(node.input_dependencies) && node.input_dependencies.length > 0 && head) {
+      const depInputCheck = inspectBaseInputs(graph, node, { repoDir: absRepo, candidateSha: head });
+      if (!depInputCheck.ok) {
+        return {
+          ok: false,
+          exitCode: 1,
+          status: 'BLOCKED',
+          code: 'INPUT_DEPENDENCY_DRIFT',
+          blocked_task: id,
+          missing_inputs: depInputCheck.missing_required,
+          base_inputs: depInputCheck,
+          merged: [],
+          reconciled: [],
+          worktrees_preserved: true,
+          error: `Task "${id}" commit ${head.slice(0, 8)} is missing required upstream input revision(s): [${depInputCheck.missing_required.join(', ')}]`,
+        };
+      }
+    }
     try {
       retainWorkerEvidence(absRepo, node, head, { inspectOnly: true });
     } catch (err) {

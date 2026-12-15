@@ -1436,6 +1436,30 @@ export function transitionTask({
     );
   }
 
+  if (
+    isAcceptOrShip &&
+    branchSha &&
+    (repoDir || effectiveRepoDir) &&
+    Array.isArray(node.input_dependencies) &&
+    node.input_dependencies.length > 0
+  ) {
+    const inputCheck = inspectBaseInputs(workingGraph, node, {
+      repoDir: repoDir ? path.resolve(repoDir) : effectiveRepoDir,
+      candidateSha: branchSha,
+    });
+    if (!inputCheck.ok) {
+      return reject(
+        1,
+        `Cannot transition "${id}" to ${to} (INPUT_DEPENDENCY_DRIFT): commit ${branchSha.slice(0, 8)} is missing required upstream input revision(s): [${inputCheck.missing_required.join(', ')}].`,
+        {
+          code: 'INPUT_DEPENDENCY_DRIFT',
+          missing_inputs: inputCheck.missing_required,
+          base_inputs: inputCheck,
+        },
+      );
+    }
+  }
+
   if (isAcceptOrShip && resolvedReceipt) {
     const receiptBase = effectiveRepoDir || effectiveBase;
     const val = validateReceipt(resolvedReceipt, { baseDir: receiptBase });

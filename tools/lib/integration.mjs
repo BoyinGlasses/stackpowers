@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { checkFreshness, resolveContractOwner, resolveContractOwners, resolveGitHead, validateReceipt } from './evidence.mjs';
-import { canonicalTrunkRef, normalizeWorktreeKey } from './task-graph.mjs';
+import { canonicalTrunkRef, inspectBaseInputs, normalizeWorktreeKey } from './task-graph.mjs';
 
 import { ENDPOINT_ORDER, endpointRank, resolveAuthority } from './authority.mjs';
 export { ENDPOINT_ORDER, endpointRank, resolveAuthority, resolveAllowedEndpoint } from './authority.mjs';
@@ -1526,6 +1526,25 @@ export function shipStack({
         branchSha = rawRefRes.stdout;
       } else {
         preBlockers.push(`Branch "${branchName}" does not exist in ${targetRepoDir}`);
+      }
+    }
+
+    if (
+      !worktreeMissing &&
+      node.state !== 'PENDING' &&
+      node.state !== 'MERGED' &&
+      requiredInputDeps.length > 0 &&
+      branchSha &&
+      (repoDir || targetRepoDir)
+    ) {
+      const inputDepCheck = inspectBaseInputs(graph, node, {
+        repoDir: repoDir ? path.resolve(repoDir) : targetRepoDir,
+        candidateSha: branchSha,
+      });
+      if (!inputDepCheck.ok) {
+        preBlockers.push(
+          `INPUT_DEPENDENCY_DRIFT: Task "${node.id}" commit ${branchSha.slice(0, 8)} is missing required upstream input revision(s): [${inputDepCheck.missing_required.join(', ')}].`,
+        );
       }
     }
 
