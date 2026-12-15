@@ -85,6 +85,27 @@ function resolveBranchSha(repoDir, ref) {
   }
 }
 
+function resolveCommitSha(repoDir, ref) {
+  if (!repoDir || !isNonEmptyString(ref)) return null;
+  const trimmed = ref.trim();
+  if (trimmed.startsWith('-')) return null;
+  const branchRef = canonicalTrunkRef(trimmed);
+  if (branchRef) {
+    const sha = resolveBranchSha(repoDir, branchRef);
+    if (sha) return sha;
+  }
+  try {
+    const out = execFileSync(
+      'git',
+      ['-C', path.resolve(repoDir), 'rev-parse', '--verify', '--quiet', `${trimmed}^{commit}`],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 3000, shell: false },
+    ).trim();
+    return out || null;
+  } catch {
+    return null;
+  }
+}
+
 function isCommitAncestor(repoDir, ancestorSha, descendantSha) {
   if (!repoDir || !isNonEmptyString(ancestorSha) || !isNonEmptyString(descendantSha) ||
       ancestorSha.length !== descendantSha.length || !/^[\da-f]+$/.test(ancestorSha)) return false;
@@ -308,6 +329,28 @@ export function validateTaskGraph(graph, { repoDir = null, baseDir = null } = {}
     if (!Array.isArray(node.depends_on) || node.depends_on.some((d) => !isNonEmptyString(d))) {
       errors.push({ code: 'SCHEMA_BAD_FIELD', id: node.id, field: 'depends_on', message: `Node "${node.id}" depends_on must be an array of non-empty strings` });
     }
+    if (
+      node.input_dependencies !== undefined &&
+      (!Array.isArray(node.input_dependencies) || node.input_dependencies.some((d) => !isNonEmptyString(d)))
+    ) {
+      errors.push({
+        code: 'SCHEMA_BAD_FIELD',
+        id: node.id,
+        field: 'input_dependencies',
+        message: `Node "${node.id}" input_dependencies must be an array of non-empty strings`,
+      });
+    }
+    if (
+      node.input_paths !== undefined &&
+      (!Array.isArray(node.input_paths) || node.input_paths.some((p) => !isNonEmptyString(p)))
+    ) {
+      errors.push({
+        code: 'SCHEMA_BAD_FIELD',
+        id: node.id,
+        field: 'input_paths',
+        message: `Node "${node.id}" input_paths must be an array of non-empty strings`,
+      });
+    }
     if (node.contract_ref !== undefined && !isNonEmptyString(node.contract_ref)) {
       errors.push({ code: 'SCHEMA_BAD_FIELD', id: node.id, field: 'contract_ref', message: `Node "${node.id}" contract_ref must be a non-empty string` });
     }
@@ -346,6 +389,20 @@ export function validateTaskGraph(graph, { repoDir = null, baseDir = null } = {}
           dependency: dep,
           message: `Task "${node.id}" depends_on unknown node "${dep}"`,
         });
+      }
+    }
+    if (Array.isArray(node.input_dependencies)) {
+      const depSet = new Set(node.depends_on);
+      for (const reqDep of node.input_dependencies) {
+        if (!isNonEmptyString(reqDep)) continue;
+        if (!depSet.has(reqDep)) {
+          errors.push({
+            code: 'INVALID_INPUT_DEPENDENCY',
+            id: node.id,
+            dependency: reqDep,
+            message: `Task "${node.id}" input_dependencies entry "${reqDep}" must also be listed in depends_on`,
+          });
+        }
       }
     }
   }
@@ -450,7 +507,118 @@ export function validateTaskGraph(graph, { repoDir = null, baseDir = null } = {}
   };
 }
 
-export function computeReadyQueue(graph, { repoDir = null, baseDir = null } = {}) {
+export function inspectBaseInputs(graph, node, { repoDir = null, baseRef = null, candidateSha = null } = {}) {
+  const absRepo = repoDir && fs.existsSync(repoDir) ? path.resolve(repoDir) : null;
+  const nodeById = new Map((graph?.nodes || []).filter((n) => n && isNonEmptyString(n.id)).map((n) => [n.id, n]));
+  const deps = Array.isArray(node?.depends_on) ? node.depends_on.filter(isNonEmptyString) : [];
+  const requiredSet = new Set(Array.isArray(node?.input_dependencies) ? node.input_dependencies.filter(isNonEmptyString) : []);
+  const inputPaths = Array.isArray(node?.input_paths) ? node.input_paths.filter(isNonEmptyString).map((p) => p.trim()) : [];
+  const effectiveBaseRef = isNonEmptyString(baseRef)
+    ? baseRef.trim()
+    : isNonEmptyString(graph?.integration_branch)
+      ? graph.integration_branch.trim()
+      : 'HEAD';
+  const effectiveBaseSha = isNonEmptyString(candidateSha)
+    ? candidateSha.trim()
+    : absRepo
+      ? resolveCommitSha(absRepo, effectiveBaseRef)
+      : null;
+
+  const dependencies = [];
+  const missingFromBase = [];
+  const missingRequired = [];
+
+  for (const depId of deps) {
+    const depNode = nodeById.get(depId) || null;
+    const depState = depNode?.state || 'MISSING';
+    const depBranch = isNonEmptyString(depNode?.branch) ? depNode.branch.trim() : null;
+    const depSatisfied = Boolean(depNode && SATISFIED_DEP_STATES.has(depNode.state));
+    const requiredInBase = requiredSet.has(depId);
+
+    let depRevision = null;
+    if (depNode) {
+      if (depNode.state === 'MERGED' && isNonEmptyString(depNode.merged_sha)) {
+        depRevision = depNode.merged_sha.trim();
+      } else if (absRepo && depBranch && !depBranch.startsWith('-')) {
+        depRevision = resolveBranchSha(absRepo, `refs/heads/${depBranch}`);
+      }
+      if (!depRevision && isNonEmptyString(depNode.evidence_ref)) {
+        const depWt = isNonEmptyString(depNode.worktree) ? depNode.worktree.trim() : null;
+        const evDir = depWt && fs.existsSync(path.resolve(absRepo || process.cwd(), depWt))
+          ? path.resolve(absRepo || process.cwd(), depWt)
+          : absRepo;
+        const rFile = evDir ? resolveRefFile(depNode.evidence_ref, { repoDir: evDir }) : null;
+        if (rFile) {
+          const loaded = readJsonSafe(rFile);
+          if (loaded.ok && loaded.data?.artifact?.kind === 'git-commit' && isNonEmptyString(loaded.data?.artifact?.identity)) {
+            depRevision = loaded.data.artifact.identity.trim();
+          }
+        }
+      }
+    }
+
+    let includedInBase = null;
+    if (absRepo) {
+      if (effectiveBaseSha && depRevision) {
+        includedInBase = isCommitAncestor(absRepo, depRevision, effectiveBaseSha);
+      } else {
+        includedInBase = false;
+      }
+    } else if (depNode) {
+      includedInBase = depNode.state === 'MERGED' ? null : false;
+    } else {
+      includedInBase = false;
+    }
+
+    const depPaths = Array.isArray(depNode?.allowed_paths)
+      ? depNode.allowed_paths.filter(isNonEmptyString).map((p) => p.trim())
+      : [];
+
+    dependencies.push({
+      id: depId,
+      state: depState,
+      branch: depBranch,
+      revision: depRevision,
+      required_in_base: requiredInBase,
+      included_in_base: includedInBase,
+      paths: depPaths,
+    });
+
+    if (includedInBase !== true) {
+      missingFromBase.push(depId);
+    }
+    if (requiredInBase) {
+      const satisfiedOnBase = absRepo
+        ? depSatisfied && Boolean(effectiveBaseSha) && Boolean(depRevision) && includedInBase === true
+        : depNode?.state === 'MERGED';
+      if (!satisfiedOnBase) {
+        missingRequired.push(depId);
+      }
+    }
+  }
+
+  const requiredDeps = dependencies.filter((d) => d.required_in_base);
+  const verifiedIntegratedBase = Boolean(
+    effectiveBaseSha &&
+      (requiredDeps.length > 0
+        ? requiredDeps.every((d) => SATISFIED_DEP_STATES.has(d.state) && d.included_in_base === true)
+        : dependencies.length > 0 && dependencies.every((d) => SATISFIED_DEP_STATES.has(d.state) && d.included_in_base === true)),
+  );
+
+  return {
+    ok: missingRequired.length === 0,
+    base_ref: effectiveBaseRef,
+    base_sha: effectiveBaseSha,
+    verified_integrated_base: verifiedIntegratedBase,
+    required_inputs_satisfied: missingRequired.length === 0,
+    missing_from_base: missingFromBase,
+    missing_required: missingRequired,
+    input_paths: inputPaths,
+    dependencies,
+  };
+}
+
+export function computeReadyQueue(graph, { repoDir = null, baseDir = null, baseRef = null } = {}) {
   const validation = validateTaskGraph(graph, { repoDir, baseDir });
   if (!validation.valid) {
     return {
@@ -522,6 +690,17 @@ export function computeReadyQueue(graph, { repoDir = null, baseDir = null } = {}
       reasons.push(`waiting on dependencies [${unmetDeps.join(', ')}]`);
     }
 
+    let missingIntegratedInputs = null;
+    if (unmetDeps.length === 0 && Array.isArray(node.input_dependencies) && node.input_dependencies.length > 0) {
+      const baseCheck = inspectBaseInputs(graph, node, { repoDir, baseRef });
+      if (!baseCheck.ok) {
+        missingIntegratedInputs = baseCheck;
+        reasons.push(
+          `missing required integrated input(s) on base "${baseCheck.base_ref}": [${baseCheck.missing_required.join(', ')}]`,
+        );
+      }
+    }
+
     if (isNonEmptyString(node.branch) && lockedBranches.has(node.branch.trim())) {
       reasons.push(`branch "${node.branch}" locked by active writer`);
     }
@@ -533,7 +712,19 @@ export function computeReadyQueue(graph, { repoDir = null, baseDir = null } = {}
     if (reasons.length === 0) {
       readyNodes.push(node);
     } else {
-      blocked.push({ id: node.id, state: node.state, reasons });
+      blocked.push({
+        id: node.id,
+        state: node.state,
+        reasons,
+        ...(missingIntegratedInputs
+          ? {
+              code: 'MISSING_INTEGRATED_INPUTS',
+              missing_inputs: missingIntegratedInputs.missing_required,
+              base_ref: missingIntegratedInputs.base_ref,
+              base_sha: missingIntegratedInputs.base_sha,
+            }
+          : {}),
+      });
     }
   }
 
@@ -905,6 +1096,7 @@ export function transitionTask({
   ciData = null,
   ciPath = null,
   trunk = null,
+  baseRef = null,
   repoDir = null,
   baseDir = null,
   reason = null,
@@ -1117,6 +1309,20 @@ export function transitionTask({
         `Cannot transition "${id}" to ${to}: blocked by unmet dependencies [${unmet.join(', ')}] (must be ACCEPTED, MERGE_READY, or MERGED).`,
         { unmet_dependencies: unmet },
       );
+    }
+    if (to === 'RUNNING' && repoDir && Array.isArray(node.input_dependencies) && node.input_dependencies.length > 0) {
+      const baseCheck = inspectBaseInputs(workingGraph, node, { repoDir, baseRef });
+      if (!baseCheck.ok) {
+        return reject(
+          2,
+          `Cannot transition "${id}" to RUNNING (MISSING_INTEGRATED_INPUTS): required upstream input(s) [${baseCheck.missing_required.join(', ')}] are not present on base "${baseCheck.base_ref}".`,
+          {
+            code: 'MISSING_INTEGRATED_INPUTS',
+            missing_inputs: baseCheck.missing_required,
+            base_inputs: baseCheck,
+          },
+        );
+      }
     }
   }
 
@@ -1595,6 +1801,16 @@ export function reconcileGraph(graph, { repoDir = null, baseDir = null } = {}) {
               });
               if (!fresh.fresh) {
                 nodeIssues.push({ code: 'EVIDENCE_STALE', message: fresh.mismatches.map((m) => m.message).join('; ') });
+              }
+              if (absRepo && effectiveHeadSha && Array.isArray(node.input_dependencies) && node.input_dependencies.length > 0) {
+                const depInputCheck = inspectBaseInputs(graph, node, { repoDir: absRepo, candidateSha: effectiveHeadSha });
+                if (!depInputCheck.ok) {
+                  nodeIssues.push({
+                    code: 'INPUT_DEPENDENCY_DRIFT',
+                    missing_inputs: depInputCheck.missing_required,
+                    message: `Task "${node.id}" commit ${effectiveHeadSha.slice(0, 8)} is missing required upstream input revision(s): [${depInputCheck.missing_required.join(', ')}]`,
+                  });
+                }
               }
             }
           }
