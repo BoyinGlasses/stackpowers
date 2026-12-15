@@ -3125,11 +3125,8 @@ export function mergeSwarm({
       knownGraphMergedShas.add(branchSha);
       continue;
     }
-    if (
-      isNonEmptyString(node.base_sha) &&
-      node.base_sha.trim() !== branchSha &&
-      isGitCommitAncestor(absRepo, branchSha, targetSha)
-    ) {
+    const knownZeroCommitBranch = isNonEmptyString(node.base_sha) && node.base_sha.trim() === branchSha;
+    if (!knownZeroCommitBranch && isGitCommitAncestor(absRepo, branchSha, targetSha)) {
       if (!uncertainRecovery) {
         uncertainRecovery = {
           ok: false,

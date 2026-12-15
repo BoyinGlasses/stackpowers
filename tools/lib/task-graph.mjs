@@ -1840,12 +1840,13 @@ export function reconcileGraph(graph, { repoDir = null, baseDir = null, nodeIds 
                   Boolean(mergeTargetRef && isNonEmptyString(node.branch) && canonicalTrunkRef(node.branch) === mergeTargetRef);
                 if (mergeTargetSha && !sameBranchAsTarget) {
                   const nonFirstParent = isMergedViaNonFirstParent(absRepo, effectiveHeadSha, mergeTargetSha);
-                  const includedWithBaseAdvance =
+                  const knownZeroCommitBranch =
+                    isNonEmptyString(node.base_sha) && node.base_sha.trim() === effectiveHeadSha;
+                  const includedWithoutMergeParent =
                     !nonFirstParent &&
-                    isNonEmptyString(node.base_sha) &&
-                    node.base_sha.trim() !== effectiveHeadSha &&
+                    !knownZeroCommitBranch &&
                     isCommitAncestor(absRepo, effectiveHeadSha, mergeTargetSha);
-                  if (nonFirstParent || includedWithBaseAdvance) {
+                  if (nonFirstParent || includedWithoutMergeParent) {
                     nodeIssues.push({
                       code: 'MERGE_STATE_DRIFT',
                       certain_merge_parent: nonFirstParent,

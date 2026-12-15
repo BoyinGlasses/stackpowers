@@ -478,6 +478,12 @@ export function isMergedViaNonFirstParent(absRepo, targetSha, trunkSha) {
   if (!mergesRes.ok || !mergesRes.stdout) return false;
   for (const line of mergesRes.stdout.split(/\r?\n/)) {
     const parts = line.trim().split(/\s+/);
+    if (parts.length < 3) continue;
+    const firstParent = parts[1];
+    // Reject merges where targetSha was already on the first-parent line (fast-forward or 0-commit branch).
+    if (firstParent === targetSha || runGit(absRepo, ['merge-base', '--is-ancestor', targetSha, firstParent]).ok) {
+      continue;
+    }
     for (let i = 2; i < parts.length; i++) {
       if (parts[i] === targetSha || runGit(absRepo, ['merge-base', '--is-ancestor', targetSha, parts[i]]).ok) {
         return true;
@@ -1236,7 +1242,7 @@ function isIntraGraphBatchDriftOnly(absRepo, branchSha, trunk, intraGraphMergedS
     const parts = line.split(/\s+/);
     if (parts.length < 3) return false;
     const mergedParents = parts.slice(2);
-    if (!mergedParents.some((p) => intraGraphMergedShas.has(p))) return false;
+    if (!mergedParents.every((p) => intraGraphMergedShas.has(p))) return false;
   }
   return true;
 }
