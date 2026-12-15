@@ -3030,8 +3030,11 @@ export function mergeSwarm({
 
   let effectiveCleanupWorktrees = typeof cleanupWorktrees === 'boolean' ? cleanupWorktrees : true;
   if (cleanupWorktrees === undefined) {
+    const hasExplicitProfile = isNonEmptyString(profilePath) || isNonEmptyString(userProfilePath);
     const profRes = loadLayeredProfiles({ repoDir: absRepo, profilePath, userProfilePath, trustRepoProfile });
-    if (profRes.ok && typeof profRes.profiles?.defaults?.cleanup_worktree_on_merge === 'boolean') {
+    if (!profRes.ok) {
+      if (hasExplicitProfile) return profRes;
+    } else if (typeof profRes.profiles?.defaults?.cleanup_worktree_on_merge === 'boolean') {
       effectiveCleanupWorktrees = profRes.profiles.defaults.cleanup_worktree_on_merge;
     }
   }
@@ -3240,7 +3243,9 @@ export function mergeSwarm({
   const merge_order = plan
     .filter((p) => p.action === 'merge')
     .map(({ id, branch }) => ({ id, branch }));
-  const leftoverMergedWorktrees = historical.filter((n) => isNonEmptyString(n.worktree));
+  const leftoverMergedWorktrees = effectiveCleanupWorktrees
+    ? historical.filter((n) => isNonEmptyString(n.worktree))
+    : [];
 
   if (plan.length && graphCi === true && !evaluateCiStatus(effectiveCiData, { requireChecks: true }).ci_passed) {
     return { ok: false, exitCode: 2, status: 'BLOCKED', code: 'E26_REQUIRED_CI',
