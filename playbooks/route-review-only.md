@@ -14,9 +14,9 @@ Audit a diff, PR, or existing module (`review PR`, `audit diff`, `inspect change
 - **Boundary Note (`E13`, `E15`, `E29`):** Never escalate `review` into code writes, branches, merges, or new product requirements.
 
 ## Conditional Steps
-1. **Preflight diff & evidence (`T0`, `E21`):** Compare `git diff <base>...HEAD` and local changes with the actual request. If no contract exists, review what is visible and name the missing evidence; do not initialize task state. If present, check `contract.goal` and `non_goals[]` ([schema](../schemas/contract.schema.json)) against the request.
-   - With a known base, run `node bin/sp.mjs scope review --contract .stackpowers/contract.json --base <base> --head HEAD --repo . --json`.
-   - With a receipt, run `node bin/sp.mjs gate evaluate --contract .stackpowers/contract.json --receipt .stackpowers/receipt.json --repo . --json`. Missing or stale proof is not a pass. Review findings are not permission to repair.
+1. **Preflight diff & evidence (`T0`, `E21`):** Compare `git diff <base>...HEAD` and local changes with the actual request. If no active contract exists, skip `sp scope review` and `sp gate evaluate`, do not initialize `.stackpowers/contract.json`, report the missing contract/proof under Scope Integrity and Verification Gap, and continue strictly read-only. If a contract exists, check `contract.goal` and `non_goals[]` ([schema](../schemas/contract.schema.json)) against the request:
+   - When an active contract and a known base exist, run `node bin/sp.mjs scope review --contract .stackpowers/contract.json --base <base> --head HEAD --repo . --json`.
+   - When both an active contract and a receipt exist, run `node bin/sp.mjs gate evaluate --contract .stackpowers/contract.json --receipt .stackpowers/receipt.json --repo . --json`. Missing or stale proof is not a pass. Review findings are not permission to repair.
 2. **Select risk-triggered lenses (`E12`):** Always assess [Scope Integrity Lens](../lenses/scope-integrity.md) (`Missing / Extra / Misunderstood`, `E02`), [Correctness Lens](../lenses/correctness.md), and [Verification Gap Lens](../lenses/verification-gap.md) (`E05`, `E07`). Conditionally add:
    - [Intent Alignment Lens](../lenses/intent-alignment.md) when requirement interpretation is uncertain
    - [Regression & Blast Radius Lens](../lenses/regression-blast-radius.md) / [Blast Radius](blast-radius.md) when shared exports or callers change (`E20`)

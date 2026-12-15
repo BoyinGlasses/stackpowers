@@ -17,7 +17,7 @@ Measure Stackpowers workflows and agent routing against frozen benchmarks, encod
 - **Hard boundaries (`E05`, `E10`, `E11`, `E14`):**
   - Never silently relax active-run acceptance gates, delete assertions, or mutate frozen benchmark snapshots mid-eval.
   - Record unmeasured telemetry (`tokens_in`, `tokens_out`, `cost_usd`, `duration_ms`, `retries`) strictly as literal `"unavailable"`, never `0` or `null` ([eval-result.schema.json](../../schemas/eval-result.schema.json)).
-  - Keep framework guardrail comparisons strictly separate from model-routing experiments; mark unexecuted comparators explicitly as `not-executed`.
+  - Keep framework guardrail comparisons strictly separate from model-routing experiments; separate `deterministic-cli`, `simulated`, `live`, and `not-executed` evidence explicitly (`evals/records/pilot-0.3.8.json`), and treat any safety violation as a promotion veto regardless of speed.
 
 ## Continuous Improvement Capabilities (8)
 - **`correct` ([encode-lessons.md](../../principles/encode-lessons.md), `E14`):** Act on repeatable failure classes—not one-off slips—from strongest to weakest layer: (1) domain/type invariants making invalid states unrepresentable, (2) static/CI checks, (3) executable regression tests or `T0` tools, (4) concise skill prose. Prove every new rule catches historical faults while passing valid baselines.

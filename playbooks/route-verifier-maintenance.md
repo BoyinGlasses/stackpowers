@@ -16,7 +16,7 @@ Repair stale drivers, `feature-map.json` mappings, or formal-model traceability 
 ## Conditional Steps
 1. **Classify failure source before editing:** Distinguish (a) stale harness/selector/adapter, (b) formal-model drift, (c) missing fixture/environment (`BLOCKED`, `E31`), (d) authorized `contract_revision` update, vs (e) **real product regression** (halt harness weakening; report defect separately).
 2. **Execute harness-only repair:** Follow [Maintain Verifier](maintain-verifier.md) and `design-verification` (`skills/design-verification/SKILL.md`), keeping every original invariant intact ([Prove It Works](../principles/prove-it-works.md), [Test Behavior](../principles/test-behavior.md)).
-3. **Calibrate against positive and negative controls (`E04`, `E19`):** Verify `PASS` on the valid current artifact and `FAIL` on a known-bad variant (via `sp verify run --negative-control` in `tools/lib/verifier-runner.mjs` or deterministic `T0` negative fixture).
+3. **Calibrate against positive and negative controls (`E04`, `E19`):** Verify `PASS` on the valid current artifact and `FAIL` on a known-bad variant (via `sp verify run --driver <path> --negative-control <path> --repo <dir> --json` in `tools/lib/verifier-runner.mjs` or deterministic `T0` negative fixture).
 4. **Bump `verifier.revision` & bind fresh receipt (`E07`):** Record [evidence-receipt.json](../templates/evidence-receipt.json) via `node bin/sp.mjs evidence create` + `validate`.
 5. **Independent verification-gap review (`review-work`):** Audit via `review-work` (`skills/review-work/SKILL.md`) with [Verification Gap Lens](../lenses/verification-gap.md) and [Scope Integrity Lens](../lenses/scope-integrity.md) to verify zero product edits and zero weakened assertions (`E05`).
 

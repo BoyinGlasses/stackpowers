@@ -4,7 +4,7 @@ Optional integration for PR status, CI checks, stack ordering, and authorized me
 
 ## Availability Detection
 
-1. Run `node bin/sp.mjs route-preflight --repo <dir> --json` to probe `host_capabilities.git` and `host_capabilities.gh` (`available`, `version`, `path` via [`tools/lib/trigger-lint.mjs`](../tools/lib/trigger-lint.mjs)).
+1. Run `node bin/sp.mjs route-preflight --prompt "<task>" --repo <dir> --json` to probe `host_capabilities.git` and `host_capabilities.gh` (`available`, `version`, `path` via [`tools/lib/trigger-lint.mjs`](../tools/lib/trigger-lint.mjs)).
 2. Confirm remote and CLI authentication before assuming live forge access:
    - `git remote -v` (verifies a real forge remote exists)
    - `gh auth status` (GitHub) or `glab auth status` (GitLab) when using a forge CLI

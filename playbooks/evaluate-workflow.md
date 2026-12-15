@@ -22,7 +22,7 @@ Run controlled skill, agent, and workflow evaluations on frozen snapshots with p
    node bin/sp.mjs eval list --tier all --json
    node bin/sp.mjs eval baseline --json
    ```
-   - Keep framework guardrail ablations (`baseline_unit_only` vs `stackpowers`) strictly separate from model-routing experiments, and preserve `not-executed` / `"unavailable"` fields for unrun comparators.
+   - Keep framework guardrail ablations (`baseline_unit_only` vs `stackpowers`) strictly separate from model-routing experiments, separate `deterministic-cli` / `simulated` / `live` / `not-executed` evidence (see the frozen 18-session natural-prompt pilot spec in `evals/records/pilot-0.3.8.json`), and preserve `not-executed` / `"unavailable"` fields (including `spend_per_accepted_task` when spend is missing or `accepted === 0`) for unrun comparators. Do not run paid live pilot sessions without explicit spend authorization, and keep 0.4+ conditional experiments out of 0.3.x release gates.
 3. **Run frozen suite with positive & negative controls (`sp eval run`):** Execute deterministic control scenarios and verify both positive controls (`PASS`) and known-bad/adversarial controls (`FAIL` caught):
    ```bash
    node bin/sp.mjs eval run --tier all --json
