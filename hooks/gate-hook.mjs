@@ -547,7 +547,9 @@ async function isDagWaveBoundaryStopAllowed(repoRoot, contract) {
     return false;
   }
 
-  const { probeRepoCleanliness, validateReceipt } = await import('../tools/lib/evidence.mjs');
+  const { checkFreshness, probeRepoCleanliness, resolveContractOwners, validateReceipt } = await import(
+    '../tools/lib/evidence.mjs'
+  );
   if (probeRepoCleanliness(repoRoot).dirty) {
     return false;
   }
@@ -581,6 +583,35 @@ async function isDagWaveBoundaryStopAllowed(repoRoot, contract) {
       (trunkRef !== 'HEAD' && isCommitAncestor(repoRoot, receiptSha, 'HEAD'));
     if (!matchesBranch && !mergedIntoTrunk) {
       return false;
+    }
+    const nodeOwner = typeof node.owner === 'string' && node.owner.trim() ? node.owner.trim() : null;
+    const nodeOwnerHistory = Array.isArray(node.owner_history)
+      ? node.owner_history.map((o) => (typeof o === 'string' && o.trim() ? o.trim() : null)).filter(Boolean)
+      : [];
+    const effectiveHeadSha = matchesBranch ? branchSha : receiptSha;
+    const freshness = checkFreshness({
+      receipt: ctx.receipt,
+      contract: ctx.nodeContract,
+      repoDir: ctx.wtDir || repoRoot,
+      verifierBaseDir: ctx.wtDir || ctx.receiptBaseDir || repoRoot,
+      headSha: effectiveHeadSha,
+      owner: nodeOwner,
+      ownerHistory: nodeOwnerHistory,
+    });
+    if (!freshness.fresh) {
+      return false;
+    }
+    const independentRequired =
+      typeof ctx.nodeContract?.verification === 'object' &&
+      ctx.nodeContract?.verification?.independent_required === true;
+    if (independentRequired) {
+      const receiptActor = typeof ctx.receipt.actor === 'string' ? ctx.receipt.actor.trim() : '';
+      const disallowedOwners = new Set(
+        [...resolveContractOwners(ctx.nodeContract), nodeOwner, ...nodeOwnerHistory].filter(Boolean),
+      );
+      if (!receiptActor || disallowedOwners.has(receiptActor)) {
+        return false;
+      }
     }
   }
 
@@ -734,6 +765,9 @@ function evaluateDagWaveMerge({ act, repoRoot, contract, evaluateGate }) {
       headSha: targetSha,
       diffBase: `HEAD...${targetSha}`,
       baseDir: eligible.ctx.receiptBaseDir,
+      verifierBaseDir: eligible.ctx.wtDir || eligible.ctx.receiptBaseDir,
+      owner: typeof eligible.node.owner === 'string' && eligible.node.owner.trim() ? eligible.node.owner.trim() : null,
+      ownerHistory: Array.isArray(eligible.node.owner_history) ? eligible.node.owner_history : [],
     });
     if (gateRes.verdict !== 'PASS') {
       const codes = (gateRes.violations || []).map((v) => v.code).join(', ') || gateRes.verdict;
