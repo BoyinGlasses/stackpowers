@@ -515,7 +515,7 @@ export function runFaultProbe({
     copyWorkspaceTree(gitRoot, tmpWorkspace);
     const safeReal = (p) => {
       try {
-        return fs.realpathSync(p);
+        return fs.realpathSync.native(p);
       } catch {
         return path.resolve(p);
       }
