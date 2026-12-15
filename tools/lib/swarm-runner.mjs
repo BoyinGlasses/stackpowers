@@ -1822,27 +1822,33 @@ export async function execSwarmTask({
   }
   const readClaim = () => JSON.parse(fs.readFileSync(absGraph, 'utf8')).nodes.find((n) => n.id === taskId);
   if (!ownsClaim(readClaim(), claim)) return claimBlocked(taskId);
-  const dispatchRes = await executeDispatch({
-    dispatchId: claim.id,
-    graphId: graph.graph_id,
-    taskId,
-    role: 'worker-owner',
-    tier: effectiveTier,
-    actorId: actorRes.actor_id,
-    actor: actorRes.actor,
-    cwd: wtPath,
-    briefPath,
-    briefText,
-    ledgerPath,
-    liveStatusPath: path.join(liveDir, `${taskId}.json`),
-    attempt,
-    attemptKind: attempt > 1 ? 'retry' : 'primary',
-    mockHandler,
-    allowUnverifiedReadOnly,
-    dryRun: false,
-    capabilities,
-    shouldContinue: () => ownsClaim(readClaim(), claim),
-  });
+  let dispatchRes;
+  try {
+    dispatchRes = await executeDispatch({
+      dispatchId: claim.id,
+      graphId: graph.graph_id,
+      taskId,
+      role: 'worker-owner',
+      tier: effectiveTier,
+      actorId: actorRes.actor_id,
+      actor: actorRes.actor,
+      cwd: wtPath,
+      briefPath,
+      briefText,
+      ledgerPath,
+      liveStatusPath: path.join(liveDir, `${taskId}.json`),
+      attempt,
+      attemptKind: attempt > 1 ? 'retry' : 'primary',
+      mockHandler,
+      allowUnverifiedReadOnly,
+      dryRun: false,
+      capabilities,
+      shouldContinue: () => ownsClaim(readClaim(), claim),
+    });
+  } catch (err) {
+    moveWorker(claim, 'NEEDS_FIX', err?.message || 'Worker dispatch failed unexpectedly');
+    throw err;
+  }
 
   // If orchestrator canceled/steered this dispatch while in flight, abort cleanly without overwriting state or tripping E03!
   const { records: postRecords } = readNdjsonSafe(ledgerPath);
