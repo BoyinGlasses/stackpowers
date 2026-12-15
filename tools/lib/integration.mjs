@@ -1467,22 +1467,22 @@ export function shipStack({
       node.state === 'PENDING' &&
       requiredInputDeps.length > 0 &&
       node.evidence_ref === null &&
+      !isNonEmptyString(node.worktree) &&
       ownershipBlockers.length === 0
     ) {
       const unmergedInputDeps = requiredInputDeps.filter((depId) => stateById.get(depId) !== 'MERGED');
-      if (unmergedInputDeps.length > 0) {
-        results.push({
-          id: node.id,
-          state: node.state,
-          branch: node.branch,
-          ready: true,
-          exitCode: 0,
-          skipped: true,
-          waiting_for_integrated_inputs: unmergedInputDeps,
-          blockers: [],
-        });
-        continue;
-      }
+      results.push({
+        id: node.id,
+        state: node.state,
+        branch: node.branch,
+        ready: true,
+        exitCode: 0,
+        skipped: true,
+        deferred_pending_wave: true,
+        waiting_for_integrated_inputs: unmergedInputDeps,
+        blockers: [],
+      });
+      continue;
     }
 
     let targetRepoDir = repoDir ? path.resolve(repoDir) : null;
