@@ -715,6 +715,88 @@ function isCommitAncestor(repoDir, ancestorSha, descendantRef) {
   }
 }
 
+function extractDeclaredVerifierRelPath(nodeContract, receipt, baseDir) {
+  const rawDriver = typeof nodeContract?.verification?.driver === 'string' ? nodeContract.verification.driver.trim() : '';
+  let candidate = null;
+  if (rawDriver) {
+    const testFile = /^node\s+--test\s+((?!-)[\w./\\:-]+)$/.exec(rawDriver)?.[1];
+    const invocation = /^(node|python3?|go run|sh|pwsh)\s+((?!-)\S+)(?:\s+(.+))?$/.exec(rawDriver);
+    candidate = testFile || invocation?.[2] || (!/\s/.test(rawDriver) || path.isAbsolute(rawDriver) ? rawDriver : null);
+  }
+  if (!candidate && typeof receipt?.verifier?.path === 'string' && receipt.verifier.path.trim()) {
+    candidate = receipt.verifier.path.trim();
+  }
+  if (!candidate) return null;
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedSource = path.resolve(resolvedBase, candidate);
+  const rel = path.relative(resolvedBase, resolvedSource);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
+  return rel.replace(/\\/g, '/');
+}
+
+function resolveGitBlobSha(repoDir, refExpr, relPath) {
+  if (!repoDir || !refExpr || !relPath || refExpr.startsWith('-')) return null;
+  try {
+    const out = execFileSync('git', ['-C', path.resolve(repoDir), 'ls-tree', refExpr, '--', relPath], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 3000,
+      shell: false,
+    }).trim();
+    const m = /^100(?:644|755) blob ([0-9a-f]{40,64})\t/.exec(out);
+    return m ? m[1] : null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveDagVerifierRef({ repoRoot, wtDir, baseDir, nodeContract, receipt, candidateSha, mergedIntoTrunk = false }) {
+  if (wtDir || !candidateSha || typeof candidateSha !== 'string') return null;
+  const cleanSha = candidateSha.trim();
+  if (!/^[0-9a-f]{7,64}$/i.test(cleanSha)) return null;
+  if (mergedIntoTrunk) return cleanSha;
+  const effectiveBase = baseDir || repoRoot;
+  const relPath = extractDeclaredVerifierRelPath(nodeContract, receipt, effectiveBase);
+  if (!relPath) return null;
+  let gitRoot = path.resolve(repoRoot);
+  try {
+    const top = execFileSync('git', ['-C', gitRoot, 'rev-parse', '--show-toplevel'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 3000,
+      shell: false,
+    }).trim();
+    if (top) gitRoot = path.resolve(top);
+  } catch {
+    return null;
+  }
+  const realGitRoot = (() => {
+    try { return fs.realpathSync.native(gitRoot); } catch { return gitRoot; }
+  })();
+  const realBase = (() => {
+    try { return fs.realpathSync.native(path.resolve(effectiveBase)); } catch { return path.resolve(effectiveBase); }
+  })();
+  const relBase = path.relative(realGitRoot, realBase);
+  if (relBase.startsWith('..') || path.isAbsolute(relBase)) return null;
+  const relFromGit = relBase ? path.posix.join(relBase.replace(/\\/g, '/'), relPath) : relPath;
+  let mergeBase = null;
+  try {
+    mergeBase = execFileSync('git', ['-C', gitRoot, 'merge-base', 'HEAD', cleanSha], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 3000,
+      shell: false,
+    }).trim();
+  } catch {
+    return cleanSha;
+  }
+  const blobBranch = resolveGitBlobSha(gitRoot, cleanSha, relFromGit);
+  const blobBase = mergeBase ? resolveGitBlobSha(gitRoot, mergeBase, relFromGit) : null;
+  // If the branch added, modified, or deleted the verifier relative to merge-base, verify the branch tree directly.
+  if (blobBranch !== blobBase) return cleanSha;
+  return null;
+}
+
 async function isDagWaveBoundaryStopAllowed(repoRoot, contract) {
   const graph = loadTaskGraphSafe(repoRoot);
   if (!graph || !Array.isArray(graph.nodes) || graph.nodes.length === 0) {
@@ -783,11 +865,22 @@ async function isDagWaveBoundaryStopAllowed(repoRoot, contract) {
       ? node.owner_history.map((o) => (typeof o === 'string' && o.trim() ? o.trim() : null)).filter(Boolean)
       : [];
     const effectiveHeadSha = matchesBranch ? branchSha : receiptSha;
+    const effectiveVerifierBase = ctx.wtDir || ctx.receiptBaseDir || repoRoot;
+    const verifierRef = resolveDagVerifierRef({
+      repoRoot,
+      wtDir: ctx.wtDir,
+      baseDir: effectiveVerifierBase,
+      nodeContract: ctx.nodeContract,
+      receipt: ctx.receipt,
+      candidateSha: effectiveHeadSha,
+      mergedIntoTrunk,
+    });
     const freshness = checkFreshness({
       receipt: ctx.receipt,
       contract: ctx.nodeContract,
       repoDir: ctx.wtDir || repoRoot,
-      verifierBaseDir: ctx.wtDir || ctx.receiptBaseDir || repoRoot,
+      verifierBaseDir: effectiveVerifierBase,
+      verifierRef,
       headSha: effectiveHeadSha,
       owner: nodeOwner,
       ownerHistory: nodeOwnerHistory,
@@ -952,6 +1045,16 @@ function evaluateDagWaveMerge({ act, repoRoot, contract, evaluateGate }) {
       };
     }
 
+    const mergeVerifierBase = eligible.ctx.wtDir || eligible.ctx.receiptBaseDir;
+    const mergeVerifierRef = resolveDagVerifierRef({
+      repoRoot,
+      wtDir: eligible.ctx.wtDir,
+      baseDir: mergeVerifierBase,
+      nodeContract: eligible.ctx.nodeContract,
+      receipt: eligible.ctx.receipt,
+      candidateSha: targetSha,
+      mergedIntoTrunk: isCommitAncestor(repoRoot, targetSha, 'HEAD'),
+    });
     const gateRes = evaluateGate({
       contract: eligible.ctx.nodeContract,
       receipt: eligible.ctx.receipt,
@@ -959,7 +1062,8 @@ function evaluateDagWaveMerge({ act, repoRoot, contract, evaluateGate }) {
       headSha: targetSha,
       diffBase: `HEAD...${targetSha}`,
       baseDir: eligible.ctx.receiptBaseDir,
-      verifierBaseDir: eligible.ctx.wtDir || eligible.ctx.receiptBaseDir,
+      verifierBaseDir: mergeVerifierBase,
+      verifierRef: mergeVerifierRef,
       owner: typeof eligible.node.owner === 'string' && eligible.node.owner.trim() ? eligible.node.owner.trim() : null,
       ownerHistory: Array.isArray(eligible.node.owner_history) ? eligible.node.owner_history : [],
     });
