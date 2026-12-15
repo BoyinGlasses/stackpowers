@@ -3,13 +3,16 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import {
   execSwarmTask,
   mergeSwarm,
   prepareSwarm,
+  prepareWorktreeLocked,
   runSwarm,
 } from '../tools/lib/swarm-runner.mjs';
+import { shipStack } from '../tools/lib/integration.mjs';
 import {
   computeReadyQueue,
   inspectBaseInputs,
@@ -17,6 +20,8 @@ import {
   transitionTask,
   validateTaskGraph,
 } from '../tools/lib/task-graph.mjs';
+
+const SP_BIN = fileURLToPath(new URL('../bin/sp.mjs', import.meta.url));
 
 function git(cwd, ...args) {
   return execFileSync('git', args, {
@@ -411,4 +416,211 @@ test('Q (DEP): explicit verified integrated baseRef allows C before main merges,
   const driftRec = reconcileGraph(afterG, { repoDir });
   assert.equal(driftRec.reconciled, false);
   assert.ok(driftRec.drifts.some((d) => d.id === 'slice-c' && d.code === 'INPUT_DEPENDENCY_DRIFT'));
+});
+
+test('Q (B1, B2, B5): post-wave-1 pending deferral, INPUT_DEPENDENCY_DRIFT pre-merge blocks, reused base_sha consistency, and CLI --base', async (t) => {
+  // --- B1: post-wave-1 leftover worktree cleanup & mixed-wave merge with unstarted PENDING input_dependencies node ---
+  {
+    const { repoDir, wtRoot, graphPath, userProfilePath, mockHandler } = makeDepFixture(t, {
+      requireIntegratedInputs: true,
+    });
+    const wave1 = await runSwarm({
+      repoDir,
+      graphPath,
+      userProfilePath,
+      worktreeRoot: wtRoot,
+      maxConcurrency: 2,
+      noPilot: true,
+      mockHandler,
+    });
+    assert.equal(wave1.code, 'MISSING_INTEGRATED_INPUTS');
+
+    // Merge A & B with cleanupWorktrees=false (simulating Crash Window 3 after wave 1 while C is still unstarted PENDING)
+    const merge1NoClean = mergeSwarm({
+      repoDir,
+      graphPath,
+      authority: 'merged',
+      userProfilePath,
+      cleanupWorktrees: false,
+    });
+    assert.equal(merge1NoClean.ok, true, JSON.stringify(merge1NoClean));
+
+    // Dry-run and live cleanup MUST succeed (deferring C cleanly even though both input_dependencies are now MERGED!)
+    const dryClean = mergeSwarm({ repoDir, graphPath, authority: 'merged', userProfilePath, cleanupWorktrees: true, dryRun: true });
+    assert.equal(dryClean.ok, true, JSON.stringify(dryClean));
+    assert.deepEqual(dryClean.cleanup_pending, ['slice-a', 'slice-b']);
+    assert.deepEqual(dryClean.pending, ['slice-c']);
+
+    const liveClean = mergeSwarm({ repoDir, graphPath, authority: 'merged', userProfilePath, cleanupWorktrees: true });
+    assert.equal(liveClean.ok, true, JSON.stringify(liveClean));
+    assert.deepEqual(liveClean.cleaned_worktrees, ['slice-a', 'slice-b']);
+    assert.deepEqual(liveClean.pending, ['slice-c']);
+    assert.equal(liveClean.stack_landed, false);
+  }
+
+  // --- B2 + CLI --base: drifted C is blocked by transitionTask, shipStack, and mergeSwarm BEFORE checkout/merge ---
+  {
+    const { repoDir, wtRoot, graphPath, userProfilePath, mockHandler } = makeDepFixture(t, {
+      requireIntegratedInputs: true,
+    });
+    const wave1 = await runSwarm({
+      repoDir,
+      graphPath,
+      userProfilePath,
+      worktreeRoot: wtRoot,
+      maxConcurrency: 2,
+      noPilot: true,
+      mockHandler,
+    });
+    assert.equal(wave1.code, 'MISSING_INTEGRATED_INPUTS');
+
+    git(repoDir, 'checkout', '-qb', 'staging/ab', 'main');
+    git(repoDir, 'merge', '--no-ff', '--no-edit', 'sp/slice-a');
+    git(repoDir, 'merge', '--no-ff', '--no-edit', 'sp/slice-b');
+    git(repoDir, 'checkout', '-q', 'main');
+
+    // CLI --base flag exposes verified integrated base in sp task ready & sp graph ready
+    const cliDefaultReady = spawnSync(process.execPath, [SP_BIN, 'task', 'ready', '--graph', graphPath, '--repo', repoDir, '--json'], {
+      encoding: 'utf8',
+      shell: false,
+    });
+    assert.equal(cliDefaultReady.status, 0);
+    assert.deepEqual(JSON.parse(cliDefaultReady.stdout).ready, []);
+
+    const cliStagingReady = spawnSync(process.execPath, [SP_BIN, 'graph', 'ready', '--graph', graphPath, '--base', 'staging/ab', '--repo', repoDir, '--json'], {
+      encoding: 'utf8',
+      shell: false,
+    });
+    assert.equal(cliStagingReady.status, 0);
+    assert.deepEqual(JSON.parse(cliStagingReady.stdout).ready, ['slice-c']);
+
+    // Run C on staging/ab -> ACCEPTED
+    const wC = await execSwarmTask({
+      repoDir,
+      graphPath,
+      taskId: 'slice-c',
+      baseRef: 'staging/ab',
+      role: 'worker-owner',
+      userProfilePath,
+      worktreeRoot: wtRoot,
+      mockHandler,
+    });
+    assert.equal(wC.ok, true, JSON.stringify(wC));
+    const rC = await execSwarmTask({
+      repoDir,
+      graphPath,
+      taskId: 'slice-c',
+      role: 'reviewer',
+      userProfilePath,
+      worktreeRoot: wtRoot,
+      mockHandler,
+    });
+    assert.equal(rC.ok, true, JSON.stringify(rC));
+
+    // Re-run slice-a with a new valid commit A2 (still rate=10 with comment) -> fresh verified ACCEPTED on A2!
+    const gMid = JSON.parse(fs.readFileSync(graphPath, 'utf8'));
+    gMid.nodes.find((n) => n.id === 'slice-a').state = 'NEEDS_FIX';
+    fs.writeFileSync(graphPath, JSON.stringify(gMid, null, 2));
+    const wA2 = await execSwarmTask({
+      repoDir,
+      graphPath,
+      taskId: 'slice-a',
+      role: 'worker-owner',
+      userProfilePath,
+      worktreeRoot: wtRoot,
+      mockHandler: async ({ cwd }) => {
+        fs.writeFileSync(path.join(cwd, 'src', 'a.mjs'), '// v2\nexport const rate = 10;\n');
+        git(cwd, 'add', 'src/a.mjs');
+        git(cwd, 'commit', '-q', '-m', 'feat: slice-a v2');
+        return { status: 'ok', final_message: 'done v2' };
+      },
+    });
+    assert.equal(wA2.ok, true, JSON.stringify(wA2));
+    const rA2 = await execSwarmTask({
+      repoDir,
+      graphPath,
+      taskId: 'slice-a',
+      role: 'reviewer',
+      userProfilePath,
+      worktreeRoot: wtRoot,
+      mockHandler,
+    });
+    assert.equal(rA2.ok, true, JSON.stringify(rA2));
+
+    const driftedGraph = JSON.parse(fs.readFileSync(graphPath, 'utf8'));
+    const mainBefore = git(repoDir, 'rev-parse', 'main');
+
+    // transitionTask(->MERGE_READY) MUST reject drifted C with INPUT_DEPENDENCY_DRIFT
+    const transDrift = transitionTask({
+      graphPath,
+      id: 'slice-c',
+      to: 'MERGE_READY',
+      repoDir,
+      trunk: 'main',
+      dryRun: true,
+    });
+    assert.equal(transDrift.ok, false);
+    assert.equal(transDrift.code, 'INPUT_DEPENDENCY_DRIFT');
+
+    // shipStack MUST block drifted C with INPUT_DEPENDENCY_DRIFT
+    const shipDrift = shipStack({
+      graph: driftedGraph,
+      repoDir,
+      trunk: 'main',
+      endpoint: 'merged',
+      authority: 'merged',
+      requireCi: false,
+    });
+    assert.equal(shipDrift.ok, false);
+    assert.equal(shipDrift.blocked_at, 'slice-c');
+    assert.match(shipDrift.results.find((r) => r.id === 'slice-c').blockers.join(' '), /INPUT_DEPENDENCY_DRIFT/);
+
+    // mergeSwarm (dryRun AND live) MUST fail closed BEFORE checkout/merge!
+    const dryMergeDrift = mergeSwarm({ repoDir, graphPath, authority: 'merged', userProfilePath, dryRun: true });
+    assert.equal(dryMergeDrift.ok, false);
+    const liveMergeDrift = mergeSwarm({ repoDir, graphPath, authority: 'merged', userProfilePath });
+    assert.equal(liveMergeDrift.ok, false);
+    assert.equal(git(repoDir, 'rev-parse', 'main'), mainBefore, 'Drifted C must never be merged into main');
+    assert.equal(JSON.parse(fs.readFileSync(graphPath, 'utf8')).nodes.find((n) => n.id === 'slice-c').state, 'ACCEPTED');
+  }
+
+  // --- B5: reused stale branch records exact inspected base_sha (never main) and dryRun honors reset ---
+  {
+    const { repoDir, wtRoot, graphPath, userProfilePath, mockHandler } = makeDepFixture(t, {
+      requireIntegratedInputs: false,
+    });
+    const initSha = git(repoDir, 'rev-parse', 'main');
+    // Pre-create sp/slice-c at old initSha before A & B merge onto main
+    git(repoDir, 'branch', 'sp/slice-c', initSha);
+
+    const wA = await execSwarmTask({ repoDir, graphPath, taskId: 'slice-a', role: 'worker-owner', userProfilePath, worktreeRoot: wtRoot, mockHandler });
+    assert.equal(wA.ok, true);
+    const rA = await execSwarmTask({ repoDir, graphPath, taskId: 'slice-a', role: 'reviewer', userProfilePath, worktreeRoot: wtRoot, mockHandler });
+    assert.equal(rA.ok, true);
+    const wB = await execSwarmTask({ repoDir, graphPath, taskId: 'slice-b', role: 'worker-owner', userProfilePath, worktreeRoot: wtRoot, mockHandler });
+    assert.equal(wB.ok, true);
+    const rB = await execSwarmTask({ repoDir, graphPath, taskId: 'slice-b', role: 'reviewer', userProfilePath, worktreeRoot: wtRoot, mockHandler });
+    assert.equal(rB.ok, true);
+
+    // Advance main with A & B directly
+    git(repoDir, 'checkout', 'main');
+    git(repoDir, 'merge', '--no-ff', '--no-edit', 'sp/slice-a');
+    git(repoDir, 'merge', '--no-ff', '--no-edit', 'sp/slice-b');
+    const mainAfterAB = git(repoDir, 'rev-parse', 'main');
+    assert.notEqual(mainAfterAB, initSha);
+
+    // Prepare C reusing existing stale sp/slice-c (no reset, no prior node.base_sha)
+    const prepReused = prepareWorktreeLocked({ repoDir, graphPath, taskId: 'slice-c', worktreeRoot: wtRoot });
+    assert.equal(prepReused.ok, true, JSON.stringify(prepReused));
+    assert.equal(prepReused.base_sha, initSha, 'base_sha must match actual reused branch HEAD');
+    assert.equal(prepReused.base_inputs.base_sha, initSha, 'base_inputs.base_sha must match inspected candidate commit');
+    assert.deepEqual(prepReused.base_inputs.missing_from_base, ['slice-a', 'slice-b']);
+
+    // dryRun + reset=true MUST report mainAfterAB (honoring reset in dryRun!)
+    const prepDryReset = prepareWorktreeLocked({ repoDir, graphPath, taskId: 'slice-c', worktreeRoot: wtRoot, reset: true, dryRun: true });
+    assert.equal(prepDryReset.ok, true, JSON.stringify(prepDryReset));
+    assert.equal(prepDryReset.base_sha, mainAfterAB);
+    assert.equal(prepDryReset.base_inputs.base_sha, mainAfterAB);
+    assert.equal(prepDryReset.base_inputs.verified_integrated_base, true);
+  }
 });
