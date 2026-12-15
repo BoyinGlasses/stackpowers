@@ -102,31 +102,51 @@ function workerScope(repoDir, contract, node) {
   const blocked = (error) => ({ ok: false, exitCode: 2, status: 'BLOCKED', code: 'WORKER_SCOPE_BLOCKED', task_id: node.id, error });
   const auth = resolveAuthority({ contract });
   if (!auth.ok || !auth.contract_authority || endpointRank(auth.allowed_endpoint) < endpointRank('implement-and-verify') ||
-      contract.scope?.forbidden_writes === true) {
+      contract.scope?.forbidden_writes === true || node.forbidden_writes === true || node.read_only === true) {
     return blocked('Worker requires write authority');
   }
+  const rawDenied = [contract.scope?.denied_paths, node.denied_paths].filter((d) => d !== undefined);
+  if (rawDenied.some((d) => !Array.isArray(d) || !d.every(isNonEmptyString))) {
+    return blocked('denied_paths must be an array of non-empty strings');
+  }
+  const deniedPaths = rawDenied.flat().map((p) => p.trim());
   const policies = [contract.scope?.allowed_paths, node.allowed_paths].filter((p) => p !== undefined);
-  if (!policies.length || policies.some((p) => !Array.isArray(p) || !p.length || !p.every(isNonEmptyString))) {
+  const positives = (p) => p.filter((item) => !item.trim().startsWith('!'));
+  if (!policies.length || policies.some((p) => !Array.isArray(p) || !p.length || !p.every(isNonEmptyString) || !positives(p).length)) {
     return blocked('Worker requires non-empty allowed_paths');
   }
+  const opts = { deniedPatterns: deniedPaths };
   // Either side can be narrower. Require a witness before dispatch; the
   // post-commit fence checks actual paths against both original policies.
   if (policies.length === 2) {
     const [parent, task] = policies;
-    if (!parent.some((p) => pathMatchesAllowed(p, task)) && !task.some((p) => pathMatchesAllowed(p, parent))) {
+    const directWitness = (list) => positives(list).some((p) =>
+      pathMatchesAllowed(p, parent, opts) && pathMatchesAllowed(p, task, opts));
+    if (!directWitness(parent) && !directWitness(task)) {
       // Crossing globs (e.g. src/** and **/*.txt) can share concrete files
       // without either pattern matching the other pattern literally.
       const tracked = runGit(repoDir, ['ls-files', '-z']);
-      if (!tracked.ok || !tracked.stdout.split('\0').some((file) => file && policies.every((p) => pathMatchesAllowed(file, p)))) {
+      if (!tracked.ok || !tracked.stdout.split('\0').some((file) => file && policies.every((p) => pathMatchesAllowed(file, p, opts)))) {
         return blocked('No provable overlap between contract and task allowed_paths');
       }
     }
   }
-  return { ok: true, policies };
+  return { ok: true, policies, deniedPaths };
 }
 
-export function evaluateWorkerScopeFence({ repoDir, baseSha, headSha = 'HEAD', allowedPaths, contractPaths } = {}) {
+export function evaluateWorkerScopeFence({
+  repoDir,
+  baseSha,
+  headSha = 'HEAD',
+  allowedPaths,
+  contractPaths,
+  deniedPaths = [],
+  forbiddenWrites = false,
+  readOnly = false,
+} = {}) {
   const policies = [allowedPaths, contractPaths].filter((p) => p !== undefined);
+  const explicitDenied = Array.isArray(deniedPaths) ? deniedPaths.filter(isNonEmptyString) : [];
+  const denyWrites = forbiddenWrites === true || readOnly === true;
   const violations = [];
   if (!repoDir || typeof repoDir !== 'string') {
     return { ok: false, violations: [{ code: 'INVALID_REPO_DIR', message: 'Missing repoDir' }], changed_files: [] };
@@ -205,8 +225,16 @@ export function evaluateWorkerScopeFence({ repoDir, baseSha, headSha = 'HEAD', a
           violations.push({ code: 'CONTROL_PLANE_TAMPERING', path: rel, message: `Worker commit is forbidden from modifying control-plane file: ${rel}` });
           continue;
         }
+        if (denyWrites) {
+          violations.push({ code: 'READ_ONLY_SCOPE_VIOLATION', path: rel, message: `Worker modified "${rel}" under read-only scope` });
+          continue;
+        }
+        if (explicitDenied.length > 0 && pathMatchesAllowed(rel, explicitDenied.map((d) => d.replace(/^!/, '')))) {
+          violations.push({ code: 'OUT_OF_SCOPE_EDIT', path: rel, denied_paths: explicitDenied, message: `Worker modified explicitly denied path "${rel}"` });
+          continue;
+        }
         for (const paths of policies) {
-          if (!Array.isArray(paths) || !pathMatchesAllowed(rel, paths)) {
+          if (!Array.isArray(paths) || !pathMatchesAllowed(rel, paths, { deniedPatterns: explicitDenied })) {
             violations.push({ code: 'OUT_OF_SCOPE_EDIT', path: rel, allowed_paths: paths, message: `Worker modified "${rel}" outside allowed_paths` });
             break;
           }
@@ -1235,6 +1263,7 @@ export async function execSwarmTask({
     headSha: 'HEAD',
     allowedPaths: node.allowed_paths,
     contractPaths: contract.scope?.allowed_paths,
+    deniedPaths: scope.deniedPaths,
   });
   if (!fence.ok) {
     const first = fence.violations[0];
