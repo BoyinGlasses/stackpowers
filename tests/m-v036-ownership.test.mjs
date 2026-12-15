@@ -1,0 +1,457 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { readNdjsonSafe, withFileLock } from '../tools/lib/store-lock.mjs';
+import {
+  cancelSwarmTask,
+  execSwarmTask,
+  recoverSwarmTask,
+} from '../tools/lib/swarm-runner.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '..');
+const SP_BIN = path.join(REPO_ROOT, 'bin', 'sp.mjs');
+const SWARM_URL = pathToFileURL(path.join(REPO_ROOT, 'tools', 'lib', 'swarm-runner.mjs')).href;
+
+function git(cwd, ...args) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], shell: false }).trim();
+}
+
+function makeSwarmFixture(t) {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-v036-own-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 60 }));
+
+  const repoDir = path.join(base, 'repo');
+  const worktreeRoot = path.join(base, 'worktrees');
+  const userProfilePath = path.join(base, 'user.json');
+  fs.mkdirSync(path.join(repoDir, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(repoDir, '.stackpowers'), { recursive: true });
+
+  git(repoDir, 'init', '-q', '-b', 'main');
+  git(repoDir, 'config', 'user.email', 'own@local');
+  git(repoDir, 'config', 'user.name', 'own');
+
+  fs.writeFileSync(path.join(repoDir, 'src', 'a.txt'), '0\n');
+  fs.writeFileSync(path.join(repoDir, 'src', 'b.txt'), '0\n');
+  fs.writeFileSync(
+    path.join(repoDir, 'verify.mjs'),
+    [
+      "import { readFileSync } from 'node:fs';",
+      "const target = process.argv[2] || 'a';",
+      "const expected = target === 'a' ? 'a-ok' : 'b-ok';",
+      "if (readFileSync(`src/${target}.txt`, 'utf8').trim() !== expected) process.exit(1);",
+      "console.log(JSON.stringify({ verdict: 'PASS' }));",
+    ].join('\n'),
+  );
+  git(repoDir, 'add', '.');
+  git(repoDir, 'commit', '-qm', 'init');
+
+  const contractRef = '.stackpowers/contract.json';
+  const contract = {
+    id: 'own-036',
+    revision: 1,
+    intent: 'Enforce atomic task claims across concurrent callers',
+    goal: 'Update a.txt and b.txt safely',
+    non_goals: ['Unrelated changes'],
+    invariants: ['Single writer per task'],
+    acceptance: ['node verify.mjs a and b pass'],
+    verification: { strategy: 'node', independent_required: true, require_ci: false },
+    scope: { allowed_paths: ['src/a.txt', 'src/b.txt'] },
+    endpoint: 'accepted',
+    authority: { allow_write: true, allow_merge: false, owner: 'orchestrator' },
+    budget: { max_retries: 2 },
+  };
+  const graph = {
+    graph_id: 'own-dag',
+    integration_branch: 'main',
+    contract_ref: contractRef,
+    nodes: [
+      {
+        id: 'slice-a',
+        title: 'Slice A',
+        state: 'READY',
+        owner: null,
+        branch: 'sp/slice-a',
+        worktree: null,
+        depends_on: [],
+        contract_ref: contractRef,
+        evidence_ref: null,
+        invalidated_by: [],
+        allowed_paths: ['src/a.txt'],
+        verify_spec: { command: 'node', args: ['verify.mjs', 'a'] },
+      },
+      {
+        id: 'slice-b',
+        title: 'Slice B',
+        state: 'READY',
+        owner: null,
+        branch: 'sp/slice-b',
+        worktree: null,
+        depends_on: [],
+        contract_ref: contractRef,
+        evidence_ref: null,
+        invalidated_by: [],
+        allowed_paths: ['src/b.txt'],
+        verify_spec: { command: 'node', args: ['verify.mjs', 'b'] },
+      },
+    ],
+  };
+
+  const graphPath = path.join(repoDir, '.stackpowers', 'task-graph.json');
+  fs.writeFileSync(path.join(repoDir, contractRef), JSON.stringify(contract, null, 2));
+  fs.writeFileSync(graphPath, JSON.stringify(graph, null, 2));
+  fs.writeFileSync(
+    userProfilePath,
+    JSON.stringify({
+      schema_version: 1,
+      security_ceilings: { allowed_harnesses: ['mock'], enforce_read_only: true },
+      actors: {
+        writer: { harness: 'mock' },
+        auditor: { harness: 'mock', read_only: true },
+      },
+      routes: {
+        'worker-owner': { T2: 'writer' },
+        reviewer: { T3: 'auditor' },
+      },
+    }),
+  );
+
+  const readGraph = () => JSON.parse(fs.readFileSync(graphPath, 'utf8'));
+  const ledgerPath = path.join(repoDir, '.stackpowers', 'runs', 'dispatch-ledger.jsonl');
+  const liveDir = path.join(repoDir, '.stackpowers', 'runs', 'live');
+  return {
+    base,
+    repoDir,
+    graphPath,
+    userProfilePath,
+    worktreeRoot,
+    ledgerPath,
+    liveDir,
+    readGraph,
+    baseOpts: { repoDir, graphPath, userProfilePath, worktreeRoot, capabilities: {} },
+  };
+}
+
+function commitFile(cwd, rel, content) {
+  fs.writeFileSync(path.join(cwd, rel), content);
+  git(cwd, 'add', rel);
+  git(cwd, 'commit', '-qm', `update ${rel}`);
+}
+
+test('N: dead-PID file lock is reclaimed immediately before lease timeout', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-v036-lock-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const lockPath = path.join(dir, 'graph.lock');
+
+  // Spawn a real child process that exits immediately so its PID is genuinely dead
+  const deadChild = spawnSync(process.execPath, ['-e', 'process.exit(0)'], { encoding: 'utf8' });
+  assert.equal(deadChild.status, 0);
+  const deadPid = deadChild.pid;
+  assert.ok(Number.isInteger(deadPid) && deadPid > 0);
+
+  // Freshly acquired timestamp (age ~0ms << leaseMs=30000ms) with dead PID
+  fs.writeFileSync(
+    lockPath,
+    JSON.stringify({ pid: deadPid, nonce: 'crashed-holder', acquired_at: Date.now() }),
+    'utf8',
+  );
+
+  const t0 = Date.now();
+  const res = await withFileLock(lockPath, async () => 'reclaimed', { leaseMs: 30_000, timeoutMs: 2_000 });
+  assert.equal(res, 'reclaimed');
+  assert.ok(Date.now() - t0 < 1500, 'Dead-PID lock should be reclaimed well before timeout');
+  assert.equal(fs.existsSync(lockPath), false);
+});
+
+test('N: barrier blocks duplicate caller for same task while disjoint task remains runnable', async (t) => {
+  const fx = makeSwarmFixture(t);
+  let releaseA;
+  let enteredA;
+  const barrierA = new Promise((r) => { releaseA = r; });
+  const startedA = new Promise((r) => { enteredA = r; });
+  let callsA = 0;
+
+  const firstA = execSwarmTask({
+    ...fx.baseOpts,
+    taskId: 'slice-a',
+    mockHandler: async ({ cwd }) => {
+      callsA++;
+      enteredA();
+      await barrierA;
+      commitFile(cwd, 'src/a.txt', 'a-ok\n');
+      return { status: 'ok', final_message: 'done a' };
+    },
+  });
+
+  await Promise.race([startedA, firstA.then((r) => assert.fail(JSON.stringify(r)))]);
+
+  // Same task requested again at barrier -> BLOCKED, zero second dispatch
+  const duplicateA = await execSwarmTask({
+    ...fx.baseOpts,
+    taskId: 'slice-a',
+    mockHandler: () => {
+      callsA++;
+      return { status: 'ok' };
+    },
+  });
+  assert.equal(duplicateA.ok, false);
+  assert.equal(duplicateA.status, 'BLOCKED');
+  assert.equal(duplicateA.code, 'WORKER_CLAIM_BLOCKED');
+  assert.equal(callsA, 1);
+
+  // Disjoint sibling slice-b MUST still run and pass while slice-a is held at barrier!
+  const siblingB = await execSwarmTask({
+    ...fx.baseOpts,
+    taskId: 'slice-b',
+    mockHandler: async ({ cwd }) => {
+      commitFile(cwd, 'src/b.txt', 'b-ok\n');
+      return { status: 'ok', final_message: 'done b' };
+    },
+  });
+  assert.equal(siblingB.ok, true, JSON.stringify(siblingB));
+  assert.equal(siblingB.state, 'VERIFYING');
+
+  releaseA();
+  const finalA = await firstA;
+  assert.equal(finalA.ok, true, JSON.stringify(finalA));
+  assert.equal(finalA.state, 'VERIFYING');
+  assert.equal(callsA, 1);
+});
+
+test('N: stale recovery after real process death releases dead claim and rejects unknown legacy RUNNING claim', async (t) => {
+  const fx = makeSwarmFixture(t);
+
+  // Spawn a real child Node process that claims slice-a, signals READY, then dies abruptly via SIGKILL / process.exit(1)
+  const readyFile = path.join(fx.base, 'claimed.flag');
+  const scriptPath = path.join(fx.base, 'crash-worker.mjs');
+  fs.writeFileSync(
+    scriptPath,
+    [
+      `import fs from 'node:fs';`,
+      `import { execSwarmTask } from ${JSON.stringify(SWARM_URL)};`,
+      `await execSwarmTask({`,
+      `  repoDir: ${JSON.stringify(fx.repoDir)},`,
+      `  graphPath: ${JSON.stringify(fx.graphPath)},`,
+      `  taskId: 'slice-a',`,
+      `  userProfilePath: ${JSON.stringify(fx.userProfilePath)},`,
+      `  worktreeRoot: ${JSON.stringify(fx.worktreeRoot)},`,
+      `  capabilities: {},`,
+      `  mockHandler: async () => {`,
+      `    fs.writeFileSync(${JSON.stringify(readyFile)}, String(process.pid));`,
+      `    process.exit(137);`,
+      `  },`,
+      `});`,
+    ].join('\n'),
+  );
+
+  const child = spawn(process.execPath, [scriptPath], { stdio: 'ignore' });
+  const exitCode = await new Promise((resolve) => child.once('exit', (code) => resolve(code)));
+  assert.equal(exitCode, 137);
+  assert.equal(fs.existsSync(readyFile), true);
+  const deadPid = Number(fs.readFileSync(readyFile, 'utf8'));
+  assert.equal(deadPid, child.pid);
+
+  // Node is stranded in RUNNING with dead owner_pid
+  const stranded = fx.readGraph().nodes.find((n) => n.id === 'slice-a');
+  assert.equal(stranded.state, 'RUNNING');
+  assert.equal(stranded.worker_claim.owner_pid, deadPid);
+  const deadDispatchId = stranded.worker_dispatch_id;
+  assert.ok(deadDispatchId);
+
+  // Dry-run CLI recover reports the dead claim without mutating
+  const dryCli = spawnSync(
+    process.execPath,
+    [SP_BIN, 'swarm', 'recover', '--task', 'slice-a', '--graph', fx.graphPath, '--repo', fx.repoDir, '--dry-run', '--json'],
+    { cwd: REPO_ROOT, encoding: 'utf8', shell: false },
+  );
+  assert.equal(dryCli.status, 0, dryCli.stderr);
+  const dryJson = JSON.parse(dryCli.stdout);
+  assert.equal(dryJson.recovered, true);
+  assert.equal(dryJson.dead_pid, deadPid);
+  assert.equal(dryJson.stale_dispatch_id, deadDispatchId);
+  assert.equal(fx.readGraph().nodes.find((n) => n.id === 'slice-a').state, 'RUNNING');
+
+  // Execute recovery -> transitions to NEEDS_FIX and clears claim fields
+  const rec = recoverSwarmTask({ repoDir: fx.repoDir, graphPath: fx.graphPath, taskId: 'slice-a' });
+  assert.equal(rec.ok, true, JSON.stringify(rec));
+  assert.equal(rec.recovered, true);
+  assert.equal(rec.state, 'NEEDS_FIX');
+  assert.equal(rec.dead_pid, deadPid);
+  const afterRec = fx.readGraph().nodes.find((n) => n.id === 'slice-a');
+  assert.equal(afterRec.state, 'NEEDS_FIX');
+  assert.equal(afterRec.worker_dispatch_id, undefined);
+  assert.equal(afterRec.worker_claim, undefined);
+
+  // New worker can now claim and complete cleanly
+  const resumed = await execSwarmTask({
+    ...fx.baseOpts,
+    taskId: 'slice-a',
+    mockHandler: async ({ cwd }) => {
+      commitFile(cwd, 'src/a.txt', 'a-ok\n');
+      return { status: 'ok', final_message: 'recovered and fixed' };
+    },
+  });
+  assert.equal(resumed.ok, true, JSON.stringify(resumed));
+  assert.equal(resumed.state, 'VERIFYING');
+
+  // Legacy RUNNING node lacking worker_claim metadata refuses automatic recovery (STALE_OWNER_UNKNOWN)
+  const g = fx.readGraph();
+  const bNode = g.nodes.find((n) => n.id === 'slice-b');
+  bNode.state = 'RUNNING';
+  bNode.owner = 'legacy-worker';
+  fs.writeFileSync(fx.graphPath, JSON.stringify(g, null, 2));
+  const unknownRec = recoverSwarmTask({ repoDir: fx.repoDir, graphPath: fx.graphPath, taskId: 'slice-b' });
+  assert.equal(unknownRec.ok, false);
+  assert.equal(unknownRec.code, 'STALE_OWNER_UNKNOWN');
+  assert.equal(fx.readGraph().nodes.find((n) => n.id === 'slice-b').state, 'RUNNING');
+});
+
+test('N: late worker result after cancel and replacement cannot corrupt state, live telemetry, or ledger', async (t) => {
+  const fx = makeSwarmFixture(t);
+  let releaseOld;
+  let enteredOld;
+  const barrierOld = new Promise((r) => { releaseOld = r; });
+  const startedOld = new Promise((r) => { enteredOld = r; });
+
+  const oldWorker = execSwarmTask({
+    ...fx.baseOpts,
+    taskId: 'slice-a',
+    mockHandler: async () => {
+      enteredOld();
+      await barrierOld;
+      // Late returning worker returns a failure to prove it cannot write T0_GATE_FAIL over newer attempt
+      return { status: 'failed', error: 'late stale failure' };
+    },
+  });
+
+  await Promise.race([startedOld, oldWorker.then((r) => assert.fail(JSON.stringify(r)))]);
+  const oldDispatchId = fx.readGraph().nodes.find((n) => n.id === 'slice-a').worker_dispatch_id;
+  assert.ok(oldDispatchId);
+
+  // Cancel with wrong dispatchId is rejected
+  const wrongCancel = cancelSwarmTask({
+    repoDir: fx.repoDir,
+    graphPath: fx.graphPath,
+    taskId: 'slice-a',
+    dispatchId: 'dsp-nonexistent',
+  });
+  assert.equal(wrongCancel.ok, false);
+  assert.equal(wrongCancel.code, 'WORKER_CLAIM_BLOCKED');
+
+  // Cancel the active claim with matching dispatchId
+  const canceled = cancelSwarmTask({
+    repoDir: fx.repoDir,
+    graphPath: fx.graphPath,
+    taskId: 'slice-a',
+    dispatchId: oldDispatchId,
+    reason: 'Superseded by fresh worker',
+  });
+  assert.equal(canceled.ok, true, JSON.stringify(canceled));
+  assert.equal(canceled.state, 'NEEDS_FIX');
+  assert.equal(canceled.canceled_dispatch_id, oldDispatchId);
+
+  // Replacement worker runs and succeeds -> VERIFYING
+  const freshWorker = await execSwarmTask({
+    ...fx.baseOpts,
+    taskId: 'slice-a',
+    mockHandler: async ({ cwd }) => {
+      commitFile(cwd, 'src/a.txt', 'a-ok\n');
+      return { status: 'ok', final_message: 'fresh succeeded' };
+    },
+  });
+  assert.equal(freshWorker.ok, true, JSON.stringify(freshWorker));
+  assert.equal(freshWorker.state, 'VERIFYING');
+  const freshEvidenceRef = fx.readGraph().nodes.find((n) => n.id === 'slice-a').evidence_ref;
+  const liveBeforeLate = JSON.parse(fs.readFileSync(path.join(fx.liveDir, 'slice-a.json'), 'utf8'));
+
+  // Release old worker -> must be rejected cleanly without mutating graph, live file, or ledger T0_GATE_FAIL
+  releaseOld();
+  const lateRes = await oldWorker;
+  assert.equal(lateRes.ok, false);
+  assert.equal(lateRes.code, 'WORKER_CANCELED');
+  assert.equal(lateRes.stale_result, true);
+
+  const postNode = fx.readGraph().nodes.find((n) => n.id === 'slice-a');
+  assert.equal(postNode.state, 'VERIFYING');
+  assert.equal(postNode.evidence_ref, freshEvidenceRef);
+
+  const liveAfterLate = JSON.parse(fs.readFileSync(path.join(fx.liveDir, 'slice-a.json'), 'utf8'));
+  assert.equal(liveAfterLate.dispatch_id, liveBeforeLate.dispatch_id);
+  assert.equal(liveAfterLate.status, 'ok');
+
+  const { records } = readNdjsonSafe(fx.ledgerPath);
+  assert.equal(records.some((r) => r.kind === 'T0_GATE_FAIL' && r.task_id === 'slice-a'), false);
+});
+
+test('N: concurrent reviewer race allows single dispatch and rejects canceled stale review verdict', async (t) => {
+  const fx = makeSwarmFixture(t);
+  const w = await execSwarmTask({
+    ...fx.baseOpts,
+    taskId: 'slice-a',
+    mockHandler: async ({ cwd }) => {
+      commitFile(cwd, 'src/a.txt', 'a-ok\n');
+      return { status: 'ok' };
+    },
+  });
+  assert.equal(w.ok, true, JSON.stringify(w));
+
+  let releaseRev;
+  let enteredRev;
+  const barrierRev = new Promise((r) => { releaseRev = r; });
+  const startedRev = new Promise((r) => { enteredRev = r; });
+  let reviewCalls = 0;
+
+  const rev1 = execSwarmTask({
+    ...fx.baseOpts,
+    taskId: 'slice-a',
+    role: 'reviewer',
+    mockHandler: async () => {
+      reviewCalls++;
+      enteredRev();
+      await barrierRev;
+      return { status: 'ok', final_message: 'VERDICT: PASS' };
+    },
+  });
+
+  await Promise.race([startedRev, rev1.then((r) => assert.fail(JSON.stringify(r)))]);
+
+  // Second concurrent reviewer caller is rejected atomically
+  const rev2 = await execSwarmTask({
+    ...fx.baseOpts,
+    taskId: 'slice-a',
+    role: 'reviewer',
+    mockHandler: () => {
+      reviewCalls++;
+      return { status: 'ok', final_message: 'VERDICT: PASS' };
+    },
+  });
+  assert.equal(rev2.ok, false);
+  assert.equal(rev2.code, 'REVIEWER_CLAIM_BLOCKED');
+  assert.equal(reviewCalls, 1);
+
+  // Cancel VERIFYING task while rev1 is in flight, then release rev1 -> stale PASS must NOT accept or log REVIEW_VERDICT
+  const canceled = cancelSwarmTask({
+    repoDir: fx.repoDir,
+    graphPath: fx.graphPath,
+    taskId: 'slice-a',
+    reason: 'Invalidate review before completion',
+  });
+  assert.equal(canceled.ok, true);
+  assert.equal(canceled.state, 'NEEDS_FIX');
+
+  releaseRev();
+  const lateRev = await rev1;
+  assert.equal(lateRev.ok, false);
+  assert.equal(lateRev.code, 'REVIEWER_CLAIM_BLOCKED');
+  assert.equal(lateRev.stale_result, true);
+  assert.equal(fx.readGraph().nodes.find((n) => n.id === 'slice-a').state, 'NEEDS_FIX');
+
+  const { records } = readNdjsonSafe(fx.ledgerPath);
+  assert.equal(records.some((r) => r.kind === 'REVIEW_VERDICT' && r.task_id === 'slice-a'), false);
+  assert.equal(records.some((r) => r.kind === 'TASK_ACCEPTED' && r.task_id === 'slice-a'), false);
+});
