@@ -24,6 +24,41 @@ export function isProcessAlive(pid) {
   }
 }
 
+const RAW_CREDENTIAL_PATTERNS = [
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/,
+  /\b(?:sk-[A-Za-z0-9_-]{16,}|sk-ant-[A-Za-z0-9_-]{16,}|sk-proj-[A-Za-z0-9_-]{16,})\b/,
+  /\bgh[pousr]_[A-Za-z0-9]{16,}\b/,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/,
+  /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/,
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /\bAIza[0-9A-Za-z_-]{20,}\b/,
+  /\bBearer\s+(?!<REDACTED_TOKEN>)[A-Za-z0-9._~+/=-]{16,}\b/i,
+  /[a-z][a-z0-9+.-]*:\/\/(?!<REDACTED_USER>)[^/\s:@]+:(?!<REDACTED_PASS>)[^/\s@]+@/i,
+];
+
+const CREDENTIAL_BASENAME_PATTERNS = [
+  /^\.env(?:\.(?!example$|sample$|template$).+)?$/i,
+  /\.(?:pem|key|p12|pfx|jks|kdbx)$/i,
+  /^id_(?:rsa|ed25519|ecdsa|dsa)$/i,
+  /^\.(?:npmrc|netrc|pypirc|dockercfg|htpasswd)$/i,
+  /(?:^|[._-])(?:credentials?|secrets?|auth[-_]?token|private[-_]?key)(?:[._-]|$)/i,
+];
+
+export function containsRawCredentials(text) {
+  const raw = String(text ?? '');
+  if (!raw) return false;
+  return RAW_CREDENTIAL_PATTERNS.some((re) => re.test(raw));
+}
+
+export function isCredentialArtifactPath(relPath) {
+  const normalized = String(relPath ?? '').replace(/\\/g, '/').trim();
+  if (!normalized) return false;
+  const segments = normalized.split('/').filter(Boolean);
+  const base = segments[segments.length - 1] || '';
+  return CREDENTIAL_BASENAME_PATTERNS.some((re) => re.test(base));
+}
+
 export function sanitizeSecrets(text) {
   return String(text ?? '')
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, '<REDACTED_PRIVATE_KEY>')
@@ -239,6 +274,66 @@ export function writeFileAtomicSync(filePath, content) {
 
 export function writeJsonAtomicSync(filePath, data) {
   return writeFileAtomicSync(filePath, `${JSON.stringify(data, null, 2)}\n`);
+}
+
+export function copyFileAtomicExclSync(fromPath, toPath, { onTempWritten = null } = {}) {
+  const absFrom = path.resolve(fromPath);
+  const absTo = path.resolve(toPath);
+  const dir = path.dirname(absTo);
+  fs.mkdirSync(dir, { recursive: true });
+
+  const srcBytes = fs.readFileSync(absFrom);
+  const tmpPath = path.join(dir, `.${path.basename(absTo)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
+  let created = false;
+
+  try {
+    const fd = fs.openSync(tmpPath, 'wx', 0o600);
+    try {
+      let offset = 0;
+      while (offset < srcBytes.length) {
+        offset += fs.writeSync(fd, srcBytes, offset, srcBytes.length - offset);
+      }
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+
+    if (typeof onTempWritten === 'function') {
+      onTempWritten(tmpPath);
+    }
+
+    try {
+      fs.linkSync(tmpPath, absTo);
+      created = true;
+    } catch (err) {
+      if (err?.code === 'EEXIST') {
+        created = false;
+      } else if (err?.code === 'EXDEV' || err?.code === 'ENOSYS' || err?.code === 'EPERM' || err?.code === 'EACCES') {
+        withFileLockSync(`${absTo}.copy.lock`, () => {
+          if (!fs.existsSync(absTo)) {
+            fs.renameSync(tmpPath, absTo);
+            created = true;
+          }
+        });
+      } else {
+        throw err;
+      }
+    }
+  } finally {
+    try {
+      if (fs.existsSync(tmpPath)) fs.rmSync(tmpPath, { force: true });
+    } catch {
+      // ignore temp cleanup error
+    }
+  }
+
+  if (!fs.lstatSync(absTo).isFile() || !srcBytes.equals(fs.readFileSync(absTo))) {
+    const conflict = new Error(`Conflicting file at destination: ${absTo}`);
+    conflict.code = 'EVIDENCE_CONFLICT';
+    throw conflict;
+  }
+
+  return { path: absTo, created };
 }
 
 export function updateJsonAtomicSync(
