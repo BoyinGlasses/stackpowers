@@ -3030,11 +3030,27 @@ export function mergeSwarm({
 
   let effectiveCleanupWorktrees = typeof cleanupWorktrees === 'boolean' ? cleanupWorktrees : true;
   if (cleanupWorktrees === undefined) {
-    const hasExplicitProfile = isNonEmptyString(profilePath) || isNonEmptyString(userProfilePath);
-    const profRes = loadLayeredProfiles({ repoDir: absRepo, profilePath, userProfilePath, trustRepoProfile });
+    let profRes;
+    try {
+      profRes = loadLayeredProfiles({ repoDir: absRepo, profilePath, userProfilePath, trustRepoProfile });
+    } catch (err) {
+      return {
+        ok: false,
+        exitCode: 2,
+        status: 'BLOCKED',
+        code: 'PROFILE_LOAD_FAILED',
+        error: `Failed to load layered profiles: ${err?.message || String(err)}`,
+      };
+    }
     if (!profRes.ok) {
-      if (hasExplicitProfile) return profRes;
-    } else if (typeof profRes.profiles?.defaults?.cleanup_worktree_on_merge === 'boolean') {
+      return {
+        ...profRes,
+        exitCode: profRes.exitCode || 2,
+        status: 'BLOCKED',
+        code: profRes.code || 'PROFILE_LOAD_FAILED',
+      };
+    }
+    if (typeof profRes.profiles?.defaults?.cleanup_worktree_on_merge === 'boolean') {
       effectiveCleanupWorktrees = profRes.profiles.defaults.cleanup_worktree_on_merge;
     }
   }
