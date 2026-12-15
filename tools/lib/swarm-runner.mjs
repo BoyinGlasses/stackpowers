@@ -370,22 +370,161 @@ function extractTaskFailureHistory(ledgerPath, taskId) {
   return history;
 }
 
-function countTaskAttempts(ledgerPath, taskId, role = 'worker-owner') {
+function resolveMaxProductAttempts(contract, node) {
+  const cMax = Number.isInteger(contract?.budget?.max_retries) && contract.budget.max_retries >= 0
+    ? contract.budget.max_retries
+    : null;
+  const nMax = Number.isInteger(node?.max_retries) && node.max_retries >= 0
+    ? node.max_retries
+    : null;
+  let maxRetries = null;
+  if (cMax !== null && nMax !== null) maxRetries = Math.min(cMax, nMax);
+  else if (cMax !== null) maxRetries = cMax;
+  else if (nMax !== null) maxRetries = nMax;
+  return { maxRetries, maxAttempts: maxRetries === null ? null : 1 + maxRetries };
+}
+
+function countTaskAttempts(ledgerPath, taskId, role = 'worker-owner', node = null) {
   const { records } = readNdjsonSafe(ledgerPath);
-  let count = 0;
+  const completedVerdictIds = new Set();
+  const canceledIds = new Set();
   for (const r of records) {
+    if (!r || r.task_id !== taskId) continue;
     if (
-      r &&
-      r.task_id === taskId &&
-      r.kind === 'DISPATCH_RESULT' &&
-      r.role === role &&
-      r.attempt_kind !== 'infra_fallback' &&
-      r.status !== 'infra_failed'
+      (r.kind === 'T0_GATE_PASS' || r.kind === 'T0_GATE_FAIL' || r.kind === 'REVIEW_VERDICT') &&
+      isNonEmptyString(r.dispatch_id)
     ) {
-      count++;
+      completedVerdictIds.add(r.dispatch_id);
+      if (isNonEmptyString(r.parent_dispatch_id)) completedVerdictIds.add(r.parent_dispatch_id);
+    }
+    if (r.kind === 'WORKER_CANCELED' && isNonEmptyString(r.refs?.dispatch_id)) {
+      canceledIds.add(r.refs.dispatch_id);
     }
   }
-  return count;
+
+  // Group physical invocations by root dispatch ID so an infra_failed primary +
+  // successful/failed infra_fallback counts as 1 product attempt (not 0 or 2),
+  // while pure transport failures (infra_failed only) count as 0.
+  const countedRoots = new Set();
+  for (const r of records) {
+    if (!r || r.task_id !== taskId || r.kind !== 'DISPATCH_RESULT' || r.role !== role) continue;
+    if (r.status === 'infra_failed' || r.status === 'blocked') continue;
+    const rootId = isNonEmptyString(r.parent_dispatch_id)
+      ? r.parent_dispatch_id
+      : isNonEmptyString(r.dispatch_id)
+        ? r.dispatch_id
+        : `seq-${r.seq ?? countedRoots.size}`;
+    const wasCanceledWithoutVerdict =
+      (canceledIds.has(rootId) || (isNonEmptyString(r.dispatch_id) && canceledIds.has(r.dispatch_id))) &&
+      !completedVerdictIds.has(rootId) &&
+      !(isNonEmptyString(r.dispatch_id) && completedVerdictIds.has(r.dispatch_id));
+    if (wasCanceledWithoutVerdict) continue;
+    countedRoots.add(rootId);
+  }
+
+  const persisted =
+    role === 'worker-owner' && Number.isInteger(node?.product_attempts) && node.product_attempts >= 0
+      ? node.product_attempts
+      : 0;
+  return Math.max(persisted, countedRoots.size);
+}
+
+function countConsecutiveInfraFailures(ledgerPath, taskId, role = 'worker-owner') {
+  const { records } = readNdjsonSafe(ledgerPath);
+  const rootOutcome = new Map();
+  const rootOrder = [];
+  for (const r of records) {
+    if (!r || r.task_id !== taskId) continue;
+    if (r.kind === 'TASK_ACCEPTED' || r.kind === 'T0_GATE_PASS' || r.kind === 'T0_GATE_FAIL' || r.kind === 'REVIEW_VERDICT') {
+      rootOutcome.clear();
+      rootOrder.length = 0;
+      continue;
+    }
+    if (r.kind === 'DISPATCH_RESULT' && r.role === role) {
+      const rootId = isNonEmptyString(r.parent_dispatch_id)
+        ? r.parent_dispatch_id
+        : isNonEmptyString(r.dispatch_id)
+          ? r.dispatch_id
+          : `seq-${r.seq ?? rootOrder.length}`;
+      if (!rootOutcome.has(rootId)) rootOrder.push(rootId);
+      rootOutcome.set(rootId, r.status);
+    }
+  }
+  let consecutive = 0;
+  for (let i = rootOrder.length - 1; i >= 0; i--) {
+    if (rootOutcome.get(rootOrder[i]) === 'infra_failed') consecutive++;
+    else break;
+  }
+  return consecutive;
+}
+
+function markRetryBudgetExhausted({ absGraph, absRepo, graphId, ledgerPath, node, consumed, maxAttempts, maxRetries }) {
+  const reason = `Retry budget exhausted (${consumed}/${maxAttempts} attempts consumed; max_retries=${maxRetries})`;
+  if (['READY', 'NEEDS_FIX'].includes(node.state)) {
+    let transitioned = false;
+    let prevState = node.state;
+    try {
+      updateJsonAtomicSync(absGraph, (latest) => {
+        const current = latest.nodes?.find((n) => n && n.id === node.id);
+        if (latest.graph_id !== graphId || !current || !['READY', 'NEEDS_FIX'].includes(current.state)) {
+          return latest;
+        }
+        prevState = current.state;
+        const trans = transitionTask({
+          graph: latest,
+          dryRun: true,
+          id: node.id,
+          owner: current.owner || 'orchestrator',
+          to: 'NEEDS_DECISION',
+          reason,
+          repoDir: absRepo,
+        });
+        if (!trans.ok) return latest;
+        const prevCount = Number.isInteger(trans.node.product_attempts) ? trans.node.product_attempts : 0;
+        trans.node.product_attempts = Math.max(prevCount, consumed);
+        transitioned = true;
+        return trans.graph;
+      });
+    } catch {
+      // non-fatal if another caller updated node concurrently
+    }
+    if (transitioned) {
+      appendDecisionLog({
+        repoDir: absRepo,
+        graphPath: absGraph,
+        graphId,
+        taskId: node.id,
+        actor: 'orchestrator',
+        action: `TRANSITION_${prevState}_TO_NEEDS_DECISION`,
+        detail: reason,
+      });
+      recordDispatchEvent(ledgerPath, {
+        kind: 'NOTE',
+        graph_id: graphId,
+        task_id: node.id,
+        role: 'orchestrator',
+        tier: 'T0',
+        actor: 'retry-budget',
+        status: 'blocked',
+        summary: reason,
+        refs: { code: 'RETRY_BUDGET_EXHAUSTED', attempts_consumed: consumed, max_attempts: maxAttempts, max_retries: maxRetries },
+      });
+    }
+  }
+  return {
+    ok: false,
+    exitCode: 1,
+    status: 'BLOCKED',
+    code: 'RETRY_BUDGET_EXHAUSTED',
+    task_id: node.id,
+    role: 'worker-owner',
+    state: 'NEEDS_DECISION',
+    retry_budget_exhausted: true,
+    attempts_consumed: consumed,
+    max_attempts: maxAttempts,
+    max_retries: maxRetries,
+    error: reason,
+  };
 }
 
 function extractHandoffNotesFromText(text) {
@@ -1077,12 +1216,25 @@ export function prepareSwarm({
 
   const selectedIds = candidateIds.slice(0, effectiveConcurrency);
   const plans = [];
+  const exhausted = [];
 
   for (const taskId of selectedIds) {
     const node = graph.nodes.find((n) => n.id === taskId);
     const contractRes = loadControlPlaneContract(absRepo, graph, node);
     if (!contractRes.ok) {
       return { ok: false, exitCode: 2, error: contractRes.error };
+    }
+    const retryPolicy = resolveMaxProductAttempts(contractRes.contract, node);
+    const consumed = countTaskAttempts(ledgerPath, taskId, 'worker-owner', node);
+    if (retryPolicy.maxAttempts !== null && consumed >= retryPolicy.maxAttempts) {
+      exhausted.push({
+        task_id: taskId,
+        code: 'RETRY_BUDGET_EXHAUSTED',
+        attempts_consumed: consumed,
+        max_attempts: retryPolicy.maxAttempts,
+        max_retries: retryPolicy.maxRetries,
+      });
+      continue;
     }
     const scope = workerScope(absRepo, contractRes.contract, node);
     if (!scope.ok) return scope;
@@ -1108,7 +1260,7 @@ export function prepareSwarm({
     });
     if (!wtRes.ok) return wtRes;
 
-    const attempt = countTaskAttempts(ledgerPath, taskId, 'worker-owner') + 1;
+    const attempt = consumed + 1;
     const failureSummary = getLastFailureSummary(ledgerPath, taskId);
     const briefText = buildWorkerBriefText({
       taskId,
@@ -1162,6 +1314,7 @@ export function prepareSwarm({
     max_concurrency: effectiveConcurrency,
     ready_count: candidateIds.length,
     plans,
+    ...(exhausted.length > 0 ? { exhausted } : {}),
   };
 }
 
@@ -1426,13 +1579,21 @@ export async function execSwarmTask({
         { gate: 'review', premise: failurePremise, verdict: 'FAIL' },
       ];
       const premiseRes = checkPremiseLoop(candidateHistory);
-      const targetState = premiseRes.blocked ? 'NEEDS_DECISION' : 'NEEDS_FIX';
+      const retryPolicy = resolveMaxProductAttempts(contract, node);
+      const consumedAttempts = countTaskAttempts(ledgerPath, taskId, 'worker-owner', node);
+      const retryExhausted = retryPolicy.maxAttempts !== null && consumedAttempts >= retryPolicy.maxAttempts;
+      const targetState = premiseRes.blocked || retryExhausted ? 'NEEDS_DECISION' : 'NEEDS_FIX';
+      const transitionReason = premiseRes.blocked
+        ? premiseRes.message
+        : retryExhausted
+          ? `Retry budget exhausted after reviewer FAIL (${consumedAttempts}/${retryPolicy.maxAttempts} attempts consumed): ${parsedVerdict.summary}`
+          : `Reviewer FAIL: ${parsedVerdict.summary}`;
       const done = finishReviewer(reviewClaim, {
         to: targetState,
         wtPath,
         contract,
         receipt: null,
-        reason: premiseRes.blocked ? premiseRes.message : `Reviewer FAIL: ${parsedVerdict.summary}`,
+        reason: transitionReason,
       });
       if (!done.ok) {
         if (!done.stale_result) releaseReviewerClaim(reviewClaim);
@@ -1451,6 +1612,24 @@ export async function execSwarmTask({
           failure_premise: premiseRes.premise,
         });
       }
+      if (retryExhausted) {
+        recordDispatchEvent(ledgerPath, {
+          kind: 'NOTE',
+          graph_id: graph.graph_id,
+          task_id: taskId,
+          role: 'orchestrator',
+          tier: 'T0',
+          actor: 'retry-budget',
+          status: 'blocked',
+          summary: transitionReason,
+          refs: {
+            code: 'RETRY_BUDGET_EXHAUSTED',
+            attempts_consumed: consumedAttempts,
+            max_attempts: retryPolicy.maxAttempts,
+            max_retries: retryPolicy.maxRetries,
+          },
+        });
+      }
       return {
         ok: false,
         exitCode: 1,
@@ -1458,6 +1637,10 @@ export async function execSwarmTask({
         role: 'reviewer',
         state: targetState,
         verdict: 'FAIL',
+        ...(retryExhausted ? { code: 'RETRY_BUDGET_EXHAUSTED', retry_budget_exhausted: true } : {}),
+        attempts_consumed: consumedAttempts,
+        max_attempts: retryPolicy.maxAttempts,
+        max_retries: retryPolicy.maxRetries,
         premise_breaker: premiseRes,
         summary: formattedSummary,
         dispatch: dispatchRes,
@@ -1492,6 +1675,37 @@ export async function execSwarmTask({
   // --- WORKER PATH ---
   const scope = workerScope(absRepo, contract, node);
   if (!scope.ok) return scope;
+
+  const retryPolicy = resolveMaxProductAttempts(contract, node);
+  const consumedBefore = countTaskAttempts(ledgerPath, taskId, 'worker-owner', node);
+  if (retryPolicy.maxAttempts !== null && consumedBefore >= retryPolicy.maxAttempts) {
+    if (dryRun) {
+      return {
+        ok: false,
+        exitCode: 1,
+        dry_run: true,
+        status: 'BLOCKED',
+        code: 'RETRY_BUDGET_EXHAUSTED',
+        task_id: taskId,
+        retry_budget_exhausted: true,
+        attempts_consumed: consumedBefore,
+        max_attempts: retryPolicy.maxAttempts,
+        max_retries: retryPolicy.maxRetries,
+        error: `Retry budget exhausted (${consumedBefore}/${retryPolicy.maxAttempts} attempts consumed; max_retries=${retryPolicy.maxRetries})`,
+      };
+    }
+    return markRetryBudgetExhausted({
+      absGraph,
+      absRepo,
+      graphId: graph.graph_id,
+      ledgerPath,
+      node,
+      consumed: consumedBefore,
+      maxAttempts: retryPolicy.maxAttempts,
+      maxRetries: retryPolicy.maxRetries,
+    });
+  }
+
   const actorRes = resolveActor({
     profiles,
     role: 'worker-owner',
@@ -1500,7 +1714,7 @@ export async function execSwarmTask({
   });
   if (!actorRes.ok) return { ...actorRes, task_id: taskId };
 
-  const attempt = countTaskAttempts(ledgerPath, taskId, 'worker-owner') + 1;
+  const attempt = consumedBefore + 1;
   const claim = {
     id: `dsp-${taskId}-a${attempt}-${crypto.randomBytes(8).toString('hex')}`,
     graphPath: absGraph, graphId: graph.graph_id, repoDir: absRepo, node, actor: actorRes.actor_id,
@@ -1615,7 +1829,7 @@ export async function execSwarmTask({
     });
   }
 
-  // Fail helper routing through gate.mjs:checkPremiseLoop (E03)
+  // Fail helper routing through gate.mjs:checkPremiseLoop (E03) and persistent retry budget independently.
   // Commit the atomic graph transition BEFORE writing failure events so stale workers never pollute the ledger.
   const handleT0Failure = (errorCode, summaryText) => {
     const premise = buildNormalizedPremise('t0-gate', errorCode, summaryText);
@@ -1624,9 +1838,16 @@ export async function execSwarmTask({
       { gate: 't0-gate', premise, verdict: 'FAIL' },
     ];
     const premiseRes = checkPremiseLoop(candidateHistory);
-    const nextState = premiseRes.blocked ? 'NEEDS_DECISION' : 'NEEDS_FIX';
+    const updatedConsumed = Math.max(consumedBefore + 1, countTaskAttempts(ledgerPath, taskId, 'worker-owner', node));
+    const retryExhausted = retryPolicy.maxAttempts !== null && updatedConsumed >= retryPolicy.maxAttempts;
+    const nextState = premiseRes.blocked || retryExhausted ? 'NEEDS_DECISION' : 'NEEDS_FIX';
+    const transitionReason = premiseRes.blocked
+      ? premiseRes.message
+      : retryExhausted
+        ? `Retry budget exhausted (${updatedConsumed}/${retryPolicy.maxAttempts} attempts consumed; last=${errorCode}: ${summaryText})`
+        : `${errorCode}: ${summaryText}`;
 
-    const failed = moveWorker(claim, nextState, premiseRes.blocked ? premiseRes.message : `${errorCode}: ${summaryText}`);
+    const failed = moveWorker(claim, nextState, transitionReason, null, { productAttempts: updatedConsumed });
     if (!failed.ok) return { ...failed, stale_result: true, dispatch: dispatchRes };
 
     recordDispatchEvent(ledgerPath, {
@@ -1655,6 +1876,25 @@ export async function execSwarmTask({
         failure_premise: premiseRes.premise,
       });
     }
+    if (retryExhausted) {
+      recordDispatchEvent(ledgerPath, {
+        kind: 'NOTE',
+        graph_id: graph.graph_id,
+        task_id: taskId,
+        role: 'orchestrator',
+        tier: 'T0',
+        actor: 'retry-budget',
+        status: 'blocked',
+        summary: transitionReason,
+        refs: {
+          code: 'RETRY_BUDGET_EXHAUSTED',
+          attempts_consumed: updatedConsumed,
+          max_attempts: retryPolicy.maxAttempts,
+          max_retries: retryPolicy.maxRetries,
+          underlying_code: errorCode,
+        },
+      });
+    }
 
     return {
       ok: false,
@@ -1662,12 +1902,47 @@ export async function execSwarmTask({
       task_id: taskId,
       role: 'worker-owner',
       state: nextState,
-      code: premiseRes.blocked ? 'E03_SAME_PREMISE_LOOP' : errorCode,
+      code: premiseRes.blocked ? 'E03_SAME_PREMISE_LOOP' : retryExhausted ? 'RETRY_BUDGET_EXHAUSTED' : errorCode,
+      underlying_code: errorCode,
+      retry_budget_exhausted: retryExhausted,
+      attempts_consumed: updatedConsumed,
+      max_attempts: retryPolicy.maxAttempts,
+      max_retries: retryPolicy.maxRetries,
       error: summaryText,
       premise_breaker: premiseRes,
       dispatch: dispatchRes,
     };
   };
+
+  // Distinguish transport/infrastructure failure from a product fix attempt:
+  // pure infra_failed does NOT consume product retries or trip E03 same-premise loops.
+  if (!dispatchRes.ok && dispatchRes.status === 'infra_failed') {
+    const consecutiveInfra = countConsecutiveInfraFailures(ledgerPath, taskId, 'worker-owner');
+    const maxInfraAttempts = Math.max(1, Number(profiles.defaults?.max_infra_retries ?? 3) + 1);
+    const infraExhausted = consecutiveInfra >= maxInfraAttempts;
+    const nextState = infraExhausted ? 'BLOCKED' : 'NEEDS_FIX';
+    const summaryText = dispatchRes.error || dispatchRes.stderr_excerpt || 'Worker transport/infrastructure failure';
+    const reasonText = infraExhausted
+      ? `Transport retries exhausted (${consecutiveInfra}/${maxInfraAttempts}): ${summaryText}`
+      : `Transport failure (${consecutiveInfra}/${maxInfraAttempts}): ${summaryText}`;
+    const moved = moveWorker(claim, nextState, reasonText);
+    if (!moved.ok) return { ...moved, stale_result: true, dispatch: dispatchRes };
+    return {
+      ok: false,
+      exitCode: infraExhausted ? 2 : 1,
+      task_id: taskId,
+      role: 'worker-owner',
+      state: nextState,
+      code: infraExhausted ? 'INFRA_RETRY_EXHAUSTED' : 'WORKER_INFRA_FAILED',
+      transport_failure: true,
+      consecutive_infra_failures: consecutiveInfra,
+      attempts_consumed: consumedBefore,
+      max_attempts: retryPolicy.maxAttempts,
+      max_retries: retryPolicy.maxRetries,
+      error: summaryText,
+      dispatch: dispatchRes,
+    };
+  }
 
   if (!dispatchRes.ok) {
     return handleT0Failure(
@@ -1733,7 +2008,10 @@ export async function execSwarmTask({
   }
 
   // Publish the receipt and open review together, only for the same attempt.
-  const verified = moveWorker(claim, 'VERIFYING', 'Worker passed T0; awaiting independent review', relReceipt);
+  const persistedAttempts = Math.max(consumedBefore + 1, countTaskAttempts(ledgerPath, taskId, 'worker-owner', node));
+  const verified = moveWorker(claim, 'VERIFYING', 'Worker passed T0; awaiting independent review', relReceipt, {
+    productAttempts: persistedAttempts,
+  });
   if (!verified.ok) return verified;
 
   recordDispatchEvent(ledgerPath, {
@@ -1927,7 +2205,31 @@ export async function runSwarm({
 
     const readyQueue = computeReadyQueue(graph, { repoDir: absRepo }).ready;
     const retryQueue = graph.nodes.filter((n) => n && n.state === 'NEEDS_FIX').map((n) => n.id);
-    const runnable = [...new Set([...readyQueue, ...retryQueue])].filter((id) => !inFlight.has(id));
+    const runnable = [];
+    for (const candidateId of [...new Set([...readyQueue, ...retryQueue])]) {
+      if (inFlight.has(candidateId)) continue;
+      const candNode = graph.nodes.find((n) => n && n.id === candidateId);
+      const candContract = loadControlPlaneContract(absRepo, graph, candNode);
+      if (candNode && candContract.ok && candContract.contract) {
+        const policy = resolveMaxProductAttempts(candContract.contract, candNode);
+        const consumed = countTaskAttempts(ledgerPath, candidateId, 'worker-owner', candNode);
+        if (policy.maxAttempts !== null && consumed >= policy.maxAttempts) {
+          const exhaustedRes = markRetryBudgetExhausted({
+            absGraph,
+            absRepo,
+            graphId: graph.graph_id,
+            ledgerPath,
+            node: candNode,
+            consumed,
+            maxAttempts: policy.maxAttempts,
+            maxRetries: policy.maxRetries,
+          });
+          results.push({ taskId: candidateId, phase: 'worker-owner', result: exhaustedRes });
+          continue;
+        }
+      }
+      runnable.push(candidateId);
+    }
 
     let launchedInWave = 0;
     while (inFlight.size < cap && runnable.length > 0) {
