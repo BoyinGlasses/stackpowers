@@ -1272,8 +1272,8 @@ export function reconcileCheckpoint({
   const targetRepo = repoDir ? path.resolve(repoDir) : process.cwd();
   const ignoreRepoRelPaths = [];
   try {
-    const repoReal = fs.existsSync(targetRepo) ? fs.realpathSync(targetRepo) : targetRepo;
-    const fileReal = fs.existsSync(loaded.file) ? fs.realpathSync(loaded.file) : path.resolve(loaded.file);
+    const repoReal = fs.existsSync(targetRepo) ? fs.realpathSync.native(targetRepo) : targetRepo;
+    const fileReal = fs.existsSync(loaded.file) ? fs.realpathSync.native(loaded.file) : path.resolve(loaded.file);
     const rel = path.relative(repoReal, fileReal).replace(/\\/g, '/');
     if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
       ignoreRepoRelPaths.push(rel);
@@ -1374,7 +1374,7 @@ export function reconcileCheckpoint({
 
   const resolveWithRealAncestors = (targetPath) => {
     const abs = path.resolve(targetPath);
-    if (fs.existsSync(abs)) return fs.realpathSync(abs);
+    if (fs.existsSync(abs)) return fs.realpathSync.native(abs);
     const parts = [];
     let cur = abs;
     while (!fs.existsSync(cur)) {
@@ -1383,7 +1383,7 @@ export function reconcileCheckpoint({
       parts.unshift(path.basename(cur));
       cur = parent;
     }
-    const baseReal = fs.existsSync(cur) ? fs.realpathSync(cur) : cur;
+    const baseReal = fs.existsSync(cur) ? fs.realpathSync.native(cur) : cur;
     return path.join(baseReal, ...parts);
   };
 
