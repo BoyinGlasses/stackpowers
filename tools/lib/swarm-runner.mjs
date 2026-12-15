@@ -21,6 +21,9 @@ import { AUTO_LINKED_DEP_DIRS, checkFreshness, isAutoLinkedWorktreeDep, resolveC
 import { checkPremiseLoop } from './gate.mjs';
 import { evaluateCiStatus, parseCiReport, postMergeAudit, shipStack } from './integration.mjs';
 import {
+  containsRawCredentials,
+  copyFileAtomicExclSync,
+  isCredentialArtifactPath,
   isProcessAlive,
   readNdjsonSafe,
   sanitizeSecrets,
@@ -2758,7 +2761,12 @@ export function steerSwarmTask({
 
 // MERGED nodes resolve proof from the integration repository. Keep receipt
 // bytes and relative references intact; never replace evidence from another run.
-function retainWorkerEvidence(repoDir, node, expectedSha, { inspectOnly = false } = {}) {
+export function retainWorkerEvidence(
+  repoDir,
+  node,
+  expectedSha,
+  { inspectOnly = false, onTempWritten = null } = {},
+) {
   const dest = fs.realpathSync(repoDir);
   const source = node.worktree ? fs.realpathSync(path.resolve(repoDir, node.worktree)) : dest;
   if (node.worktree && isInsideDir(source, dest)) throw new Error('Expected a separate worker worktree');
@@ -2771,16 +2779,44 @@ function retainWorkerEvidence(repoDir, node, expectedSha, { inspectOnly = false 
     }
     return file;
   }
-  const receipt = JSON.parse(fs.readFileSync(sourceFile(node.evidence_ref), 'utf8'));
+  const receiptFile = sourceFile(node.evidence_ref);
+  if (isCredentialArtifactPath(node.evidence_ref)) {
+    throw Object.assign(new Error(`Credential artifact rejected from evidence retention: ${node.evidence_ref}`), {
+      code: 'EVIDENCE_CREDENTIAL_REJECTED',
+    });
+  }
+  const receiptRaw = fs.readFileSync(receiptFile, 'utf8');
+  if (containsRawCredentials(receiptRaw)) {
+    throw Object.assign(new Error(`Credential payload detected in proof file: ${node.evidence_ref}`), {
+      code: 'EVIDENCE_CREDENTIAL_REJECTED',
+    });
+  }
+  const receipt = JSON.parse(receiptRaw);
   if (!expectedSha || receipt.artifact?.kind !== 'git-commit' || receipt.artifact.identity !== expectedSha ||
       !validateReceipt(receipt, { baseDir: source }).pass_eligible) {
     throw new Error('Missing valid PASS proof for the exact slice commit');
   }
+
+  const orderedRefs = [...new Set([...receipt.artifacts, node.evidence_ref])];
+  for (const ref of orderedRefs) {
+    const from = sourceFile(ref);
+    if (isCredentialArtifactPath(ref)) {
+      throw Object.assign(new Error(`Credential artifact rejected from evidence retention: ${ref}`), {
+        code: 'EVIDENCE_CREDENTIAL_REJECTED',
+      });
+    }
+    const content = fs.readFileSync(from, 'utf8');
+    if (containsRawCredentials(content)) {
+      throw Object.assign(new Error(`Credential payload detected in proof file: ${ref}`), {
+        code: 'EVIDENCE_CREDENTIAL_REJECTED',
+      });
+    }
+  }
   if (inspectOnly || source === dest) return receipt;
 
-  // Publish referenced files first. Only a verified receipt can make this
-  // copy discoverable by reconciliation after the source worktree disappears.
-  for (const ref of new Set([...receipt.artifacts, node.evidence_ref])) {
+  // Publish referenced files first via atomic temp-file + exclusive link so an
+  // interrupted transfer never leaves partial destination files or loses source proof.
+  for (const ref of orderedRefs) {
     const from = sourceFile(ref);
     const to = path.resolve(dest, ref);
     if (!isInsideDir(to, path.join(dest, '.stackpowers', 'runs'))) throw new Error('Invalid proof destination');
@@ -2791,12 +2827,17 @@ function retainWorkerEvidence(repoDir, node, expectedSha, { inspectOnly = false 
       if (!fs.lstatSync(dir).isDirectory()) throw new Error('Invalid proof destination directory');
     }
     try {
-      fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL);
+      copyFileAtomicExclSync(from, to, {
+        onTempWritten:
+          typeof onTempWritten === 'function'
+            ? (tmpPath) => onTempWritten({ ref, from, to, tmpPath })
+            : null,
+      });
     } catch (err) {
-      if (err.code !== 'EEXIST') throw err;
-    }
-    if (!fs.lstatSync(to).isFile() || !fs.readFileSync(from).equals(fs.readFileSync(to))) {
-      throw new Error(`Conflicting proof file: ${ref}`);
+      if (err?.code === 'EVIDENCE_CONFLICT') {
+        throw new Error(`Conflicting proof file: ${ref}`);
+      }
+      throw err;
     }
   }
   const retained = JSON.parse(fs.readFileSync(path.resolve(dest, node.evidence_ref), 'utf8'));
@@ -2813,12 +2854,24 @@ export function mergeSwarm({
   authority = null,
   ciPath = null,
   ciData = null,
+  profilePath = null,
+  userProfilePath = null,
+  trustRepoProfile = false,
   dryRun = false,
-  cleanupWorktrees = true,
+  cleanupWorktrees = undefined,
+  onRetentionTempWritten = null,
 } = {}) {
   const { absRepo, absGraph, ledgerPath, gitLockPath } = resolveGraphAndLedgerPaths(repoDir, graphPath);
   if (!fs.existsSync(absGraph)) {
     return { ok: false, exitCode: 2, error: `Task graph not found: ${absGraph}` };
+  }
+
+  let effectiveCleanupWorktrees = typeof cleanupWorktrees === 'boolean' ? cleanupWorktrees : true;
+  if (cleanupWorktrees === undefined) {
+    const profRes = loadLayeredProfiles({ repoDir: absRepo, profilePath, userProfilePath, trustRepoProfile });
+    if (profRes.ok && typeof profRes.profiles?.defaults?.cleanup_worktree_on_merge === 'boolean') {
+      effectiveCleanupWorktrees = profRes.profiles.defaults.cleanup_worktree_on_merge;
+    }
   }
 
   const graph = JSON.parse(fs.readFileSync(absGraph, 'utf8'));
@@ -2935,7 +2988,7 @@ export function mergeSwarm({
     try {
       retainWorkerEvidence(absRepo, node, head, { inspectOnly: true });
     } catch (err) {
-      return { ok: false, exitCode: 1, status: 'BLOCKED', code: 'EVIDENCE_RETENTION_FAILED',
+      return { ok: false, exitCode: 1, status: 'BLOCKED', code: err?.code === 'EVIDENCE_CREDENTIAL_REJECTED' ? 'EVIDENCE_CREDENTIAL_REJECTED' : 'EVIDENCE_RETENTION_FAILED',
         blocked_task: id, merged: [], error: err.message };
     }
     candidates.set(id, { contract: active.contract, head });
@@ -2973,9 +3026,9 @@ export function mergeSwarm({
     let receiptObj;
     try {
       if (nodeBranchSha !== head) throw new Error('Slice head changed after preflight');
-      receiptObj = retainWorkerEvidence(absRepo, node, nodeBranchSha);
+      receiptObj = retainWorkerEvidence(absRepo, node, nodeBranchSha, { onTempWritten: onRetentionTempWritten });
     } catch (err) {
-      return { ok: false, exitCode: 1, status: 'BLOCKED', code: 'EVIDENCE_RETENTION_FAILED',
+      return { ok: false, exitCode: 1, status: 'BLOCKED', code: err?.code === 'EVIDENCE_CREDENTIAL_REJECTED' ? 'EVIDENCE_CREDENTIAL_REJECTED' : 'EVIDENCE_RETENTION_FAILED',
         blocked_task: node.id, merged, error: err.message };
     }
     const mergeRes = runGit(absRepo, ['merge', '--no-ff', '--no-edit', nodeBranchSha]);
@@ -3067,7 +3120,7 @@ export function mergeSwarm({
       };
     }
 
-    if (cleanupWorktrees && wtPath) {
+    if (effectiveCleanupWorktrees && wtPath) {
       const removed = removeWorktreeLocked(absRepo, gitLockPath, wtPath);
       if (!removed.ok) {
         return { ok: false, exitCode: 1, status: 'BLOCKED', code: 'WORKTREE_CLEANUP_FAILED',
@@ -3100,6 +3153,26 @@ export function mergeSwarm({
 
   // A successful batch need not have landed the entire persisted stack.
   const latest = JSON.parse(fs.readFileSync(absGraph, 'utf8'));
+  const postDecisions = (latest.nodes || []).filter((n) => n && (n.state === 'MERGED' || n.state === 'MERGE_READY'));
+  if (postDecisions.length > 0) {
+    const postRec = reconcileGraph({ ...latest, integration_branch: targetRef, nodes: postDecisions }, { repoDir: absRepo });
+    if (!postRec.reconciled) {
+      return {
+        ok: false,
+        exitCode: 1,
+        status: 'FAIL',
+        code: 'POST_MERGE_RECONCILE_FAILED',
+        graph_id: graph.graph_id,
+        target_branch: branchCheck.value,
+        merged_count: merged.length,
+        merged,
+        pending,
+        stack_landed: false,
+        drifts: postRec.drifts,
+        error: 'Post-merge reconciliation failed: retained proof or artifacts could not be verified',
+      };
+    }
+  }
   const stackLanded = historical.length + merged.length === byId.size &&
     latest.graph_id === graph.graph_id && latest.nodes.length === byId.size &&
     latest.nodes.every((n) => byId.has(n.id) && n.state === 'MERGED');
@@ -3108,6 +3181,7 @@ export function mergeSwarm({
     exitCode: 0,
     graph_id: graph.graph_id,
     target_branch: branchCheck.value,
+    cleanup_worktrees: effectiveCleanupWorktrees,
     merged_count: merged.length,
     merged,
     pending,

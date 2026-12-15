@@ -2121,8 +2121,10 @@ async function main() {
           targetBranch,
           authority,
           ciPath,
+          profilePath,
+          trustRepoProfile,
           dryRun,
-          cleanupWorktrees: !Boolean(flags['no-cleanup']),
+          cleanupWorktrees: flags['no-cleanup'] ? false : undefined,
         });
         emit(res, jsonMode, [
           res.ok
