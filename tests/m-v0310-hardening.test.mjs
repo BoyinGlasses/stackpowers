@@ -5,7 +5,7 @@ import test from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { evaluateGateHook } from '../hooks/gate-hook.mjs';
 import { StackpowersPlugin } from '../.opencode/plugins/stackpowers.js';
-import { checkFreshness } from '../tools/lib/evidence.mjs';
+import { checkFreshness, validateReceipt } from '../tools/lib/evidence.mjs';
 import { runFaultProbe } from '../tools/lib/fault-probe.mjs';
 import { execSwarmTask } from '../tools/lib/swarm-runner.mjs';
 import { reconcileGraph } from '../tools/lib/task-graph.mjs';
@@ -450,6 +450,19 @@ test('v0.3.10-4: symlink/junction/8.3 alias paths stay consistent across verifie
     verifierPath: path.join(realDir, 'verify.mjs'),
   });
   assert.equal(fresh.fresh, true, JSON.stringify(fresh.mismatches));
+
+  // Out-of-repo runVerifier on an alias path (mirrors Windows RUNNER~1 vs runneradmin) must validate cleanly
+  const outNoRepo = path.join(linkDir, 'out-norepo', 'receipt.json');
+  const vNoRepo = runVerifier({
+    driverPath: path.join(linkDir, 'verify.mjs'),
+    contract,
+    outPath: outNoRepo,
+  });
+  assert.equal(vNoRepo.verdict, 'PASS', JSON.stringify(vNoRepo));
+  assert.equal(vNoRepo.receipt_valid, true);
+  assert.equal(validateReceipt(vNoRepo.receipt, { baseDir: path.join(linkDir, 'out-norepo') }).valid, true);
+  assert.equal(validateReceipt(vNoRepo.receipt, { baseDir: path.join(realDir, 'out-norepo') }).valid, true);
+  assert.equal(validateReceipt({ ...vNoRepo.receipt, artifacts: ['../verify.mjs'] }, { baseDir: path.join(linkDir, 'out-norepo') }).valid, false);
 
   // Swarm reviewer path must reject stale receipt whose equivalence_justification was approved by node.owner_history
   const swRepo = makeTempGitRepo((dir) => {
