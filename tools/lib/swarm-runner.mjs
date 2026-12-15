@@ -3083,9 +3083,111 @@ export function mergeSwarm({
   const branchCheck = validateGitBranchRef(absRepo, targetRef.slice('refs/heads/'.length));
   if (!branchCheck.ok) return { ok: false, exitCode: 2, error: branchCheck.error };
 
-  // Inspect existing recorded MERGED / MERGE_READY decisions BEFORE shipStack or checkout.
   const decisions = (graph.nodes || []).filter((node) => node && (node.state === 'MERGED' || node.state === 'MERGE_READY'));
   const historical = decisions.filter((node) => node.state === 'MERGED');
+
+  // Target-first inspection of MERGED / ACCEPTED / MERGE_READY nodes to detect interrupted merges cleanly.
+  const knownGraphMergedShas = new Set();
+  for (const h of historical) {
+    let hSha = isNonEmptyString(h.merged_sha) ? h.merged_sha.trim() : null;
+    if (!hSha && isNonEmptyString(h.evidence_ref)) {
+      const evPath = path.resolve(absRepo, h.evidence_ref);
+      if (fs.existsSync(evPath)) {
+        try {
+          const rec = JSON.parse(fs.readFileSync(evPath, 'utf8'));
+          if (rec?.artifact?.kind === 'git-commit' && isNonEmptyString(rec?.artifact?.identity)) {
+            hSha = rec.artifact.identity.trim();
+          }
+        } catch {
+          // ignored; validated by reconcileGraph below
+        }
+      }
+    }
+    if (hSha && isGitCommitAncestor(absRepo, hSha, targetSha)) {
+      knownGraphMergedShas.add(hSha);
+    }
+  }
+
+  const recoveryByNode = new Map();
+  let uncertainRecovery = null;
+  for (const node of graph.nodes || []) {
+    if (!node || (node.state !== 'ACCEPTED' && node.state !== 'MERGE_READY')) continue;
+    const branchSha =
+      isNonEmptyString(node.branch) && !node.branch.trim().startsWith('-')
+        ? runGit(absRepo, ['show-ref', '--verify', '--hash', `refs/heads/${node.branch.trim()}`]).stdout
+        : '';
+    if (!branchSha) continue;
+    const sameBranchAsTarget = canonicalTrunkRef(node.branch) === targetRef;
+    if (sameBranchAsTarget) continue;
+    const nonFirstParent = isMergedViaNonFirstParent(absRepo, branchSha, targetSha);
+    if (nonFirstParent) {
+      recoveryByNode.set(node.id, { action: 'reconcile', head: branchSha });
+      knownGraphMergedShas.add(branchSha);
+      continue;
+    }
+    if (
+      isNonEmptyString(node.base_sha) &&
+      node.base_sha.trim() !== branchSha &&
+      isGitCommitAncestor(absRepo, branchSha, targetSha)
+    ) {
+      if (!uncertainRecovery) {
+        uncertainRecovery = {
+          ok: false,
+          exitCode: 1,
+          status: 'BLOCKED',
+          code: 'MERGE_RECOVERY_UNCERTAIN',
+          blocked_task: node.id,
+          worktree_preserved: Boolean(node.worktree),
+          error: `Task "${node.id}" commit ${branchSha.slice(0, 8)} is an ancestor of "${branchCheck.value}" without a merge-commit parent; refusing ambiguous recovery and preserving worktree.`,
+        };
+      }
+      continue;
+    }
+    recoveryByNode.set(node.id, { action: 'merge', head: branchSha });
+  }
+
+  // A local opt-out skips CI, never supplies a passing CI check to a stricter slice.
+  const graphCi = contractRes.contract.verification?.require_ci;
+  const report = parseCiReport(ciData ?? ciPath, absRepo);
+  if (!report.ok) return { ok: false, exitCode: 2, status: 'BLOCKED', error: report.error };
+  const effectiveCiData = report.ciData;
+  const shipRes = shipStack({
+    graph,
+    graphPath: absGraph,
+    repoDir: absRepo,
+    trunk: branchCheck.value,
+    endpoint: 'merged',
+    authority: 'merged',
+    requireCi: graphCi !== false,
+    ciPath,
+    ciData: effectiveCiData,
+    allowMergedAncestry: true,
+    intraGraphMergedShas: knownGraphMergedShas,
+  });
+
+  if (!shipRes.ok) {
+    // If shipStack failed only on trunk-drift fallout from an uncertain (ff/non-merge-parent) commit already on target, surface MERGE_RECOVERY_UNCERTAIN.
+    const hasStructuralOrDepBlocker = (shipRes.results || []).some((r) =>
+      (r.blockers || []).some((b) => /depends on unaccepted|invalidated|SCHEMA_|OWNER_REQUIRED|E09_|E13|E05/i.test(b)),
+    );
+    if (uncertainRecovery && !hasStructuralOrDepBlocker) {
+      return uncertainRecovery;
+    }
+    return {
+      ok: false,
+      exitCode: shipRes.exitCode || 1,
+      status: 'BLOCKED',
+      code: 'SHIP_STACK_BLOCKED',
+      error: `shipStack blocked merge: ${shipRes.blocked_at || 'validation failed'}`,
+      ship_stack: shipRes,
+    };
+  }
+
+  if (uncertainRecovery) {
+    return uncertainRecovery;
+  }
+
+  // Check every recorded MERGED / MERGE_READY decision against this target before checkout.
   if (decisions.length) {
     const prior = reconcileGraph(
       { ...graph, integration_branch: targetRef },
@@ -3125,90 +3227,6 @@ export function mergeSwarm({
         };
       }
     }
-  }
-
-  // Target-first inspection of ACCEPTED / MERGE_READY nodes to detect interrupted merges cleanly.
-  const knownGraphMergedShas = new Set();
-  for (const h of historical) {
-    if (isNonEmptyString(h.merged_sha)) {
-      knownGraphMergedShas.add(h.merged_sha.trim());
-    } else if (isNonEmptyString(h.evidence_ref)) {
-      const evPath = path.resolve(absRepo, h.evidence_ref);
-      if (fs.existsSync(evPath)) {
-        try {
-          const rec = JSON.parse(fs.readFileSync(evPath, 'utf8'));
-          if (rec?.artifact?.kind === 'git-commit' && isNonEmptyString(rec?.artifact?.identity)) {
-            knownGraphMergedShas.add(rec.artifact.identity.trim());
-          }
-        } catch {
-          // ignored; already validated by prior reconcileGraph
-        }
-      }
-    }
-  }
-
-  const recoveryByNode = new Map();
-  for (const node of graph.nodes || []) {
-    if (!node || (node.state !== 'ACCEPTED' && node.state !== 'MERGE_READY')) continue;
-    const branchSha =
-      isNonEmptyString(node.branch) && !node.branch.trim().startsWith('-')
-        ? runGit(absRepo, ['show-ref', '--verify', '--hash', `refs/heads/${node.branch.trim()}`]).stdout
-        : '';
-    if (!branchSha) continue;
-    const sameBranchAsTarget = canonicalTrunkRef(node.branch) === targetRef;
-    if (sameBranchAsTarget) continue;
-    const nonFirstParent = isMergedViaNonFirstParent(absRepo, branchSha, targetSha);
-    if (nonFirstParent) {
-      recoveryByNode.set(node.id, { action: 'reconcile', head: branchSha });
-      knownGraphMergedShas.add(branchSha);
-      continue;
-    }
-    if (
-      isNonEmptyString(node.base_sha) &&
-      node.base_sha.trim() !== branchSha &&
-      isGitCommitAncestor(absRepo, branchSha, targetSha)
-    ) {
-      return {
-        ok: false,
-        exitCode: 1,
-        status: 'BLOCKED',
-        code: 'MERGE_RECOVERY_UNCERTAIN',
-        blocked_task: node.id,
-        worktree_preserved: Boolean(node.worktree),
-        error: `Task "${node.id}" commit ${branchSha.slice(0, 8)} is an ancestor of "${branchCheck.value}" without a merge-commit parent; refusing ambiguous recovery and preserving worktree.`,
-      };
-    }
-    recoveryByNode.set(node.id, { action: 'merge', head: branchSha });
-  }
-
-  // A local opt-out skips CI, never supplies a passing CI check to a stricter slice.
-  const graphCi = contractRes.contract.verification?.require_ci;
-  const report = parseCiReport(ciData ?? ciPath, absRepo);
-  if (!report.ok) return { ok: false, exitCode: 2, status: 'BLOCKED', error: report.error };
-  const effectiveCiData = report.ciData;
-  const shipRes = shipStack({
-    graph,
-    graphPath: absGraph,
-    repoDir: absRepo,
-    trunk: branchCheck.value,
-    endpoint: 'merged',
-    authority: 'merged',
-    requireCi: graphCi !== false,
-    ciPath,
-    ciData: effectiveCiData,
-    allowMergedAncestry: true,
-    intraGraphMergedShas: knownGraphMergedShas,
-  });
-
-  if (!shipRes.ok) {
-    return {
-      ok: false,
-      exitCode: shipRes.exitCode || 1,
-      status: 'BLOCKED',
-      code: 'SHIP_STACK_BLOCKED',
-      error: `shipStack blocked merge: ${shipRes.blocked_at || 'validation failed'}`,
-      ship_stack: shipRes,
-    };
   }
 
   const { merge_order: rawShipOrder, pending } = shipRes;
