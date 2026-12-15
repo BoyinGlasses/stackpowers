@@ -304,7 +304,9 @@ test('E2E Swarm Adversarial Guards: control-plane tampering, out-of-scope, E03 p
     // 5. gate-hook.mjs finds contract via git commondir inside external worktree AND blocks orchestrator writes in main repo
     const curGraph = JSON.parse(fs.readFileSync(graphPath, 'utf8'));
     const sliceBWt = curGraph.nodes.find((n) => n.id === 'slice-b').worktree;
-    assert.equal(findContractRepoRoot(sliceBWt)?.toLowerCase(), repo.toLowerCase());
+    const foundRoot = findContractRepoRoot(sliceBWt);
+    assert.ok(foundRoot);
+    assert.equal(fs.realpathSync.native(foundRoot).toLowerCase(), fs.realpathSync.native(repo).toLowerCase());
 
     const orchWriteBlocked = await evaluateGateHook({
       cwd: repo,

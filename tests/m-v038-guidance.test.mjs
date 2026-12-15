@@ -122,7 +122,7 @@ test('S (E12/E15): review without an active contract stays read-only without cre
   assert.equal(fs.existsSync(path.join(repoDir, '.stackpowers')), false);
 
   // Gate hook with no active contract leaves host policy in control and writes nothing
-  const hookProc = spawnSync(process.execPath, [GATE_HOOK, '--host', 'claude', '--event', 'PreToolUse'], {
+  const hookProc = spawnSync(process.execPath, [GATE_HOOK, '--event', 'PreToolUse'], {
     cwd: repoDir,
     input: JSON.stringify({
       hook_event_name: 'PreToolUse',

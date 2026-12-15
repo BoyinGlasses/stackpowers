@@ -14,17 +14,12 @@ Preserve durable task state across context compaction, worker replacement, and c
 
 ## Conditional Steps
 1. **Persist 10-field checkpoint (`sp checkpoint save`):** Before compaction, handoff, or pause, save state conforming to [checkpoint.schema.json](../schemas/checkpoint.schema.json) and [checkpoint.md](../templates/checkpoint.md):
-   ```bash
-   node bin/sp.mjs checkpoint save --file .stackpowers/checkpoint.json --md .stackpowers/checkpoint.md --contract .stackpowers/contract.json --repo <dir> --owner <actor> --branch <name> --stage <stage> --next-step "<text>" --json
-   ```
-   Ensure all 10 required fields are populated: `goal_intent`, `non_goals_authority`, `ownership`, `implementation_status`, `verified_state`, `decisions`, `rejected_hypotheses`, `open_blockers`, `budget_next_step`, and `files_to_read`. Keep `"done"` implementation claims separate from `verified_state.items`.
-2. **Reconcile against live git and contract on pickup (`sp checkpoint reconcile`):** Never resume from stale memory alone. First load (`sp checkpoint load`) and reconcile against actual `HEAD`, working tree status, branch, contract revision, and disk artifacts:
-   ```bash
-   node bin/sp.mjs checkpoint reconcile --file .stackpowers/checkpoint.json --repo <dir> --contract .stackpowers/contract.json --strict --json
-   ```
-   - **If exit `1` (drift detected):** Inspect reported drift codes (`GIT_HEAD_DRIFT`, `GIT_DIRTY_WORKING_TREE`, `GIT_BRANCH_DRIFT`, `CONTRACT_ID_DRIFT`, `CONTRACT_REVISION_DRIFT`, `CONTRACT_INTENT_DRIFT`, `TASK_ID_DRIFT`, `MISSING_FILE_TO_READ`, `MISSING_EVIDENCE_POINTER`, `STALE_VERIFIED_ITEM_REVISION`). Do not inherit invalidated `PASS` claims as current proof (`E07`).
-   - **If `checkpoint.json` is invalid or incomplete:** Exit `1`; repair missing fields from git/contract artifacts before launching workers.
-3. **Compile minimal worker brief (`sp context compile`) & selective recall (`sp context recall`):** Avoid pasting raw session transcripts ([Context Discipline](../principles/context-discipline.md)). Generate a bounded brief preserving `goal_intent`, `non_goals`, `invariants`, `decisions`, `rejected_hypotheses`, `verified_state`, `open_blockers`, and `files_to_read`:
+   `node bin/sp.mjs checkpoint save --file .stackpowers/checkpoint.json --md .stackpowers/checkpoint.md --contract .stackpowers/contract.json --repo <dir> --owner <actor> --branch <name> --stage <stage> --next-step "<text>" --json`
+   Populate all 10 required fields (`goal_intent`, `non_goals_authority`, `ownership`, `implementation_status`, `verified_state`, `decisions`, `rejected_hypotheses`, `open_blockers`, `budget_next_step`, `files_to_read`). Keep `"done"` implementation claims separate from `verified_state.items`.
+2. **Reconcile against live git and contract on pickup (`sp checkpoint reconcile`):** Never resume from stale memory alone. Load (`sp checkpoint load`) and reconcile against live `HEAD`, working tree, branch, contract revision, and disk artifacts:
+   `node bin/sp.mjs checkpoint reconcile --file .stackpowers/checkpoint.json --repo <dir> --contract .stackpowers/contract.json --strict --json`
+   - **Exit `1` (drift):** Inspect drift codes (`GIT_HEAD_DRIFT`, `GIT_DIRTY_WORKING_TREE`, `GIT_BRANCH_DRIFT`, `CONTRACT_ID_DRIFT`, `CONTRACT_REVISION_DRIFT`, `CONTRACT_INTENT_DRIFT`, `TASK_ID_DRIFT`, `MISSING_FILE_TO_READ`, `MISSING_EVIDENCE_POINTER`, `STALE_VERIFIED_ITEM_REVISION`); never inherit invalidated `PASS` claims (`E07`). If invalid/incomplete, repair from git/contract artifacts before launching workers.
+3. **Compile minimal worker brief (`sp context compile`) & selective recall (`sp context recall`):** Avoid pasting raw transcripts ([Context Discipline](../principles/context-discipline.md)); preserve `goal_intent`, `non_goals`, `invariants`, `decisions`, `rejected_hypotheses`, `verified_state`, `open_blockers`, and `files_to_read`:
    ```bash
    node bin/sp.mjs context compile --task <id> --checkpoint .stackpowers/checkpoint.json --contract .stackpowers/contract.json --repo <dir> --max-bytes 4096 --json
    node bin/sp.mjs context recall --checkpoint .stackpowers/checkpoint.json --contract .stackpowers/contract.json --repo <dir> --section <all|non_goals|invariants|decisions|rejected_hypotheses|verified_state|open_blockers|files_to_read> --query "<text>" --json
@@ -71,8 +66,6 @@ When a session stops between a Git merge into the target branch and `task-graph.
 - **Stop:** Hand reconciled brief to the active worker or pause cleanly with updated `.stackpowers/checkpoint.json`.
 
 ## Canonical References
-- [Checkpoint Schema](../schemas/checkpoint.schema.json), [Checkpoint Template](../templates/checkpoint.md), [Contract Schema](../schemas/contract.schema.json)
-- [Context Discipline](../principles/context-discipline.md), [Cross-Cutting Policies](../principles/policies.md)
-- [Orchestrator Role](../roles/orchestrator.md), [Worker/Owner Role](../roles/worker-owner.md), [Verifier Role](../roles/verifier.md)
-- [Using Stackpowers](../skills/using-stackpowers/SKILL.md), [Execute Work](../skills/execute-work/SKILL.md), [Review Work](../skills/review-work/SKILL.md)
-- Deterministic CLI tools: `sp checkpoint save|load|reconcile` (`tools/lib/checkpoint.mjs`), `sp context compile|recall` (`tools/lib/context-compiler.mjs`)
+- Schemas & templates: [Checkpoint Schema](../schemas/checkpoint.schema.json), [Checkpoint Template](../templates/checkpoint.md), [Contract Schema](../schemas/contract.schema.json)
+- Principles & roles: [Context Discipline](../principles/context-discipline.md), [Cross-Cutting Policies](../principles/policies.md), [Orchestrator Role](../roles/orchestrator.md), [Worker/Owner Role](../roles/worker-owner.md), [Verifier Role](../roles/verifier.md)
+- Skills & CLI: [Using Stackpowers](../skills/using-stackpowers/SKILL.md), [Execute Work](../skills/execute-work/SKILL.md), [Review Work](../skills/review-work/SKILL.md), `sp checkpoint save|load|reconcile` (`tools/lib/checkpoint.mjs`), `sp context compile|recall` (`tools/lib/context-compiler.mjs`)

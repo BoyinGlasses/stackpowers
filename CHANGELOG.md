@@ -2,6 +2,31 @@
 
 All notable changes to Stackpowers are documented in this file.
 
+## [0.3.9] - 2026-12-16
+
+Pre-0.4.0 hardening pass closing gate, hook, scope, freshness, cross-platform, schema, and CI verification gaps found during end-to-end review of `0.3.8`.
+
+### Gate, DAG hook, and OpenCode parity fixes
+
+- Enforced `checkFreshness` (contract ID, revision, intent digest, and verifier digest) and `E05_SELF_APPROVAL` independence (including `node.owner` and `node.owner_history`) at DAG wave-boundary `Stop` hooks (`hooks/gate-hook.mjs`).
+- Extended `evaluateGate` (`tools/lib/gate.mjs`) and `evaluateDagWaveMerge` (`hooks/gate-hook.mjs`) to accept and enforce task `owner` and `ownerHistory` for `E05_SELF_APPROVAL` and gate-change approval, and to pass the worker worktree (`wtDir`) as `verifierBaseDir` so valid branch-added or branch-modified verifiers are no longer false-blocked on `PreToolUse` `git merge`.
+- Generalized patch target extraction in `hooks/gate-hook.mjs` across Codex `apply_patch` (`command`) and OpenCode V1/V2 `apply_patch` / `patch` (`patchText`, `patch`, Codex headers and unified diffs) without interpreting patch bodies as shell commands, and added OpenCode V2 `shell` to the empty-command guard.
+- Enforced `contract.scope.denied_paths` (both with and without `allowed_paths`, including rename sources) and treated explicit empty `contract.scope.allowed_paths: []` as blocking all non-exempt edits in `tools/lib/scope-diff.mjs`.
+
+### Freshness, cross-platform verification, and CLI hardening
+
+- Guarded `matchesReceiptIntent` inside `if (contract)` in `tools/lib/evidence.mjs` so `sp evidence check-freshness` without `--contract` passes on receipts carrying `contract_intent_digest`, and preferred explicit `verifierBaseDir` over `repoDir` while keeping `task-graph.mjs` worktree precedence intact.
+- Added `--base-dir <dir>` to `sp evidence check-freshness` (`bin/sp.mjs`) and forwarded `verifierBaseDir` for detached non-Git `--base-dir` checks across `evaluateGate`, `checkEvidenceReuseEligibility`, `checkIntegration`, and `postMergeAudit`.
+- Normalized Windows drive-letter casing in `tools/lib/verifier-runner.mjs` so mixed-case paths no longer trigger false `E06_UNRESOLVED_DRIVER` failures or emit absolute paths into `receipt.artifacts`.
+- Enabled command-form `contract.verification.driver` parsing (for example `node verify.mjs`) and Git-root-relative subdirectory execution in `tools/lib/fault-probe.mjs`.
+- Updated `tools/lib/ketchup.mjs` to read `checkpoint.goal_intent.goal` and use `isMergeAuthorized`, rejected dash-prefixed `--since` refs in `tools/lib/garden.mjs`, and removed stale `v0.3.0`/`v0.3.1` wording from `tools/lib/dispatch.mjs`.
+
+### Schemas, documentation, baseline hygiene, and CI
+
+- Added the `0.3.5`–`0.3.7` runtime fields (`denied_paths`, `forbidden_abstractions`, `required_paths`, `task_id`, `forbidden_writes`, `read_only`, `max_retries`, `product_attempts`, `owner_history`, `ready_sha`, `ready_into`, `merged_sha`, `merged_into`, `worker_claim`, `reviewer_claim`) to `schemas/contract.schema.json` and `schemas/task-graph.schema.json`.
+- Committed `planning/README.md` and `planning/design.md` (resolving the `evals/records/pilot-0.3.8.json` methodology pointer), aligned `docs/host-compatibility.md` with root `hooks.json` Antigravity `PreToolUse` matchers, trimmed `playbooks/checkpoint-resume.md` and `playbooks/cross-harness-swarm.md` within the 75-line `sp eval ablate-prose` budget (`ablation_candidates_count: 0`), replaced local home-directory citations in `evals/baseline-comparison.mjs` with portable upstream references, and refreshed `evals/records/baseline-comparison.json`.
+- Added `.github/workflows/ci.yml` running the full test suite, strict manifest validation, `E01`–`E32` deterministic evals, baseline comparison, and host-verified release packaging on Linux and Windows (`tests/m-v039-hardening.test.mjs`). Rollback target: `v0.3.8`.
+
 ## [0.3.8] - 2026-12-16
 
 Reliable tools still fail if their instructions misdirect a decision or overstate what was tested. This final patch in the 0.3.x series audits guidance and CLI examples against real flags, freezes the comparative behavioral evaluation pilot without unauthorized spend, and qualifies the release candidate with explicit per-host support boundaries.

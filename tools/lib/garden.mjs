@@ -118,8 +118,10 @@ function scanLinesForContagion(relFile, numberedLines) {
 
 function scanGitFaultClusters(gitRoot, sinceRef = null) {
   if (!gitRoot) return [];
+  const cleanSince = typeof sinceRef === 'string' && sinceRef.trim() ? sinceRef.trim() : null;
+  if (cleanSince && cleanSince.startsWith('-')) return [];
   const args = ['-C', gitRoot, 'log', '--name-only', '--pretty=format:COMMIT:%H:%s', '-n', '200'];
-  if (sinceRef) args.push(`${sinceRef}..HEAD`);
+  if (cleanSince) args.push(`${cleanSince}..HEAD`, '--');
   let raw = '';
   try {
     raw = execFileSync('git', args, {
@@ -222,6 +224,16 @@ export function runGardenAudit({
     };
   }
 
+  const cleanSince = typeof sinceRef === 'string' && sinceRef.trim() ? sinceRef.trim() : null;
+  if (cleanSince && cleanSince.startsWith('-')) {
+    return {
+      ok: false,
+      verdict: 'BLOCKED',
+      exitCode: 2,
+      error: `Invalid --since ref "${cleanSince}": must not start with "-"`,
+    };
+  }
+
   const gitRoot = resolveGitWorktreeRoot(resolvedRepo);
   const scanRoot = gitRoot || resolvedRepo;
   const contagionFindings = [];
@@ -229,14 +241,14 @@ export function runGardenAudit({
   if (diffOnly && gitRoot) {
     let diffText = '';
     try {
-      const args = sinceRef
-        ? ['-C', gitRoot, '-c', 'core.quotePath=false', 'diff', '-U0', sinceRef]
-        : ['-C', gitRoot, '-c', 'core.quotePath=false', 'diff', '-U0', 'HEAD'];
+      const args = cleanSince
+        ? ['-C', gitRoot, '-c', 'core.quotePath=false', 'diff', '-U0', cleanSince, '--']
+        : ['-C', gitRoot, '-c', 'core.quotePath=false', 'diff', '-U0', 'HEAD', '--'];
       diffText = execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 8000 });
-      if (!diffText.trim() && !sinceRef) {
+      if (!diffText.trim() && !cleanSince) {
         diffText = execFileSync(
           'git',
-          ['-C', gitRoot, '-c', 'core.quotePath=false', 'diff', '-U0', 'HEAD~1..HEAD'],
+          ['-C', gitRoot, '-c', 'core.quotePath=false', 'diff', '-U0', 'HEAD~1..HEAD', '--'],
           { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 8000 },
         );
       }
@@ -274,7 +286,7 @@ export function runGardenAudit({
     byCategory[item.category] = (byCategory[item.category] || 0) + 1;
   }
 
-  const faultClusters = scanGitFaultClusters(gitRoot, sinceRef);
+  const faultClusters = scanGitFaultClusters(gitRoot, cleanSince);
   const ruleEnforcerGaps = auditRuleToEnforcer(scanRoot);
 
   const queueTarget = outPath

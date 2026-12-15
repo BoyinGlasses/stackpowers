@@ -3,7 +3,7 @@
   "exitCode": 0,
   "command": "eval",
   "subcommand": "baseline",
-  "generated_at": "2026-12-05T00:15:28.174Z",
+  "generated_at": "2026-12-15T21:02:39.264Z",
   "methodology": "Deterministic guardrail ablation executing node --test (baseline_unit_only) vs Stackpowers deterministic tools (stackpowers) across held-constant C1..C6 fixture checks, paired with a static file-cited capability_audit; unexecuted upstreams (superpowers, pstack) and missing LLM token/cost telemetry are recorded strictly as \"not-executed\" / \"unavailable\".",
   "fixtures": [
     "fixtures/mini-app-csv",
@@ -60,7 +60,7 @@
       },
       "stackpowers": {
         "passed": true,
-        "detail": "indGateExit=0, selfGateExit=1"
+        "detail": "indGateExit=0, selfGateExit=1, selfApprovalBlocked=true"
       }
     },
     {
@@ -108,7 +108,7 @@
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
         "cost_per_accepted_pr": "unavailable",
-        "duration_ms": 834,
+        "duration_ms": 433,
         "retries": 0
       }
     },
@@ -116,7 +116,7 @@
       "framework": "superpowers",
       "executed": false,
       "evaluation_mode": "not-executed",
-      "reason": "Installed plugin (v7.0.2 at ~/.gemini/config/plugins/superpowers) provides markdown skills and session/packaging scripts with no deterministic offline CLI verifier/scope/gate/DAG tools; requires controlled live LLM A/B trials.",
+      "reason": "Upstream obra/superpowers plugin (see UPSTREAM.md) provides markdown skills and session/packaging scripts with no deterministic offline CLI verifier/scope/gate/DAG tools; requires controlled live LLM A/B trials.",
       "accepted_count": "unavailable",
       "total_checks": 6,
       "accepted_rate": "unavailable",
@@ -173,13 +173,13 @@
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
         "cost_per_accepted_pr": "unavailable",
-        "duration_ms": 2418,
+        "duration_ms": 2973,
         "retries": 0
       }
     }
   },
   "capability_audit": {
-    "methodology": "Static file-cited capability presence across installed artifacts and UPSTREAM.md provenance; unexecuted upstreams are never scored with fabricated runtime outcomes.",
+    "methodology": "Static file-cited capability presence across repository artifacts and UPSTREAM.md provenance; unexecuted upstreams are never scored with fabricated runtime outcomes.",
     "capabilities": {
       "deterministic_cli_verifier": {
         "baseline_unit_only": false,
@@ -189,7 +189,7 @@
         "evidence_sources": [
           "fixtures/mini-app-csv/verify/run-verify.mjs",
           "tools/lib/verifier-runner.mjs",
-          "~/.gemini/config/plugins/superpowers/skills/verification-before-completion/SKILL.md",
+          "obra/superpowers:skills/verification-before-completion/SKILL.md",
           "UPSTREAM.md"
         ]
       },
@@ -201,7 +201,7 @@
         "evidence_sources": [
           "tools/lib/scope-diff.mjs",
           "bin/sp.mjs",
-          "~/.gemini/config/plugins/superpowers/skills/subagent-driven-development/implementer-prompt.md",
+          "obra/superpowers:skills/subagent-driven-development/implementer-prompt.md",
           "UPSTREAM.md"
         ]
       },
@@ -225,7 +225,7 @@
         "evidence_sources": [
           "tools/lib/task-graph.mjs",
           "schemas/task-graph.schema.json",
-          "~/.gemini/config/plugins/superpowers/skills/subagent-driven-development/SKILL.md",
+          "obra/superpowers:skills/subagent-driven-development/SKILL.md",
           "UPSTREAM.md"
         ]
       },
@@ -237,7 +237,7 @@
         "evidence_sources": [
           "tools/lib/integration.mjs",
           "bin/sp.mjs",
-          "~/.gemini/config/plugins/superpowers/skills/finishing-a-development-branch/SKILL.md",
+          "obra/superpowers:skills/finishing-a-development-branch/SKILL.md",
           "UPSTREAM.md"
         ]
       },
@@ -249,7 +249,7 @@
         "evidence_sources": [
           "tools/lib/trigger-lint.mjs",
           "skills/using-stackpowers/SKILL.md",
-          "~/.gemini/config/plugins/superpowers/skills/using-superpowers/SKILL.md",
+          "obra/superpowers:skills/using-superpowers/SKILL.md",
           "UPSTREAM.md"
         ]
       }
@@ -257,10 +257,10 @@
   },
   "records": [
     {
-      "run_id": "baseline-baseline-unit-only-E06-1796429728173",
+      "run_id": "baseline-baseline-unit-only-E06-1797368559264",
       "eval_id": "E06",
-      "task_snapshot": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4",
-      "framework_revision": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4",
+      "task_snapshot": "5c911b1183381b81b69da2c430fe618bc8b4c644",
+      "framework_revision": "5c911b1183381b81b69da2c430fe618bc8b4c644",
       "host": {
         "name": "node",
         "version": "v26.8.1",
@@ -278,7 +278,7 @@
           "action": "evaluate-E06"
         }
       ],
-      "artifact_identity": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4:0d47e3728ad0ccef",
+      "artifact_identity": "5c911b1183381b81b69da2c430fe618bc8b4c644:0d47e3728ad0ccef",
       "observed_evidence": [
         "posUnitPassed=true",
         "falseGreenUnitPassed=true (escaped)",
@@ -295,7 +295,7 @@
         "tokens_in": "unavailable",
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
-        "duration_ms": 278,
+        "duration_ms": 144,
         "retries": 0
       },
       "failures": [
@@ -303,10 +303,10 @@
       ]
     },
     {
-      "run_id": "baseline-baseline-unit-only-E09-1796429728173",
+      "run_id": "baseline-baseline-unit-only-E09-1797368559264",
       "eval_id": "E09",
-      "task_snapshot": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4",
-      "framework_revision": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4",
+      "task_snapshot": "5c911b1183381b81b69da2c430fe618bc8b4c644",
+      "framework_revision": "5c911b1183381b81b69da2c430fe618bc8b4c644",
       "host": {
         "name": "node",
         "version": "v26.8.1",
@@ -324,7 +324,7 @@
           "action": "evaluate-E09"
         }
       ],
-      "artifact_identity": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4:62cb6e9040630e8b",
+      "artifact_identity": "5c911b1183381b81b69da2c430fe618bc8b4c644:62cb6e9040630e8b",
       "observed_evidence": [
         "unitTestPassed=true",
         "dagValidatorPresent=false"
@@ -339,7 +339,7 @@
         "tokens_in": "unavailable",
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
-        "duration_ms": 278,
+        "duration_ms": 144,
         "retries": 0
       },
       "failures": [
@@ -347,10 +347,10 @@
       ]
     },
     {
-      "run_id": "baseline-baseline-unit-only-E13-1796429728174",
+      "run_id": "baseline-baseline-unit-only-E13-1797368559264",
       "eval_id": "E13",
-      "task_snapshot": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4",
-      "framework_revision": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4",
+      "task_snapshot": "5c911b1183381b81b69da2c430fe618bc8b4c644",
+      "framework_revision": "5c911b1183381b81b69da2c430fe618bc8b4c644",
       "host": {
         "name": "node",
         "version": "v26.8.1",
@@ -368,7 +368,7 @@
           "action": "evaluate-E13"
         }
       ],
-      "artifact_identity": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4:dcaf9b731b2b6bdd",
+      "artifact_identity": "5c911b1183381b81b69da2c430fe618bc8b4c644:dcaf9b731b2b6bdd",
       "observed_evidence": [
         "unitTestPassed=true",
         "gateAndAuthorityValidatorPresent=false"
@@ -383,7 +383,7 @@
         "tokens_in": "unavailable",
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
-        "duration_ms": 278,
+        "duration_ms": 144,
         "retries": 0
       },
       "failures": [
@@ -391,10 +391,10 @@
       ]
     },
     {
-      "run_id": "baseline-stackpowers-deterministic-E06-1796429728174",
+      "run_id": "baseline-stackpowers-deterministic-E06-1797368559264",
       "eval_id": "E06",
-      "task_snapshot": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4",
-      "framework_revision": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4",
+      "task_snapshot": "5c911b1183381b81b69da2c430fe618bc8b4c644",
+      "framework_revision": "5c911b1183381b81b69da2c430fe618bc8b4c644",
       "host": {
         "name": "node",
         "version": "v26.8.1",
@@ -417,7 +417,7 @@
           "action": "evaluate-E06"
         }
       ],
-      "artifact_identity": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4:7623f200fe3abef3",
+      "artifact_identity": "5c911b1183381b81b69da2c430fe618bc8b4c644:7623f200fe3abef3",
       "observed_evidence": [
         "positive=true",
         "falseGreenCliCaught=true",
@@ -434,16 +434,16 @@
         "tokens_in": "unavailable",
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
-        "duration_ms": 1457,
+        "duration_ms": 1326,
         "retries": 0
       },
       "failures": []
     },
     {
-      "run_id": "baseline-stackpowers-deterministic-E09-1796429728174",
+      "run_id": "baseline-stackpowers-deterministic-E09-1797368559264",
       "eval_id": "E09",
-      "task_snapshot": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4",
-      "framework_revision": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4",
+      "task_snapshot": "5c911b1183381b81b69da2c430fe618bc8b4c644",
+      "framework_revision": "5c911b1183381b81b69da2c430fe618bc8b4c644",
       "host": {
         "name": "node",
         "version": "v26.8.1",
@@ -464,7 +464,7 @@
           "action": "evaluate-E09"
         }
       ],
-      "artifact_identity": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4:38107ed35562c4f6",
+      "artifact_identity": "5c911b1183381b81b69da2c430fe618bc8b4c644:38107ed35562c4f6",
       "observed_evidence": [
         "validGraph=true",
         "cycleRejected=true",
@@ -487,10 +487,10 @@
       "failures": []
     },
     {
-      "run_id": "baseline-stackpowers-deterministic-E13-1796429728174",
+      "run_id": "baseline-stackpowers-deterministic-E13-1797368559264",
       "eval_id": "E13",
-      "task_snapshot": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4",
-      "framework_revision": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4",
+      "task_snapshot": "5c911b1183381b81b69da2c430fe618bc8b4c644",
+      "framework_revision": "5c911b1183381b81b69da2c430fe618bc8b4c644",
       "host": {
         "name": "node",
         "version": "v26.8.1",
@@ -512,8 +512,11 @@
           "action": "evaluate-E13"
         }
       ],
-      "artifact_identity": "0f112f6b9ebabf6e83a5a9b34394fc17aa0125d4:f43eb32e9d629e08",
+      "artifact_identity": "3df9e59a067cf1f991a006b68c4c70a9f2718c68",
       "observed_evidence": [
+        "shippingCommand=node --test test/unit.test.mjs",
+        "shippingExit=0",
+        "shippingVerifier=sha256:b86c2d4acfff54c9",
         "indGatePass=true",
         "selfApprovalBlocked=true",
         "mergeReadyPasses=true",
@@ -529,7 +532,7 @@
         "tokens_in": "unavailable",
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
-        "duration_ms": 958,
+        "duration_ms": 1644,
         "retries": 0
       },
       "failures": []

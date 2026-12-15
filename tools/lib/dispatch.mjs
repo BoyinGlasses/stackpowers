@@ -568,7 +568,7 @@ export function resolveActor({
       rejected.push({
         actor_id: candidateId,
         code: 'E10_HARNESS_DEFERRED',
-        reason: `Pure-CLI dispatch for harness "${rawActor.harness}" is not implemented in v0.3.0 (planned for v0.3.1)`,
+        reason: `Pure-CLI dispatch for harness "${rawActor.harness}" is not implemented in this release`,
       });
       continue;
     }

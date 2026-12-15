@@ -106,6 +106,12 @@ function resolvePathAgainst(baseDir, inputPath) {
   return path.resolve(baseDir || process.cwd(), trimmed);
 }
 
+function normalizePathKey(p) {
+  if (!p || typeof p !== 'string') return null;
+  const resolved = path.resolve(p);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
 function readableControl(file, repo) {
   try {
     const target = fs.realpathSync(file);
@@ -168,7 +174,7 @@ export function runVerifier({
       mapRoot = path.basename(dir) === '.stackpowers' ? path.dirname(dir) : dir;
     }
     const mapped = resolvePathAgainst(mapRoot, mapSpec?.driverPath);
-    const matchesDriver = !explicit || explicit === mapped;
+    const matchesDriver = !explicit || normalizePathKey(explicit) === normalizePathKey(mapped);
     if (!mapSpec || new Set(featureIds).size !== features.length || new Set(specs.map((s) => JSON.stringify(s))).size !== 1 ||
         hasVerifySpec || !matchesDriver || (runtime && mapSpec.runtime && runtime !== mapSpec.runtime) || driverArgs?.length) {
       return {
@@ -460,10 +466,12 @@ export function runVerifier({
   ];
   fs.writeFileSync(logPath, `${logLines.join('\n')}\n`, 'utf8');
 
-  const normalizedRepoPrefix = resolvedRepo ? `${resolvedRepo}${path.sep}` : null;
-  const logInsideRepo = Boolean(normalizedRepoPrefix && path.resolve(logPath).startsWith(normalizedRepoPrefix));
+  const resolvedLogPath = path.resolve(logPath);
+  const repoKey = normalizePathKey(resolvedRepo);
+  const logKey = normalizePathKey(resolvedLogPath);
+  const logInsideRepo = Boolean(repoKey && (logKey === repoKey || logKey.startsWith(`${repoKey}${path.sep}`)));
   const baseForValidation = logInsideRepo ? resolvedRepo : logDir;
-  const artifactRef = logInsideRepo ? path.relative(resolvedRepo, logPath).replace(/\\/g, '/') : logPath;
+  const artifactRef = logInsideRepo ? path.relative(resolvedRepo, resolvedLogPath).replace(/\\/g, '/') : resolvedLogPath;
 
   const extraDriverArtifacts = Array.isArray(driverOutcome.parsedJson?.artifacts)
     ? driverOutcome.parsedJson.artifacts.filter((a) => typeof a === 'string' && a.trim())

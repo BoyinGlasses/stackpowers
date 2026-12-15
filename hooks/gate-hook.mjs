@@ -115,18 +115,66 @@ export function extractHookToolAndArgs(input) {
   return unwrapMcpMetaTool(tName, tArgs);
 }
 
-// Codex reports both Bash and apply_patch as tool_input.command. Never
-// interpret a patch body (e.g. a line of shell documentation) as a shell.
-function nativeCodexTool(input) {
-  const tool = extractHookToolAndArgs(input);
-  if (tool.toolName !== 'apply_patch') return tool;
-  const patch = typeof tool.args.command === 'string' ? tool.args.command : '';
+function extractPatchTargetEdits(patchText) {
+  if (typeof patchText !== 'string' || !patchText.trim()) return [];
+  const lines = patchText.split(/\r?\n/);
   const edits = [];
-  for (const line of patch.split(/\r?\n/)) {
-    const header = /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/.exec(line);
-    if (header) edits.push({ path: header[1].trim() });
+  const seen = new Set();
+  const pushPath = (raw) => {
+    let p = String(raw || '').trim();
+    const tabIdx = p.indexOf('\t');
+    if (tabIdx !== -1) p = p.slice(0, tabIdx).trim();
+    if ((p.startsWith('"') && p.endsWith('"')) || (p.startsWith("'") && p.endsWith("'"))) {
+      p = p.slice(1, -1).trim();
+    }
+    if (!p || p === '/dev/null' || seen.has(p)) return;
+    seen.add(p);
+    edits.push({ path: p });
+  };
+
+  const hasCodexHeaders = lines.some((line) => /^\*\*\* (?:Begin Patch|(?:Add|Update|Delete) File:|Move to:)/.test(line));
+  if (hasCodexHeaders) {
+    for (const line of lines) {
+      const header = /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/.exec(line);
+      if (header) pushPath(header[1]);
+    }
+    return edits;
   }
-  return { toolName: tool.toolName, args: { edits, cwd: tool.args.cwd ?? tool.args.Cwd } };
+
+  const hasUnifiedDiff = lines.some((line) => /^(?:diff --git |\+\+\+ )/.test(line));
+  if (hasUnifiedDiff) {
+    for (const line of lines) {
+      const header = /^(?:\+\+\+|---) (?:[ab]\/)?(.+)$/.exec(line);
+      if (header) pushPath(header[1]);
+    }
+  }
+  return edits;
+}
+
+// Codex reports apply_patch as tool_input.command; OpenCode V1/V2 report
+// apply_patch/patch via patchText or patch. Never interpret patch text as shell.
+function normalizePreToolUseTool(input, host) {
+  const tool = extractHookToolAndArgs(input);
+  if (!/^(?:apply_patch|patch)$/i.test(tool.toolName)) return tool;
+  const rawPatch =
+    (typeof tool.args.patchText === 'string' && tool.args.patchText) ||
+    (typeof tool.args.patch === 'string' && tool.args.patch) ||
+    ((host === 'codex' || /^apply_patch$/i.test(tool.toolName)) && typeof tool.args.command === 'string'
+      ? tool.args.command
+      : '');
+  const patchEdits = extractPatchTargetEdits(rawPatch);
+  const existingEdits = Array.isArray(tool.args.edits) ? tool.args.edits : [];
+  const nextArgs = { ...tool.args };
+  delete nextArgs.command;
+  delete nextArgs.CommandLine;
+  delete nextArgs.commandLine;
+  delete nextArgs.cmd;
+  if (patchEdits.length > 0 || existingEdits.length > 0) {
+    nextArgs.edits = [...existingEdits, ...patchEdits];
+  } else if (host === 'codex') {
+    nextArgs.edits = [];
+  }
+  return { toolName: tool.toolName, args: nextArgs };
 }
 
 function isFileWriteToolName(toolName) {
@@ -547,7 +595,9 @@ async function isDagWaveBoundaryStopAllowed(repoRoot, contract) {
     return false;
   }
 
-  const { probeRepoCleanliness, validateReceipt } = await import('../tools/lib/evidence.mjs');
+  const { checkFreshness, probeRepoCleanliness, resolveContractOwners, validateReceipt } = await import(
+    '../tools/lib/evidence.mjs'
+  );
   if (probeRepoCleanliness(repoRoot).dirty) {
     return false;
   }
@@ -581,6 +631,35 @@ async function isDagWaveBoundaryStopAllowed(repoRoot, contract) {
       (trunkRef !== 'HEAD' && isCommitAncestor(repoRoot, receiptSha, 'HEAD'));
     if (!matchesBranch && !mergedIntoTrunk) {
       return false;
+    }
+    const nodeOwner = typeof node.owner === 'string' && node.owner.trim() ? node.owner.trim() : null;
+    const nodeOwnerHistory = Array.isArray(node.owner_history)
+      ? node.owner_history.map((o) => (typeof o === 'string' && o.trim() ? o.trim() : null)).filter(Boolean)
+      : [];
+    const effectiveHeadSha = matchesBranch ? branchSha : receiptSha;
+    const freshness = checkFreshness({
+      receipt: ctx.receipt,
+      contract: ctx.nodeContract,
+      repoDir: ctx.wtDir || repoRoot,
+      verifierBaseDir: ctx.wtDir || ctx.receiptBaseDir || repoRoot,
+      headSha: effectiveHeadSha,
+      owner: nodeOwner,
+      ownerHistory: nodeOwnerHistory,
+    });
+    if (!freshness.fresh) {
+      return false;
+    }
+    const independentRequired =
+      typeof ctx.nodeContract?.verification === 'object' &&
+      ctx.nodeContract?.verification?.independent_required === true;
+    if (independentRequired) {
+      const receiptActor = typeof ctx.receipt.actor === 'string' ? ctx.receipt.actor.trim() : '';
+      const disallowedOwners = new Set(
+        [...resolveContractOwners(ctx.nodeContract), nodeOwner, ...nodeOwnerHistory].filter(Boolean),
+      );
+      if (!receiptActor || disallowedOwners.has(receiptActor)) {
+        return false;
+      }
     }
   }
 
@@ -734,6 +813,9 @@ function evaluateDagWaveMerge({ act, repoRoot, contract, evaluateGate }) {
       headSha: targetSha,
       diffBase: `HEAD...${targetSha}`,
       baseDir: eligible.ctx.receiptBaseDir,
+      verifierBaseDir: eligible.ctx.wtDir || eligible.ctx.receiptBaseDir,
+      owner: typeof eligible.node.owner === 'string' && eligible.node.owner.trim() ? eligible.node.owner.trim() : null,
+      ownerHistory: Array.isArray(eligible.node.owner_history) ? eligible.node.owner_history : [],
     });
     if (gateRes.verdict !== 'PASS') {
       const codes = (gateRes.violations || []).map((v) => v.code).join(', ') || gateRes.verdict;
@@ -936,7 +1018,7 @@ export async function evaluateGateHook({
   }
   try {
     const eventCwd = extractHookCwd(input, eventName);
-    const tool = eventName === 'PreToolUse' ? (host === 'codex' ? nativeCodexTool(input) : extractHookToolAndArgs(input)) : null;
+    const tool = eventName === 'PreToolUse' ? normalizePreToolUseTool(input, host) : null;
     const toolCwd = tool?.args.cwd ?? tool?.args.Cwd;
     const absoluteToolCwd = typeof toolCwd === 'string' && path.isAbsolute(toolCwd.trim()) ? toolCwd.trim() : null;
     // An explicit host context is a ceiling; the CLI launch directory is only a fallback.
@@ -1006,7 +1088,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
     // Command-only events are a supported legacy shape. A named shell still
     // needs a command and a file mutation needs an identifiable target.
     if ((!toolName && commandEntries.length === 0) ||
-        (/^(?:bash|powershell|run_command)$/i.test(toolName) && commandEntries.length === 0) ||
+        (/^(?:bash|shell|powershell|run_command)$/i.test(toolName) && commandEntries.length === 0) ||
         (isWriteTool && writeTargets.length === 0)) {
       return invalidInput();
     }

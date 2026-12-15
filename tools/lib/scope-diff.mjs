@@ -296,8 +296,22 @@ export function reviewScope({
     misunderstood.push({ type: 'UNAUTHORIZED_WRITE_VS_CONTRACT', detail: msg });
   }
 
-  // 2. Classify deferred-work.md (E25) and check allowed_paths / forbidden_abstractions / non_goals (E02)
-  const allowedPaths = Array.isArray(contract.scope?.allowed_paths) ? contract.scope.allowed_paths : [];
+  // 2. Classify deferred-work.md (E25) and check allowed_paths / denied_paths / forbidden_abstractions / non_goals (E02)
+  const hasAllowedPaths = Array.isArray(contract.scope?.allowed_paths);
+  const allowedPaths = hasAllowedPaths ? contract.scope.allowed_paths : [];
+  const deniedPaths = Array.isArray(contract.scope?.denied_paths)
+    ? contract.scope.denied_paths.filter((p) => typeof p === 'string' && p.trim()).map((p) => p.trim())
+    : [];
+  const normalizedDenied = deniedPaths.map((p) => p.replace(/^!/, '').trim()).filter(Boolean);
+  const evaluatePathScope = (relPath) => {
+    if (normalizedDenied.length > 0 && pathMatchesAllowed(relPath, normalizedDenied)) {
+      return { ok: false, reason: 'denied' };
+    }
+    if (hasAllowedPaths && !pathMatchesAllowed(relPath, allowedPaths, { deniedPatterns: deniedPaths })) {
+      return { ok: false, reason: 'outside_allowed' };
+    }
+    return { ok: true, reason: null };
+  };
   const forbiddenAbstractions = Array.isArray(contract.scope?.forbidden_abstractions)
     ? contract.scope.forbidden_abstractions
     : [];
@@ -315,42 +329,46 @@ export function reviewScope({
         deferredSuggestions.push(...extractDeferredItems(f, effectiveRepoRoot));
       }
       const oldPath = f.oldFile || f.renameFrom;
-      if (
-        allowedPaths.length > 0 &&
-        oldPath &&
-        oldPath !== f.file &&
-        !isExemptStatePath(oldPath, contract) &&
-        !pathMatchesAllowed(oldPath, allowedPaths)
-      ) {
-        extra.push({
-          type: 'OUT_OF_SCOPE_PATH',
-          file: oldPath,
-          detail: `Renamed source path "${oldPath}" is outside contract.scope.allowed_paths`,
-        });
+      if (oldPath && oldPath !== f.file && !isExemptStatePath(oldPath, contract)) {
+        const oldCheck = evaluatePathScope(oldPath);
+        if (!oldCheck.ok) {
+          extra.push({
+            type: 'OUT_OF_SCOPE_PATH',
+            file: oldPath,
+            detail:
+              oldCheck.reason === 'denied'
+                ? `Renamed source path "${oldPath}" is explicitly denied by contract.scope.denied_paths`
+                : `Renamed source path "${oldPath}" is outside contract.scope.allowed_paths`,
+          });
+        }
       }
       continue;
     }
 
-    if (allowedPaths.length > 0 && !pathMatchesAllowed(f.file, allowedPaths)) {
+    const fileCheck = evaluatePathScope(f.file);
+    if (!fileCheck.ok) {
       extra.push({
         type: 'OUT_OF_SCOPE_PATH',
         file: f.file,
-        detail: `Changed path "${f.file}" is outside contract.scope.allowed_paths`,
+        detail:
+          fileCheck.reason === 'denied'
+            ? `Changed path "${f.file}" is explicitly denied by contract.scope.denied_paths`
+            : `Changed path "${f.file}" is outside contract.scope.allowed_paths`,
       });
     }
     const oldPath = f.oldFile || f.renameFrom;
-    if (
-      allowedPaths.length > 0 &&
-      oldPath &&
-      oldPath !== f.file &&
-      !isExemptStatePath(oldPath, contract) &&
-      !pathMatchesAllowed(oldPath, allowedPaths)
-    ) {
-      extra.push({
-        type: 'OUT_OF_SCOPE_PATH',
-        file: oldPath,
-        detail: `Renamed source path "${oldPath}" is outside contract.scope.allowed_paths`,
-      });
+    if (oldPath && oldPath !== f.file && !isExemptStatePath(oldPath, contract)) {
+      const oldCheck = evaluatePathScope(oldPath);
+      if (!oldCheck.ok) {
+        extra.push({
+          type: 'OUT_OF_SCOPE_PATH',
+          file: oldPath,
+          detail:
+            oldCheck.reason === 'denied'
+              ? `Renamed source path "${oldPath}" is explicitly denied by contract.scope.denied_paths`
+              : `Renamed source path "${oldPath}" is outside contract.scope.allowed_paths`,
+        });
+      }
     }
 
     const addedText = f.addedLines.join('\n');
@@ -425,9 +443,9 @@ export function reviewScope({
       const matchesNonGoalOrForbidden =
         nonGoalTerms.some((term) => identifierMatchesNonGoalTerm(sym, term)) ||
         forbiddenAbstractions.some((tok) => tok && symLower.includes(String(tok).toLowerCase()));
-      const implementedOutsideAllowed =
-        allowedPaths.length > 0 &&
-        nonExemptFiles.some((f) => symRe.test(f.addedLines.join('\n')) && !pathMatchesAllowed(f.file, allowedPaths));
+      const implementedOutsideAllowed = nonExemptFiles.some(
+        (f) => symRe.test(f.addedLines.join('\n')) && !evaluatePathScope(f.file).ok,
+      );
       if (matchesUngroundedExpansionNoun || matchesNonGoalOrForbidden || implementedOutsideAllowed) {
         const msg = `Goal/acceptance introduced ungrounded symbol "${sym}" not present in immutable contract.intent`;
         intentDivergence.push({ type: 'UNGROUNDED_SYMBOL', symbol: sym, message: msg });

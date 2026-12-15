@@ -1,6 +1,6 @@
 {
   "name": "stackpowers",
-  "version": "0.3.8",
+  "version": "0.3.9",
   "description": "Adaptive, verification-first agentic engineering plugin framework",
   "type": "module",
   "main": ".opencode/plugins/stackpowers.js",

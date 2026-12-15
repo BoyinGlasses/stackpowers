@@ -78,6 +78,9 @@
           "properties": {
             "rule": { "type": "string", "minLength": 1 },
             "allowed_paths": { "type": "array", "items": { "type": "string" } },
+            "denied_paths": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+            "forbidden_abstractions": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+            "required_paths": { "type": "array", "items": { "type": "string", "minLength": 1 } },
             "forbidden_writes": { "type": "boolean" }
           }
         }
@@ -126,6 +129,7 @@
       ]
     },
     "owner": { "type": "string", "minLength": 1 },
+    "task_id": { "type": "string", "minLength": 1 },
     "active": { "type": "boolean" },
     "gate_hook_mode": {
       "type": "string",

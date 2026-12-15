@@ -25,36 +25,18 @@ Users never need to write `profiles.json` by hand. Translate brief natural-langu
 - **Auto-detect fallback:** when the user names no harness/model, inspect `sp swarm doctor --json` and pick from available harnesses while keeping `E05` reviewer independence (distinct actor/model from `worker-owner`) and `security_ceilings` intact.
 
 ## Conditional Steps
-1. **Preflight & profile health (`sp swarm doctor`):**
-   ```bash
-   node bin/sp.mjs swarm doctor --repo <dir> --json
-   ```
-   - Inspect 3-state `dispatch_capabilities` (`absent | binary-only | live-smoke-verified`) and direct Windows executable resolution (no `cmd.exe /d /c` wrapping). Pass `--live` to verify live read-only `codex` execution explicitly (`E10`).
-2. **Scout codebase without burning orchestrator quota (`sp swarm explore`):**
-   ```bash
-   node bin/sp.mjs swarm explore --prompt "Map module boundaries and test files" --paths src/,tests/ --explorer <spec> --repo <dir> --json
-   ```
-   - Runs inside an isolated detached worktree, verifies zero mutations post-run (`EXPLORER_WRITE_VIOLATION` on write attempts), and emits a bounded `<=2KB` map so the orchestrator frames the DAG cleanly without reading raw files.
+1. **Preflight & profile health (`sp swarm doctor`):** Run `node bin/sp.mjs swarm doctor --repo <dir> --json` to inspect 3-state `dispatch_capabilities` (`absent | binary-only | live-smoke-verified`) and direct Windows executable resolution (no `cmd.exe /d /c`). Pass `--live` to verify live read-only `codex` execution explicitly (`E10`).
+2. **Scout codebase without burning orchestrator quota (`sp swarm explore`):** Run `node bin/sp.mjs swarm explore --prompt "Map module boundaries and test files" --paths src/,tests/ --explorer <spec> --repo <dir> --json` inside an isolated detached worktree; verifies zero mutations post-run (`EXPLORER_WRITE_VIOLATION`) and emits a bounded `<=2KB` map so the orchestrator frames the DAG cleanly.
 3. **Frame contract & disjoint slice DAG (`DEP` / `E27`):**
    - Create `.stackpowers/contract.json` (`sp contract init`) and `.stackpowers/task-graph.json` with disjoint `allowed_paths[]` and shell-free `verifier_driver` or `verify_spec: { command, args[] }` per node.
    - **Dependency semantics (`depends_on` vs `input_dependencies`):** `depends_on` orders work and preserves compatibility with `ACCEPTED` upstream slices; every dispatched slice records `base_inputs` (base SHA + per-dependency inclusion) in the graph and worker brief without implying upstream code is on the base. When downstream slice `C` actually consumes code changed by upstream `A` and `B`, declare `input_dependencies: ["slice-a", "slice-b"]` (and optional `input_paths[]`): `C` holds cleanly (`MISSING_INTEGRATED_INPUTS`, no automatic branch composition) until `A` and `B` are present on the selected verified integrated base (e.g., after an authorized wave-1 `sp swarm merge` or explicit verified `baseRef`).
-4. **Prepare external worktrees & compiled `<=4KB` briefs (`sp swarm prepare`):**
-   ```bash
-   node bin/sp.mjs swarm prepare --graph .stackpowers/task-graph.json --repo <dir> --json
-   ```
-   - Worktrees are created outside the main repo (`<tmpdir>/sp-worktrees/<repo-hash>/<task-id>`) so main repo `git status` remains clean (`E07`), and automatically junction/symlink gitignored dependency caches (`node_modules`, `.venv`, `venv`) at `0` disk cost.
-   - Pilot-first default: graphs with `>=3` nodes and `0` accepted slices prepare 1 root slice first unless `--no-pilot` is explicitly passed.
+4. **Prepare external worktrees & compiled `<=4KB` briefs (`sp swarm prepare`):** Run `node bin/sp.mjs swarm prepare --graph .stackpowers/task-graph.json --repo <dir> --json`.
+   - Creates worktrees outside the main repo (`<tmpdir>/sp-worktrees/<repo-hash>/<task-id>`) so main repo `git status` remains clean (`E07`), links gitignored caches (`node_modules`, `.venv`, `venv`) at `0` disk cost, and prepares 1 root pilot slice first for `>=3`-node graphs with `0` accepted slices unless `--no-pilot` is passed.
 5. **Execute workers & reviewers (Choose Host Mode):**
    - **Mode A — Event-Driven Copycat `/swarm` (Antigravity / hosts with reactive background tasks):**
-     Launch `N` parallel background commands (`sp swarm exec --task <id> --role worker-owner`). Each invocation claims the task atomically (`worker_claim` with `owner_pid`; concurrent callers get `WORKER_CLAIM_BLOCKED`), releases the short graph lock, runs `opencode.exe`/`codex`/`claude`/`agy` directly with `stall_timeout_sec`, `max_turns`, and `timeout_sec` watchdogs (`0` token), updates `.stackpowers/runs/live/<task>.json`, captures optional `## Handoff Notes` as `WORKER_NOTE` for downstream nodes, executes `T0` gates (`RUNNING -> VERIFYING`), and exits to wake the orchestrator immediately. On `T0` green, invoke (atomically claiming `reviewer_claim`; concurrent reviewers get `REVIEWER_CLAIM_BLOCKED`):
-     ```bash
-     node bin/sp.mjs swarm exec --graph .stackpowers/task-graph.json --task <id> --role reviewer --repo <dir> --json
-     ```
+     Launch `N` parallel background commands (`sp swarm exec --task <id> --role worker-owner`). Each claims the task atomically (`worker_claim` with `owner_pid`; concurrent callers get `WORKER_CLAIM_BLOCKED`), releases the short graph lock, runs `opencode.exe`/`codex`/`claude`/`agy` directly with `stall_timeout_sec`, `max_turns`, and `timeout_sec` watchdogs (`0` token), updates `.stackpowers/runs/live/<task>.json`, captures optional `## Handoff Notes` as `WORKER_NOTE`, executes `T0` gates (`RUNNING -> VERIFYING`), and exits to wake the orchestrator. On `T0` green, invoke `node bin/sp.mjs swarm exec --graph .stackpowers/task-graph.json --task <id> --role reviewer --repo <dir> --json` (atomically claiming `reviewer_claim`; concurrent reviewers get `REVIEWER_CLAIM_BLOCKED`).
    - **Mode B — Headless `Promise.race` Loop (Any terminal, Claude Code, Codex CLI, CI):**
-     ```bash
-     node bin/sp.mjs swarm run --graph .stackpowers/task-graph.json --max-concurrency 3 --stagger-ms 1000 --repo <dir> --json
-     ```
-     Recovers provably dead worker claims before scheduling each wave, staggers launches to prevent proxy/API bursts, halves concurrency adaptively on `infra_failed`/`429` rates, enforces persistent `contract.budget.max_retries` (narrowed by `node.max_retries`; `1 + max_retries` product attempts via `node.product_attempts` + ledger -> `RETRY_BUDGET_EXHAUSTED` / `NEEDS_DECISION`), keeps pure transport `infra_failed` out of product retries and `E03` (bounded separately by `INFRA_RETRY_EXHAUSTED` -> `BLOCKED`, while a `fallback_model` completing product work counts as 1 attempt), routes repeated failures through `gate.mjs:checkPremiseLoop` (`E03` -> `NEEDS_DECISION`), and keeps disjoint sibling slices runnable whenever a slice is busy, canceled, stalled, or exhausted.
+     Run `node bin/sp.mjs swarm run --graph .stackpowers/task-graph.json --max-concurrency 3 --stagger-ms 1000 --repo <dir> --json`. Recovers provably dead worker claims before scheduling each wave, staggers launches to prevent proxy/API bursts, halves concurrency adaptively on `infra_failed`/`429` rates, enforces persistent `contract.budget.max_retries` (narrowed by `node.max_retries`; `1 + max_retries` product attempts via `node.product_attempts` + ledger -> `RETRY_BUDGET_EXHAUSTED` / `NEEDS_DECISION`), keeps pure transport `infra_failed` out of product retries and `E03` (bounded separately by `INFRA_RETRY_EXHAUSTED` -> `BLOCKED`, while a `fallback_model` completing product work counts as 1 attempt), routes repeated failures through `gate.mjs:checkPremiseLoop` (`E03` -> `NEEDS_DECISION`), and keeps disjoint sibling slices runnable whenever a slice is busy, canceled, stalled, or exhausted.
 6. **Watchboard, live intervention, stale recovery & ledger cost (`status --board`, `steer`, `cancel`, `recover`):**
    ```bash
    node bin/sp.mjs swarm status --graph .stackpowers/task-graph.json --board --repo <dir>
@@ -63,16 +45,11 @@ Users never need to write `profiles.json` by hand. Translate brief natural-langu
    node bin/sp.mjs swarm recover --task <id> --role auto --dry-run --repo <dir> --json
    node bin/sp.mjs budget report --ledger .stackpowers/runs/dispatch-ledger.jsonl --json
    ```
-   - **`sp swarm cancel --task <id> [--dispatch-id <id>]`:** Revokes the active worker or reviewer claim atomically in the graph (`NEEDS_FIX`) before killing the matching child PID. Pass `--dispatch-id <id>` to prevent canceling a newer replacement attempt if the target already turned over.
-   - **`sp swarm recover --task <id> [--role auto|worker-owner|reviewer] [--dry-run] [--json]`:** Reclaims a provably dead worker claim (`RUNNING -> NEEDS_FIX`) or releases a dead reviewer claim (`VERIFYING`). Refuses legacy `RUNNING` claims lacking `owner_pid` with `STALE_OWNER_UNKNOWN` (exit `2`; reconcile or cancel explicitly) and refuses live claims with `WORKER_STILL_ALIVE` (exit `1`).
-   - Missing cost telemetry stays `"unavailable"` alongside `observed_partial_cost_usd` and `missing_cost_actors[]` (`E10`/`E11`).
-7. **Topological integration, durable proof retention & crash recovery (`sp swarm merge`):**
-   ```bash
-   node bin/sp.mjs swarm merge --graph .stackpowers/task-graph.json --repo <dir> --dry-run --json
-   ```
+   - **`sp swarm cancel --task <id> [--dispatch-id <id>]`:** Revokes active worker/reviewer claim atomically (`NEEDS_FIX`) before killing the matching PID; pass `--dispatch-id` to guard against canceling a replacement attempt.
+   - **`sp swarm recover --task <id> [--role auto|worker-owner|reviewer] [--dry-run] [--json]`:** Reclaims provably dead worker claims (`RUNNING -> NEEDS_FIX`) or releases dead reviewer claims (`VERIFYING`); refuses legacy `RUNNING` claims lacking `owner_pid` (`STALE_OWNER_UNKNOWN`, exit `2`) and live claims (`WORKER_STILL_ALIVE`, exit `1`). Missing cost stays `"unavailable"` alongside `observed_partial_cost_usd` and `missing_cost_actors[]` (`E10`/`E11`).
+7. **Topological integration, durable proof retention & crash recovery (`sp swarm merge`):** Run `node bin/sp.mjs swarm merge --graph .stackpowers/task-graph.json --repo <dir> --dry-run --json`.
    - Delegates gating to `integration.mjs:shipStack`, isolates run-store proof by graph/task/attempt (`.stackpowers/runs/<graph-slug>/<task-id>/a<attempt>-<nonce>/`), copies receipts and referenced artifacts atomically via temp-file + exclusive publish before removing worktrees, rejects conflicting bytes (`EVIDENCE_RETENTION_FAILED`) and credential files/payloads (`EVIDENCE_CREDENTIAL_REJECTED`), honors `defaults.cleanup_worktree_on_merge` / `--no-cleanup`, and verifies post-cleanup `reconcileGraph` before reporting success (`E07`/`E31`).
-   - Merges via `--no-ff` only when `contract.authority`/`endpoint` allows `merged` (`E13`). If interrupted after a Git merge and before graph persistence, `--dry-run` and resume classify already-landed slices under `reconcile_order` to finish without duplicate merges, while preserving recoverable worktrees on any uncertainty (`MERGE_RECOVERY_UNCERTAIN`; see [Checkpoint & Resume](checkpoint-resume.md)).
-   - Multi-wave `input_dependencies` graphs: wave-1 `sp swarm merge` defers unstarted `PENDING` downstream nodes (`evidence_ref: null`) waiting on unmerged `input_dependencies` (`stack_landed: false`, listed in `pending[]`), enabling wave-2 `sp swarm run` on the verified integrated target branch.
+   - Merges via `--no-ff` only when `contract.authority`/`endpoint` allows `merged` (`E13`). If interrupted after Git merge and before graph persistence, `--dry-run` and resume classify landed slices under `reconcile_order` without duplicate merges while preserving worktrees on uncertainty (`MERGE_RECOVERY_UNCERTAIN`; see [Checkpoint & Resume](checkpoint-resume.md)). Wave-1 `sp swarm merge` defers unstarted `PENDING` downstream nodes (`evidence_ref: null`) waiting on unmerged `input_dependencies` (`stack_landed: false`, listed in `pending[]`).
 
 ## Scope & Non-Duplication Boundaries
 - General DAG/ownership rules live in [orchestrate-program](../skills/orchestrate-program/SKILL.md) and [Program Orchestration Route](route-program-orchestration.md); tier policy lives in [Model & Reasoning Routing](model-routing.md); shipping authority lives in [Ship PR Stack](ship-pr-stack.md).

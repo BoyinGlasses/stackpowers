@@ -322,7 +322,7 @@ function usageText() {
     '  contract init --prompt <text> [--repo <dir>] [--id <id>] [--owner <name>] [--host <name>] [--out <path>] [--dry-run] [--json]',
     '  evidence create [options] [--contract <path>] [--out <path>] [--json]',
     '  evidence validate --receipt <path> [--base-dir <dir>] [--json]',
-    '  evidence check-freshness --receipt <path> [--contract <path>] [--repo <dir>] [--head <sha>] [--verifier-path <p>] [--verifier-rev <rev>] [--json]',
+    '  evidence check-freshness --receipt <path> [--contract <path>] [--repo <dir>] [--base-dir <dir>] [--head <sha>] [--verifier-path <p>] [--verifier-rev <rev>] [--json]',
     '  gate evaluate --contract <path> --receipt <path> [--repo <dir>] [--head <sha>] [--diff <path>] [--diff-base <ref>] [--history <path>] [--base-dir <dir>] [--json]',
     '  scope review --contract <path> [--base <ref>] [--head <ref>] [--repo <dir>] [--diff <path>] [--json]',
     '  verify run [--driver <path>] [--runtime <node|python|go|cargo|pwsh|sh|exec>] [--doctor <path>] [--cleanup <path>] [--negative-control <path>] [--contract <path>] [--feature-map <path>] [--repo <dir>] [--out <path>] [--actor <name>] [--scenario <name>] [--dry-run] [--json]',
@@ -608,12 +608,15 @@ async function main() {
           return 2;
         }
         const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'evidence check-freshness');
+        const baseDirArg = requireNonEmptyFlag(flags, 'base-dir', jsonMode, 'evidence check-freshness');
+        const verifierBaseDir = baseDirArg ? path.resolve(baseDirArg) : null;
         const receipt = readJsonFile(flags.receipt);
         const contract = typeof flags.contract === 'string' ? readJsonFile(flags.contract) : null;
         const res = checkFreshness({
           receipt,
           contract,
           repoDir,
+          verifierBaseDir,
           headSha: typeof flags.head === 'string' ? flags.head : null,
           verifierPath: typeof flags['verifier-path'] === 'string' ? flags['verifier-path'] : null,
           verifierRevision: typeof flags['verifier-rev'] === 'string' ? flags['verifier-rev'] : null,

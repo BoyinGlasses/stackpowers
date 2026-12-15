@@ -102,8 +102,8 @@ export function isAutoLinkedWorktreeDep(worktreeDir, porcelainLine) {
   const mainRoot = resolveCommonRepoRoot(absWorktree);
   if (!mainRoot) return false;
   try {
-    const realWtRoot = fs.realpathSync(absWorktree);
-    const realMainRoot = fs.realpathSync(mainRoot);
+    const realWtRoot = fs.realpathSync.native(absWorktree);
+    const realMainRoot = fs.realpathSync.native(mainRoot);
     const sameRoot =
       process.platform === 'win32'
         ? realWtRoot.toLowerCase() === realMainRoot.toLowerCase()
@@ -114,8 +114,8 @@ export function isAutoLinkedWorktreeDep(worktreeDir, porcelainLine) {
     const mainTarget = path.join(mainRoot, topDir);
     if (!fs.lstatSync(wtTarget).isSymbolicLink()) return false;
     if (fs.lstatSync(mainTarget).isSymbolicLink()) return false;
-    const realWt = fs.realpathSync(wtTarget);
-    const realMain = fs.realpathSync(mainTarget);
+    const realWt = fs.realpathSync.native(wtTarget);
+    const realMain = fs.realpathSync.native(mainTarget);
     return process.platform === 'win32'
       ? realWt.toLowerCase() === realMain.toLowerCase()
       : realWt === realMain;
@@ -420,7 +420,7 @@ export function validateReceipt(receipt, { baseDir = process.cwd() } = {}) {
       let realBase = resolvedBase;
       try {
         if (fs.existsSync(resolvedBase)) {
-          realBase = fs.realpathSync(resolvedBase);
+          realBase = fs.realpathSync.native(resolvedBase);
         }
       } catch {
         realBase = resolvedBase;
@@ -451,7 +451,7 @@ export function validateReceipt(receipt, { baseDir = process.cwd() } = {}) {
         }
         let realTarget = resolved;
         try {
-          realTarget = fs.realpathSync(resolved);
+          realTarget = fs.realpathSync.native(resolved);
         } catch {
           realTarget = resolved;
         }
@@ -539,7 +539,7 @@ function verifierMismatches({ receipt, contract, repoDir, verifierPath, verifier
   let digest = null;
   try {
     // Automatic checks only inspect the candidate tree; external files need an explicit path.
-    if ((explicit || isContainedPath(fs.realpathSync(source), fs.realpathSync(base))) && fs.statSync(source).isFile()) {
+    if ((explicit || isContainedPath(fs.realpathSync.native(source), fs.realpathSync.native(base))) && fs.statSync(source).isFile()) {
       digest = computeFileSha256(source);
     }
   } catch {
@@ -580,15 +580,14 @@ export function checkFreshness({
         message: `Receipt contract_revision (${receipt?.contract_revision}) != contract.revision (${contract.revision})`,
       });
     }
-  }
-
-  if (!matchesReceiptIntent(receipt, contract)) {
-    mismatches.push({
-      field: 'contract_intent_digest',
-      expected: contract?.intent_digest ?? null,
-      actual: receipt?.contract_intent_digest ?? null,
-      message: 'Receipt and contract must bind the same current intent.',
-    });
+    if (!matchesReceiptIntent(receipt, contract)) {
+      mismatches.push({
+        field: 'contract_intent_digest',
+        expected: contract?.intent_digest ?? null,
+        actual: receipt?.contract_intent_digest ?? null,
+        message: 'Receipt and contract must bind the same current intent.',
+      });
+    }
   }
 
   const gitState = repoDir ? probeRepoCleanliness(repoDir) : null;
@@ -658,9 +657,9 @@ export function checkFreshness({
     }
   }
 
-  // A detached graph can locate its driver files without supplying a Git candidate.
+  // Prefer an explicit verifier base (e.g. worker worktree or detached --base-dir) before repoDir.
   mismatches.push(...verifierMismatches({
-    receipt, contract, repoDir: repoDir || verifierBaseDir, verifierPath, verifierRevision,
+    receipt, contract, repoDir: verifierBaseDir || repoDir, verifierPath, verifierRevision,
   }));
 
   if (mismatches.length === 0) {
