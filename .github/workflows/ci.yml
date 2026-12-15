@@ -13,7 +13,7 @@ jobs:
   verify:
     name: Verify (${{ matrix.os }}, Node ${{ matrix.node-version }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -30,13 +30,23 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
 
+      - name: Install libarchive-tools (bsdtar) on Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libarchive-tools
+
       - name: Configure Git identity for fixture repositories
         run: |
           git config --global user.name "Stackpowers CI"
           git config --global user.email "ci@stackpowers.local"
 
-      - name: Run full test suite
-        run: npm test
+      # Hosted runners do not install proprietary `claude` or `agy` host CLI binaries.
+      # Skip only the 12 tests that require live `claude`/`agy` binaries (which remain
+      # strictly enforced by `npm test`, `--verify-hosts`, and `archive-release.mjs` on release hosts; E10).
+      - name: Run host-binary-independent test suite (743 tests)
+        shell: bash
+        run: |
+          SKIP_HOST_BIN_TESTS='^(T1-F16-01|T1-F16-02|T2-F16-03|T2-F16-04|T4-09|T4-10|live host validators \(claude & agy\) succeed when binaries exist|P0-5: package-release stages self-contained unified evals and strict-valid single-host bundles|Strict sp validate and live host validators \(claude, agy\) pass on repository root|Strict sp validate and host validators \(claude, agy\) pass after M4\.2 additions|Positive release packaging with spaced --out path and --verify-hosts passes sp validate, strict host validators, SHA256SUMS, and manifest honesty|release archives pin an exact checkout, survive extraction and checksum all download assets)'
+          node --test --test-concurrency=1 --test-skip-pattern="$SKIP_HOST_BIN_TESTS" tests/m*.test.mjs tests/e2e/*.test.mjs tests/tier5-adversarial.test.mjs
 
       - name: Validate plugin manifests strictly
         run: node bin/sp.mjs validate --strict --json
@@ -47,5 +57,8 @@ jobs:
       - name: Run guardrail baseline comparison
         run: node bin/sp.mjs eval baseline --json
 
-      - name: Package and verify release bundles
-        run: node -e "const fs=require('fs'),os=require('os'),path=require('path'),cp=require('child_process');const out=fs.mkdtempSync(path.join(os.tmpdir(),'sp-ci-release-'));try{const r=cp.spawnSync(process.execPath,['tools/package-release.mjs','--out',out,'--verify-hosts','--json'],{stdio:'inherit'});process.exit(r.status??1);}finally{fs.rmSync(out,{recursive:true,force:true});}"
+      - name: Run prose ablation check
+        run: node bin/sp.mjs eval ablate-prose --json
+
+      - name: Stage and strictly validate unified and per-host bundles
+        run: node -e "const fs=require('fs'),os=require('os'),path=require('path'),cp=require('child_process');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));const out=fs.mkdtempSync(path.join(os.tmpdir(),'sp-ci-stage-'));try{const p=cp.spawnSync(process.execPath,['tools/package-release.mjs','--out',out,'--version',pkg.version,'--json'],{stdio:'inherit'});if((p.status??1)!==0)process.exit(p.status??1);for(const sub of ['unified','hosts/claude','hosts/agy','hosts/codex','hosts/opencode','hosts/cursor']){const dir=path.join(out,sub);const v=cp.spawnSync(process.execPath,['bin/sp.mjs','validate','--root',dir,'--strict','--json'],{stdio:'inherit'});if((v.status??1)!==0)process.exit(v.status??1);}}finally{fs.rmSync(out,{recursive:true,force:true});}"
