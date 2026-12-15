@@ -102,8 +102,8 @@ export function isAutoLinkedWorktreeDep(worktreeDir, porcelainLine) {
   const mainRoot = resolveCommonRepoRoot(absWorktree);
   if (!mainRoot) return false;
   try {
-    const realWtRoot = fs.realpathSync(absWorktree);
-    const realMainRoot = fs.realpathSync(mainRoot);
+    const realWtRoot = fs.realpathSync.native(absWorktree);
+    const realMainRoot = fs.realpathSync.native(mainRoot);
     const sameRoot =
       process.platform === 'win32'
         ? realWtRoot.toLowerCase() === realMainRoot.toLowerCase()
@@ -114,8 +114,8 @@ export function isAutoLinkedWorktreeDep(worktreeDir, porcelainLine) {
     const mainTarget = path.join(mainRoot, topDir);
     if (!fs.lstatSync(wtTarget).isSymbolicLink()) return false;
     if (fs.lstatSync(mainTarget).isSymbolicLink()) return false;
-    const realWt = fs.realpathSync(wtTarget);
-    const realMain = fs.realpathSync(mainTarget);
+    const realWt = fs.realpathSync.native(wtTarget);
+    const realMain = fs.realpathSync.native(mainTarget);
     return process.platform === 'win32'
       ? realWt.toLowerCase() === realMain.toLowerCase()
       : realWt === realMain;
@@ -420,7 +420,7 @@ export function validateReceipt(receipt, { baseDir = process.cwd() } = {}) {
       let realBase = resolvedBase;
       try {
         if (fs.existsSync(resolvedBase)) {
-          realBase = fs.realpathSync(resolvedBase);
+          realBase = fs.realpathSync.native(resolvedBase);
         }
       } catch {
         realBase = resolvedBase;
@@ -451,7 +451,7 @@ export function validateReceipt(receipt, { baseDir = process.cwd() } = {}) {
         }
         let realTarget = resolved;
         try {
-          realTarget = fs.realpathSync(resolved);
+          realTarget = fs.realpathSync.native(resolved);
         } catch {
           realTarget = resolved;
         }
@@ -539,7 +539,7 @@ function verifierMismatches({ receipt, contract, repoDir, verifierPath, verifier
   let digest = null;
   try {
     // Automatic checks only inspect the candidate tree; external files need an explicit path.
-    if ((explicit || isContainedPath(fs.realpathSync(source), fs.realpathSync(base))) && fs.statSync(source).isFile()) {
+    if ((explicit || isContainedPath(fs.realpathSync.native(source), fs.realpathSync.native(base))) && fs.statSync(source).isFile()) {
       digest = computeFileSha256(source);
     }
   } catch {
