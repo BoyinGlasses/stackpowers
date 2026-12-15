@@ -11,7 +11,8 @@ Coordinate parallel, reasoning-tiered cross-harness execution (**Hourglass Reaso
 - **Primary Roles:** [Orchestrator](../roles/orchestrator.md) (`T3/T4` framing, DAG slicing, escalation), [Worker/Owner](../roles/worker-owner.md) (`T1/T2` ephemeral slice execution inside isolated external worktrees), [Verifier](../roles/verifier.md) (`T0` Scope Fence + `sp verify run`), [Reviewer](../roles/reviewer.md) (`T3/T4` strict read-only independent review), and [Integration](../roles/integration.md) (`sp swarm merge` delegating to `shipStack`).
 - **Hard Boundaries:**
   - `orchestrator-no-worker-code`: Orchestrator never modifies product files in the main repo while worker worktrees are active (`hooks/gate-hook.mjs`).
-  - Worker commits touching `.stackpowers/**` (except `.stackpowers/deferred-work.md`) or symlinks (`120000`) fail `T0` immediately before review.
+  - `T0` Scope Fence (`E02`): every worker diff must satisfy the intersection of `contract.scope.allowed_paths` and `node.allowed_paths` (traversal normalized; renames checked on source and destination; absent `node.allowed_paths` inherits the contract; explicit read-only and `!pattern` / `denied_paths` denials win). Commits touching `.stackpowers/**` (except `.stackpowers/deferred-work.md`) or symlinks (`120000`) also fail `T0` immediately before review.
+  - Atomic claims & late-result isolation (`E09`): each task accepts at most one active `worker_claim` (`RUNNING`) or `reviewer_claim` (`VERIFYING`) with `owner_pid` metadata; short graph locks release before spawning external processes (`store-lock.mjs` reclaims dead-PID locks early), and late results from canceled or superseded claims are rejected (`stale_result: true`) without modifying graph state, `live/<task>.json`, or ledger verdicts.
   - `E05` independence: `reviewer` actors and `fallback_chains` exclude any actor in `contractOwners ∪ node.owner_history ∪ {orchestrator}` when `independent_required === true`.
   - User `~/.stackpowers/profiles.json` security ceilings (`allowed_harnesses`, `max_turns_cap`, `timeout_sec_cap`, `enforce_read_only`) always dominate untrusted repo `.stackpowers/profiles.json`.
 
@@ -44,7 +45,7 @@ Users never need to write `profiles.json` by hand. Translate brief natural-langu
    - Pilot-first default: graphs with `>=3` nodes and `0` accepted slices prepare 1 root slice first unless `--no-pilot` is explicitly passed.
 5. **Execute workers & reviewers (Choose Host Mode):**
    - **Mode A — Event-Driven Copycat `/swarm` (Antigravity / hosts with reactive background tasks):**
-     Launch `N` parallel background commands (`sp swarm exec --task <id> --role worker-owner`). Each process runs `opencode.exe`/`codex`/`claude`/`agy` directly with `stall_timeout_sec`, `max_turns`, and `timeout_sec` watchdogs (`0` token), updates `.stackpowers/runs/live/<task>.json`, captures optional `## Handoff Notes` as `WORKER_NOTE` for downstream nodes, executes `T0` gates (`RUNNING -> VERIFYING`), and exits to wake the orchestrator immediately. On `T0` green, invoke:
+     Launch `N` parallel background commands (`sp swarm exec --task <id> --role worker-owner`). Each invocation claims the task atomically (`worker_claim` with `owner_pid`; concurrent callers get `WORKER_CLAIM_BLOCKED`), releases the short graph lock, runs `opencode.exe`/`codex`/`claude`/`agy` directly with `stall_timeout_sec`, `max_turns`, and `timeout_sec` watchdogs (`0` token), updates `.stackpowers/runs/live/<task>.json`, captures optional `## Handoff Notes` as `WORKER_NOTE` for downstream nodes, executes `T0` gates (`RUNNING -> VERIFYING`), and exits to wake the orchestrator immediately. On `T0` green, invoke (atomically claiming `reviewer_claim`; concurrent reviewers get `REVIEWER_CLAIM_BLOCKED`):
      ```bash
      node bin/sp.mjs swarm exec --graph .stackpowers/task-graph.json --task <id> --role reviewer --repo <dir> --json
      ```
@@ -52,14 +53,17 @@ Users never need to write `profiles.json` by hand. Translate brief natural-langu
      ```bash
      node bin/sp.mjs swarm run --graph .stackpowers/task-graph.json --max-concurrency 3 --stagger-ms 1000 --repo <dir> --json
      ```
-     Staggers worker launches to prevent proxy/API bursts, halves concurrency adaptively on `infra_failed`/`429` rates, retries failed slices with fresh compiled briefs + parent `WORKER_NOTE` handoffs, and routes repeated failures through `gate.mjs:checkPremiseLoop` (`E03` -> `NEEDS_DECISION`).
-6. **Watchboard, live intervention & ledger cost (`status --board`, `cancel`, `steer`):**
+     Recovers provably dead worker claims before scheduling each wave, staggers launches to prevent proxy/API bursts, halves concurrency adaptively on `infra_failed`/`429` rates, enforces persistent `contract.budget.max_retries` (narrowed by `node.max_retries`; `1 + max_retries` product attempts via `node.product_attempts` + ledger -> `RETRY_BUDGET_EXHAUSTED` / `NEEDS_DECISION`), keeps pure transport `infra_failed` out of product retries and `E03` (bounded separately by `INFRA_RETRY_EXHAUSTED` -> `BLOCKED`, while a `fallback_model` completing product work counts as 1 attempt), routes repeated failures through `gate.mjs:checkPremiseLoop` (`E03` -> `NEEDS_DECISION`), and keeps disjoint sibling slices runnable whenever a slice is busy, canceled, stalled, or exhausted.
+6. **Watchboard, live intervention, stale recovery & ledger cost (`status --board`, `steer`, `cancel`, `recover`):**
    ```bash
    node bin/sp.mjs swarm status --graph .stackpowers/task-graph.json --board --repo <dir>
    node bin/sp.mjs swarm steer --task <id> --note "Export createStore instead of Store class" --repo <dir> --json
-   node bin/sp.mjs swarm cancel --task <id> --reason "Stuck loop" --repo <dir> --json
+   node bin/sp.mjs swarm cancel --task <id> --dispatch-id <dispatch-id> --reason "Stuck loop" --repo <dir> --json
+   node bin/sp.mjs swarm recover --task <id> --role auto --dry-run --repo <dir> --json
    node bin/sp.mjs budget report --ledger .stackpowers/runs/dispatch-ledger.jsonl --json
    ```
+   - **`sp swarm cancel --task <id> [--dispatch-id <id>]`:** Revokes the active worker or reviewer claim atomically in the graph (`NEEDS_FIX`) before killing the matching child PID. Pass `--dispatch-id <id>` to prevent canceling a newer replacement attempt if the target already turned over.
+   - **`sp swarm recover --task <id> [--role auto|worker-owner|reviewer] [--dry-run] [--json]`:** Reclaims a provably dead worker claim (`RUNNING -> NEEDS_FIX`) or releases a dead reviewer claim (`VERIFYING`). Refuses legacy `RUNNING` claims lacking `owner_pid` with `STALE_OWNER_UNKNOWN` (exit `2`; reconcile or cancel explicitly) and refuses live claims with `WORKER_STILL_ALIVE` (exit `1`).
    - Missing cost telemetry stays `"unavailable"` alongside `observed_partial_cost_usd` and `missing_cost_actors[]` (`E10`/`E11`).
 7. **Topological integration (`sp swarm merge`):**
    ```bash

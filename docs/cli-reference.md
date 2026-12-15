@@ -37,7 +37,7 @@ Pass `--json` (before or after the command/subcommand; boolean flags never consu
 | `perf` | `vet --report <path> [--json]` | Enforce the 7 physical/statistical gates of `/benchmark-checklist` (`>=5` interleaved `A-B-A-B` rounds, `work_counter > 0`, Amdahl ceiling, `INCONCLUSIVE` exit `2` on variance overlap `E31`) and `hillclimb` `kept`+`reverted` ledgers. | [perf-vet.mjs](../tools/lib/perf-vet.mjs) |
 | `ketchup` | `[--repo <dir>] [--contract <path>] [--checkpoint <path>] [--graph <path>] [--receipt <path>] [--out <path>] [--dry-run] [--json]` | Emit a `<100-word` operator catch-up brief with evidence artifact paths and pending **One-Way Doors** awaiting human sign-off. | [ketchup.mjs](../tools/lib/ketchup.mjs) |
 | `eval` | `list`, `run [--tier <all\|structural\|M0..M6>] [--filter <id>] [--dry-run]`, `baseline [--dry-run]`, `ablate-prose [--dry-run]` | Execute `E01`–`E32` deterministic control suites, `T0` guardrail baseline comparisons, and 3-arm `/no-prose` token/coverage ablations ([prose-ablation.mjs](../tools/lib/prose-ablation.mjs)). | [eval-runner.mjs](../tools/lib/eval-runner.mjs) |
-| `swarm` | `doctor`, `configure`, `explore`, `prepare`, `exec`, `run`, `status`, `cancel`, `steer`, `merge` | Inspect capabilities and coordinate [cross-harness workers](../playbooks/cross-harness-swarm.md). A live probe or dispatch can use model quota. Checking status does not grant merge permission. | [swarm-runner.mjs](../tools/lib/swarm-runner.mjs) |
+| `swarm` | `doctor`, `configure`, `explore`, `prepare`, `exec`, `run`, `status`, `cancel` (`--dispatch-id`), `recover` (`--role <auto\|worker-owner\|reviewer>`, `--dry-run`), `steer`, `merge` | Inspect capabilities, enforce atomic task claims/scope/retries, recover dead-PID claims, and coordinate [cross-harness workers](../playbooks/cross-harness-swarm.md). A live probe or dispatch can use model quota. Checking status does not grant merge permission. | [swarm-runner.mjs](../tools/lib/swarm-runner.mjs) |
 
 ## Preview task permissions
 
@@ -59,6 +59,13 @@ A new explicit `--id csv-100` stays `csv-100`. Its contract also records `intent
 - A successful driver run proves only the properties it actually checked. If a declared verifier changed or cannot be located, restore the intended verifier or rerun it against the current commit; do not relabel an old receipt.
 - With `integration check --pr`, the live checks and any supplied `--ci` report must agree on the candidate head. A clean merge state is not CI evidence. Pending or missing checks are not a pass.
 - `MERGE_READY` is not `MERGED`. Reconcile the landed commit against the actual target branch, not the presence or absence of a worker branch.
+
+## Managing swarm claims, recovery, and retries
+
+- `sp swarm exec` and `sp swarm run` enforce contract-task `allowed_paths` intersection (including rename source and destination, inherited contract scope when task scope is absent, and read-only / `!pattern` / `denied_paths` precedence) and acquire atomic per-task `worker_claim` / `reviewer_claim` locks with `owner_pid` metadata, rejecting concurrent callers and late outputs (`stale_result: true`).
+- `sp swarm cancel --task <id> [--dispatch-id <id>] [--reason <text>] [--dry-run]` revokes the matching active claim atomically before signaling its child process; `--dispatch-id` prevents canceling a newer replacement attempt.
+- `sp swarm recover --task <id> [--role <auto|worker-owner|reviewer>] [--reason <text>] [--dry-run]` reclaims provably dead worker (`RUNNING -> NEEDS_FIX`) or reviewer (`VERIFYING`) claims; legacy `RUNNING` claims lacking `owner_pid` fail closed with `STALE_OWNER_UNKNOWN` (exit `2`), and live claims return `WORKER_STILL_ALIVE` (exit `1`).
+- Retry budgets (`contract.budget.max_retries`, narrowed by `node.max_retries`) persist across rounds and restarts (`1 + max_retries` product attempts via `node.product_attempts` + ledger -> `RETRY_BUDGET_EXHAUSTED` / `NEEDS_DECISION`); pure transport `infra_failed` errors are tracked separately (`INFRA_RETRY_EXHAUSTED` -> `BLOCKED`) without consuming product retries or tripping `E03`, while disjoint sibling slices stay runnable. See [Cross-Harness Swarm](../playbooks/cross-harness-swarm.md) for full workflow guidance.
 
 ## Core JSON Schemas (`schemas/`)
 
