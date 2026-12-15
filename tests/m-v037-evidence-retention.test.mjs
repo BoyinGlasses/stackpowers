@@ -471,4 +471,40 @@ test('P (08): mergeSwarm respects user profile retention policy cleanup_worktree
   // Retained proof MUST still exist in main repo so reconcileGraph succeeds even if worktree is removed later
   assert.equal(fs.existsSync(path.resolve(repoDir, after.nodes[0].evidence_ref)), true);
   assert.equal(reconcileGraph(after, { repoDir }).reconciled, true);
+
+  // B4: with cleanup_worktree_on_merge=false, dry-run must NOT emit cleanup_pending and
+  // an unstarted pending downstream must return NO_MERGE_CANDIDATES rather than ok=true.
+  const dryNoCleanup = mergeSwarm({ repoDir, graphPath, authority: 'merged', userProfilePath, dryRun: true });
+  assert.equal(dryNoCleanup.ok, true, JSON.stringify(dryNoCleanup));
+  assert.equal(dryNoCleanup.cleanup_pending, undefined);
+
+  after.nodes.push({
+    id: 'slice-next',
+    title: 'Deferred downstream',
+    state: 'PENDING',
+    owner: null,
+    branch: 'sp/slice-next',
+    worktree: null,
+    depends_on: ['slice-a'],
+    input_dependencies: ['slice-a'],
+    contract_ref: '.stackpowers/contract.json',
+    evidence_ref: null,
+    invalidated_by: [],
+    allowed_paths: ['src/b.mjs'],
+    verify_spec: { command: 'node', args: ['test/check.mjs', 'b'] },
+  });
+  fs.writeFileSync(graphPath, JSON.stringify(after, null, 2));
+
+  const noCandidates = mergeSwarm({ repoDir, graphPath, authority: 'merged', userProfilePath });
+  assert.equal(noCandidates.ok, false);
+  assert.equal(noCandidates.exitCode, 2);
+  assert.equal(noCandidates.code, 'NO_MERGE_CANDIDATES');
+  assert.equal(fs.existsSync(wtA), true);
+
+  // B4: explicit corrupt/invalid profilePath must fail closed without defaulting cleanupWorktrees=true
+  const badProfile = path.join(path.dirname(userProfilePath), 'broken-profile.json');
+  fs.writeFileSync(badProfile, '{not-valid-json');
+  const failClosed = mergeSwarm({ repoDir, graphPath, authority: 'merged', userProfilePath: badProfile });
+  assert.equal(failClosed.ok, false);
+  assert.equal(fs.existsSync(wtA), true, 'Broken explicit profile must fail closed without deleting worktree');
 });
