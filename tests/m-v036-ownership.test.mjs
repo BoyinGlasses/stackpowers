@@ -729,3 +729,37 @@ test('N: runSwarm wave stale recovery clears dead VERIFYING reviewer claim so fr
   assert.equal(revOk.ok, true, JSON.stringify(revOk));
   assert.equal(revOk.state, 'ACCEPTED');
 });
+
+test('N: unexpected throw in worker executeDispatch releases claim to NEEDS_FIX before rethrowing', async (t) => {
+  const fx = makeSwarmFixture(t);
+
+  await assert.rejects(
+    () =>
+      execSwarmTask({
+        ...fx.baseOpts,
+        taskId: 'slice-a',
+        mockHandler: async () => {
+          throw new Error('BOOM_UNEXPECTED_WORKER_THROW');
+        },
+      }),
+    /BOOM_UNEXPECTED_WORKER_THROW/,
+  );
+
+  const afterThrow = fx.readGraph().nodes.find((n) => n.id === 'slice-a');
+  assert.equal(afterThrow.state, 'NEEDS_FIX');
+  assert.equal(afterThrow.worker_dispatch_id, undefined);
+  assert.equal(afterThrow.worker_claim, undefined);
+  assert.equal(afterThrow.product_attempts, undefined);
+
+  // Subsequent worker can claim and complete without manual recovery
+  const retryOk = await execSwarmTask({
+    ...fx.baseOpts,
+    taskId: 'slice-a',
+    mockHandler: async ({ cwd }) => {
+      commitFile(cwd, 'src/a.txt', 'a-ok\n');
+      return { status: 'ok', final_message: 'recovered after throw' };
+    },
+  });
+  assert.equal(retryOk.ok, true, JSON.stringify(retryOk));
+  assert.equal(retryOk.state, 'VERIFYING');
+});
