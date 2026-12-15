@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { isDeepStrictEqual } from 'node:util';
+import { endpointRank, minEndpoint, resolveAuthority } from './authority.mjs';
 import { generateBudgetReport } from './budget.mjs';
 import { compileBrief, truncateUtf8 } from './context-compiler.mjs';
 import { isDeferredWorkPath, normalizePosix, pathMatchesAllowed } from './diff-core.mjs';
@@ -17,7 +19,7 @@ import {
 } from './dispatch.mjs';
 import { AUTO_LINKED_DEP_DIRS, checkFreshness, isAutoLinkedWorktreeDep, resolveContractOwners, resolveGitHead, validateReceipt } from './evidence.mjs';
 import { checkPremiseLoop } from './gate.mjs';
-import { endpointRank, postMergeAudit, resolveAuthority, shipStack } from './integration.mjs';
+import { evaluateCiStatus, parseCiReport, postMergeAudit, shipStack } from './integration.mjs';
 import {
   isProcessAlive,
   readNdjsonSafe,
@@ -26,7 +28,7 @@ import {
   withFileLockSync,
   writeFileAtomicSync,
 } from './store-lock.mjs';
-import { appendDecisionLog, computeReadyQueue, reconcileGraph, transitionTask, validateTaskGraph } from './task-graph.mjs';
+import { appendDecisionLog, canonicalTrunkRef, computeReadyQueue, reconcileGraph, transitionTask, validateTaskGraph } from './task-graph.mjs';
 import { runVerifier } from './verifier-runner.mjs';
 
 const TASK_ID_SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -1808,7 +1810,7 @@ export function steerSwarmTask({
 
 // MERGED nodes resolve proof from the integration repository. Keep receipt
 // bytes and relative references intact; never replace evidence from another run.
-function retainWorkerEvidence(repoDir, node, expectedSha) {
+function retainWorkerEvidence(repoDir, node, expectedSha, { inspectOnly = false } = {}) {
   const dest = fs.realpathSync(repoDir);
   const source = node.worktree ? fs.realpathSync(path.resolve(repoDir, node.worktree)) : dest;
   if (node.worktree && isInsideDir(source, dest)) throw new Error('Expected a separate worker worktree');
@@ -1822,10 +1824,11 @@ function retainWorkerEvidence(repoDir, node, expectedSha) {
     return file;
   }
   const receipt = JSON.parse(fs.readFileSync(sourceFile(node.evidence_ref), 'utf8'));
-  if (!expectedSha || receipt.artifact?.identity !== expectedSha || !validateReceipt(receipt, { baseDir: source }).pass_eligible) {
+  if (!expectedSha || receipt.artifact?.kind !== 'git-commit' || receipt.artifact.identity !== expectedSha ||
+      !validateReceipt(receipt, { baseDir: source }).pass_eligible) {
     throw new Error('Missing valid PASS proof for the exact slice commit');
   }
-  if (source === dest) return receipt;
+  if (inspectOnly || source === dest) return receipt;
 
   // Publish referenced files first. Only a verified receipt can make this
   // copy discoverable by reconciliation after the source worktree disappears.
@@ -1876,19 +1879,23 @@ export function mergeSwarm({
   }
 
   const contractRes = loadControlPlaneContract(absRepo, graph, null);
-  if (!contractRes.ok) return { ok: false, exitCode: 2, error: contractRes.error };
+  if (!contractRes.ok || !contractRes.contract) {
+    return { ok: false, exitCode: 2, error: contractRes.error || 'Missing control-plane contract' };
+  }
 
-  // Enforce E13 authority before performing any git merge
-  const authRes = resolveAuthority({ authority, contract: contractRes.contract });
-  if (!authRes.ok) return { ok: false, exitCode: 2, error: authRes.error };
-  if (authRes.allowed_endpoint !== 'merged' && authRes.allowed_endpoint !== 'deployed') {
+  // E13: the CLI can narrow an existing graph grant, not create one.
+  const graphGrant = resolveAuthority({ contract: contractRes.contract });
+  const cliCap = resolveAuthority({ authority });
+  if (!graphGrant.ok || !cliCap.ok) return { ok: false, exitCode: 2, error: graphGrant.error || cliCap.error };
+  const allowed = minEndpoint(graphGrant.allowed_endpoint, cliCap.explicit_authority);
+  if (endpointRank(allowed) < endpointRank('merged')) {
     return {
       ok: false,
       exitCode: 2,
       status: 'BLOCKED',
       code: 'E13_MERGE_NOT_AUTHORIZED',
-      allowed_endpoint: authRes.allowed_endpoint,
-      error: `E13: Merge blocked — authorized endpoint is "${authRes.allowed_endpoint}", not "merged"`,
+      allowed_endpoint: graphGrant.contract_authority ? allowed : null,
+      error: 'E13: Both the graph contract and the requested authority must allow merge',
     };
   }
 
@@ -1897,21 +1904,31 @@ export function mergeSwarm({
     : isNonEmptyString(graph.integration_branch)
       ? graph.integration_branch.trim()
       : 'main';
-  const branchCheck = validateGitBranchRef(absRepo, effectiveTarget);
+  // Git checks out a fully qualified ref detached. Validate the exact local
+  // target first, then switch using only the branch name.
+  const targetRef = canonicalTrunkRef(effectiveTarget);
+  if (!targetRef?.startsWith('refs/heads/') ||
+      (graph.integration_branch != null && canonicalTrunkRef(graph.integration_branch) !== targetRef) ||
+      !runGit(absRepo, ['show-ref', '--verify', '--hash', targetRef]).ok) {
+    return { ok: false, exitCode: 2, status: 'BLOCKED', code: 'E32_TARGET_INVALID',
+      error: 'Merge requires an existing local branch matching the declared target' };
+  }
+  const branchCheck = validateGitBranchRef(absRepo, targetRef.slice('refs/heads/'.length));
   if (!branchCheck.ok) return { ok: false, exitCode: 2, error: branchCheck.error };
 
-  // Delegate topological ordering, E09 conflict checks, and receipt verification to integration.mjs:shipStack!
-  const effectiveCiData =
-    ciData ||
-    (!ciPath && contractRes.contract?.verification?.require_ci === false
-      ? { status: 'pass', checks: [{ name: 't0-local-verifier', status: 'pass' }] }
-      : null);
+  // A local opt-out skips CI, never supplies a passing CI check to a stricter slice.
+  const graphCi = contractRes.contract.verification?.require_ci;
+  const report = parseCiReport(ciData ?? ciPath, absRepo);
+  if (!report.ok) return { ok: false, exitCode: 2, status: 'BLOCKED', error: report.error };
+  const effectiveCiData = report.ciData;
   const shipRes = shipStack({
     graph,
     graphPath: absGraph,
     repoDir: absRepo,
     trunk: branchCheck.value,
+    endpoint: 'merged',
     authority: 'merged',
+    requireCi: graphCi !== false,
     ciPath,
     ciData: effectiveCiData,
   });
@@ -1927,42 +1944,87 @@ export function mergeSwarm({
     };
   }
 
-  // shipStack skips historical nodes for readiness. A resumed merge still
-  // needs durable proof for the slices it would report as already landed.
-  const historical = graph.nodes.filter((node) => node.state === 'MERGED');
-  if (historical.length) {
-    const prior = reconcileGraph({ ...graph, nodes: historical }, { repoDir: absRepo });
+  // Check every recorded decision against this target before the first merge.
+  const decisions = graph.nodes.filter((node) => node.state === 'MERGED' || node.state === 'MERGE_READY');
+  const historical = decisions.filter((node) => node.state === 'MERGED');
+  if (decisions.length) {
+    const prior = reconcileGraph({ ...graph, integration_branch: targetRef, nodes: decisions }, { repoDir: absRepo });
     if (!prior.reconciled) {
-      return { ok: false, exitCode: 1, status: 'BLOCKED', code: 'MERGED_EVIDENCE_INVALID',
-        drifts: prior.drifts, error: 'Cannot confirm previously merged slices' };
+      const landed = prior.drifts.some((d) => d.state === 'MERGED');
+      return { ok: false, exitCode: 1, status: 'BLOCKED',
+        code: landed ? 'MERGED_EVIDENCE_INVALID' : 'MERGE_READY_EVIDENCE_INVALID',
+        drifts: prior.drifts, error: 'Cannot confirm the recorded slice head and target' };
     }
   }
-  const orderedIds = Array.isArray(shipRes.order) ? shipRes.order : graph.nodes.map((n) => n.id);
-  const mergeCandidates = orderedIds
-    .map((id) => graph.nodes.find((n) => n && n.id === id))
-    .filter((n) => n && (n.state === 'ACCEPTED' || n.state === 'MERGE_READY'));
+  const { merge_order, pending } = shipRes;
+  if (merge_order.length && graphCi === true && !evaluateCiStatus(effectiveCiData, { requireChecks: true }).ci_passed) {
+    return { ok: false, exitCode: 2, status: 'BLOCKED', code: 'E26_REQUIRED_CI',
+      error: 'The graph requires named passing CI checks' };
+  }
+
+  // A worker snapshot cannot grant more than the control-plane agreement.
+  // Bind that same agreement to audit and both transitions after checkout.
+  const byId = new Map(graph.nodes.map((node) => [node.id, node]));
+  const candidates = new Map();
+  for (const { id } of merge_order) {
+    const node = byId.get(id);
+    const active = loadControlPlaneContract(absRepo, graph, node);
+    const grant = resolveAuthority({ contract: active.contract });
+    if (!active.ok || !grant.ok || endpointRank(grant.allowed_endpoint) < endpointRank('merged')) {
+      return { ok: false, exitCode: 1, status: 'BLOCKED', code: 'E13_MERGE_NOT_AUTHORIZED',
+        blocked_task: id, error: active.error || grant.error || 'Control-plane contract does not authorize merge' };
+    }
+    if (node.worktree) {
+      const worker = loadControlPlaneContract(path.resolve(absRepo, node.worktree), graph, node);
+      if (fs.existsSync(worker.path) && (!worker.ok || !isDeepStrictEqual(worker.contract, active.contract))) {
+        return { ok: false, exitCode: 1, status: 'BLOCKED', code: 'E07_STALE_CONTRACT',
+          blocked_task: id, error: 'Worker and control-plane contracts disagree' };
+      }
+    }
+    // A readiness-equivalent proof is not necessarily retainable for this
+    // exact Git head. Check the entire batch without copying any files.
+    const head = runGit(absRepo, ['show-ref', '--verify', '--hash', `refs/heads/${node.branch}`]).stdout;
+    try {
+      retainWorkerEvidence(absRepo, node, head, { inspectOnly: true });
+    } catch (err) {
+      return { ok: false, exitCode: 1, status: 'BLOCKED', code: 'EVIDENCE_RETENTION_FAILED',
+        blocked_task: id, merged: [], error: err.message };
+    }
+    candidates.set(id, { contract: active.contract, head });
+  }
 
   if (dryRun) {
     return {
       ok: true,
       dry_run: true,
       target_branch: branchCheck.value,
-      merge_order: mergeCandidates.map((n) => ({ id: n.id, branch: n.branch })),
+      merge_order,
+      pending,
       ship_stack: shipRes,
     };
   }
 
-  const merged = [];
-  const checkoutRes = runGit(absRepo, ['checkout', branchCheck.value]);
-  if (!checkoutRes.ok) {
-    return { ok: false, exitCode: 1, error: `Failed to checkout target branch "${branchCheck.value}": ${checkoutRes.stderr}` };
+  if (!merge_order.length && (pending.length || !historical.length)) {
+    return { ok: false, exitCode: 2, status: 'BLOCKED', code: 'NO_MERGE_CANDIDATES',
+      error: 'No accepted or merge-ready tasks to merge', pending, stack_landed: false,
+      merged_count: 0, merged: [] };
+  }
+  if (merge_order.length) {
+    const checkoutRes = runGit(absRepo, ['checkout', branchCheck.value]);
+    if (!checkoutRes.ok || runGit(absRepo, ['symbolic-ref', '-q', 'HEAD']).stdout !== targetRef) {
+      return { ok: false, exitCode: 1, error: `Failed to checkout target branch "${branchCheck.value}": ${checkoutRes.stderr}` };
+    }
   }
 
-  for (const node of mergeCandidates) {
+  const merged = [];
+  for (const { id } of merge_order) {
+    const node = byId.get(id);
+    const { contract, head } = candidates.get(id);
     const wtPath = node.worktree;
-    const nodeBranchSha = runGit(absRepo, ['rev-parse', '--verify', '--quiet', `refs/heads/${node.branch}`]).stdout;
+    const nodeBranchSha = runGit(absRepo, ['show-ref', '--verify', '--hash', `refs/heads/${node.branch}`]).stdout;
     let receiptObj;
     try {
+      if (nodeBranchSha !== head) throw new Error('Slice head changed after preflight');
       receiptObj = retainWorkerEvidence(absRepo, node, nodeBranchSha);
     } catch (err) {
       return { ok: false, exitCode: 1, status: 'BLOCKED', code: 'EVIDENCE_RETENTION_FAILED',
@@ -1988,7 +2050,7 @@ export function mergeSwarm({
       trunk: branchCheck.value,
       mergeSha: nodeBranchSha,
       receipt: receiptObj,
-      contract: contractRes.contract,
+      contract,
       owner: node.owner,
       ownerHistory: node.owner_history,
     });
@@ -2012,7 +2074,7 @@ export function mergeSwarm({
         owner: node.owner,
         branch: node.branch,
         worktree: wtPath,
-        contract: contractRes.contract,
+        contract,
         receipt: receiptObj,
         ciPath,
         ciData: effectiveCiData,
@@ -2038,7 +2100,7 @@ export function mergeSwarm({
       owner: node.owner,
       branch: node.branch,
       worktree: wtPath,
-      contract: contractRes.contract,
+      contract,
       receipt: receiptObj,
       ciPath,
       ciData: effectiveCiData,
@@ -2088,6 +2150,11 @@ export function mergeSwarm({
     merged.push({ id: node.id, branch: node.branch, merged_sha: nodeBranchSha });
   }
 
+  // A successful batch need not have landed the entire persisted stack.
+  const latest = JSON.parse(fs.readFileSync(absGraph, 'utf8'));
+  const stackLanded = historical.length + merged.length === byId.size &&
+    latest.graph_id === graph.graph_id && latest.nodes.length === byId.size &&
+    latest.nodes.every((n) => byId.has(n.id) && n.state === 'MERGED');
   return {
     ok: true,
     exitCode: 0,
@@ -2095,7 +2162,9 @@ export function mergeSwarm({
     target_branch: branchCheck.value,
     merged_count: merged.length,
     merged,
-    head: resolveGitHead(absRepo),
+    pending,
+    stack_landed: stackLanded,
+    head: runGit(absRepo, ['show-ref', '--verify', '--hash', targetRef]).stdout,
   };
 }
 
