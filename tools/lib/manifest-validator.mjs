@@ -184,10 +184,10 @@ function isEscapingRelative(rel) {
 }
 
 function realpathCached(targetAbs, cache = null) {
-  if (!cache) return fs.realpathSync(targetAbs);
+  if (!cache) return fs.realpathSync.native(targetAbs);
   let val = cache.get(targetAbs);
   if (val === undefined) {
-    val = fs.realpathSync(targetAbs);
+    val = fs.realpathSync.native(targetAbs);
     cache.set(targetAbs, val);
   }
   return val;
@@ -201,7 +201,7 @@ function isPathInsideRoot(rootDir, rootReal, candidateAbs, realpathCache = null)
   return !isEscapingRelative(relReal);
 }
 
-function checkMarkdownLinks(mdFile, root, checkedPaths, errors, rootReal = fs.existsSync(root) ? fs.realpathSync(root) : root, realpathCache = null) {
+function checkMarkdownLinks(mdFile, root, checkedPaths, errors, rootReal = fs.existsSync(root) ? fs.realpathSync.native(root) : root, realpathCache = null) {
   const mdText = fs.readFileSync(mdFile, 'utf8');
   const relSource = path.relative(root, mdFile).replace(/\\/g, '/');
   for (const target of extractMarkdownLinks(mdText)) {
@@ -318,7 +318,7 @@ function validateCodexHooks(root, rootReal, errors) {
 
 export function validateBundle({ rootDir = process.cwd(), strict = false } = {}) {
   const root = path.resolve(rootDir);
-  const rootReal = fs.existsSync(root) ? fs.realpathSync(root) : root;
+  const rootReal = fs.existsSync(root) ? fs.realpathSync.native(root) : root;
   const errors = [];
   const warnings = [];
   const checkedPaths = [];
