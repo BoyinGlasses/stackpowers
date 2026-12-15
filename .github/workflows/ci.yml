@@ -42,7 +42,7 @@ jobs:
       # Hosted runners do not install proprietary `claude` or `agy` host CLI binaries.
       # Skip only the 12 tests that require live `claude`/`agy` binaries (which remain
       # strictly enforced by `npm test`, `--verify-hosts`, and `archive-release.mjs` on release hosts; E10).
-      - name: Run host-binary-independent test suite (743 tests)
+      - name: Run host-binary-independent test suite
         shell: bash
         run: |
           SKIP_HOST_BIN_TESTS='^(T1-F16-01|T1-F16-02|T2-F16-03|T2-F16-04|T4-09|T4-10|live host validators \(claude & agy\) succeed when binaries exist|P0-5: package-release stages self-contained unified evals and strict-valid single-host bundles|Strict sp validate and live host validators \(claude, agy\) pass on repository root|Strict sp validate and host validators \(claude, agy\) pass after M4\.2 additions|Positive release packaging with spaced --out path and --verify-hosts passes sp validate, strict host validators, SHA256SUMS, and manifest honesty|release archives pin an exact checkout, survive extraction and checksum all download assets)'
