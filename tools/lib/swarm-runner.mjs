@@ -2238,8 +2238,12 @@ export async function runSwarm({
     let recoveredAny = false;
     for (const n of graph.nodes || []) {
       if (!n || inFlight.has(n.id)) continue;
-      if (n.state === 'RUNNING' && inspectClaimLiveness(n, readLiveDocSafe(liveDir, n.id), 'worker-owner').stale) {
+      const liveDoc = readLiveDocSafe(liveDir, n.id);
+      if (n.state === 'RUNNING' && inspectClaimLiveness(n, liveDoc, 'worker-owner').stale) {
         const rec = recoverSwarmTask({ repoDir: absRepo, graphPath: absGraph, taskId: n.id, role: 'worker-owner' });
+        if (rec.ok && rec.recovered) recoveredAny = true;
+      } else if (n.state === 'VERIFYING' && inspectClaimLiveness(n, liveDoc, 'reviewer').stale) {
+        const rec = recoverSwarmTask({ repoDir: absRepo, graphPath: absGraph, taskId: n.id, role: 'reviewer' });
         if (rec.ok && rec.recovered) recoveredAny = true;
       }
     }
