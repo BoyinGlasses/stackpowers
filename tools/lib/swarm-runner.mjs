@@ -384,8 +384,7 @@ function resolveMaxProductAttempts(contract, node) {
   return { maxRetries, maxAttempts: maxRetries === null ? null : 1 + maxRetries };
 }
 
-function countTaskAttempts(ledgerPath, taskId, role = 'worker-owner', node = null) {
-  const { records } = readNdjsonSafe(ledgerPath);
+function getIgnoredDispatchResultIndices(records, taskId) {
   const completedVerdictIds = new Set();
   const canceledIds = new Set();
   for (const r of records) {
@@ -402,23 +401,60 @@ function countTaskAttempts(ledgerPath, taskId, role = 'worker-owner', node = nul
     }
   }
 
+  const latestRootByRole = new Map();
+  const ignored = new Set();
+  for (let i = 0; i < records.length; i++) {
+    const r = records[i];
+    if (!r || r.task_id !== taskId) continue;
+    const rootId = isNonEmptyString(r.parent_dispatch_id)
+      ? r.parent_dispatch_id
+      : isNonEmptyString(r.dispatch_id)
+        ? r.dispatch_id
+        : null;
+    const roleKey = isNonEmptyString(r.role) ? r.role : 'worker-owner';
+    if (r.kind === 'DISPATCH_STARTED' && rootId) {
+      latestRootByRole.set(roleKey, rootId);
+      continue;
+    }
+    if (r.kind !== 'DISPATCH_RESULT') continue;
+    if (r.stale === true) {
+      ignored.add(i);
+      continue;
+    }
+    const hasVerdict =
+      (rootId && completedVerdictIds.has(rootId)) ||
+      (isNonEmptyString(r.dispatch_id) && completedVerdictIds.has(r.dispatch_id));
+    const wasCanceled =
+      !hasVerdict &&
+      ((rootId && canceledIds.has(rootId)) ||
+        (isNonEmptyString(r.dispatch_id) && canceledIds.has(r.dispatch_id)));
+    const wasSuperseded =
+      !hasVerdict &&
+      Boolean(rootId) &&
+      latestRootByRole.has(roleKey) &&
+      latestRootByRole.get(roleKey) !== rootId;
+    if (wasCanceled || wasSuperseded) ignored.add(i);
+  }
+  return ignored;
+}
+
+function countTaskAttempts(ledgerPath, taskId, role = 'worker-owner', node = null) {
+  const { records } = readNdjsonSafe(ledgerPath);
+  const ignoredIndices = getIgnoredDispatchResultIndices(records, taskId);
+
   // Group physical invocations by root dispatch ID so an infra_failed primary +
   // successful/failed infra_fallback counts as 1 product attempt (not 0 or 2),
   // while pure transport failures (infra_failed only) count as 0.
   const countedRoots = new Set();
-  for (const r of records) {
+  for (let i = 0; i < records.length; i++) {
+    const r = records[i];
     if (!r || r.task_id !== taskId || r.kind !== 'DISPATCH_RESULT' || r.role !== role) continue;
-    if (r.status === 'infra_failed' || r.status === 'blocked') continue;
+    if (ignoredIndices.has(i) || r.status === 'infra_failed' || r.status === 'blocked') continue;
     const rootId = isNonEmptyString(r.parent_dispatch_id)
       ? r.parent_dispatch_id
       : isNonEmptyString(r.dispatch_id)
         ? r.dispatch_id
         : `seq-${r.seq ?? countedRoots.size}`;
-    const wasCanceledWithoutVerdict =
-      (canceledIds.has(rootId) || (isNonEmptyString(r.dispatch_id) && canceledIds.has(r.dispatch_id))) &&
-      !completedVerdictIds.has(rootId) &&
-      !(isNonEmptyString(r.dispatch_id) && completedVerdictIds.has(r.dispatch_id));
-    if (wasCanceledWithoutVerdict) continue;
     countedRoots.add(rootId);
   }
 
@@ -431,9 +467,11 @@ function countTaskAttempts(ledgerPath, taskId, role = 'worker-owner', node = nul
 
 function countConsecutiveInfraFailures(ledgerPath, taskId, role = 'worker-owner') {
   const { records } = readNdjsonSafe(ledgerPath);
+  const ignoredIndices = getIgnoredDispatchResultIndices(records, taskId);
   const rootOutcome = new Map();
   const rootOrder = [];
-  for (const r of records) {
+  for (let i = 0; i < records.length; i++) {
+    const r = records[i];
     if (!r || r.task_id !== taskId) continue;
     if (r.kind === 'TASK_ACCEPTED' || r.kind === 'T0_GATE_PASS' || r.kind === 'T0_GATE_FAIL' || r.kind === 'REVIEW_VERDICT') {
       rootOutcome.clear();
@@ -441,6 +479,7 @@ function countConsecutiveInfraFailures(ledgerPath, taskId, role = 'worker-owner'
       continue;
     }
     if (r.kind === 'DISPATCH_RESULT' && r.role === role) {
+      if (ignoredIndices.has(i)) continue;
       const rootId = isNonEmptyString(r.parent_dispatch_id)
         ? r.parent_dispatch_id
         : isNonEmptyString(r.dispatch_id)
@@ -542,15 +581,24 @@ function extractHandoffNotesFromText(text) {
 
 function getLastFailureSummary(ledgerPath, taskId) {
   const { records } = readNdjsonSafe(ledgerPath);
+  const ignoredIndices = getIgnoredDispatchResultIndices(records, taskId);
   for (let i = records.length - 1; i >= 0; i--) {
     const r = records[i];
+    if (!r || r.task_id !== taskId) continue;
+    if (r.kind === 'TASK_ACCEPTED' || r.kind === 'T0_GATE_PASS') {
+      return null;
+    }
+    if (r.kind === 'DISPATCH_RESULT') {
+      if (ignoredIndices.has(i)) continue;
+      if (!['ok', 'infra_failed'].includes(r.status)) {
+        return r.summary || r.failure_premise || null;
+      }
+      continue;
+    }
     if (
-      r &&
-      r.task_id === taskId &&
-      (r.kind === 'T0_GATE_FAIL' ||
-        r.kind === 'WORKER_CANCELED' ||
-        (r.kind === 'REVIEW_VERDICT' && r.refs?.verdict === 'FAIL') ||
-        (r.kind === 'DISPATCH_RESULT' && !['ok', 'infra_failed'].includes(r.status)))
+      r.kind === 'T0_GATE_FAIL' ||
+      r.kind === 'WORKER_CANCELED' ||
+      (r.kind === 'REVIEW_VERDICT' && r.refs?.verdict === 'FAIL')
     ) {
       return r.summary || r.failure_premise || null;
     }
