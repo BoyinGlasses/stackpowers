@@ -43,6 +43,7 @@ import {
   getSwarmStatus,
   mergeSwarm,
   prepareSwarm,
+  recoverSwarmTask,
   runSwarm,
   runSwarmDoctor,
   steerSwarmTask,
@@ -268,6 +269,7 @@ const COMMAND_EXAMPLES = {
     'node bin/sp.mjs swarm status --graph .stackpowers/task-graph.json --board --repo .',
     'node bin/sp.mjs swarm steer --task slice-1 --note "Export createStore instead of Store class" --repo . --json',
     'node bin/sp.mjs swarm cancel --task slice-1 --reason "Stalled worker" --repo . --json',
+    'node bin/sp.mjs swarm recover --task slice-1 --repo . --dry-run --json',
     'node bin/sp.mjs swarm merge --graph .stackpowers/task-graph.json --repo . --dry-run --json',
   ],
 };
@@ -363,7 +365,8 @@ function usageText() {
     '  swarm exec --task <id> [--role <worker-owner|reviewer>] [--tier <T1..T4>] [--worker <spec>] [--reviewer <spec>] [--graph <path>] [--profile <path>] [--trust-repo-profile] [--worktree-root <dir>] [--reset] [--repo <dir>] [--dry-run] [--json]',
     '  swarm run [--graph <path>] [--worker <spec>] [--reviewer <spec>] [--profile <path>] [--trust-repo-profile] [--max-concurrency <n>] [--stagger-ms <n>] [--backoff-ms <n>] [--no-pilot] [--max-rounds <n>] [--worktree-root <dir>] [--repo <dir>] [--dry-run] [--json]',
     '  swarm status [--graph <path>] [--limit <n>] [--board] [--repo <dir>] [--json]',
-    '  swarm cancel --task <id> [--reason <text>] [--graph <path>] [--repo <dir>] [--dry-run] [--json]',
+    '  swarm cancel --task <id> [--dispatch-id <id>] [--reason <text>] [--graph <path>] [--repo <dir>] [--dry-run] [--json]',
+    '  swarm recover --task <id> [--role <auto|worker-owner|reviewer>] [--reason <text>] [--graph <path>] [--repo <dir>] [--dry-run] [--json]',
     '  swarm steer --task <id> --note <text> [--no-cancel] [--graph <path>] [--repo <dir>] [--dry-run] [--json]',
     '  swarm merge [--graph <path>] [--target <branch>] [--authority <ep>] [--ci <path>] [--no-cleanup] [--repo <dir>] [--dry-run] [--json]',
   ].join('\n');
@@ -1833,13 +1836,13 @@ async function main() {
 
     if (cmd === 'swarm') {
       if (flags.help) return emitCommandHelp('swarm', jsonMode);
-      const validSubs = new Set(['doctor', 'configure', 'explore', 'prepare', 'exec', 'run', 'status', 'cancel', 'steer', 'merge']);
+      const validSubs = new Set(['doctor', 'configure', 'explore', 'prepare', 'exec', 'run', 'status', 'cancel', 'recover', 'steer', 'merge']);
       if (!sub || !validSubs.has(sub)) {
         const hint = 'node bin/sp.mjs swarm doctor --repo . --json';
         emit(
-          { ok: false, error: `swarm requires subcommand doctor|configure|explore|prepare|exec|run|status|cancel|steer|merge (got "${sub || '(none)'}")`, hint },
+          { ok: false, error: `swarm requires subcommand doctor|configure|explore|prepare|exec|run|status|cancel|recover|steer|merge (got "${sub || '(none)'}")`, hint },
           jsonMode,
-          ['Error: swarm requires subcommand doctor|configure|explore|prepare|exec|run|status|cancel|steer|merge', `Hint: ${hint}`],
+          ['Error: swarm requires subcommand doctor|configure|explore|prepare|exec|run|status|cancel|recover|steer|merge', `Hint: ${hint}`],
         );
         return 2;
       }
@@ -2041,11 +2044,13 @@ async function main() {
           emit({ ok: false, error: 'swarm cancel requires --task <id>' }, jsonMode, ['Error: swarm cancel requires --task <id>']);
           return 2;
         }
+        const dispatchIdArg = requireNonEmptyFlag(flags, 'dispatch-id', jsonMode, 'swarm cancel');
         const reasonArg = requireNonEmptyFlag(flags, 'reason', jsonMode, 'swarm cancel') || 'Canceled by orchestrator';
         const res = cancelSwarmTask({
           repoDir,
           graphPath,
           taskId,
+          dispatchId: dispatchIdArg,
           reason: reasonArg,
           dryRun,
         });
@@ -2053,6 +2058,30 @@ async function main() {
           res.ok
             ? `swarm cancel: task=${res.task_id} state=${res.state || res.target_state} killed_pid=${res.killed_pid || res.would_kill_pid || 'none'}`
             : `swarm cancel: ERROR ${res.error}`,
+        ]);
+        return res.exitCode ?? 0;
+      }
+
+      if (sub === 'recover') {
+        const taskId = requireNonEmptyFlag(flags, 'task', jsonMode, 'swarm recover');
+        if (!taskId) {
+          emit({ ok: false, error: 'swarm recover requires --task <id>' }, jsonMode, ['Error: swarm recover requires --task <id>']);
+          return 2;
+        }
+        const roleArg = requireNonEmptyFlag(flags, 'role', jsonMode, 'swarm recover') || 'auto';
+        const reasonArg = requireNonEmptyFlag(flags, 'reason', jsonMode, 'swarm recover') || 'Recovered stale claim after process death';
+        const res = recoverSwarmTask({
+          repoDir,
+          graphPath,
+          taskId,
+          role: roleArg,
+          reason: reasonArg,
+          dryRun,
+        });
+        emit(res, jsonMode, [
+          res.ok
+            ? `swarm recover: task=${res.task_id} recovered=${res.recovered} state=${res.state || res.target_state}${res.dead_pid ? ` dead_pid=${res.dead_pid}` : ''}`
+            : `swarm recover: BLOCKED (${res.code || 'error'}): ${res.error}`,
         ]);
         return res.exitCode ?? 0;
       }
