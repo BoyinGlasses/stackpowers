@@ -264,9 +264,29 @@ export function runFaultProbe({
     };
   }
 
-  const absDriver = path.isAbsolute(effectiveDriver)
+  const directAbs = path.isAbsolute(effectiveDriver)
     ? path.resolve(effectiveDriver)
     : path.resolve(resolvedRepo, effectiveDriver);
+  let absDriver = directAbs;
+  let effectiveRuntime = runtime || null;
+  let driverExtraArgs = [];
+  if (!fs.existsSync(directAbs) || !fs.statSync(directAbs).isFile()) {
+    const cmdMatch = /^(node|python3?|go run|sh|pwsh)\s+((?!-)\S+)((?:\s+[^\0\r\n;&|<>`$]*)?)$/.exec(
+      effectiveDriver.trim(),
+    );
+    if (cmdMatch) {
+      const cmdRt = cmdMatch[1] === 'go run' ? 'go' : cmdMatch[1].startsWith('python') ? 'python' : cmdMatch[1];
+      const parsedTarget = cmdMatch[2];
+      const candidateAbs = path.isAbsolute(parsedTarget)
+        ? path.resolve(parsedTarget)
+        : path.resolve(resolvedRepo, parsedTarget);
+      if (fs.existsSync(candidateAbs) && fs.statSync(candidateAbs).isFile()) {
+        absDriver = candidateAbs;
+        if (!effectiveRuntime) effectiveRuntime = cmdRt;
+        driverExtraArgs = cmdMatch[3] ? cmdMatch[3].trim().split(/\s+/).filter(Boolean) : [];
+      }
+    }
+  }
   if (!fs.existsSync(absDriver) || !fs.statSync(absDriver).isFile()) {
     return {
       ok: false,
@@ -276,9 +296,6 @@ export function runFaultProbe({
       error: `Driver file not found: ${effectiveDriver}`,
     };
   }
-
-  const relDriver = path.relative(resolvedRepo, absDriver);
-  const driverInsideRepo = !relDriver.startsWith('..') && !path.isAbsolute(relDriver);
 
   let effectiveMode = mode;
   if (!effectiveMode || effectiveMode === 'auto') {
@@ -302,7 +319,7 @@ export function runFaultProbe({
   }
 
   // First verify runtime availability & positive HEAD pass
-  const headInv = resolveRuntimeInvocation(absDriver, { runtime });
+  const headInv = resolveRuntimeInvocation(absDriver, { runtime: effectiveRuntime, extraArgs: driverExtraArgs });
   if (!headInv.ok) {
     return {
       ok: false,
@@ -380,7 +397,10 @@ export function runFaultProbe({
       };
     }
 
-    const negInv = resolveRuntimeInvocation(absDriver, { runtime, extraArgs });
+    const negInv = resolveRuntimeInvocation(absDriver, {
+      runtime: effectiveRuntime,
+      extraArgs: [...driverExtraArgs, ...extraArgs],
+    });
     const negProc = spawnSync(negInv.command, negInv.args, {
       cwd: resolvedRepo,
       env,
@@ -493,7 +513,22 @@ export function runFaultProbe({
   const tmpWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-fault-probe-'));
   try {
     copyWorkspaceTree(gitRoot, tmpWorkspace);
-    const probeDriver = driverInsideRepo ? path.join(tmpWorkspace, relDriver) : absDriver;
+    const safeReal = (p) => {
+      try {
+        return fs.realpathSync(p);
+      } catch {
+        return path.resolve(p);
+      }
+    };
+    const realGitRoot = safeReal(gitRoot);
+    const realResolvedRepo = safeReal(resolvedRepo);
+    const realAbsDriver = safeReal(absDriver);
+    const relRepoFromGit = path.relative(realGitRoot, realResolvedRepo);
+    const repoInsideGit = !relRepoFromGit.startsWith('..') && !path.isAbsolute(relRepoFromGit);
+    const tmpCwd = repoInsideGit && relRepoFromGit ? path.join(tmpWorkspace, relRepoFromGit) : tmpWorkspace;
+    const relDriverFromGit = path.relative(realGitRoot, realAbsDriver);
+    const driverInsideGit = !relDriverFromGit.startsWith('..') && !path.isAbsolute(relDriverFromGit);
+    const probeDriver = driverInsideGit ? path.join(tmpWorkspace, relDriverFromGit) : absDriver;
 
     // Mode 2: base-red (bug-fix)
     if (effectiveMode === 'base-red') {
@@ -515,9 +550,9 @@ export function runFaultProbe({
         }
       }
 
-      const baseInv = resolveRuntimeInvocation(probeDriver, { runtime });
+      const baseInv = resolveRuntimeInvocation(probeDriver, { runtime: effectiveRuntime, extraArgs: driverExtraArgs });
       const baseProc = spawnSync(baseInv.command, baseInv.args, {
-        cwd: tmpWorkspace,
+        cwd: tmpCwd,
         env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
         encoding: 'utf8',
         shell: false,
@@ -590,9 +625,9 @@ export function runFaultProbe({
 
       for (const cand of candidates) {
         fs.writeFileSync(targetAbs, cand.content, 'utf8');
-        const inv = resolveRuntimeInvocation(probeDriver, { runtime });
+        const inv = resolveRuntimeInvocation(probeDriver, { runtime: effectiveRuntime, extraArgs: driverExtraArgs });
         const proc = spawnSync(inv.command, inv.args, {
-          cwd: tmpWorkspace,
+          cwd: tmpCwd,
           env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
           encoding: 'utf8',
           shell: false,
