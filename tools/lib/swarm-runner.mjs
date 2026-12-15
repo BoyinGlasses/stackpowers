@@ -1992,6 +1992,28 @@ export async function execSwarmTask({
     };
   }
 
+  // Non-product dispatch block (e.g. E10 missing binary or unverified read-only):
+  // transition to BLOCKED cleanly without calling handleT0Failure or incrementing product_attempts.
+  if (!dispatchRes.ok && dispatchRes.status === 'blocked') {
+    const summaryText = dispatchRes.error || dispatchRes.stderr_excerpt || 'Worker dispatch blocked';
+    const moved = moveWorker(claim, 'BLOCKED', summaryText);
+    if (!moved.ok) return { ...moved, stale_result: true, dispatch: dispatchRes };
+    return {
+      ok: false,
+      exitCode: 2,
+      status: 'BLOCKED',
+      task_id: taskId,
+      role: 'worker-owner',
+      state: 'BLOCKED',
+      code: 'WORKER_BLOCKED',
+      attempts_consumed: consumedBefore,
+      max_attempts: retryPolicy.maxAttempts,
+      max_retries: retryPolicy.maxRetries,
+      error: summaryText,
+      dispatch: dispatchRes,
+    };
+  }
+
   if (!dispatchRes.ok) {
     return handleT0Failure(
       `WORKER_${String(dispatchRes.status || 'FAILED').toUpperCase()}`,
