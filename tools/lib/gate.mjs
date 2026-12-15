@@ -226,12 +226,15 @@ export function evaluateGate({
   receipt,
   repoDir = null,
   headSha = null,
+  verifierBaseDir = null,
   verifierPath = null,
   verifierRevision = null,
   diffText = null,
   diffBase = null,
   history = null,
   baseDir = process.cwd(),
+  owner = null,
+  ownerHistory = [],
   gateChangeApprovedBy = null,
 } = {}) {
   const contractViolations = validateContractForGate(contract);
@@ -283,8 +286,11 @@ export function evaluateGate({
     contract,
     repoDir,
     headSha,
+    verifierBaseDir: verifierBaseDir || (repoDir ? null : baseDir),
     verifierPath,
     verifierRevision,
+    owner,
+    ownerHistory,
   });
   if (!freshness.fresh) {
     return {
@@ -295,7 +301,15 @@ export function evaluateGate({
     };
   }
 
-  const contractOwners = new Set(resolveContractOwners(contract));
+  const contractOwners = new Set(
+    [
+      ...resolveContractOwners(contract),
+      typeof owner === 'string' && owner.trim() ? owner.trim() : null,
+      ...(Array.isArray(ownerHistory)
+        ? ownerHistory.map((o) => (typeof o === 'string' && o.trim() ? o.trim() : null))
+        : []),
+    ].filter(Boolean),
+  );
   const receiptActor = typeof receipt.actor === 'string' ? receipt.actor.trim() : '';
   const independentRequired =
     typeof contract.verification === 'object' && contract.verification?.independent_required === true;
