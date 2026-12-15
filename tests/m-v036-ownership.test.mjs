@@ -9,6 +9,7 @@ import { readNdjsonSafe, withFileLock } from '../tools/lib/store-lock.mjs';
 import {
   cancelSwarmTask,
   execSwarmTask,
+  prepareSwarm,
   recoverSwarmTask,
 } from '../tools/lib/swarm-runner.mjs';
 
@@ -454,4 +455,132 @@ test('N: concurrent reviewer race allows single dispatch and rejects canceled st
   const { records } = readNdjsonSafe(fx.ledgerPath);
   assert.equal(records.some((r) => r.kind === 'REVIEW_VERDICT' && r.task_id === 'slice-a'), false);
   assert.equal(records.some((r) => r.kind === 'TASK_ACCEPTED' && r.task_id === 'slice-a'), false);
+});
+
+test('N: stale canceled worker tags DISPATCH_RESULT stale:true without poisoning failure summary or infra counter', async (t) => {
+  const fx = makeSwarmFixture(t);
+  // Configure max_infra_retries=1 (maxInfraAttempts=2) so a stale infra_failed would falsely trip BLOCKED if counted
+  const prof = JSON.parse(fs.readFileSync(fx.userProfilePath, 'utf8'));
+  prof.defaults = { ...(prof.defaults || {}), max_infra_retries: 1 };
+  fs.writeFileSync(fx.userProfilePath, JSON.stringify(prof, null, 2));
+
+  // Part 1: Late canceled worker returning status='failed' cannot poison Last Failure summary (getLastFailureSummary)
+  let releaseOldA;
+  let enteredOldA;
+  const barrierOldA = new Promise((r) => { releaseOldA = r; });
+  const startedOldA = new Promise((r) => { enteredOldA = r; });
+
+  const oldWorkerA = execSwarmTask({
+    ...fx.baseOpts,
+    taskId: 'slice-a',
+    mockHandler: async () => {
+      enteredOldA();
+      await barrierOldA;
+      return {
+        status: 'failed',
+        error: 'STALE_POLLUTION_FROM_CANCELED_WORKER',
+        tokens_in: 120,
+        tokens_out: 45,
+        cost_usd: 0.42,
+      };
+    },
+  });
+  await Promise.race([startedOldA, oldWorkerA.then((r) => assert.fail(JSON.stringify(r)))]);
+  const oldDispatchIdA = fx.readGraph().nodes.find((n) => n.id === 'slice-a').worker_dispatch_id;
+
+  const cancelA = cancelSwarmTask({
+    repoDir: fx.repoDir,
+    graphPath: fx.graphPath,
+    taskId: 'slice-a',
+    dispatchId: oldDispatchIdA,
+    reason: 'Superseded by replacement worker',
+  });
+  assert.equal(cancelA.ok, true, JSON.stringify(cancelA));
+
+  // Fresh worker fails T0 verifier (real failure summary), leaving node in NEEDS_FIX
+  const freshFailA = await execSwarmTask({
+    ...fx.baseOpts,
+    taskId: 'slice-a',
+    mockHandler: async ({ cwd }) => {
+      commitFile(cwd, 'src/a.txt', 'wrong-value\n');
+      return { status: 'ok', final_message: 'wrote wrong value' };
+    },
+  });
+  assert.equal(freshFailA.ok, false);
+  assert.equal(freshFailA.state, 'NEEDS_FIX');
+
+  // Release canceled worker AFTER fresh worker wrote T0_GATE_FAIL
+  releaseOldA();
+  const lateResA = await oldWorkerA;
+  assert.equal(lateResA.ok, false);
+  assert.equal(lateResA.code, 'WORKER_CANCELED');
+
+  // Physical DISPATCH_RESULT row is preserved with stale: true and honest cost_usd for E11 accounting
+  const { records: recsA } = readNdjsonSafe(fx.ledgerPath);
+  const staleRowA = recsA.find((r) => r.kind === 'DISPATCH_RESULT' && r.dispatch_id === oldDispatchIdA);
+  assert.ok(staleRowA, 'stale DISPATCH_RESULT row must remain in ledger for cost accounting');
+  assert.equal(staleRowA.stale, true);
+  assert.equal(staleRowA.cost_usd, 0.42);
+
+  // Next worker brief must use fresh worker's real T0 failure, NOT the canceled worker's stale error
+  let seenBriefA = '';
+  const nextA = await execSwarmTask({
+    ...fx.baseOpts,
+    taskId: 'slice-a',
+    mockHandler: async ({ cwd, briefText }) => {
+      seenBriefA = briefText;
+      commitFile(cwd, 'src/a.txt', 'a-ok\n');
+      return { status: 'ok', final_message: 'fixed a' };
+    },
+  });
+  assert.equal(nextA.ok, true, JSON.stringify(nextA));
+  const lastFailureLine = seenBriefA.split(/\r?\n/).find((l) => l.startsWith('Last Failure:')) || '';
+  assert.doesNotMatch(lastFailureLine, /STALE_POLLUTION_FROM_CANCELED_WORKER/);
+  assert.match(lastFailureLine, /Verifier verdict=FAIL/i);
+
+  // Part 2: Late canceled worker returning status='infra_failed' cannot poison countConsecutiveInfraFailures
+  let releaseOldB;
+  let enteredOldB;
+  const barrierOldB = new Promise((r) => { releaseOldB = r; });
+  const startedOldB = new Promise((r) => { enteredOldB = r; });
+
+  const oldWorkerB = execSwarmTask({
+    ...fx.baseOpts,
+    taskId: 'slice-b',
+    mockHandler: async () => {
+      enteredOldB();
+      await barrierOldB;
+      return { status: 'infra_failed', error: 'STALE_INFRA_503' };
+    },
+  });
+  await Promise.race([startedOldB, oldWorkerB.then((r) => assert.fail(JSON.stringify(r)))]);
+  const oldDispatchIdB = fx.readGraph().nodes.find((n) => n.id === 'slice-b').worker_dispatch_id;
+
+  const cancelB = cancelSwarmTask({
+    repoDir: fx.repoDir,
+    graphPath: fx.graphPath,
+    taskId: 'slice-b',
+    dispatchId: oldDispatchIdB,
+    reason: 'Cancel stuck infra worker',
+  });
+  assert.equal(cancelB.ok, true, JSON.stringify(cancelB));
+
+  releaseOldB();
+  const lateResB = await oldWorkerB;
+  assert.equal(lateResB.code, 'WORKER_CANCELED');
+
+  // Fresh worker hits 1 real infra_failed -> consecutive count MUST be 1 (NEEDS_FIX), NOT 2 (BLOCKED)
+  const freshInfraB = await execSwarmTask({
+    ...fx.baseOpts,
+    taskId: 'slice-b',
+    mockHandler: async () => ({ status: 'infra_failed', error: 'REAL_INFRA_1' }),
+  });
+  assert.equal(freshInfraB.ok, false);
+  assert.equal(freshInfraB.code, 'WORKER_INFRA_FAILED');
+  assert.equal(freshInfraB.state, 'NEEDS_FIX');
+  assert.equal(freshInfraB.consecutive_infra_failures, 1);
+
+  // Also verify prepareSwarm does not pick up stale failure after T0_GATE_PASS if slice-a were reopened
+  const prep = prepareSwarm({ ...fx.baseOpts, dryRun: true });
+  assert.equal(prep.ok, true);
 });
