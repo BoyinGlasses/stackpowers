@@ -11,6 +11,7 @@ import {
   execSwarmTask,
   prepareSwarm,
   recoverSwarmTask,
+  runSwarm,
 } from '../tools/lib/swarm-runner.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -660,4 +661,71 @@ test('N: cancelSwarmTask rejects --dispatch-id on claimless dry-run and never cl
   assert.equal(liveAfter.pid, sleeper.pid);
   // Process must still be alive (signal 0 succeeds)
   assert.doesNotThrow(() => process.kill(sleeper.pid, 0));
+});
+
+test('N: runSwarm wave stale recovery clears dead VERIFYING reviewer claim so fresh review can proceed', async (t) => {
+  const fx = makeSwarmFixture(t);
+  const w = await execSwarmTask({
+    ...fx.baseOpts,
+    taskId: 'slice-a',
+    mockHandler: async ({ cwd }) => {
+      commitFile(cwd, 'src/a.txt', 'a-ok\n');
+      return { status: 'ok', final_message: 'worker ready for review' };
+    },
+  });
+  assert.equal(w.ok, true, JSON.stringify(w));
+  assert.equal(w.state, 'VERIFYING');
+
+  // Obtain a genuinely dead PID via an immediately exiting child process
+  const deadChild = spawnSync(process.execPath, ['-e', 'process.exit(0)'], { encoding: 'utf8' });
+  assert.equal(deadChild.status, 0);
+  const deadPid = deadChild.pid;
+
+  // Simulate a reviewer that crashed mid-VERIFYING leaving reviewer_dispatch_id + reviewer_claim with dead owner_pid
+  const deadRevId = 'dsp-slice-a-rev-dead';
+  const g = fx.readGraph();
+  const aNode = g.nodes.find((n) => n.id === 'slice-a');
+  aNode.reviewer_dispatch_id = deadRevId;
+  aNode.reviewer_claim = {
+    dispatch_id: deadRevId,
+    owner_pid: deadPid,
+    actor: 'auditor',
+    claimed_at: new Date().toISOString(),
+  };
+  // Mark slice-b BLOCKED so runSwarm exits cleanly after wave recovery without launching unrelated work
+  g.nodes.find((n) => n.id === 'slice-b').state = 'BLOCKED';
+  fs.writeFileSync(fx.graphPath, JSON.stringify(g, null, 2));
+  fs.mkdirSync(fx.liveDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(fx.liveDir, 'slice-a.json'),
+    `${JSON.stringify({ task_id: 'slice-a', dispatch_id: deadRevId, status: 'running', pid: deadPid }, null, 2)}\n`,
+    'utf8',
+  );
+
+  // Run swarm wave -> must detect and recover the dead VERIFYING reviewer claim
+  await runSwarm({
+    ...fx.baseOpts,
+    maxRounds: 1,
+    noPilot: true,
+    mockHandler: async () => ({ status: 'ok' }),
+  });
+
+  const recoveredNode = fx.readGraph().nodes.find((n) => n.id === 'slice-a');
+  assert.equal(recoveredNode.state, 'VERIFYING');
+  assert.equal(recoveredNode.reviewer_dispatch_id, undefined);
+  assert.equal(recoveredNode.reviewer_claim, undefined);
+
+  const liveAfter = JSON.parse(fs.readFileSync(path.join(fx.liveDir, 'slice-a.json'), 'utf8'));
+  assert.equal(liveAfter.status, 'crashed');
+  assert.equal(liveAfter.last_event, 'stale_recovered');
+
+  // Fresh reviewer can now claim and accept slice-a cleanly
+  const revOk = await execSwarmTask({
+    ...fx.baseOpts,
+    taskId: 'slice-a',
+    role: 'reviewer',
+    mockHandler: async () => ({ status: 'ok', final_message: 'VERDICT: PASS' }),
+  });
+  assert.equal(revOk.ok, true, JSON.stringify(revOk));
+  assert.equal(revOk.state, 'ACCEPTED');
 });
