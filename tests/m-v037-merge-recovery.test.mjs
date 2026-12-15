@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { execSwarmTask, mergeSwarm, runSwarm } from '../tools/lib/swarm-runner.mjs';
 import { reconcileGraph, transitionTask } from '../tools/lib/task-graph.mjs';
-import { postMergeAudit } from '../tools/lib/integration.mjs';
+import { isMergedViaNonFirstParent, postMergeAudit } from '../tools/lib/integration.mjs';
 import { readNdjsonSafe } from '../tools/lib/store-lock.mjs';
 
 function git(cwd, ...args) {
@@ -514,4 +514,87 @@ test('Combined P + Q + R: 3-slice fixture with input_dependencies, mid-merge cra
   assert.equal(afterDeleteRec.reconciled, false);
   assert.ok(afterDeleteRec.drifts.some((d) => d.id === 'slice-c' && d.code === 'EVIDENCE_INVALID'));
   assert.equal(mergeSwarm({ repoDir, graphPath, authority: 'merged', userProfilePath, dryRun: true }).code, 'MERGED_EVIDENCE_INVALID');
+});
+
+test('R (B3 & octopus hardening): fast-forward + subsequent merge, unset base_sha fast-forward, and octopus merge with external parent all fail closed preserving worktrees', async (t) => {
+  const { repoDir, wtRoot, graphPath, userProfilePath, mockHandler } = makeRecoveryFixture(t, {
+    graphId: 'r037-b3-hardening',
+    withInputDepsOnC: false,
+  });
+  const g0 = JSON.parse(fs.readFileSync(graphPath, 'utf8'));
+  g0.nodes = g0.nodes.slice(0, 2);
+  fs.writeFileSync(graphPath, JSON.stringify(g0, null, 2));
+
+  const runRes = await runSwarm({
+    repoDir,
+    graphPath,
+    userProfilePath,
+    worktreeRoot: wtRoot,
+    maxConcurrency: 2,
+    noPilot: true,
+    mockHandler,
+  });
+  assert.equal(runRes.ok, true, JSON.stringify(runRes));
+
+  const snap = JSON.parse(fs.readFileSync(graphPath, 'utf8'));
+  const nodeA = snap.nodes[0];
+  const nodeB = snap.nodes[1];
+  const shaA = git(repoDir, 'rev-parse', nodeA.branch);
+  const mainInit = git(repoDir, 'rev-parse', 'main');
+
+  // Case B3(a): fast-forward main to A, then branch+merge side-off-a via --no-ff (P1=A, P2=side).
+  // A is already on first-parent line -> isMergedViaNonFirstParent MUST be false!
+  git(repoDir, 'checkout', 'main');
+  git(repoDir, 'merge', '--ff-only', nodeA.branch);
+  git(repoDir, 'checkout', '-qb', 'side-off-a', 'main');
+  fs.writeFileSync(path.join(repoDir, 'side.txt'), 'side branch\n');
+  git(repoDir, 'add', 'side.txt');
+  git(repoDir, 'commit', '-q', '-m', 'chore: side branch');
+  git(repoDir, 'checkout', 'main');
+  git(repoDir, 'merge', '--no-ff', '--no-edit', 'side-off-a');
+  const mainAfterSide = git(repoDir, 'rev-parse', 'main');
+
+  assert.equal(isMergedViaNonFirstParent(repoDir, shaA, mainAfterSide), false);
+  const recSide = reconcileGraph(snap, { repoDir });
+  assert.equal(recSide.reconciled, false);
+  assert.ok(recSide.drifts.some((d) => d.id === 'slice-a' && d.code === 'MERGE_STATE_DRIFT' && d.certain_merge_parent === false));
+
+  const blockedSide = mergeSwarm({ repoDir, graphPath, authority: 'merged', userProfilePath });
+  assert.equal(blockedSide.ok, false);
+  assert.equal(blockedSide.code, 'MERGE_RECOVERY_UNCERTAIN');
+  assert.equal(fs.existsSync(nodeA.worktree), true);
+
+  // Case B3(b): omit optional node.base_sha and fast-forward main to A -> MUST NOT no-op merge or delete worktree!
+  git(repoDir, 'reset', '--hard', mainInit);
+  git(repoDir, 'merge', '--ff-only', nodeA.branch);
+  const noBaseGraph = JSON.parse(fs.readFileSync(graphPath, 'utf8'));
+  delete noBaseGraph.nodes[0].base_sha;
+  fs.writeFileSync(graphPath, JSON.stringify(noBaseGraph, null, 2));
+
+  const recNoBase = reconcileGraph(noBaseGraph, { repoDir });
+  assert.equal(recNoBase.reconciled, false);
+  assert.ok(recNoBase.drifts.some((d) => d.id === 'slice-a' && d.code === 'MERGE_STATE_DRIFT' && d.certain_merge_parent === false));
+
+  const blockedNoBase = mergeSwarm({ repoDir, graphPath, authority: 'merged', userProfilePath });
+  assert.equal(blockedNoBase.ok, false);
+  assert.equal(blockedNoBase.code, 'MERGE_RECOVERY_UNCERTAIN');
+  assert.equal(blockedNoBase.worktree_preserved, true);
+  assert.equal(fs.existsSync(nodeA.worktree), true, 'Worktree must be preserved when base_sha is omitted on ff');
+  assert.equal(JSON.parse(fs.readFileSync(graphPath, 'utf8')).nodes[0].state, 'ACCEPTED');
+
+  // Case B3 (octopus hardening): octopus merge combining slice-a + unverified ext-branch MUST NOT waive trunk drift for slice-b
+  fs.writeFileSync(graphPath, JSON.stringify(snap, null, 2));
+  git(repoDir, 'reset', '--hard', mainInit);
+  git(repoDir, 'checkout', '-qb', 'ext-branch', mainInit);
+  fs.writeFileSync(path.join(repoDir, 'external.txt'), 'external\n');
+  git(repoDir, 'add', 'external.txt');
+  git(repoDir, 'commit', '-q', '-m', 'chore: external branch');
+  git(repoDir, 'checkout', 'main');
+  git(repoDir, 'merge', '--no-ff', '--no-edit', nodeA.branch, 'ext-branch');
+
+  const blockedOctopus = mergeSwarm({ repoDir, graphPath, authority: 'merged', userProfilePath });
+  assert.equal(blockedOctopus.ok, false);
+  assert.equal(blockedOctopus.code, 'SHIP_STACK_BLOCKED');
+  assert.equal(blockedOctopus.ship_stack.blocked_at, 'slice-b');
+  assert.equal(fs.existsSync(nodeB.worktree), true);
 });
