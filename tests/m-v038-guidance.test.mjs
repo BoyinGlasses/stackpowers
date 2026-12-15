@@ -428,7 +428,138 @@ test('S (E22/E23): corrected CLI examples in docs/integrations/playbooks/skills/
   assert.equal(ge.status, 1, ge.stdout + ge.stderr);
   assert.equal(ge.json?.action_required, 'attack-the-premise');
 
-  // 7. skills/finish-work/SKILL.md & playbooks/route-pr-finishing.md -> integration audit with --repo and --trunk
+  // 7. skills/finish-work/SKILL.md & playbooks/route-pr-finishing.md -> integration check, babysit, and audit require --repo
+  const shipContractPath = path.join(tmpDir, 'ship-contract.json');
+  fs.writeFileSync(
+    shipContractPath,
+    JSON.stringify(
+      {
+        id: 'calc-ship',
+        revision: 1,
+        intent: 'Prepare calc fix PR for merge',
+        goal: 'Verify add fix and prepare PR for merge',
+        non_goals: ['Extra math modules'],
+        invariants: ['add(2, 3) === 5'],
+        acceptance: ['verify/check.mjs exits 0'],
+        verification: { strategy: 'cli', driver: 'node verify/check.mjs', independent_required: false },
+        scope: { allowed_paths: ['src/calc.mjs'], forbidden_abstractions: [] },
+        endpoint: 'merge-ready',
+        authority: { allow_write: true, allow_merge: false, allow_deploy: false, allow_gate_change: false, owner: 'w1' },
+        budget: { max_retries: 2, stop_on_blocked: true },
+        owner: 'w1',
+      },
+      null,
+      2,
+    ),
+    'utf8',
+  );
+  const passReceiptPath = path.join(tmpDir, 'pass-receipt.json');
+  const passReceiptRes = runSp(
+    [
+      'evidence',
+      'create',
+      '--contract-id',
+      'calc-ship',
+      '--contract-revision',
+      '1',
+      '--repo',
+      repoDir,
+      '--verifier-id',
+      'calc-check',
+      '--verifier-path',
+      path.join(repoDir, 'verify', 'check.mjs'),
+      '--scenario',
+      'add-sum',
+      '--command',
+      'node verify/check.mjs',
+      '--exit-status',
+      '0',
+      '--expected',
+      '5',
+      '--observed',
+      '5',
+      '--artifacts',
+      logPath,
+      '--verdict',
+      'PASS',
+      '--actor',
+      'verifier-1',
+      '--base-dir',
+      tmpDir,
+      '--out',
+      passReceiptPath,
+      '--json',
+    ],
+    repoDir,
+  );
+  assert.equal(passReceiptRes.status, 0, passReceiptRes.stdout + passReceiptRes.stderr);
+
+  const ciPassPath = path.join(tmpDir, 'ci-pass.json');
+  fs.writeFileSync(
+    ciPassPath,
+    JSON.stringify(
+      {
+        status: 'passing',
+        head_sha: headSha,
+        checks: [{ name: 'unit', status: 'pass' }],
+      },
+      null,
+      2,
+    ),
+    'utf8',
+  );
+
+  for (const sub of ['check', 'babysit']) {
+    const withRepo = runSp(
+      [
+        'integration',
+        sub,
+        '--repo',
+        repoDir,
+        '--trunk',
+        'main',
+        '--endpoint',
+        'merge-ready',
+        '--ci',
+        ciPassPath,
+        '--contract',
+        shipContractPath,
+        '--receipt',
+        passReceiptPath,
+        '--base-dir',
+        tmpDir,
+        '--json',
+      ],
+      repoDir,
+    );
+    assert.equal(withRepo.status, 0, `integration ${sub} with --repo: ${withRepo.stdout + withRepo.stderr}`);
+    assert.equal(withRepo.json?.ready, true);
+    assert.equal(withRepo.json?.status, 'READY');
+
+    const withoutRepo = runSp(
+      [
+        'integration',
+        sub,
+        '--trunk',
+        'main',
+        '--endpoint',
+        'merge-ready',
+        '--ci',
+        ciPassPath,
+        '--contract',
+        shipContractPath,
+        '--receipt',
+        passReceiptPath,
+        '--base-dir',
+        tmpDir,
+        '--json',
+      ],
+      repoDir,
+    );
+    assert.notEqual(withoutRepo.status, 0, `integration ${sub} without --repo must not pass`);
+    assert.equal(withoutRepo.json?.ready, false);
+  }
+
   const audit = runSp(
     ['integration', 'audit', '--repo', repoDir, '--trunk', 'main', '--merge-sha', headSha, '--json'],
     repoDir,
@@ -445,6 +576,8 @@ test('S (E22/E23): corrected CLI examples in docs/integrations/playbooks/skills/
     ['playbooks/route-verifier-maintenance.md', /verify run --driver <path> --negative-control <path>/, /verify run --negative-control`/],
     ['lenses/scope-integrity.md', /scope review --contract <path> --repo <dir> --json/, /scope review --json/],
     ['skills/execute-work/SKILL.md', /gate evaluate --contract <path> --receipt <path> --history <path>/, /gate evaluate --history <path>/],
+    ['skills/finish-work/SKILL.md', /integration babysit --repo <dir> \[--pr <num\|url>\]/, /integration babysit \[--pr/],
+    ['skills/finish-work/SKILL.md', /integration check --repo <dir> \[--pr <num\|url>\] \[--smart-rebase\]/, /integration check \[--pr/],
     ['skills/finish-work/SKILL.md', /integration audit --repo <dir> --trunk <ref> --merge-sha <sha>/, /integration audit --merge-sha <sha>/],
     ['playbooks/route-pr-finishing.md', /integration audit --repo <dir> --trunk <ref> --merge-sha <sha>/, /integration audit --merge-sha <sha>/],
     ['docs/host-compatibility.md', /route-preflight --prompt "<task>" --host cursor/, /route-preflight --host cursor/],
