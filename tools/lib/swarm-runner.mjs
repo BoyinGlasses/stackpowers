@@ -555,6 +555,112 @@ function moveWorker(claim, to, reason, evidenceRef = null, { productAttempts = u
   return { ok: true };
 }
 
+function ownsReviewerClaim(node, claim) {
+  return (
+    node?.state === 'VERIFYING' &&
+    node.reviewer_dispatch_id === claim.id &&
+    node.evidence_ref === claim.evidenceRef
+  );
+}
+
+function claimReviewer(claim) {
+  const { graphPath, graphId, taskId, actor, id, evidenceRef } = claim;
+  try {
+    updateJsonAtomicSync(graphPath, (latest) => {
+      const current = latest.nodes?.find((n) => n && n.id === taskId);
+      if (
+        latest.graph_id !== graphId ||
+        !current ||
+        current.state !== 'VERIFYING' ||
+        current.evidence_ref !== evidenceRef ||
+        isNonEmptyString(current.reviewer_dispatch_id) ||
+        current.reviewer_claim
+      ) {
+        throw new Error('Reviewer claim is busy or task state changed');
+      }
+      const nowIso = new Date().toISOString();
+      current.reviewer_dispatch_id = id;
+      current.reviewer_claim = {
+        dispatch_id: id,
+        owner_pid: process.pid,
+        actor,
+        claimed_at: nowIso,
+      };
+      current.updated_at = nowIso;
+      latest.updated_at = nowIso;
+      return latest;
+    });
+  } catch (err) {
+    return claimBlocked(taskId, err.message, { code: 'REVIEWER_CLAIM_BLOCKED' });
+  }
+  return { ok: true };
+}
+
+function releaseReviewerClaim(claim) {
+  const { graphPath, graphId, taskId } = claim;
+  try {
+    updateJsonAtomicSync(graphPath, (latest) => {
+      const current = latest.nodes?.find((n) => n && n.id === taskId);
+      if (latest.graph_id !== graphId || !ownsReviewerClaim(current, claim)) {
+        return latest;
+      }
+      delete current.reviewer_dispatch_id;
+      delete current.reviewer_claim;
+      current.updated_at = new Date().toISOString();
+      latest.updated_at = current.updated_at;
+      return latest;
+    });
+  } catch {
+    // ignore release errors if graph already moved on
+  }
+}
+
+function finishReviewer(claim, { to, wtPath, contract, receipt, reason }) {
+  const { graphPath, graphId, repoDir, taskId, actor } = claim;
+  let transition;
+  try {
+    updateJsonAtomicSync(graphPath, (latest) => {
+      const current = latest.nodes?.find((n) => n && n.id === taskId);
+      if (latest.graph_id !== graphId || !ownsReviewerClaim(current, claim)) {
+        throw new Error('Reviewer result is stale; claim was canceled or superseded');
+      }
+      transition = transitionTask({
+        graph: latest,
+        dryRun: true,
+        id: taskId,
+        to,
+        owner: current.owner,
+        branch: current.branch,
+        worktree: wtPath,
+        evidenceRef: current.evidence_ref,
+        contract,
+        receipt,
+        repoDir,
+        reason,
+      });
+      if (!transition.ok) throw new Error(transition.error);
+      delete transition.node.reviewer_dispatch_id;
+      delete transition.node.reviewer_claim;
+      return transition.graph;
+    });
+  } catch (err) {
+    const stale = /stale|canceled|superseded/i.test(err.message);
+    return stale
+      ? claimBlocked(taskId, err.message, { code: 'REVIEWER_CLAIM_BLOCKED', stale_result: true })
+      : { ok: false, exitCode: 1, task_id: taskId, error: err.message, transition };
+  }
+  appendDecisionLog({
+    repoDir,
+    graphPath,
+    graphId,
+    taskId,
+    actor,
+    action: `TRANSITION_${transition.previous_state}_TO_${to}`,
+    detail: reason,
+  });
+  return { ok: true, transition };
+}
+
 export function recoverSwarmTask({
   repoDir,
   graphPath = null,
@@ -1188,30 +1294,66 @@ export async function execSwarmTask({
     const attempt = countTaskAttempts(ledgerPath, taskId, 'reviewer') + 1;
     const reviewBrief = buildReviewerBriefText({ taskId, node, contract, wtPath, receipt });
     const briefPath = path.join(briefsDir, `${taskId}-review-a${attempt}.md`);
-    if (!dryRun) writeFileAtomicSync(briefPath, reviewBrief);
-
-    const dispatchRes = await executeDispatch({
+    const reviewClaim = {
+      id: `dsp-${taskId}-rev-a${attempt}-${crypto.randomBytes(8).toString('hex')}`,
+      graphPath: absGraph,
       graphId: graph.graph_id,
+      repoDir: absRepo,
       taskId,
-      role: 'reviewer',
-      tier: effectiveTier,
-      actorId: actorRes.actor_id,
-      actor: actorRes.actor,
-      cwd: wtPath,
-      briefPath,
-      briefText: reviewBrief,
-      ledgerPath: dryRun ? null : ledgerPath,
-      liveStatusPath: dryRun ? null : path.join(liveDir, `${taskId}.json`),
-      attempt,
-      attemptKind: attempt > 1 ? 'retry' : 'primary',
-      mockHandler,
-      allowUnverifiedReadOnly,
-      dryRun,
-      capabilities,
-    });
+      actor: actorRes.actor_id,
+      evidenceRef: node.evidence_ref,
+    };
+    const readReviewNode = () => JSON.parse(fs.readFileSync(absGraph, 'utf8')).nodes.find((n) => n.id === taskId);
+
+    if (!dryRun) {
+      const claimed = claimReviewer(reviewClaim);
+      if (!claimed.ok) return claimed;
+      try {
+        writeFileAtomicSync(briefPath, reviewBrief);
+      } catch (err) {
+        releaseReviewerClaim(reviewClaim);
+        return claimBlocked(taskId, err.message, { code: 'REVIEWER_CLAIM_BLOCKED' });
+      }
+    }
+
+    let dispatchRes;
+    try {
+      dispatchRes = await executeDispatch({
+        dispatchId: reviewClaim.id,
+        graphId: graph.graph_id,
+        taskId,
+        role: 'reviewer',
+        tier: effectiveTier,
+        actorId: actorRes.actor_id,
+        actor: actorRes.actor,
+        cwd: wtPath,
+        briefPath,
+        briefText: reviewBrief,
+        ledgerPath: dryRun ? null : ledgerPath,
+        liveStatusPath: dryRun ? null : path.join(liveDir, `${taskId}.json`),
+        attempt,
+        attemptKind: attempt > 1 ? 'retry' : 'primary',
+        mockHandler,
+        allowUnverifiedReadOnly,
+        dryRun,
+        capabilities,
+        shouldContinue: dryRun ? null : () => ownsReviewerClaim(readReviewNode(), reviewClaim),
+      });
+    } catch (err) {
+      if (!dryRun) releaseReviewerClaim(reviewClaim);
+      throw err;
+    }
 
     if (dryRun) {
       return { ok: true, dry_run: true, task_id: taskId, role: 'reviewer', dispatch: dispatchRes };
+    }
+
+    if (!ownsReviewerClaim(readReviewNode(), reviewClaim)) {
+      return claimBlocked(taskId, 'Reviewer result is stale; claim was canceled or superseded', {
+        code: 'REVIEWER_CLAIM_BLOCKED',
+        stale_result: true,
+        dispatch: dispatchRes,
+      });
     }
 
     const parsedVerdict = dispatchRes.ok
@@ -1222,40 +1364,40 @@ export async function execSwarmTask({
       parsedVerdict.verdict === 'FAIL'
         ? buildNormalizedPremise('review', 'REVIEW_FAIL', parsedVerdict.blockers?.[0] || parsedVerdict.summary)
         : null;
-
-    recordDispatchEvent(ledgerPath, {
-      kind: 'REVIEW_VERDICT',
-      graph_id: graph.graph_id,
-      task_id: taskId,
-      dispatch_id: dispatchRes.dispatch_id,
-      role: 'reviewer',
-      tier: effectiveTier,
-      actor: actorRes.actor_id,
-      harness: actorRes.actor.harness,
-      summary:
-        parsedVerdict.verdict === 'FAIL' && Array.isArray(parsedVerdict.blockers) && parsedVerdict.blockers.length > 0
-          ? `${parsedVerdict.summary} | Blockers: ${parsedVerdict.blockers.join('; ')}`.slice(0, 600)
-          : parsedVerdict.summary,
-      failure_premise: failurePremise,
-      refs: { verdict: parsedVerdict.verdict, blockers: parsedVerdict.blockers },
-    });
+    const formattedSummary =
+      parsedVerdict.verdict === 'FAIL' && Array.isArray(parsedVerdict.blockers) && parsedVerdict.blockers.length > 0
+        ? `${parsedVerdict.summary} | Blockers: ${parsedVerdict.blockers.join('; ')}`.slice(0, 600)
+        : parsedVerdict.summary;
+    const recordReviewVerdict = () => {
+      recordDispatchEvent(ledgerPath, {
+        kind: 'REVIEW_VERDICT',
+        graph_id: graph.graph_id,
+        task_id: taskId,
+        dispatch_id: dispatchRes.dispatch_id,
+        role: 'reviewer',
+        tier: effectiveTier,
+        actor: actorRes.actor_id,
+        harness: actorRes.actor.harness,
+        summary: formattedSummary,
+        failure_premise: failurePremise,
+        refs: { verdict: parsedVerdict.verdict, blockers: parsedVerdict.blockers },
+      });
+    };
 
     if (parsedVerdict.verdict === 'PASS') {
-      const trans = transitionTask({
-        graphPath: absGraph,
-        id: taskId,
+      const done = finishReviewer(reviewClaim, {
         to: 'ACCEPTED',
-        owner: node.owner,
-        branch: node.branch,
-        worktree: wtPath,
-        evidenceRef: node.evidence_ref,
+        wtPath,
         contract,
         receipt,
-        repoDir: absRepo,
         reason: `Independent review PASS by ${actorRes.actor_id}`,
       });
-      if (!trans.ok) return { ok: false, exitCode: 1, task_id: taskId, error: trans.error, transition: trans };
+      if (!done.ok) {
+        if (!done.stale_result) releaseReviewerClaim(reviewClaim);
+        return { ...done, dispatch: dispatchRes };
+      }
 
+      recordReviewVerdict();
       recordDispatchEvent(ledgerPath, {
         kind: 'TASK_ACCEPTED',
         graph_id: graph.graph_id,
@@ -1279,9 +1421,24 @@ export async function execSwarmTask({
     }
 
     if (parsedVerdict.verdict === 'FAIL') {
-      const history = extractTaskFailureHistory(ledgerPath, taskId);
-      const premiseRes = checkPremiseLoop(history);
+      const candidateHistory = [
+        ...extractTaskFailureHistory(ledgerPath, taskId),
+        { gate: 'review', premise: failurePremise, verdict: 'FAIL' },
+      ];
+      const premiseRes = checkPremiseLoop(candidateHistory);
       const targetState = premiseRes.blocked ? 'NEEDS_DECISION' : 'NEEDS_FIX';
+      const done = finishReviewer(reviewClaim, {
+        to: targetState,
+        wtPath,
+        contract,
+        receipt: null,
+        reason: premiseRes.blocked ? premiseRes.message : `Reviewer FAIL: ${parsedVerdict.summary}`,
+      });
+      if (!done.ok) {
+        if (!done.stale_result) releaseReviewerClaim(reviewClaim);
+        return { ...done, dispatch: dispatchRes };
+      }
+      recordReviewVerdict();
       if (premiseRes.blocked) {
         recordDispatchEvent(ledgerPath, {
           kind: 'PREMISE_BREAKER_TRIPPED',
@@ -1294,16 +1451,6 @@ export async function execSwarmTask({
           failure_premise: premiseRes.premise,
         });
       }
-      transitionTask({
-        graphPath: absGraph,
-        id: taskId,
-        to: targetState,
-        owner: node.owner,
-        branch: node.branch,
-        worktree: wtPath,
-        repoDir: absRepo,
-        reason: premiseRes.blocked ? premiseRes.message : `Reviewer FAIL: ${parsedVerdict.summary}`,
-      });
       return {
         ok: false,
         exitCode: 1,
@@ -1312,25 +1459,24 @@ export async function execSwarmTask({
         state: targetState,
         verdict: 'FAIL',
         premise_breaker: premiseRes,
-        summary:
-        parsedVerdict.verdict === 'FAIL' && Array.isArray(parsedVerdict.blockers) && parsedVerdict.blockers.length > 0
-          ? `${parsedVerdict.summary} | Blockers: ${parsedVerdict.blockers.join('; ')}`.slice(0, 600)
-          : parsedVerdict.summary,
+        summary: formattedSummary,
         dispatch: dispatchRes,
       };
     }
 
     // INCONCLUSIVE or BLOCKED -> NEEDS_DECISION (never PASS!)
-    transitionTask({
-      graphPath: absGraph,
-      id: taskId,
+    const done = finishReviewer(reviewClaim, {
       to: 'NEEDS_DECISION',
-      owner: node.owner,
-      branch: node.branch,
-      worktree: wtPath,
-      repoDir: absRepo,
+      wtPath,
+      contract,
+      receipt: null,
       reason: `Reviewer returned ${parsedVerdict.verdict}: ${parsedVerdict.summary}`,
     });
+    if (!done.ok) {
+      if (!done.stale_result) releaseReviewerClaim(reviewClaim);
+      return { ...done, dispatch: dispatchRes };
+    }
+    recordReviewVerdict();
     return {
       ok: false,
       exitCode: 2,
@@ -1338,10 +1484,7 @@ export async function execSwarmTask({
       role: 'reviewer',
       state: 'NEEDS_DECISION',
       verdict: parsedVerdict.verdict,
-      summary:
-        parsedVerdict.verdict === 'FAIL' && Array.isArray(parsedVerdict.blockers) && parsedVerdict.blockers.length > 0
-          ? `${parsedVerdict.summary} | Blockers: ${parsedVerdict.blockers.join('; ')}`.slice(0, 600)
-          : parsedVerdict.summary,
+      summary: formattedSummary,
       dispatch: dispatchRes,
     };
   }
@@ -1436,6 +1579,7 @@ export async function execSwarmTask({
     allowUnverifiedReadOnly,
     dryRun: false,
     capabilities,
+    shouldContinue: () => ownsClaim(readClaim(), claim),
   });
 
   // If orchestrator canceled/steered this dispatch while in flight, abort cleanly without overwriting state or tripping E03!
@@ -1445,27 +1589,46 @@ export async function execSwarmTask({
       r &&
       r.task_id === taskId &&
       r.kind === 'WORKER_CANCELED' &&
-      (r.refs?.dispatch_id === dispatchRes.dispatch_id ||
-        (!r.refs?.dispatch_id && Number(r.seq || 0) > 0 && postRecords.findLastIndex((x) => x?.dispatch_id === dispatchRes.dispatch_id && x?.kind === 'DISPATCH_STARTED') < postRecords.indexOf(r))),
+      (r.refs?.dispatch_id === claim.id ||
+        r.refs?.dispatch_id === dispatchRes.dispatch_id ||
+        (!r.refs?.dispatch_id && Number(r.seq || 0) > 0 && postRecords.findLastIndex((x) => x?.dispatch_id === claim.id && x?.kind === 'DISPATCH_STARTED') < postRecords.indexOf(r))),
   );
+  const currentAfterDispatch = readClaim();
   if (wasCanceled) {
     return {
       ok: false,
       exitCode: 1,
       task_id: taskId,
       role: 'worker-owner',
-      state: 'NEEDS_FIX',
+      state: currentAfterDispatch?.state || 'NEEDS_FIX',
       code: 'WORKER_CANCELED',
+      stale_result: !ownsClaim(currentAfterDispatch, claim),
       error: 'Worker dispatch was canceled or steered by orchestrator',
       dispatch: dispatchRes,
     };
   }
 
-  if (!ownsClaim(readClaim(), claim)) return claimBlocked(taskId);
+  if (!ownsClaim(currentAfterDispatch, claim)) {
+    return claimBlocked(taskId, 'Worker result is stale; claim was superseded or recovered', {
+      stale_result: true,
+      dispatch: dispatchRes,
+    });
+  }
 
   // Fail helper routing through gate.mjs:checkPremiseLoop (E03)
+  // Commit the atomic graph transition BEFORE writing failure events so stale workers never pollute the ledger.
   const handleT0Failure = (errorCode, summaryText) => {
     const premise = buildNormalizedPremise('t0-gate', errorCode, summaryText);
+    const candidateHistory = [
+      ...extractTaskFailureHistory(ledgerPath, taskId),
+      { gate: 't0-gate', premise, verdict: 'FAIL' },
+    ];
+    const premiseRes = checkPremiseLoop(candidateHistory);
+    const nextState = premiseRes.blocked ? 'NEEDS_DECISION' : 'NEEDS_FIX';
+
+    const failed = moveWorker(claim, nextState, premiseRes.blocked ? premiseRes.message : `${errorCode}: ${summaryText}`);
+    if (!failed.ok) return { ...failed, stale_result: true, dispatch: dispatchRes };
+
     recordDispatchEvent(ledgerPath, {
       kind: 'T0_GATE_FAIL',
       graph_id: graph.graph_id,
@@ -1480,9 +1643,6 @@ export async function execSwarmTask({
       refs: { code: errorCode },
     });
 
-    const history = extractTaskFailureHistory(ledgerPath, taskId);
-    const premiseRes = checkPremiseLoop(history);
-    const nextState = premiseRes.blocked ? 'NEEDS_DECISION' : 'NEEDS_FIX';
     if (premiseRes.blocked) {
       recordDispatchEvent(ledgerPath, {
         kind: 'PREMISE_BREAKER_TRIPPED',
@@ -1495,9 +1655,6 @@ export async function execSwarmTask({
         failure_premise: premiseRes.premise,
       });
     }
-
-    const failed = moveWorker(claim, nextState, premiseRes.blocked ? premiseRes.message : `${errorCode}: ${summaryText}`);
-    if (!failed.ok) return failed;
 
     return {
       ok: false,
@@ -1544,6 +1701,13 @@ export async function execSwarmTask({
       'E06_MISSING_VERIFIER',
       `Task "${taskId}" has neither verifier_driver nor verify_spec configured for T0 verification`,
     );
+  }
+
+  if (!ownsClaim(readClaim(), claim)) {
+    return claimBlocked(taskId, 'Worker claim changed before T0 verification', {
+      stale_result: true,
+      dispatch: dispatchRes,
+    });
   }
 
   // runVerifier writes verify.log beside the receipt, so isolate both by attempt.
@@ -1924,6 +2088,7 @@ export function cancelSwarmTask({
   repoDir,
   graphPath = null,
   taskId,
+  dispatchId = null,
   reason = 'Canceled by orchestrator',
   dryRun = false,
 } = {}) {
@@ -1939,37 +2104,40 @@ export function cancelSwarmTask({
   if (!node) return { ok: false, exitCode: 2, error: `Task node "${taskId}" not found` };
 
   const livePath = path.join(liveDir, `${taskId}.json`);
-  let liveDoc = null;
-  if (fs.existsSync(livePath)) {
-    try {
-      if (!fs.lstatSync(livePath).isSymbolicLink()) {
-        liveDoc = JSON.parse(fs.readFileSync(livePath, 'utf8'));
-      }
-    } catch {
-      liveDoc = null;
-    }
-  }
-  // Verify PID belongs to an active, ledger-recorded open dispatch (blocks PID=1 / kill(-1) & spoofed live files!)
-  let pidKilled = null;
-  if (
-    liveDoc &&
-    liveDoc.status === 'running' &&
-    !liveDoc.finished_at &&
-    Number.isInteger(liveDoc.pid) &&
-    liveDoc.pid > 1 &&
-    liveDoc.pid !== process.pid &&
-    isProcessAlive(liveDoc.pid)
-  ) {
-    const { records: ledgerRecs } = readNdjsonSafe(ledgerPath);
-    const hasOpenDispatch =
-      isNonEmptyString(liveDoc.dispatch_id) &&
-      ledgerRecs.some((r) => r && r.kind === 'DISPATCH_STARTED' && r.task_id === taskId && r.dispatch_id === liveDoc.dispatch_id) &&
-      !ledgerRecs.some((r) => r && r.kind === 'DISPATCH_RESULT' && r.task_id === taskId && r.dispatch_id === liveDoc.dispatch_id);
-    if (hasOpenDispatch) {
-      pidKilled = liveDoc.pid;
-    }
+  const liveDoc = readLiveDocSafe(liveDir, taskId);
+  const initialActiveClaimId =
+    node.state === 'VERIFYING'
+      ? (node.reviewer_dispatch_id || null)
+      : (node.worker_dispatch_id || null);
+
+  if (isNonEmptyString(dispatchId) && initialActiveClaimId && initialActiveClaimId !== dispatchId.trim()) {
+    return claimBlocked(taskId, `Active claim "${initialActiveClaimId}" does not match expected dispatchId "${dispatchId.trim()}"`);
   }
 
+  const resolveKillablePid = (targetClaimId, doc) => {
+    if (
+      !doc ||
+      doc.status !== 'running' ||
+      doc.finished_at ||
+      !Number.isInteger(doc.pid) ||
+      doc.pid <= 1 ||
+      doc.pid === process.pid ||
+      !isProcessAlive(doc.pid)
+    ) {
+      return null;
+    }
+    if (isNonEmptyString(targetClaimId) && !liveDocMatchesDispatch(doc, targetClaimId)) {
+      return null;
+    }
+    const { records: ledgerRecs } = readNdjsonSafe(ledgerPath);
+    const hasOpenDispatch =
+      isNonEmptyString(doc.dispatch_id) &&
+      ledgerRecs.some((r) => r && r.kind === 'DISPATCH_STARTED' && r.task_id === taskId && r.dispatch_id === doc.dispatch_id) &&
+      !ledgerRecs.some((r) => r && r.kind === 'DISPATCH_RESULT' && r.task_id === taskId && r.dispatch_id === doc.dispatch_id);
+    return hasOpenDispatch ? doc.pid : null;
+  };
+
+  const previewPid = resolveKillablePid(initialActiveClaimId, liveDoc);
   if (dryRun) {
     return {
       ok: true,
@@ -1977,26 +2145,92 @@ export function cancelSwarmTask({
       task_id: taskId,
       previous_state: node.state,
       target_state: ['RUNNING', 'VERIFYING', 'READY'].includes(node.state) ? 'NEEDS_FIX' : node.state,
-      would_kill_pid: pidKilled,
+      canceled_dispatch_id: initialActiveClaimId || liveDoc?.dispatch_id || null,
+      would_kill_pid: previewPid,
       reason,
     };
   }
 
-  if (pidKilled) {
-    killProcessTree(pidKilled);
+  // 1. Revoke claim ownership atomically in the task graph FIRST so in-flight workers cannot commit stale results.
+  let previousState = node.state;
+  let nextState = node.state;
+  let canceledDispatchId = initialActiveClaimId;
+  let transitionActor = node.owner || 'orchestrator';
+  let didTransition = false;
+  try {
+    updateJsonAtomicSync(absGraph, (latest) => {
+      const current = latest.nodes?.find((n) => n && n.id === taskId);
+      if (latest.graph_id !== graph.graph_id || !current) {
+        throw new Error(`Task node "${taskId}" not found during cancel`);
+      }
+      previousState = current.state;
+      const currentClaimId =
+        current.state === 'VERIFYING'
+          ? (current.reviewer_dispatch_id || null)
+          : (current.worker_dispatch_id || null);
+      if (isNonEmptyString(dispatchId) && currentClaimId !== dispatchId.trim()) {
+        throw new Error(`Active claim "${currentClaimId || 'none'}" does not match expected dispatchId "${dispatchId.trim()}"`);
+      }
+      canceledDispatchId = currentClaimId;
+      transitionActor = current.owner || 'orchestrator';
+      if (['RUNNING', 'VERIFYING', 'READY'].includes(current.state)) {
+        const trans = transitionTask({
+          graph: latest,
+          dryRun: true,
+          id: taskId,
+          to: 'NEEDS_FIX',
+          owner: current.owner,
+          branch: current.branch,
+          worktree: current.worktree,
+          repoDir: absRepo,
+          reason: `Canceled: ${reason}`,
+        });
+        if (!trans.ok) throw new Error(trans.error);
+        delete trans.node.worker_dispatch_id;
+        delete trans.node.worker_claim;
+        delete trans.node.reviewer_dispatch_id;
+        delete trans.node.reviewer_claim;
+        nextState = 'NEEDS_FIX';
+        didTransition = true;
+        return trans.graph;
+      }
+      return latest;
+    });
+  } catch (err) {
+    if (isNonEmptyString(dispatchId)) return claimBlocked(taskId, err.message);
+    return { ok: false, exitCode: 1, task_id: taskId, error: err.message };
   }
-  if (liveDoc) {
+
+  if (didTransition) {
+    appendDecisionLog({
+      repoDir: absRepo,
+      graphPath: absGraph,
+      graphId: graph.graph_id,
+      taskId,
+      actor: transitionActor,
+      action: `TRANSITION_${previousState}_TO_${nextState}`,
+      detail: `Canceled: ${reason}`,
+    });
+  }
+
+  const latestLive = readLiveDocSafe(liveDir, taskId);
+  const effectiveDispatchId = canceledDispatchId || (latestLive && (!isNonEmptyString(dispatchId) || liveDocMatchesDispatch(latestLive, dispatchId.trim())) ? latestLive.dispatch_id : null);
+  const pidKilled = resolveKillablePid(canceledDispatchId, latestLive);
+
+  // 2. Mark matching live file canceled and write WORKER_CANCELED before signaling the child process.
+  if (latestLive && (!canceledDispatchId || liveDocMatchesDispatch(latestLive, canceledDispatchId))) {
     try {
+      const nowIso = new Date().toISOString();
       writeFileAtomicSync(
         livePath,
         `${JSON.stringify(
           {
-            ...liveDoc,
+            ...latestLive,
             pid: null,
             status: 'canceled',
             last_event: 'canceled',
-            updated_at: new Date().toISOString(),
-            finished_at: new Date().toISOString(),
+            updated_at: nowIso,
+            finished_at: nowIso,
           },
           null,
           2,
@@ -2005,22 +2239,6 @@ export function cancelSwarmTask({
     } catch {
       // non-fatal
     }
-  }
-
-  let nextState = node.state;
-  if (['RUNNING', 'VERIFYING', 'READY'].includes(node.state)) {
-    const trans = transitionTask({
-      graphPath: absGraph,
-      id: taskId,
-      to: 'NEEDS_FIX',
-      owner: node.owner,
-      branch: node.branch,
-      worktree: node.worktree,
-      repoDir: absRepo,
-      reason: `Canceled: ${reason}`,
-    });
-    if (!trans.ok) return { ok: false, exitCode: 1, task_id: taskId, error: trans.error };
-    nextState = 'NEEDS_FIX';
   }
 
   recordDispatchEvent(ledgerPath, {
@@ -2033,19 +2251,24 @@ export function cancelSwarmTask({
     status: 'failed',
     summary: `Canceled task ${taskId}: ${reason}`,
     refs: {
-      dispatch_id: liveDoc?.dispatch_id || null,
+      dispatch_id: effectiveDispatchId,
       killed_pid: pidKilled,
-      previous_state: node.state,
+      previous_state: previousState,
       next_state: nextState,
     },
   });
+
+  if (pidKilled) {
+    killProcessTree(pidKilled);
+  }
 
   return {
     ok: true,
     exitCode: 0,
     task_id: taskId,
+    canceled_dispatch_id: effectiveDispatchId,
     killed_pid: pidKilled,
-    previous_state: node.state,
+    previous_state: previousState,
     state: nextState,
     reason,
   };
