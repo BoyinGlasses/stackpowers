@@ -1476,6 +1476,7 @@ export async function executeDispatch({
   finalizeLiveStatus(effectiveDispatchId, actor.model, primaryRes);
 
   if (ledgerPath) {
+    const isStale = typeof shouldContinue === 'function' && !shouldContinue();
     recordDispatchEvent(ledgerPath, {
       kind: 'DISPATCH_RESULT',
       graph_id: graphId,
@@ -1490,6 +1491,7 @@ export async function executeDispatch({
       harness: actor.harness,
       model: actor.model || null,
       status: primaryRes.status,
+      ...(isStale ? { stale: true } : {}),
       summary: primaryRes.error || primaryRes.final_message.slice(0, 200) || `status=${primaryRes.status}`,
       tokens_in: primaryRes.tokens_in,
       tokens_out: primaryRes.tokens_out,
@@ -1546,6 +1548,7 @@ export async function executeDispatch({
     finalizeLiveStatus(fbDispatchId, actor.fallback_model, fbRes, effectiveDispatchId);
 
     if (ledgerPath) {
+      const isStale = typeof shouldContinue === 'function' && !shouldContinue();
       recordDispatchEvent(ledgerPath, {
         kind: 'DISPATCH_RESULT',
         graph_id: graphId,
@@ -1560,6 +1563,7 @@ export async function executeDispatch({
         harness: actor.harness,
         model: actor.fallback_model,
         status: fbRes.status,
+        ...(isStale ? { stale: true } : {}),
         summary: fbRes.error || fbRes.final_message.slice(0, 200) || `fallback status=${fbRes.status}`,
         tokens_in: fbRes.tokens_in,
         tokens_out: fbRes.tokens_out,
