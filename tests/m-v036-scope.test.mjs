@@ -120,6 +120,10 @@ test('M: pathMatchesAllowed normalizes traversal paths and enforces explicit den
   assert.equal(normalizePosix('src/b/../a/alpha.txt'), 'src/a/alpha.txt');
   assert.equal(pathMatchesAllowed('src/b/../a/alpha.txt', ['src/b/**']), false);
   assert.equal(pathMatchesAllowed('../outside.txt', ['**']), false);
+  assert.equal(pathMatchesAllowed('/etc/passwd', ['**']), false);
+  assert.equal(pathMatchesAllowed('/../etc/passwd', ['**']), false);
+  assert.equal(pathMatchesAllowed('C:\\Windows\\win.ini', ['**']), false);
+  assert.equal(pathMatchesAllowed('C:', ['**']), false);
   assert.equal(pathMatchesAllowed('./src//b/beta.txt', ['src/b/**']), true);
 
   // Explicit denial wins over broad allow
