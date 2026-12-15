@@ -1795,6 +1795,7 @@ export function reconcileGraph(graph, { repoDir = null, baseDir = null, nodeIds 
             const missingBranch = nodeRepoDir && isNonEmptyString(node.branch) && !branchSha;
             if (node.state === 'MERGED' ? absRepo : !missingBranch) {
               let effectiveHeadSha = branchSha;
+              let landedIncluded = false;
               if (node.state === 'MERGED' || node.state === 'MERGE_READY') {
                 const landed = node.state === 'MERGED';
                 const recorded = landed && (Object.hasOwn(node, 'merged_into') || Object.hasOwn(node, 'merged_sha') ||
@@ -1812,8 +1813,11 @@ export function reconcileGraph(graph, { repoDir = null, baseDir = null, nodeIds 
                 if (!landed && Object.hasOwn(node, 'ready_into') && !resolveBranchSha(absRepo, trunkRef)) {
                   nodeIssues.push({ code: 'EVIDENCE_STALE', message: `Ready target branch "${target}" is missing.` });
                 }
-                if (landed && !isCommitAncestor(nodeRepoDir, effectiveHeadSha, resolveBranchSha(nodeRepoDir, trunkRef))) {
-                  nodeIssues.push({ code: 'EVIDENCE_STALE', message: `Merged head is not included in trunk "${target}".` });
+                if (landed) {
+                  landedIncluded = isCommitAncestor(nodeRepoDir, effectiveHeadSha, resolveBranchSha(nodeRepoDir, trunkRef));
+                  if (!landedIncluded) {
+                    nodeIssues.push({ code: 'EVIDENCE_STALE', message: `Merged head is not included in trunk "${target}".` });
+                  }
                 }
               }
               const fresh = checkFreshness({
@@ -1821,6 +1825,7 @@ export function reconcileGraph(graph, { repoDir = null, baseDir = null, nodeIds 
                 contract: resolvedContract,
                 repoDir: nodeRepoDir,
                 verifierBaseDir: nodeRepoDir || effectiveBase,
+                verifierRef: landedIncluded && isNonEmptyString(effectiveHeadSha) ? effectiveHeadSha : null,
                 headSha: effectiveHeadSha,
                 owner: node.owner ?? null,
                 ownerHistory: Array.isArray(node.owner_history) ? node.owner_history : [],
