@@ -327,7 +327,9 @@ export function runVerifier({
   }
 
   const execCwd = resolvedRepo || (absDriver ? path.dirname(absDriver) : process.cwd());
-  const childEnv = scrubEnv ? buildScrubbedEnv() : process.env;
+  const childEnv = scrubEnv ? buildScrubbedEnv() : { ...process.env };
+  delete childEnv.NODE_TEST_CONTEXT;
+  delete childEnv.NODE_TEST_WORKER_ID;
 
   if (dryRun) {
     return {
