@@ -122,6 +122,24 @@
             "type": "array",
             "items": { "type": "string", "minLength": 1 }
           },
+          "denied_paths": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "forbidden_writes": { "type": "boolean" },
+          "read_only": { "type": "boolean" },
+          "max_retries": { "type": ["integer", "null"], "minimum": 0 },
+          "product_attempts": { "type": "integer", "minimum": 0 },
+          "owner_history": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "ready_sha": { "type": ["string", "null"] },
+          "ready_into": { "type": ["string", "null"] },
+          "merged_sha": { "type": ["string", "null"] },
+          "merged_into": { "type": ["string", "null"] },
+          "worker_claim": { "type": ["object", "null"], "additionalProperties": true },
+          "reviewer_claim": { "type": ["object", "null"], "additionalProperties": true },
           "base_sha": { "type": ["string", "null"] },
           "role": { "type": ["string", "null"] },
           "tier": { "type": ["string", "null"], "enum": ["T0", "T1", "T2", "T3", "T4", null] },
