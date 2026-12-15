@@ -1412,6 +1412,51 @@ export function shipStack({
       continue;
     }
 
+    if (
+      node.input_dependencies !== undefined &&
+      (!Array.isArray(node.input_dependencies) ||
+        !node.input_dependencies.every(isNonEmptyString) ||
+        node.input_dependencies.some((depId) => !node.depends_on.includes(depId)))
+    ) {
+      const entry = {
+        id: node.id,
+        state: node.state,
+        ready: false,
+        exitCode: 1,
+        blockers: [
+          ...ownershipBlockers,
+          `INVALID_INPUT_DEPENDENCY: Task "${node.id}" input_dependencies must be an array of IDs listed in depends_on.`,
+        ],
+      };
+      results.push(entry);
+      if (!blockedAt) blockedAt = node.id;
+      overallExit = 1;
+      continue;
+    }
+
+    const requiredInputDeps = Array.isArray(node.input_dependencies) ? node.input_dependencies : [];
+    if (
+      node.state === 'PENDING' &&
+      requiredInputDeps.length > 0 &&
+      node.evidence_ref === null &&
+      ownershipBlockers.length === 0
+    ) {
+      const unmergedInputDeps = requiredInputDeps.filter((depId) => stateById.get(depId) !== 'MERGED');
+      if (unmergedInputDeps.length > 0) {
+        results.push({
+          id: node.id,
+          state: node.state,
+          branch: node.branch,
+          ready: true,
+          exitCode: 0,
+          skipped: true,
+          waiting_for_integrated_inputs: unmergedInputDeps,
+          blockers: [],
+        });
+        continue;
+      }
+    }
+
     let targetRepoDir = repoDir ? path.resolve(repoDir) : null;
     const preBlockers = [...ownershipBlockers];
     let worktreeMissing = false;
