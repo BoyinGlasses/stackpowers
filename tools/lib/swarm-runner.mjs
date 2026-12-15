@@ -2460,8 +2460,8 @@ export function cancelSwarmTask({
       ? (node.reviewer_dispatch_id || null)
       : (node.worker_dispatch_id || null);
 
-  if (isNonEmptyString(dispatchId) && initialActiveClaimId && initialActiveClaimId !== dispatchId.trim()) {
-    return claimBlocked(taskId, `Active claim "${initialActiveClaimId}" does not match expected dispatchId "${dispatchId.trim()}"`);
+  if (isNonEmptyString(dispatchId) && initialActiveClaimId !== dispatchId.trim()) {
+    return claimBlocked(taskId, `Active claim "${initialActiveClaimId || 'none'}" does not match expected dispatchId "${dispatchId.trim()}"`);
   }
 
   const resolveKillablePid = (targetClaimId, doc) => {
@@ -2487,7 +2487,9 @@ export function cancelSwarmTask({
     return hasOpenDispatch ? doc.pid : null;
   };
 
-  const previewPid = resolveKillablePid(initialActiveClaimId, liveDoc);
+  const isInitialActiveState = ['RUNNING', 'VERIFYING'].includes(node.state);
+  const previewDispatchId = initialActiveClaimId || (isInitialActiveState && isNonEmptyString(liveDoc?.dispatch_id) ? liveDoc.dispatch_id : null);
+  const previewPid = isInitialActiveState ? resolveKillablePid(previewDispatchId, liveDoc) : null;
   if (dryRun) {
     return {
       ok: true,
@@ -2495,7 +2497,7 @@ export function cancelSwarmTask({
       task_id: taskId,
       previous_state: node.state,
       target_state: ['RUNNING', 'VERIFYING', 'READY'].includes(node.state) ? 'NEEDS_FIX' : node.state,
-      canceled_dispatch_id: initialActiveClaimId || liveDoc?.dispatch_id || null,
+      canceled_dispatch_id: previewDispatchId,
       would_kill_pid: previewPid,
       reason,
     };
@@ -2564,11 +2566,20 @@ export function cancelSwarmTask({
   }
 
   const latestLive = readLiveDocSafe(liveDir, taskId);
-  const effectiveDispatchId = canceledDispatchId || (latestLive && (!isNonEmptyString(dispatchId) || liveDocMatchesDispatch(latestLive, dispatchId.trim())) ? latestLive.dispatch_id : null);
-  const pidKilled = resolveKillablePid(canceledDispatchId, latestLive);
+  const wasActiveState = ['RUNNING', 'VERIFYING'].includes(previousState);
+  const matchesLiveForCancel = Boolean(
+    latestLive &&
+      (canceledDispatchId
+        ? liveDocMatchesDispatch(latestLive, canceledDispatchId)
+        : wasActiveState && isNonEmptyString(liveDoc?.dispatch_id) && latestLive.dispatch_id === liveDoc.dispatch_id),
+  );
+  const effectiveDispatchId = canceledDispatchId || (matchesLiveForCancel ? latestLive.dispatch_id : null);
+  const pidKilled = matchesLiveForCancel
+    ? resolveKillablePid(canceledDispatchId || liveDoc?.dispatch_id || null, latestLive)
+    : null;
 
   // 2. Mark matching live file canceled and write WORKER_CANCELED before signaling the child process.
-  if (latestLive && (!canceledDispatchId || liveDocMatchesDispatch(latestLive, canceledDispatchId))) {
+  if (matchesLiveForCancel) {
     try {
       const nowIso = new Date().toISOString();
       writeFileAtomicSync(
