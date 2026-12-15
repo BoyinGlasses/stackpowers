@@ -419,8 +419,8 @@ function getLastFailureSummary(ledgerPath, taskId) {
   return null;
 }
 
-function claimBlocked(taskId, error = 'Task is already running or the worker claim has changed') {
-  return { ok: false, exitCode: 1, status: 'BLOCKED', code: 'WORKER_CLAIM_BLOCKED', task_id: taskId, error };
+function claimBlocked(taskId, error = 'Task is already running or the worker claim has changed', extra = {}) {
+  return { ok: false, exitCode: 1, status: 'BLOCKED', code: 'WORKER_CLAIM_BLOCKED', task_id: taskId, error, ...extra };
 }
 
 function hasValidOwnerHistory({ owner_history: history = [] }) {
@@ -432,9 +432,81 @@ function ownsClaim(node, claim) {
     node.worker_dispatch_id === claim.id;
 }
 
+function readLiveDocSafe(liveDir, taskId) {
+  if (!liveDir || !isNonEmptyString(taskId)) return null;
+  const livePath = path.join(liveDir, `${taskId}.json`);
+  if (!fs.existsSync(livePath)) return null;
+  try {
+    if (fs.lstatSync(livePath).isSymbolicLink()) return null;
+    const parsed = JSON.parse(fs.readFileSync(livePath, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function liveDocMatchesDispatch(liveDoc, dispatchId) {
+  return Boolean(
+    liveDoc &&
+    isNonEmptyString(dispatchId) &&
+    (liveDoc.dispatch_id === dispatchId || liveDoc.parent_dispatch_id === dispatchId),
+  );
+}
+
+function inspectClaimLiveness(node, liveDoc, role = 'worker-owner') {
+  const isReviewer = role === 'reviewer';
+  const expectedState = isReviewer ? 'VERIFYING' : 'RUNNING';
+  if (!node || node.state !== expectedState) {
+    return { active: false, stale: false, unknown: false, dispatch_id: null };
+  }
+  const claimId = isReviewer ? node.reviewer_dispatch_id : node.worker_dispatch_id;
+  const claimMeta = isReviewer ? node.reviewer_claim : node.worker_claim;
+  if (isReviewer && !isNonEmptyString(claimId) && !claimMeta) {
+    return { active: false, stale: false, unknown: false, dispatch_id: null };
+  }
+  if (
+    !isNonEmptyString(claimId) ||
+    !claimMeta ||
+    typeof claimMeta !== 'object' ||
+    claimMeta.dispatch_id !== claimId ||
+    !Number.isInteger(claimMeta.owner_pid) ||
+    claimMeta.owner_pid <= 0
+  ) {
+    return {
+      active: true,
+      stale: false,
+      unknown: true,
+      dispatch_id: isNonEmptyString(claimId) ? claimId : null,
+      reason: 'Claim lacks verifiable owner PID metadata',
+    };
+  }
+  const ownerAlive = isProcessAlive(claimMeta.owner_pid);
+  const matchingLive = liveDocMatchesDispatch(liveDoc, claimId) ? liveDoc : null;
+  const childPid = matchingLive && Number.isInteger(matchingLive.pid) && matchingLive.pid > 0 ? matchingLive.pid : null;
+  const childAlive = childPid !== null ? isProcessAlive(childPid) : false;
+  if (ownerAlive || childAlive) {
+    return {
+      active: true,
+      stale: false,
+      unknown: false,
+      dispatch_id: claimId,
+      owner_pid: claimMeta.owner_pid,
+      child_pid: childPid,
+    };
+  }
+  return {
+    active: false,
+    stale: true,
+    unknown: false,
+    dispatch_id: claimId,
+    owner_pid: claimMeta.owner_pid,
+    child_pid: childPid,
+  };
+}
+
 // Validate against the locked graph, not the snapshot read before another
 // caller could claim this task. Never hold a graph lock during dispatch.
-function moveWorker(claim, to, reason, evidenceRef = null) {
+function moveWorker(claim, to, reason, evidenceRef = null, { productAttempts = undefined } = {}) {
   const { graphPath, graphId, repoDir, node, actor, id } = claim;
   const starting = to === 'RUNNING';
   let transition;
@@ -457,10 +529,21 @@ function moveWorker(claim, to, reason, evidenceRef = null) {
       const target = transition.node;
       if (starting) {
         target.worker_dispatch_id = id;
+        target.worker_claim = {
+          dispatch_id: id,
+          owner_pid: process.pid,
+          actor,
+          claimed_at: new Date().toISOString(),
+        };
         target.evidence_ref = null;
         target.owner_history = [...new Set([...(target.owner_history ?? []), actor])];
       } else {
         delete target.worker_dispatch_id;
+        delete target.worker_claim;
+        if (Number.isInteger(productAttempts)) {
+          const prev = Number.isInteger(target.product_attempts) ? target.product_attempts : 0;
+          target.product_attempts = Math.max(prev, productAttempts);
+        }
       }
       return transition.graph;
     });
@@ -470,6 +553,175 @@ function moveWorker(claim, to, reason, evidenceRef = null) {
   appendDecisionLog({ repoDir, graphPath, graphId, taskId: node.id, actor,
     action: `TRANSITION_${transition.previous_state}_TO_${to}`, detail: reason });
   return { ok: true };
+}
+
+export function recoverSwarmTask({
+  repoDir,
+  graphPath = null,
+  taskId,
+  role = 'auto',
+  reason = 'Recovered stale claim after process death',
+  dryRun = false,
+} = {}) {
+  const idCheck = validateTaskIdSlug(taskId);
+  if (!idCheck.ok) return { ok: false, exitCode: 2, error: idCheck.error };
+
+  const { absRepo, absGraph, ledgerPath, liveDir } = resolveGraphAndLedgerPaths(repoDir, graphPath);
+  if (!fs.existsSync(absGraph)) {
+    return { ok: false, exitCode: 2, error: `Task graph not found: ${absGraph}` };
+  }
+
+  const graph = JSON.parse(fs.readFileSync(absGraph, 'utf8'));
+  const node = graph.nodes?.find((n) => n && n.id === taskId);
+  if (!node) return { ok: false, exitCode: 2, error: `Task node "${taskId}" not found` };
+
+  const effectiveRole = role === 'auto'
+    ? (node.state === 'VERIFYING' && (node.reviewer_dispatch_id || node.reviewer_claim) ? 'reviewer' : 'worker-owner')
+    : (role === 'worker' ? 'worker-owner' : role);
+  const liveDoc = readLiveDocSafe(liveDir, taskId);
+  const liveness = inspectClaimLiveness(node, liveDoc, effectiveRole);
+
+  if (liveness.unknown) {
+    return {
+      ok: false,
+      exitCode: 2,
+      status: 'BLOCKED',
+      code: 'STALE_OWNER_UNKNOWN',
+      task_id: taskId,
+      role: effectiveRole,
+      state: node.state,
+      error: `Cannot automatically recover "${taskId}": ${liveness.reason}; reconcile or cancel explicitly`,
+    };
+  }
+  if (liveness.active) {
+    return {
+      ok: false,
+      exitCode: 1,
+      status: 'BLOCKED',
+      code: 'WORKER_STILL_ALIVE',
+      task_id: taskId,
+      role: effectiveRole,
+      state: node.state,
+      dispatch_id: liveness.dispatch_id,
+      owner_pid: liveness.owner_pid,
+      child_pid: liveness.child_pid,
+      error: `Active ${effectiveRole} claim "${liveness.dispatch_id}" is still alive`,
+    };
+  }
+  if (!liveness.stale) {
+    return {
+      ok: true,
+      exitCode: 0,
+      task_id: taskId,
+      role: effectiveRole,
+      recovered: false,
+      state: node.state,
+    };
+  }
+
+  const targetState = effectiveRole === 'reviewer' ? 'VERIFYING' : 'NEEDS_FIX';
+  if (dryRun) {
+    return {
+      ok: true,
+      exitCode: 0,
+      dry_run: true,
+      task_id: taskId,
+      role: effectiveRole,
+      recovered: true,
+      stale_dispatch_id: liveness.dispatch_id,
+      dead_pid: liveness.owner_pid,
+      previous_state: node.state,
+      target_state: targetState,
+    };
+  }
+
+  let recoveredFrom = node.state;
+  try {
+    updateJsonAtomicSync(absGraph, (latest) => {
+      const current = latest.nodes?.find((n) => n && n.id === taskId);
+      const latestLive = readLiveDocSafe(liveDir, taskId);
+      const latestCheck = inspectClaimLiveness(current, latestLive, effectiveRole);
+      if (latest.graph_id !== graph.graph_id || !latestCheck.stale || latestCheck.dispatch_id !== liveness.dispatch_id) {
+        throw new Error('Claim state changed during stale recovery');
+      }
+      recoveredFrom = current.state;
+      if (effectiveRole === 'reviewer') {
+        delete current.reviewer_dispatch_id;
+        delete current.reviewer_claim;
+        current.updated_at = new Date().toISOString();
+        latest.updated_at = current.updated_at;
+        return latest;
+      }
+      const trans = transitionTask({
+        graph: latest,
+        dryRun: true,
+        id: taskId,
+        owner: current.owner,
+        to: 'NEEDS_FIX',
+        reason,
+        repoDir: absRepo,
+      });
+      if (!trans.ok) throw new Error(trans.error);
+      delete trans.node.worker_dispatch_id;
+      delete trans.node.worker_claim;
+      return trans.graph;
+    });
+  } catch (err) {
+    return claimBlocked(taskId, err.message);
+  }
+
+  const postLive = readLiveDocSafe(liveDir, taskId);
+  if (liveDocMatchesDispatch(postLive, liveness.dispatch_id)) {
+    try {
+      const nowIso = new Date().toISOString();
+      writeFileAtomicSync(
+        path.join(liveDir, `${taskId}.json`),
+        `${JSON.stringify({ ...postLive, pid: null, status: 'crashed', last_event: 'stale_recovered', updated_at: nowIso, finished_at: nowIso }, null, 2)}\n`,
+      );
+    } catch {
+      // non-fatal
+    }
+  }
+
+  appendDecisionLog({
+    repoDir: absRepo,
+    graphPath: absGraph,
+    graphId: graph.graph_id,
+    taskId,
+    actor: 'orchestrator',
+    action: effectiveRole === 'reviewer' ? 'RECOVER_STALE_REVIEWER' : `TRANSITION_${recoveredFrom}_TO_NEEDS_FIX`,
+    detail: `${reason} (dispatch=${liveness.dispatch_id}, dead_pid=${liveness.owner_pid})`,
+  });
+  recordDispatchEvent(ledgerPath, {
+    kind: 'WORKER_CANCELED',
+    graph_id: graph.graph_id,
+    task_id: taskId,
+    role: effectiveRole,
+    tier: 'T0',
+    actor: 'orchestrator',
+    status: 'failed',
+    summary: `Recovered stale ${effectiveRole} claim ${liveness.dispatch_id} (dead pid=${liveness.owner_pid}): ${reason}`,
+    refs: {
+      dispatch_id: liveness.dispatch_id,
+      recovered_stale: true,
+      dead_pid: liveness.owner_pid,
+      role: effectiveRole,
+      previous_state: recoveredFrom,
+      next_state: targetState,
+    },
+  });
+
+  return {
+    ok: true,
+    exitCode: 0,
+    task_id: taskId,
+    role: effectiveRole,
+    recovered: true,
+    stale_dispatch_id: liveness.dispatch_id,
+    dead_pid: liveness.owner_pid,
+    previous_state: recoveredFrom,
+    state: targetState,
+  };
 }
 
 export function prepareWorktreeLocked({
@@ -833,7 +1085,7 @@ export async function execSwarmTask({
     return { ok: false, exitCode: 2, error: `Task graph not found: ${absGraph}` };
   }
 
-  const graph = JSON.parse(fs.readFileSync(absGraph, 'utf8'));
+  let graph = JSON.parse(fs.readFileSync(absGraph, 'utf8'));
   if (graph.hold?.active === true) {
     return {
       ok: false,
@@ -845,8 +1097,20 @@ export async function execSwarmTask({
     };
   }
 
-  const node = graph.nodes?.find((n) => n && n.id === taskId);
+  let node = graph.nodes?.find((n) => n && n.id === taskId);
   if (!node) return { ok: false, exitCode: 2, error: `Task node "${taskId}" not found` };
+
+  const normalizedRole = role === 'worker' ? 'worker-owner' : role;
+  if (!dryRun) {
+    const staleCheck = inspectClaimLiveness(node, readLiveDocSafe(liveDir, taskId), normalizedRole);
+    if (staleCheck.stale) {
+      const recovered = recoverSwarmTask({ repoDir: absRepo, graphPath: absGraph, taskId, role: normalizedRole });
+      if (!recovered.ok) return recovered;
+      graph = JSON.parse(fs.readFileSync(absGraph, 'utf8'));
+      node = graph.nodes?.find((n) => n && n.id === taskId);
+      if (!node) return { ok: false, exitCode: 2, error: `Task node "${taskId}" not found` };
+    }
+  }
 
   const contractRes = loadControlPlaneContract(absRepo, graph, node);
   if (!contractRes.ok) return { ok: false, exitCode: 2, error: contractRes.error };
@@ -863,7 +1127,6 @@ export async function execSwarmTask({
   if (!profRes.ok) return profRes;
   const profiles = profRes.profiles;
 
-  const normalizedRole = role === 'worker' ? 'worker-owner' : role;
   const effectiveTier = tier || (normalizedRole === 'reviewer' ? 'T3' : node.tier || 'T2');
 
   // --- REVIEWER PATH ---
@@ -1474,10 +1737,24 @@ export async function runSwarm({
   };
 
   while (rounds < maxRounds) {
-    const graph = JSON.parse(fs.readFileSync(absGraph, 'utf8'));
+    let graph = JSON.parse(fs.readFileSync(absGraph, 'utf8'));
     if (graph.hold?.active === true) {
       held = true;
       break;
+    }
+
+    // Recover any provably dead worker/reviewer claims before scheduling the wave.
+    const { liveDir } = resolveGraphAndLedgerPaths(absRepo, absGraph);
+    let recoveredAny = false;
+    for (const n of graph.nodes || []) {
+      if (!n || inFlight.has(n.id)) continue;
+      if (n.state === 'RUNNING' && inspectClaimLiveness(n, readLiveDocSafe(liveDir, n.id), 'worker-owner').stale) {
+        const rec = recoverSwarmTask({ repoDir: absRepo, graphPath: absGraph, taskId: n.id, role: 'worker-owner' });
+        if (rec.ok && rec.recovered) recoveredAny = true;
+      }
+    }
+    if (recoveredAny) {
+      graph = JSON.parse(fs.readFileSync(absGraph, 'utf8'));
     }
 
     const acceptedCount = graph.nodes.filter((n) => n && SATISFIED_STATES.has(n.state)).length;
