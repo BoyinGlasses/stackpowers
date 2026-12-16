@@ -32,7 +32,7 @@ import {
   withFileLockSync,
   writeFileAtomicSync,
 } from './store-lock.mjs';
-import { appendDecisionLog, canonicalTrunkRef, computeReadyQueue, inspectBaseInputs, reconcileGraph, transitionTask, validateTaskGraph } from './task-graph.mjs';
+import { appendDecisionLog, canonicalTrunkRef, computeReadyQueue, inspectBaseInputs, normalizeWorktreeKey, reconcileGraph, transitionTask, validateTaskGraph } from './task-graph.mjs';
 import * as verifierMod from './verifier-runner.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -49,6 +49,7 @@ function resolveSpCliCommand() {
 const TASK_ID_SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 const SATISFIED_STATES = new Set(['ACCEPTED', 'MERGE_READY', 'MERGED']);
+const ACTIVE_BRANCH_STATES = new Set(['RUNNING', 'VERIFYING', 'NEEDS_FIX', 'ACCEPTED', 'MERGE_READY']);
 
 function isNonEmptyString(v) {
   return typeof v === 'string' && v.trim().length > 0;
@@ -2369,7 +2370,7 @@ export async function runSwarm({
   staggerMs = null,
   backoffMs = null,
   noPilot = false,
-  maxRounds = 12,
+  maxRounds = null,
   worktreeRoot = null,
   dryRun = false,
   mockHandler = null,
@@ -2422,6 +2423,13 @@ export async function runSwarm({
         ? 0
         : profRes.profiles.defaults?.backoff_ms ?? 3000;
 
+  const initialGraph = JSON.parse(fs.readFileSync(absGraph, 'utf8'));
+  const initialNodeCount = Array.isArray(initialGraph.nodes) ? initialGraph.nodes.length : 0;
+  const effectiveMaxRounds =
+    maxRounds === null || maxRounds === undefined || Number(maxRounds) >= 12
+      ? Math.max(Number(maxRounds) || 12, initialNodeCount * 4)
+      : Math.max(1, Number(maxRounds));
+
   const inFlight = new Map(); // taskId -> Promise<{ taskId, result }>
   const results = [];
   let activeConcCap = defaultConc;
@@ -2429,8 +2437,26 @@ export async function runSwarm({
   let rounds = 0;
   let held = false;
 
-  const launchSlot = (taskId) => {
+  const launchSlot = (taskId, initialRole = 'worker-owner') => {
     const p = (async () => {
+      if (initialRole === 'reviewer') {
+        const reviewRes = await execSwarmTask({
+          repoDir: absRepo,
+          graphPath: absGraph,
+          taskId,
+          role: 'reviewer',
+          profilePath,
+          userProfilePath,
+          trustRepoProfile,
+          workerSpec,
+          reviewerSpec,
+          worktreeRoot,
+          mockHandler,
+          capabilities,
+          allowUnverifiedReadOnly,
+        });
+        return { taskId, phase: 'reviewer', result: reviewRes };
+      }
       const workerRes = await execSwarmTask({
         repoDir: absRepo,
         graphPath: absGraph,
@@ -2470,118 +2496,190 @@ export async function runSwarm({
     inFlight.set(taskId, p);
   };
 
-  while (rounds < maxRounds) {
-    let graph = JSON.parse(fs.readFileSync(absGraph, 'utf8'));
-    if (graph.hold?.active === true) {
-      held = true;
-      break;
-    }
-
-    // Recover any provably dead worker/reviewer claims before scheduling the wave.
-    const { liveDir } = resolveGraphAndLedgerPaths(absRepo, absGraph);
-    let recoveredAny = false;
-    for (const n of graph.nodes || []) {
-      if (!n || inFlight.has(n.id)) continue;
-      const liveDoc = readLiveDocSafe(liveDir, n.id);
-      if (n.state === 'RUNNING' && inspectClaimLiveness(n, liveDoc, 'worker-owner').stale) {
-        const rec = recoverSwarmTask({ repoDir: absRepo, graphPath: absGraph, taskId: n.id, role: 'worker-owner' });
-        if (rec.ok && rec.recovered) recoveredAny = true;
-      } else if (n.state === 'VERIFYING' && inspectClaimLiveness(n, liveDoc, 'reviewer').stale) {
-        const rec = recoverSwarmTask({ repoDir: absRepo, graphPath: absGraph, taskId: n.id, role: 'reviewer' });
-        if (rec.ok && rec.recovered) recoveredAny = true;
+  try {
+    while (rounds < effectiveMaxRounds) {
+      let graph = JSON.parse(fs.readFileSync(absGraph, 'utf8'));
+      if (graph.hold?.active === true) {
+        held = true;
+        break;
       }
-    }
-    if (recoveredAny) {
-      graph = JSON.parse(fs.readFileSync(absGraph, 'utf8'));
-    }
 
-    const acceptedCount = graph.nodes.filter((n) => n && SATISFIED_STATES.has(n.state)).length;
-    const pilotMode = !noPilot && graph.nodes.length >= 3 && acceptedCount === 0;
-    const cap = pilotMode ? 1 : activeConcCap;
-
-    const readyInfo = computeReadyQueue(graph, { repoDir: absRepo, baseRef });
-    const readyQueue = readyInfo.ready;
-    const retryQueue = graph.nodes
-      .filter((n) => {
-        if (!n || n.state !== 'NEEDS_FIX') return false;
-        if (Array.isArray(n.input_dependencies) && n.input_dependencies.length > 0) {
-          return inspectBaseInputs(graph, n, { repoDir: absRepo, baseRef }).ok;
+      // Recover any provably dead worker/reviewer claims before scheduling the wave.
+      const { liveDir } = resolveGraphAndLedgerPaths(absRepo, absGraph);
+      let recoveredAny = false;
+      const justRecoveredVerifying = new Set();
+      for (const n of graph.nodes || []) {
+        if (!n || inFlight.has(n.id)) continue;
+        const liveDoc = readLiveDocSafe(liveDir, n.id);
+        if (n.state === 'RUNNING' && inspectClaimLiveness(n, liveDoc, 'worker-owner').stale) {
+          const rec = recoverSwarmTask({ repoDir: absRepo, graphPath: absGraph, taskId: n.id, role: 'worker-owner' });
+          if (rec.ok && rec.recovered) recoveredAny = true;
+        } else if (n.state === 'VERIFYING' && inspectClaimLiveness(n, liveDoc, 'reviewer').stale) {
+          const rec = recoverSwarmTask({ repoDir: absRepo, graphPath: absGraph, taskId: n.id, role: 'reviewer' });
+          if (rec.ok && rec.recovered) {
+            recoveredAny = true;
+            justRecoveredVerifying.add(n.id);
+          }
         }
-        return true;
-      })
-      .map((n) => n.id);
-    const runnable = [];
-    for (const candidateId of [...new Set([...readyQueue, ...retryQueue])]) {
-      if (inFlight.has(candidateId)) continue;
-      const candNode = graph.nodes.find((n) => n && n.id === candidateId);
-      const candContract = loadControlPlaneContract(absRepo, graph, candNode);
-      if (candNode && candContract.ok && candContract.contract) {
-        const policy = resolveMaxProductAttempts(candContract.contract, candNode);
-        const consumed = countTaskAttempts(ledgerPath, candidateId, 'worker-owner', candNode);
-        if (policy.maxAttempts !== null && consumed >= policy.maxAttempts) {
-          const exhaustedRes = markRetryBudgetExhausted({
-            absGraph,
-            absRepo,
-            graphId: graph.graph_id,
-            ledgerPath,
-            node: candNode,
-            consumed,
-            maxAttempts: policy.maxAttempts,
-            maxRetries: policy.maxRetries,
+      }
+      if (recoveredAny) {
+        graph = JSON.parse(fs.readFileSync(absGraph, 'utf8'));
+      }
+
+      const acceptedCount = graph.nodes.filter((n) => n && SATISFIED_STATES.has(n.state)).length;
+      const pilotMode = !noPilot && graph.nodes.length >= 3 && acceptedCount === 0;
+      const cap = pilotMode ? 1 : activeConcCap;
+
+      const nodeById = new Map((graph.nodes || []).filter((n) => n && isNonEmptyString(n.id)).map((n) => [n.id, n]));
+      const hasActiveOwnershipConflict = (candidate, extraBranches, extraWorktrees) => {
+        const candBranch = isNonEmptyString(candidate.branch) ? candidate.branch.trim() : null;
+        const candWtKey = isNonEmptyString(candidate.worktree) ? normalizeWorktreeKey(candidate.worktree, absRepo) : null;
+        if (candBranch && extraBranches.has(candBranch)) return true;
+        if (candWtKey && extraWorktrees.has(candWtKey)) return true;
+        for (const other of graph.nodes || []) {
+          if (!other || other.id === candidate.id) continue;
+          if (!ACTIVE_BRANCH_STATES.has(other.state) && !inFlight.has(other.id)) continue;
+          const otherBranch = isNonEmptyString(other.branch) ? other.branch.trim() : null;
+          const otherWtKey = isNonEmptyString(other.worktree) ? normalizeWorktreeKey(other.worktree, absRepo) : null;
+          if ((candBranch && otherBranch === candBranch) || (candWtKey && otherWtKey === candWtKey)) {
+            return true;
+          }
+        }
+        return false;
+      };
+
+      const verifyingQueue = (graph.nodes || [])
+        .filter((n) => {
+          if (!n || n.state !== 'VERIFYING') return false;
+          if (inFlight.has(n.id) || justRecoveredVerifying.has(n.id)) return false;
+          if (isNonEmptyString(n.reviewer_dispatch_id) || n.reviewer_claim) return false;
+          if (!isNonEmptyString(n.evidence_ref)) return false;
+          if (isNonEmptyString(n.waiting_on)) return false;
+          return true;
+        })
+        .map((n) => n.id);
+
+      const readyInfo = computeReadyQueue(graph, { repoDir: absRepo, baseRef });
+      const readyQueue = readyInfo.ready;
+      const retryQueue = (graph.nodes || [])
+        .filter((n) => {
+          if (!n || n.state !== 'NEEDS_FIX') return false;
+          if (Array.isArray(n.invalidated_by) && n.invalidated_by.length > 0) return false;
+          const unmetDeps = (n.depends_on || []).filter((depId) => {
+            const dep = nodeById.get(depId);
+            return !dep || !SATISFIED_STATES.has(dep.state);
           });
-          results.push({ taskId: candidateId, phase: 'worker-owner', result: exhaustedRes });
+          if (unmetDeps.length > 0) return false;
+          if (hasActiveOwnershipConflict(n, new Set(), new Set())) return false;
+          if (Array.isArray(n.input_dependencies) && n.input_dependencies.length > 0) {
+            return inspectBaseInputs(graph, n, { repoDir: absRepo, baseRef }).ok;
+          }
+          return true;
+        })
+        .map((n) => n.id);
+
+      const runnable = [];
+      for (const revId of verifyingQueue) {
+        runnable.push({ id: revId, role: 'reviewer' });
+      }
+      for (const candidateId of [...new Set([...readyQueue, ...retryQueue])]) {
+        if (inFlight.has(candidateId)) continue;
+        const candNode = nodeById.get(candidateId);
+        const candContract = loadControlPlaneContract(absRepo, graph, candNode);
+        if (candNode && candContract.ok && candContract.contract) {
+          const policy = resolveMaxProductAttempts(candContract.contract, candNode);
+          const consumed = countTaskAttempts(ledgerPath, candidateId, 'worker-owner', candNode);
+          if (policy.maxAttempts !== null && consumed >= policy.maxAttempts) {
+            const exhaustedRes = markRetryBudgetExhausted({
+              absGraph,
+              absRepo,
+              graphId: graph.graph_id,
+              ledgerPath,
+              node: candNode,
+              consumed,
+              maxAttempts: policy.maxAttempts,
+              maxRetries: policy.maxRetries,
+            });
+            results.push({ taskId: candidateId, phase: 'worker-owner', result: exhaustedRes });
+            continue;
+          }
+        }
+        runnable.push({ id: candidateId, role: 'worker-owner' });
+      }
+
+      const waveBranches = new Set();
+      const waveWorktrees = new Set();
+      let launchedInWave = 0;
+      while (inFlight.size < cap && runnable.length > 0) {
+        const next = runnable.shift();
+        const nextNode = nodeById.get(next.id);
+        if (next.role === 'worker-owner' && nextNode && hasActiveOwnershipConflict(nextNode, waveBranches, waveWorktrees)) {
           continue;
         }
+        if (launchedInWave > 0 && configuredStaggerMs > 0) {
+          await sleepMs(configuredStaggerMs);
+        }
+        if (next.role === 'worker-owner' && nextNode) {
+          if (isNonEmptyString(nextNode.branch)) waveBranches.add(nextNode.branch.trim());
+          const wtKey = isNonEmptyString(nextNode.worktree) ? normalizeWorktreeKey(nextNode.worktree, absRepo) : null;
+          if (wtKey) waveWorktrees.add(wtKey);
+        }
+        launchSlot(next.id, next.role);
+        launchedInWave++;
       }
-      runnable.push(candidateId);
-    }
 
-    let launchedInWave = 0;
-    while (inFlight.size < cap && runnable.length > 0) {
-      if (launchedInWave > 0 && configuredStaggerMs > 0) {
-        await sleepMs(configuredStaggerMs);
+      if (inFlight.size === 0) {
+        if (justRecoveredVerifying.size > 0) {
+          rounds++;
+          continue;
+        }
+        break;
       }
-      const nextId = runnable.shift();
-      launchSlot(nextId);
-      launchedInWave++;
-    }
 
-    if (inFlight.size === 0) break;
+      // Promise.race: immediately react as soon as ANY slot finishes!
+      const finished = await Promise.race([...inFlight.values()]);
+      inFlight.delete(finished.taskId);
+      results.push(finished);
+      rounds++;
 
-    // Promise.race: immediately react as soon as ANY slot finishes!
-    const finished = await Promise.race([...inFlight.values()]);
-    inFlight.delete(finished.taskId);
-    results.push(finished);
-    rounds++;
-
-    const dispStatus = finished.result?.dispatch?.status || finished.worker_result?.dispatch?.status;
-    if (dispStatus === 'infra_failed' || finished.result?.code === 'WORKER_INFRA_FAILED') {
-      const prevCap = activeConcCap;
-      activeConcCap = Math.max(1, Math.floor(activeConcCap / 2));
-      backoffEvents++;
-      recordDispatchEvent(ledgerPath, {
-        kind: 'ADAPTIVE_BACKOFF',
-        graph_id: graph.graph_id,
-        task_id: finished.taskId,
-        role: 'orchestrator',
-        tier: 'T0',
-        actor: 'swarm-scheduler',
-        status: 'infra_failed',
-        summary: `Infra/429 detected; reduced concurrency cap ${prevCap} -> ${activeConcCap}`,
-        refs: { prev_cap: prevCap, new_cap: activeConcCap, backoff_ms: configuredBackoffMs },
-      });
-      if (configuredBackoffMs > 0) {
-        await sleepMs(configuredBackoffMs);
+      const dispStatus = finished.result?.dispatch?.status || finished.worker_result?.dispatch?.status;
+      if (
+        dispStatus === 'infra_failed' ||
+        finished.result?.code === 'WORKER_INFRA_FAILED' ||
+        finished.result?.code === 'REVIEWER_INFRA_FAILED'
+      ) {
+        const prevCap = activeConcCap;
+        activeConcCap = Math.max(1, Math.floor(activeConcCap / 2));
+        backoffEvents++;
+        recordDispatchEvent(ledgerPath, {
+          kind: 'ADAPTIVE_BACKOFF',
+          graph_id: graph.graph_id,
+          task_id: finished.taskId,
+          role: 'orchestrator',
+          tier: 'T0',
+          actor: 'swarm-scheduler',
+          status: 'infra_failed',
+          summary: `Infra/429 detected; reduced concurrency cap ${prevCap} -> ${activeConcCap}`,
+          refs: { prev_cap: prevCap, new_cap: activeConcCap, backoff_ms: configuredBackoffMs },
+        });
+        if (configuredBackoffMs > 0) {
+          await sleepMs(configuredBackoffMs);
+        }
+      } else if (finished.result?.ok === true && activeConcCap < defaultConc) {
+        activeConcCap = Math.min(defaultConc, activeConcCap + 1);
       }
-    } else if (finished.result?.ok === true && activeConcCap < defaultConc) {
-      activeConcCap = Math.min(defaultConc, activeConcCap + 1);
     }
-  }
-
-  // Drain any remaining in-flight slots cleanly (e.g. if Andon hold tripped mid-wave)
-  if (inFlight.size > 0) {
-    const rest = await Promise.all([...inFlight.values()]);
-    results.push(...rest);
+  } finally {
+    // Drain any remaining in-flight slots cleanly (e.g. if Andon hold tripped or an error was thrown mid-wave)
+    if (inFlight.size > 0) {
+      const settled = await Promise.allSettled([...inFlight.values()]);
+      for (const s of settled) {
+        if (s.status === 'fulfilled' && s.value) {
+          results.push(s.value);
+        }
+      }
+      inFlight.clear();
+    }
   }
 
   const finalGraph = JSON.parse(fs.readFileSync(absGraph, 'utf8'));
