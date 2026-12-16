@@ -460,40 +460,94 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
     if (urlMatch) {
       const [, ownerName, repoName, prNum] = urlMatch;
       const gqlQuery =
-        'query($owner:String!,$repo:String!,$num:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$num){headRefOid reviewThreads(first:100){nodes{isResolved}pageInfo{hasNextPage}}}}}';
-      const gqlRes = execGh([
-        'api',
-        'graphql',
-        '-f',
-        `query=${gqlQuery}`,
-        '-f',
-        `owner=${ownerName}`,
-        '-f',
-        `repo=${repoName}`,
-        '-F',
-        `num=${prNum}`,
-      ]);
-      if (gqlRes.ok) {
+        'query($owner:String!,$repo:String!,$num:Int!,$cursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$num){headRefOid reviewThreads(first:100,after:$cursor){nodes{isResolved}pageInfo{hasNextPage endCursor}}}}}';
+      const MAX_REVIEW_PAGES = 50;
+      const allNodes = [];
+      const seenCursors = new Set();
+      let cursor = null;
+      let complete = false;
+      let failed = false;
+      let reviewHead = undefined;
+      let headMismatch = false;
+
+      for (let pageIdx = 0; pageIdx < MAX_REVIEW_PAGES; pageIdx++) {
+        const gqlArgs = [
+          'api',
+          'graphql',
+          '-f',
+          `query=${gqlQuery}`,
+          '-f',
+          `owner=${ownerName}`,
+          '-f',
+          `repo=${repoName}`,
+          '-F',
+          `num=${prNum}`,
+          ...(cursor ? ['-f', `cursor=${cursor}`] : []),
+        ];
+        const gqlRes = execGh(gqlArgs);
+        if (!gqlRes.ok) {
+          failed = true;
+          break;
+        }
+        let gqlParsed;
         try {
-          const gqlParsed = JSON.parse(gqlRes.stdout);
-          const pull = gqlParsed?.data?.repository?.pullRequest;
-          const page = pull?.reviewThreads;
-          if (gqlParsed?.errors == null || (Array.isArray(gqlParsed.errors) && gqlParsed.errors.length === 0)) {
-            unresolvedThreads = unresolvedReviewCount(page?.nodes, page?.pageInfo?.hasNextPage === false);
-            if (unresolvedThreads === 0) {
-              // Never combine green checks from one revision with clear threads from another.
-              let reviewHead = pull.headRefOid;
-              if (reviewHead === undefined) {
-                const current = execGh(['pr', 'view', target, '--json', 'headRefOid']);
-                if (current.ok) reviewHead = JSON.parse(current.stdout)?.headRefOid;
-              }
-              if (!shasMatch(reviewHead, headRefOid)) {
-                return { ok: false, blocked: true, error: 'Blocked (E10): PR headRefOid changed or is unavailable during review lookup.' };
+          gqlParsed = JSON.parse(gqlRes.stdout);
+        } catch {
+          failed = true;
+          break;
+        }
+        if (gqlParsed?.errors != null && (!Array.isArray(gqlParsed.errors) || gqlParsed.errors.length > 0)) {
+          failed = true;
+          break;
+        }
+        const pull = gqlParsed?.data?.repository?.pullRequest;
+        const page = pull?.reviewThreads;
+        if (pull?.headRefOid !== undefined) {
+          reviewHead = pull.headRefOid;
+          if (!shasMatch(reviewHead, headRefOid)) {
+            headMismatch = true;
+          }
+        }
+        if (!Array.isArray(page?.nodes) || page.nodes.some((thread) => typeof thread?.isResolved !== 'boolean')) {
+          failed = true;
+          break;
+        }
+        allNodes.push(...page.nodes);
+        if (page?.pageInfo?.hasNextPage === false) {
+          complete = true;
+          break;
+        }
+        if (page?.pageInfo?.hasNextPage === true) {
+          const nextCursor = page?.pageInfo?.endCursor;
+          if (!isNonEmptyString(nextCursor) || seenCursors.has(nextCursor)) {
+            complete = false;
+            break;
+          }
+          seenCursors.add(nextCursor);
+          cursor = nextCursor;
+          continue;
+        }
+        complete = false;
+        break;
+      }
+
+      if (!failed) {
+        unresolvedThreads = unresolvedReviewCount(allNodes, complete);
+        if (unresolvedThreads === 0) {
+          // Never combine green checks from one revision with clear threads from another.
+          if (reviewHead === undefined) {
+            const current = execGh(['pr', 'view', target, '--json', 'headRefOid']);
+            if (current.ok) {
+              try {
+                reviewHead = JSON.parse(current.stdout)?.headRefOid;
+              } catch {
+                reviewHead = null;
               }
             }
           }
-        } catch {
-          unresolvedThreads = 'unavailable';
+          if (headMismatch || !shasMatch(reviewHead, headRefOid)) {
+            return { ok: false, blocked: true, error: 'Blocked (E10): PR headRefOid changed or is unavailable during review lookup.' };
+          }
         }
       }
     }
