@@ -6,6 +6,41 @@ import { contractIntentDigest } from './contract-identity.mjs';
 import { routePreflight } from './trigger-lint.mjs';
 
 const HEX_SHA_RE = /^[0-9a-f]{40,64}$/i;
+const PLUGIN_SP_BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'sp.mjs');
+
+function canonicalRealPath(p) {
+  const resolved = path.resolve(p);
+  try {
+    return fs.realpathSync.native(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+function sameFilePath(a, b) {
+  const ca = canonicalRealPath(a);
+  const cb = canonicalRealPath(b);
+  return process.platform === 'win32' ? ca.toLowerCase() === cb.toLowerCase() : ca === cb;
+}
+
+function formatNodeCli(cliPath) {
+  const clean = String(cliPath || '').trim();
+  if (!clean) return 'node bin/sp.mjs';
+  if (/^node(?:\.exe)?\s+/i.test(clean)) return clean;
+  const normalized = clean.replace(/\\/g, '/');
+  return /\s/.test(normalized) ? `node "${normalized}"` : `node ${normalized}`;
+}
+
+export function resolveSpCliCommand(repoDir = null, env = process.env) {
+  const envCli = typeof env?.STACKPOWERS_CLI === 'string' ? env.STACKPOWERS_CLI.trim() : '';
+  if (envCli) return formatNodeCli(envCli);
+  const baseDir = repoDir ? path.resolve(repoDir) : process.cwd();
+  const localBin = path.join(baseDir, 'bin', 'sp.mjs');
+  if (fs.existsSync(localBin) && sameFilePath(localBin, PLUGIN_SP_BIN)) {
+    return 'node bin/sp.mjs';
+  }
+  return formatNodeCli(PLUGIN_SP_BIN);
+}
 
 function readPackedRef(gitDir, refRel) {
   try {
@@ -196,11 +231,12 @@ export function initContract({
   const startedAt = performance.now();
   const cleanPrompt = String(prompt || '').trim();
   if (!cleanPrompt) {
+    const cliCmd = resolveSpCliCommand(repoDir);
     return {
       ok: false,
       exitCode: 2,
       error: 'contract init requires a non-empty --prompt <text>',
-      hint: 'node bin/sp.mjs contract init --prompt "Fix CSV quote escaping bug" --repo . --json',
+      hint: `${cliCmd} contract init --prompt "Fix CSV quote escaping bug" --repo . --json`,
     };
   }
 
