@@ -199,7 +199,234 @@ function slugifyPrompt(prompt) {
   return `${slug || 'task-contract'}-${digest}`;
 }
 
-function inferAllowedPaths(prompt, repoDir) {
+const SKIP_PYTHON_PKG_DIRS = new Set([
+  'src',
+  'lib',
+  'app',
+  'tools',
+  'bin',
+  'tests',
+  'test',
+  'verify',
+  'docs',
+  'doc',
+  'scripts',
+  'build',
+  'dist',
+  'venv',
+  '.venv',
+  'env',
+  'node_modules',
+  '__pycache__',
+  'htmlcov',
+  'site-packages',
+]);
+
+function readFileHeadSafe(filePath, maxBytes = 65536) {
+  let fd = null;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    const buf = Buffer.alloc(maxBytes);
+    const bytesRead = fs.readSync(fd, buf, 0, maxBytes, 0);
+    return buf.subarray(0, bytesRead).toString('utf8');
+  } catch {
+    return '';
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore close error
+      }
+    }
+  }
+}
+
+function addSignal(signals, name) {
+  if (!signals.includes(name)) signals.push(name);
+}
+
+function parseWorkspaceRootDirs(patterns, dirSet) {
+  const roots = [];
+  for (const raw of patterns) {
+    const clean = String(raw || '')
+      .trim()
+      .replace(/^['"]|['"]$/g, '')
+      .replace(/\\/g, '/')
+      .replace(/^\.\//, '');
+    if (!clean || clean.startsWith('!') || clean.startsWith('..')) continue;
+    const top = clean.split('/')[0];
+    if (top && !top.includes('*') && dirSet.has(top) && !roots.includes(top)) {
+      roots.push(top);
+    }
+  }
+  return roots;
+}
+
+export function inspectPolyglotRepo(repoDir) {
+  const empty = {
+    ecosystems: [],
+    manifests: [],
+    workspace_dirs: [],
+    python_packages: [],
+    signals: [],
+    dirs: new Set(),
+    has_go_root_files: false,
+    has_py_root_files: false,
+  };
+  if (!repoDir) return empty;
+  let entries;
+  try {
+    entries = fs.readdirSync(repoDir, { withFileTypes: true });
+  } catch {
+    return empty;
+  }
+
+  const dirs = new Set();
+  const files = new Set();
+  const lowerFiles = new Map();
+  let hasGoRootFiles = false;
+  let hasPyRootFiles = false;
+
+  for (const entry of entries) {
+    if (entry.isDirectory()) {
+      dirs.add(entry.name);
+    } else if (entry.isFile()) {
+      files.add(entry.name);
+      lowerFiles.set(entry.name.toLowerCase(), entry.name);
+      if (entry.name.endsWith('.go')) hasGoRootFiles = true;
+      if (entry.name.endsWith('.py') && entry.name !== 'setup.py') hasPyRootFiles = true;
+    }
+  }
+
+  const ecosystems = [];
+  const manifests = [];
+  const signals = [];
+  const workspaceDirs = [];
+  const pythonPackages = [];
+  const pushUnique = (arr, val) => {
+    if (val && !arr.includes(val)) arr.push(val);
+  };
+
+  if (files.has('package.json')) {
+    pushUnique(ecosystems, 'node');
+    pushUnique(manifests, 'package.json');
+    const pkgRaw = readFileHeadSafe(path.join(repoDir, 'package.json'));
+    try {
+      const pkg = JSON.parse(pkgRaw);
+      const ws = Array.isArray(pkg?.workspaces)
+        ? pkg.workspaces
+        : Array.isArray(pkg?.workspaces?.packages)
+          ? pkg.workspaces.packages
+          : [];
+      if (ws.length > 0) {
+        pushUnique(ecosystems, 'monorepo');
+        for (const root of parseWorkspaceRootDirs(ws, dirs)) pushUnique(workspaceDirs, root);
+      }
+    } catch {
+      // ignore malformed package.json
+    }
+  }
+
+  for (const wsFile of ['pnpm-workspace.yaml', 'turbo.json', 'nx.json', 'lerna.json']) {
+    if (files.has(wsFile)) {
+      pushUnique(ecosystems, 'monorepo');
+      pushUnique(manifests, wsFile);
+    }
+  }
+  for (const monoDir of ['packages', 'apps', 'services', 'libs', 'modules']) {
+    if (dirs.has(monoDir)) {
+      pushUnique(ecosystems, 'monorepo');
+      pushUnique(workspaceDirs, monoDir);
+    }
+  }
+
+  const hasPyManifest = ['pyproject.toml', 'setup.py', 'setup.cfg', 'requirements.txt', 'pipfile'].some((f) =>
+    lowerFiles.has(f),
+  );
+  if (hasPyManifest) {
+    pushUnique(ecosystems, 'python');
+    for (const f of ['pyproject.toml', 'setup.py', 'setup.cfg', 'requirements.txt', 'Pipfile']) {
+      if (files.has(f)) pushUnique(manifests, f);
+    }
+    const pyText = [
+      files.has('pyproject.toml') ? readFileHeadSafe(path.join(repoDir, 'pyproject.toml')) : '',
+      files.has('requirements.txt') ? readFileHeadSafe(path.join(repoDir, 'requirements.txt')) : '',
+      files.has('setup.cfg') ? readFileHeadSafe(path.join(repoDir, 'setup.cfg')) : '',
+    ]
+      .join('\n')
+      .toLowerCase();
+    if (/\b(?:sqlalchemy|psycopg2?|asyncpg|pymysql|sqlite3?|django|tortoise|sqlmodel|prisma|pymongo|alembic|peewee)\b/.test(pyText)) {
+      addSignal(signals, 'database');
+    }
+    if (/\b(?:fastapi|flask|django|starlette|aiohttp|tornado|streamlit|gradio|litestar)\b/.test(pyText)) {
+      addSignal(signals, 'api-or-ui');
+    }
+    if (/\b(?:pyjwt|python-jose|authlib|passlib|oauth|rbac|acl|permission|auth)\b/.test(pyText)) {
+      addSignal(signals, 'access-control');
+    }
+    for (const dirName of dirs) {
+      if (dirName.startsWith('.') || SKIP_PYTHON_PKG_DIRS.has(dirName.toLowerCase())) continue;
+      if (fs.existsSync(path.join(repoDir, dirName, '__init__.py'))) {
+        pushUnique(pythonPackages, dirName);
+      }
+    }
+  }
+
+  if (files.has('go.mod')) {
+    pushUnique(ecosystems, 'go');
+    pushUnique(manifests, 'go.mod');
+    const goMod = readFileHeadSafe(path.join(repoDir, 'go.mod')).toLowerCase();
+    if (/(?:pgx|lib\/pq|gorm|sqlx|entgo|go-sql-driver|sqlite|mongo-driver|bun|database\/sql)/.test(goMod)) {
+      addSignal(signals, 'database');
+    }
+    if (/(?:gin-gonic|labstack\/echo|gofiber|go-chi|gorilla\/mux|grpc|connectrpc|graphql)/.test(goMod)) {
+      addSignal(signals, 'api-or-ui');
+    }
+    if (/(?:golang-jwt|jwt|oauth2|casbin|rbac|acl|auth)/.test(goMod)) {
+      addSignal(signals, 'access-control');
+    }
+  }
+
+  if (files.has('Cargo.toml')) {
+    pushUnique(ecosystems, 'rust');
+    pushUnique(manifests, 'Cargo.toml');
+    const cargoRaw = readFileHeadSafe(path.join(repoDir, 'Cargo.toml'));
+    const cargoLower = cargoRaw.toLowerCase();
+    if (/\b(?:sqlx|diesel|sea-orm|rusqlite|tokio-postgres|mongodb|sled|rocksdb|surrealdb)\b/.test(cargoLower)) {
+      addSignal(signals, 'database');
+    }
+    if (/\b(?:axum|actix-web|rocket|warp|tonic|hyper|leptos|yew|poem)\b/.test(cargoLower)) {
+      addSignal(signals, 'api-or-ui');
+    }
+    if (/\b(?:jsonwebtoken|oauth2|casbin|rbac|acl|argon2|authn|authz)\b/.test(cargoLower)) {
+      addSignal(signals, 'access-control');
+    }
+    const wsMatch = cargoRaw.match(/\[workspace\][\s\S]*?members\s*=\s*\[([\s\S]*?)\]/);
+    if (wsMatch) {
+      pushUnique(ecosystems, 'monorepo');
+      const members = wsMatch[1].split(',').map((s) => s.trim()).filter(Boolean);
+      for (const root of parseWorkspaceRootDirs(members, dirs)) pushUnique(workspaceDirs, root);
+    }
+    if (dirs.has('crates')) {
+      pushUnique(ecosystems, 'monorepo');
+      pushUnique(workspaceDirs, 'crates');
+    }
+  }
+
+  return {
+    ecosystems,
+    manifests,
+    workspace_dirs: workspaceDirs,
+    python_packages: pythonPackages,
+    signals,
+    dirs,
+    has_go_root_files: hasGoRootFiles,
+    has_py_root_files: hasPyRootFiles,
+  };
+}
+
+export function inferAllowedPaths(prompt, repoDir, polyContext = null) {
   const paths = [];
   for (const m of String(prompt || '').matchAll(/\b([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.*-]+)+)\b/g)) {
     if (!m[1].startsWith('http')) paths.push(m[1]);
@@ -207,9 +434,44 @@ function inferAllowedPaths(prompt, repoDir) {
   if (paths.length > 0) return [...new Set(paths)];
   if (repoDir) {
     try {
-      const topSet = new Set(fs.readdirSync(repoDir));
-      const candidates = ['src/**', 'lib/**', 'app/**', 'tools/**', 'bin/**', 'tests/**', 'test/**', 'verify/**'];
-      const found = candidates.filter((pat) => topSet.has(pat.split('/')[0]));
+      const poly = polyContext || inspectPolyglotRepo(repoDir);
+      const dirSet = poly.dirs;
+      const found = [];
+      const addPat = (pat) => {
+        if (pat && !found.includes(pat)) found.push(pat);
+      };
+
+      const standardCandidates = ['src/**', 'lib/**', 'app/**', 'tools/**', 'bin/**', 'tests/**', 'test/**', 'verify/**'];
+      for (const pat of standardCandidates) {
+        if (dirSet.has(pat.split('/')[0])) addPat(pat);
+      }
+
+      for (const wsDir of poly.workspace_dirs) {
+        if (dirSet.has(wsDir)) addPat(`${wsDir}/**`);
+      }
+
+      if (poly.ecosystems.includes('go')) {
+        for (const goDir of ['cmd', 'internal', 'pkg', 'api']) {
+          if (dirSet.has(goDir)) addPat(`${goDir}/**`);
+        }
+        if (poly.has_go_root_files) addPat('*.go');
+      }
+
+      if (poly.ecosystems.includes('rust')) {
+        for (const rsDir of ['crates', 'benches', 'examples']) {
+          if (dirSet.has(rsDir)) addPat(`${rsDir}/**`);
+        }
+      }
+
+      if (poly.ecosystems.includes('python')) {
+        for (const pyPkg of poly.python_packages) {
+          addPat(`${pyPkg}/**`);
+        }
+        if (poly.python_packages.length === 0 && !dirSet.has('src') && poly.has_py_root_files) {
+          addPat('*.py');
+        }
+      }
+
       if (found.length > 0) return found;
     } catch {
       // fall back to wildcard
@@ -256,6 +518,17 @@ export function initContract({
     skipHostProbe: !host,
   });
 
+  const polyRepo = resolvedRepo ? inspectPolyglotRepo(resolvedRepo) : null;
+  const mergedSignals = [...new Set([...(preflight.repo_context?.signals || []), ...(polyRepo?.signals || [])])];
+  const isSearchLikeFeature =
+    preflight.route === 'feature' &&
+    preflight.rigor === 'verified' &&
+    /\b(?:search|filter|query|tim\s*kiem|truy\s*van)\b/i.test(cleanPrompt);
+  const effectiveRigor =
+    isSearchLikeFeature && (polyRepo?.signals || []).some((s) => s === 'database' || s === 'access-control')
+      ? 'engineered'
+      : preflight.rigor;
+
   const explicitId = typeof id === 'string' && /^[a-z0-9][a-z0-9._-]*$/.test(id.trim()) ? id.trim() : null;
 
   const { endpoint, authority } = preflight;
@@ -296,11 +569,11 @@ export function initContract({
     ],
     verification: {
       strategy: readOnly ? 'read-only-evidence' : 'cli',
-      independent_required: preflight.rigor === 'engineered' || preflight.rigor === 'product-engineering',
+      independent_required: effectiveRigor === 'engineered' || effectiveRigor === 'product-engineering',
     },
     scope: {
       rule: readOnly ? 'read-only (zero product writes)' : 'authorized paths only',
-      allowed_paths: readOnly ? [] : inferAllowedPaths(cleanPrompt, resolvedRepo),
+      allowed_paths: readOnly ? [] : inferAllowedPaths(cleanPrompt, resolvedRepo, polyRepo),
       forbidden_writes: readOnly,
     },
     endpoint,
@@ -315,7 +588,7 @@ export function initContract({
     },
     base_sha: resolvedBaseSha,
     route: preflight.route,
-    rigor: preflight.rigor,
+    rigor: effectiveRigor,
     created_at: new Date().toISOString(),
   };
 
@@ -355,9 +628,17 @@ export function initContract({
     ...(saved ? { contract_file: targetOut } : {}),
     duration_ms: durationMs,
     route: preflight.route,
-    rigor: preflight.rigor,
+    rigor: effectiveRigor,
     clarification_needed: preflight.clarification_needed,
     ambiguity_reasons: preflight.ambiguity_reasons,
+    repo_context: {
+      ...(preflight.repo_context || {}),
+      ecosystems: polyRepo?.ecosystems || [],
+      manifests: polyRepo?.manifests || [],
+      workspace_dirs: polyRepo?.workspace_dirs || [],
+      python_packages: polyRepo?.python_packages || [],
+      signals: mergedSignals,
+    },
     contract,
   };
 }
