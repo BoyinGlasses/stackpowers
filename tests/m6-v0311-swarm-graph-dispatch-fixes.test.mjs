@@ -1225,15 +1225,29 @@ test('swarm: prepareWorktreeLocked uses merge-base on existing branch, cleans up
   assert.equal(rev.ok, true, JSON.stringify(rev));
   assert.equal(rev.state, 'ACCEPTED');
 
-  // Verify STACKPOWERS_CLI in prepareSwarm exec_command on a READY task
+  // Verify STACKPOWERS_CLI in prepareSwarm exec_command for both bare executable and .mjs script path with spaces
   const fx2 = makeSwarmRepoFixture(t);
   const prevCli = process.env.STACKPOWERS_CLI;
-  process.env.STACKPOWERS_CLI = 'custom-sp-cli';
   try {
+    process.env.STACKPOWERS_CLI = 'custom-sp-cli';
     const p2 = prepareSwarm({ ...fx2.opts, dryRun: true });
     assert.equal(p2.ok, true);
     assert.equal(p2.plans.length, 1);
     assert.ok(p2.plans[0].exec_command.startsWith('custom-sp-cli swarm exec '));
+
+    const spacedScript = 'C:\\Program Files\\sp\\bin\\sp.mjs';
+    process.env.STACKPOWERS_CLI = spacedScript;
+    const p3 = prepareSwarm({ ...fx2.opts, dryRun: true });
+    assert.equal(p3.ok, true);
+    assert.ok(
+      p3.plans[0].exec_command.startsWith(`node ${JSON.stringify(spacedScript)} swarm exec `),
+      `unexpected exec_command: ${p3.plans[0].exec_command}`,
+    );
+
+    process.env.STACKPOWERS_CLI = 'node /opt/stackpowers/bin/sp.mjs';
+    const p4 = prepareSwarm({ ...fx2.opts, dryRun: true });
+    assert.equal(p4.ok, true);
+    assert.ok(p4.plans[0].exec_command.startsWith('node /opt/stackpowers/bin/sp.mjs swarm exec '));
   } finally {
     if (prevCli === undefined) delete process.env.STACKPOWERS_CLI;
     else process.env.STACKPOWERS_CLI = prevCli;
