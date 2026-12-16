@@ -978,11 +978,29 @@ function resolveHarnessExecutable(harness, capabilities = null) {
   return { ok: true, command: direct.command, prefixArgs: direct.prefixArgs, binPath: cap.path };
 }
 
-function buildScrubbedChildEnv(harness) {
+const HARNESS_ALLOWED_API_KEYS = {
+  claude: new Set(['ANTHROPIC_API_KEY']),
+  codex: new Set(['OPENAI_API_KEY']),
+  agy: new Set(['GEMINI_API_KEY', 'GOOGLE_API_KEY']),
+  opencode: new Set(['OPENCODE_API_KEY']),
+  mock: new Set(),
+};
+
+export function buildScrubbedChildEnv(harness, sourceEnv = process.env) {
+  const allowedKeys = HARNESS_ALLOWED_API_KEYS[String(harness || '').trim().toLowerCase()] || new Set();
   const clean = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (/^(?:AWS_|GITHUB_TOKEN$|GH_TOKEN$|DATABASE_URL$|NPM_TOKEN$|NODE_AUTH_TOKEN$|.*_SECRET$)/i.test(k)) continue;
-    if (harness !== 'codex' && /^OPENAI_API_KEY$/i.test(k)) continue;
+  for (const [k, v] of Object.entries(sourceEnv || {})) {
+    const upper = k.toUpperCase();
+    if (allowedKeys.has(upper)) {
+      clean[k] = v;
+      continue;
+    }
+    if (
+      /^(?:AWS_|GITHUB_TOKEN$|GH_TOKEN$|DATABASE_URL$|NPM_TOKEN$|NODE_AUTH_TOKEN$|NODE_TEST_CONTEXT$|NODE_TEST_WORKER_ID$)/i.test(k) ||
+      /(?:_API_KEY|_SECRET|_TOKEN|_PASSWORD)$/i.test(k)
+    ) {
+      continue;
+    }
     clean[k] = v;
   }
   return clean;
