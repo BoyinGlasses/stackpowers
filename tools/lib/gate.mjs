@@ -1,7 +1,16 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { checkFreshness, probeRepoCleanliness, resolveContractOwners, validateReceipt } from './evidence.mjs';
-import { detectSurfaceWeakening } from './diff-core.mjs';
+import {
+  buildUntrackedDiffs,
+  detectSurfaceWeakening,
+  isExemptStatePath,
+  normalizePosix,
+  parseUnifiedDiff,
+  pathMatchesAllowed,
+  resolveGitWorktreeRoot,
+} from './diff-core.mjs';
 
 export function detectTestWeakening(diffText = '', { repoDir = null, headRef = null } = {}) {
   return detectSurfaceWeakening(diffText, { repoDir, headRef });
@@ -78,36 +87,100 @@ function loadGitDiff(repoDir, diffBase) {
   }
 }
 
-function loadDefaultGitDiff(repoDir) {
+function canonicalRealPath(p) {
+  const resolved = path.resolve(p);
+  try {
+    return fs.realpathSync.native(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+function isRepoSubdir(resolvedRepo, gitRoot) {
+  if (!gitRoot) return false;
+  const a = canonicalRealPath(resolvedRepo);
+  const b = canonicalRealPath(gitRoot);
+  return process.platform === 'win32' ? a.toLowerCase() !== b.toLowerCase() : a !== b;
+}
+
+function resolveValidCommitSha(repoDir, ref) {
+  if (typeof ref !== 'string') return null;
+  const clean = ref.trim();
+  if (!clean || clean.startsWith('-')) return null;
+  try {
+    const out = execFileSync('git', ['-C', repoDir, 'rev-parse', '--verify', '--quiet', `${clean}^{commit}`], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 3000,
+    }).trim();
+    return /^[0-9a-f]{40,64}$/i.test(out) ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+function loadDefaultGitDiff(repoDir, contract = null) {
   if (!repoDir) return { diff: '', headRef: null };
   const gitState = probeRepoCleanliness(repoDir);
   if (!gitState.isGitRepo) return { diff: '', headRef: null };
   const resolved = path.resolve(repoDir);
+  const gitRoot = resolveGitWorktreeRoot(resolved);
+  const inSubdir = isRepoSubdir(resolved, gitRoot);
+  const relArgs = inSubdir ? ['--relative'] : [];
+  const pathspecArgs = inSubdir ? ['--', '.'] : ['--'];
+  const contractBaseSha = resolveValidCommitSha(resolved, contract?.base_sha);
+
   if (gitState.dirty) {
+    const diffTarget = contractBaseSha || 'HEAD';
     try {
-      const diff = execFileSync(
+      let diff = execFileSync(
         'git',
-        ['-C', resolved, '-c', 'core.quotePath=false', 'diff', '--find-renames', 'HEAD', '--'],
+        ['-C', resolved, '-c', 'core.quotePath=false', 'diff', '--find-renames', ...relArgs, diffTarget, ...pathspecArgs],
         { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000 },
       );
+      const untrackedDiff = buildUntrackedDiffs(resolved, diff);
+      if (untrackedDiff) {
+        diff = diff ? `${diff.endsWith('\n') ? diff : `${diff}\n`}${untrackedDiff}` : untrackedDiff;
+      }
       return { diff, headRef: null };
     } catch {
       return { diff: '', headRef: null };
     }
   }
-  try {
-    execFileSync('git', ['-C', resolved, 'rev-parse', '--verify', '--quiet', 'HEAD~1'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 3000,
-    });
-  } catch {
+
+  if (contractBaseSha) {
+    if (gitState.head && contractBaseSha.toLowerCase() === gitState.head.toLowerCase()) {
+      return { diff: '', headRef: 'HEAD' };
+    }
+    try {
+      const diff = execFileSync(
+        'git',
+        [
+          '-C',
+          resolved,
+          '-c',
+          'core.quotePath=false',
+          'diff',
+          '--find-renames',
+          ...relArgs,
+          `${contractBaseSha}..HEAD`,
+          ...pathspecArgs,
+        ],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000 },
+      );
+      return { diff, headRef: 'HEAD' };
+    } catch {
+      return { diff: '', headRef: null };
+    }
+  }
+
+  if (!resolveValidCommitSha(resolved, 'HEAD~1')) {
     return { diff: '', headRef: null };
   }
   try {
     const diff = execFileSync(
       'git',
-      ['-C', resolved, '-c', 'core.quotePath=false', 'diff', '--find-renames', 'HEAD~1..HEAD', '--'],
+      ['-C', resolved, '-c', 'core.quotePath=false', 'diff', '--find-renames', ...relArgs, 'HEAD~1..HEAD', ...pathspecArgs],
       { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000 },
     );
     return { diff, headRef: 'HEAD' };
@@ -347,7 +420,7 @@ export function evaluateGate({
     const rangeMatch = String(diffBase).trim().match(/\.\.\.?([^\s]*)$/);
     if (rangeMatch) diffHeadRef = rangeMatch[1] ? rangeMatch[1].trim() : 'HEAD';
   } else if (repoDir) {
-    const autoDiff = loadDefaultGitDiff(repoDir);
+    const autoDiff = loadDefaultGitDiff(repoDir, contract);
     resolvedDiff = autoDiff.diff;
     diffHeadRef = autoDiff.headRef;
   }
