@@ -1,0 +1,478 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { detectHostCapabilities } from './trigger-lint.mjs';
+import { generateKetchupBrief } from './ketchup.mjs';
+import { runVerifierAsync } from './verifier-runner.mjs';
+import { reviewScope } from './scope-diff.mjs';
+import { evaluateGate } from './gate.mjs';
+
+const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const DEFAULT_CLI_PATH = path.resolve(PLUGIN_ROOT, 'bin', 'sp.mjs');
+const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
+const SUPPORTED_PROTOCOL_VERSIONS = new Set(['2024-11-05', '2025-03-26', '2025-06-18']);
+const MAX_CONTENT_LENGTH = 10 * 1024 * 1024;
+const SERVER_VERSION = (() => {
+  try {
+    const v = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, 'package.json'), 'utf8')).version;
+    return typeof v === 'string' && v.trim() ? v.trim() : '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
+})();
+
+const strProp = (description) => ({ type: 'string', description });
+const toolDef = (name, description, properties) => ({
+  name,
+  description,
+  inputSchema: { type: 'object', properties, additionalProperties: false },
+});
+
+export const MCP_TOOLS = Object.freeze([
+  toolDef('sp_init', 'Initialize .stackpowers/ in a repository, idempotently update .gitignore for .stackpowers/runs/, and detect stacks.', {
+    repo_dir: strProp('Target repository directory (defaults to server repo or cwd).'),
+    dry_run: { type: 'boolean', description: 'Preview changes without mutating disk (default: false).' },
+  }),
+  toolDef('sp_doctor', 'Run unified Stackpowers runtime, git, CLI, host capability, and plugin hook health diagnostics.', {
+    repo_dir: strProp('Target repository directory (defaults to server repo or cwd).'),
+  }),
+  toolDef('sp_contract_status', 'Read active .stackpowers/contract.json and run honest ketchup validated status against HEAD and receipts.', {
+    repo_dir: strProp('Target repository directory (defaults to server repo or cwd).'),
+  }),
+  toolDef('sp_verify_run', 'Run a real-product verification driver asynchronously via runVerifierAsync and produce a 14-field receipt.', {
+    repo_dir: strProp('Target repository directory.'),
+    contract_path: strProp('Contract JSON path (defaults to .stackpowers/contract.json if present).'),
+    out_path: strProp('Output path for the 14-field evidence receipt JSON.'),
+    driver_path: strProp('Verification driver script path.'),
+    feature_id: strProp('Feature ID from .stackpowers/feature-map.json to verify.'),
+    actor: strProp('Actor recorded on the evidence receipt (default: verifier-runner).'),
+  }),
+  toolDef('sp_scope_review', 'Audit repository diff against contract scope for Missing/Extra/Misunderstood findings and blast radius.', {
+    repo_dir: strProp('Target repository directory.'),
+    contract_path: strProp('Contract JSON path (defaults to .stackpowers/contract.json).'),
+    diff_base: strProp('Optional base git ref to diff against.'),
+  }),
+  toolDef('sp_gate_evaluate', 'Evaluate acceptance gate against task contract, 14-field evidence receipt, freshness, and diff weakening rules.', {
+    repo_dir: strProp('Target repository directory.'),
+    contract_path: strProp('Contract JSON path (defaults to .stackpowers/contract.json).'),
+    receipt_path: strProp('Evidence receipt JSON path (defaults to .stackpowers/receipt.json).'),
+    diff_base: strProp('Optional base git ref for diff scope and weakening checks.'),
+  }),
+]);
+
+const TOOL_MAP = new Map(MCP_TOOLS.map((t) => [t.name, t]));
+const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+const rpcError = (id, code, message) => ({ jsonrpc: '2.0', id: id === undefined ? null : id, error: { code, message } });
+
+export function detectRepoStacks(repoDir) {
+  const stacks = new Set();
+  let isMonorepo = false;
+  if (!repoDir || !fs.existsSync(repoDir)) return { detectedStacks: [], isMonorepo: false };
+  const has = (name) => fs.existsSync(path.join(repoDir, name));
+
+  if (has('package.json')) {
+    stacks.add('javascript');
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(repoDir, 'package.json'), 'utf8'));
+      const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+      if ('typescript' in deps || has('tsconfig.json')) stacks.add('typescript');
+      if (pkg.workspaces) isMonorepo = true;
+    } catch {
+      if (has('tsconfig.json')) stacks.add('typescript');
+    }
+  } else if (has('tsconfig.json')) {
+    stacks.add('typescript');
+  }
+  if (['pyproject.toml', 'requirements.txt', 'setup.py', 'setup.cfg', 'Pipfile'].some(has)) stacks.add('python');
+  if (has('go.mod') || has('go.work')) {
+    stacks.add('go');
+    if (has('go.work')) isMonorepo = true;
+  }
+  if (has('Cargo.toml')) {
+    stacks.add('rust');
+    try {
+      if (/^\s*\[workspace\]/m.test(fs.readFileSync(path.join(repoDir, 'Cargo.toml'), 'utf8'))) isMonorepo = true;
+    } catch { /* ignore */ }
+  }
+  if (['pnpm-workspace.yaml', 'lerna.json', 'nx.json', 'turbo.json'].some(has)) isMonorepo = true;
+  return { detectedStacks: [...stacks].sort(), isMonorepo };
+}
+
+function inspectHookFile(rootDir, relPath, parseJson = false) {
+  const abs = path.join(rootDir, relPath);
+  const exists = fs.existsSync(abs) && fs.statSync(abs).isFile();
+  if (!parseJson) return { path: relPath, exists, ok: exists };
+  if (!exists) return { path: relPath, exists: false, valid_json: false, ok: false };
+  try {
+    JSON.parse(fs.readFileSync(abs, 'utf8'));
+    return { path: relPath, exists: true, valid_json: true, ok: true };
+  } catch (err) {
+    return { path: relPath, exists: true, valid_json: false, ok: false, error: err.message };
+  }
+}
+
+function inspectActiveContract(repoDir) {
+  const file = path.join(repoDir, '.stackpowers', 'contract.json');
+  if (!fs.existsSync(file)) return { exists: false, active: false, id: null };
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return { exists: true, active: parsed?.active !== false, id: typeof parsed?.id === 'string' ? parsed.id : null };
+  } catch {
+    return { exists: true, active: false, id: null, invalid_json: true };
+  }
+}
+
+export function runInitRepo({ repoDir = process.cwd(), dryRun = false, cliPath = DEFAULT_CLI_PATH } = {}) {
+  const absRepo = path.resolve(repoDir || process.cwd());
+  if (!fs.existsSync(absRepo) || !fs.statSync(absRepo).isDirectory()) {
+    return { ok: false, error: `Repository directory does not exist: ${repoDir}`, repo: absRepo };
+  }
+  const spDir = path.join(absRepo, '.stackpowers');
+  const runsDir = path.join(spDir, 'runs');
+  const spDirExisted = fs.existsSync(spDir);
+  const gitignorePath = path.join(absRepo, '.gitignore');
+  const gitignoreExisted = fs.existsSync(gitignorePath);
+  const gitignoreRaw = gitignoreExisted ? fs.readFileSync(gitignorePath, 'utf8') : '';
+  const hasIgnore = gitignoreRaw.split(/\r?\n/).some((line) => /^\/?\.stackpowers(?:\/runs)?\/?$/.test(line.trim()));
+
+  let gitignoreStatus = 'already-present';
+  let gitignoreUpdated = false;
+  if (!hasIgnore) {
+    if (dryRun) {
+      gitignoreStatus = gitignoreExisted ? 'would-append' : 'would-create';
+    } else {
+      const prefix = gitignoreRaw.length > 0 && !gitignoreRaw.endsWith('\n') ? '\n' : '';
+      fs.writeFileSync(gitignorePath, `${gitignoreRaw}${prefix}.stackpowers/runs/\n`, 'utf8');
+      gitignoreStatus = gitignoreExisted ? 'appended' : 'created';
+      gitignoreUpdated = true;
+    }
+  }
+  if (!dryRun) fs.mkdirSync(runsDir, { recursive: true });
+
+  const { detectedStacks, isMonorepo } = detectRepoStacks(absRepo);
+  const resolvedCli = path.resolve(cliPath);
+  return {
+    ok: true,
+    ready: true,
+    dry_run: Boolean(dryRun),
+    repo: absRepo,
+    stackpowers_dir: spDir,
+    runs_dir: runsDir,
+    stackpowers_created: !spDirExisted && !dryRun,
+    gitignore_path: gitignorePath,
+    gitignore_status: gitignoreStatus,
+    gitignore_updated: gitignoreUpdated,
+    detected_stacks: detectedStacks,
+    is_monorepo: isMonorepo,
+    cli_path: resolvedCli,
+    env_hint: `STACKPOWERS_CLI=${resolvedCli}`,
+    usage_hint: `node "${resolvedCli}" doctor --repo "${absRepo}" --json`,
+  };
+}
+
+export function runDoctor({ repoDir = process.cwd(), pluginRoot = PLUGIN_ROOT, cliPath = DEFAULT_CLI_PATH } = {}) {
+  const absRepo = path.resolve(repoDir || process.cwd());
+  if (!fs.existsSync(absRepo) || !fs.statSync(absRepo).isDirectory()) {
+    return { ok: false, error: `Repository directory does not exist: ${repoDir}`, repo: absRepo };
+  }
+  const resolvedCli = path.resolve(cliPath);
+  const nodeMajor = Number(String(process.versions.node || '0').split('.')[0]);
+  const nodeCheck = { version: process.version, major: nodeMajor, min_major: 20, ok: Number.isFinite(nodeMajor) && nodeMajor >= 20, path: process.execPath };
+  const cliCheck = { path: resolvedCli, plugin_root: pluginRoot, exists: fs.existsSync(resolvedCli), ok: fs.existsSync(resolvedCli) };
+  const caps = detectHostCapabilities();
+  const { detectedStacks, isMonorepo } = detectRepoStacks(absRepo);
+  const contractInfo = inspectActiveContract(absRepo);
+  const hasGit = fs.existsSync(path.join(absRepo, '.git'));
+  const hasSpDir = fs.existsSync(path.join(absRepo, '.stackpowers'));
+  const hasManifest = (rel) => fs.existsSync(path.join(pluginRoot, rel));
+  const hookFiles = {
+    session_start: { ...inspectHookFile(pluginRoot, 'hooks/session-start.mjs'), required: hasManifest('.claude-plugin/plugin.json') || hasManifest('plugin.json') },
+    gate_hook: { ...inspectHookFile(pluginRoot, 'hooks/gate-hook.mjs'), required: hasManifest('.claude-plugin/plugin.json') || hasManifest('plugin.json') || hasManifest('.codex-plugin/plugin.json') || hasManifest('index.js') },
+    claude: { ...inspectHookFile(pluginRoot, 'hooks/hooks.json', true), required: hasManifest('.claude-plugin/plugin.json') },
+    codex: { ...inspectHookFile(pluginRoot, 'hooks/codex-hooks.json', true), required: hasManifest('.codex-plugin/plugin.json') },
+    agy: { ...inspectHookFile(pluginRoot, 'hooks.json', true), required: hasManifest('plugin.json') },
+    opencode: { ...inspectHookFile(pluginRoot, '.opencode/plugins/stackpowers.js'), required: hasManifest('index.js') },
+  };
+  const hooksOk = Object.values(hookFiles).every((h) => !h.required || h.ok);
+  const issues = [];
+  const warnings = [];
+  if (!nodeCheck.ok) issues.push(`Node.js >= 20 required (found ${nodeCheck.version})`);
+  if (!cliCheck.ok) issues.push(`Stackpowers CLI missing at ${resolvedCli}`);
+  for (const [name, info] of Object.entries(hookFiles)) {
+    if (info.required && !info.ok) issues.push(`Hook "${name}" (${info.path}) missing or invalid`);
+  }
+  if (!caps.git.available) warnings.push('git binary not available on PATH');
+  if (!hasGit) warnings.push(`Target repo ${absRepo} is not a git repository`);
+  if (!hasSpDir) warnings.push(`Target repo ${absRepo} has no .stackpowers/ directory (run "init")`);
+
+  return {
+    ok: issues.length === 0,
+    node: nodeCheck,
+    git: { ...caps.git, repo_is_git: hasGit },
+    cli: cliCheck,
+    repo: { path: absRepo, exists: true, has_git: hasGit, has_stackpowers_dir: hasSpDir, has_active_contract: contractInfo.active, contract: contractInfo, detected_stacks: detectedStacks, is_monorepo: isMonorepo },
+    hosts: { claude: caps.claude, agy: caps.agy, codex: caps.codex, gh: caps.gh, opencode: caps.opencode, cursor: caps.cursor, dispatch_capabilities: caps.dispatch_capabilities },
+    hooks: {
+      all_present_and_valid: hooksOk,
+      files: hookFiles,
+      env: { STACKPOWERS_CLI: process.env.STACKPOWERS_CLI || null, PLUGIN_ROOT: process.env.PLUGIN_ROOT || null, AGY_PLUGIN_ROOT: process.env.AGY_PLUGIN_ROOT || null, CLAUDE_PLUGIN_ROOT: process.env.CLAUDE_PLUGIN_ROOT || null },
+    },
+    issues,
+    warnings,
+  };
+}
+
+function resolveRepoDir(args, ctx) {
+  const raw = args.repo_dir ?? ctx.defaultRepoDir ?? process.cwd();
+  const abs = path.resolve(raw);
+  if (!fs.existsSync(abs) || !fs.statSync(abs).isDirectory()) {
+    return { ok: false, error: `Repository directory does not exist: ${raw}`, repo: abs };
+  }
+  return { ok: true, repoDir: abs };
+}
+
+const resolveInRepo = (repoDir, p, fallbackRel) => (!p ? path.join(repoDir, fallbackRel) : path.isAbsolute(p) ? path.resolve(p) : path.resolve(repoDir, p));
+
+function loadJsonStrict(filePath, label) {
+  if (!fs.existsSync(filePath)) return { ok: false, error: `${label} not found: ${filePath}` };
+  try {
+    return { ok: true, data: JSON.parse(fs.readFileSync(filePath, 'utf8')) };
+  } catch (err) {
+    return { ok: false, error: `Invalid JSON in ${label} (${filePath}): ${err.message}` };
+  }
+}
+
+function validateToolArgs(tool, args) {
+  const props = tool.inputSchema.properties || {};
+  for (const [key, val] of Object.entries(args)) {
+    if (!(key in props)) return `Unknown argument "${key}" for tool "${tool.name}"`;
+    if (val === undefined) continue;
+    if (props[key].type === 'string' && (typeof val !== 'string' || !val.trim())) return `Argument "${key}" must be a non-empty string`;
+    if (props[key].type === 'boolean' && typeof val !== 'boolean') return `Argument "${key}" must be a boolean`;
+  }
+  return null;
+}
+
+const TOOL_HANDLERS = {
+  async sp_init(args, ctx) {
+    const repo = resolveRepoDir(args, ctx);
+    if (!repo.ok) return { payload: repo, isError: true };
+    const payload = runInitRepo({ repoDir: repo.repoDir, dryRun: Boolean(args.dry_run) });
+    return { payload, isError: !payload.ok };
+  },
+  async sp_doctor(args, ctx) {
+    const repo = resolveRepoDir(args, ctx);
+    if (!repo.ok) return { payload: repo, isError: true };
+    const payload = runDoctor({ repoDir: repo.repoDir });
+    return { payload, isError: !payload.ok };
+  },
+  async sp_contract_status(args, ctx) {
+    const repo = resolveRepoDir(args, ctx);
+    if (!repo.ok) return { payload: repo, isError: true };
+    const contractPath = path.join(repo.repoDir, '.stackpowers', 'contract.json');
+    let contract = null;
+    let contractError = null;
+    if (fs.existsSync(contractPath)) {
+      const loaded = loadJsonStrict(contractPath, 'Contract file');
+      if (loaded.ok && isPlainObject(loaded.data)) contract = loaded.data;
+      else contractError = loaded.ok ? 'Contract JSON must be an object' : loaded.error;
+    }
+    const ketchup = generateKetchupBrief({ repoDir: repo.repoDir });
+    return {
+      payload: {
+        ok: !contractError && Boolean(ketchup.ok),
+        repo: repo.repoDir,
+        contract_path: contractPath,
+        has_contract: Boolean(contract),
+        active: Boolean(contract) && contract.active !== false,
+        ...(contractError ? { contract_error: contractError } : {}),
+        contract: contract ? { id: contract.id ?? null, revision: contract.revision ?? null, intent: contract.intent ?? null, goal: contract.goal ?? null, endpoint: contract.endpoint ?? null, authority: contract.authority ?? null, scope: contract.scope ?? null, non_goals: contract.non_goals ?? [], acceptance: contract.acceptance ?? [], base_sha: contract.base_sha ?? null } : null,
+        ketchup,
+      },
+      isError: Boolean(contractError || !ketchup.ok),
+    };
+  },
+  async sp_verify_run(args, ctx) {
+    const repo = resolveRepoDir(args, ctx);
+    if (!repo.ok) return { payload: repo, isError: true };
+    let contract = null;
+    const defaultContract = path.join(repo.repoDir, '.stackpowers', 'contract.json');
+    if (args.contract_path || fs.existsSync(defaultContract)) {
+      const loaded = loadJsonStrict(args.contract_path ? resolveInRepo(repo.repoDir, args.contract_path) : defaultContract, 'Contract file');
+      if (!loaded.ok) return { payload: loaded, isError: true };
+      contract = loaded.data;
+    }
+    let featureMap = null;
+    let featureMapPath = null;
+    if (args.feature_id) {
+      const defaultMap = path.join(repo.repoDir, '.stackpowers', 'feature-map.json');
+      if (fs.existsSync(defaultMap)) {
+        const loadedMap = loadJsonStrict(defaultMap, 'Feature map');
+        if (!loadedMap.ok) return { payload: loadedMap, isError: true };
+        const matched = Array.isArray(loadedMap.data?.features) ? loadedMap.data.features.find((f) => f?.id === args.feature_id) : null;
+        if (!matched) return { payload: { ok: false, verdict: 'BLOCKED', error: `Feature ID "${args.feature_id}" not found in ${defaultMap}` }, isError: true };
+        featureMap = { ...loadedMap.data, features: [matched] };
+        featureMapPath = defaultMap;
+      } else if (!args.driver_path) {
+        return { payload: { ok: false, verdict: 'BLOCKED', error: `Feature map not found at ${defaultMap} and no driver_path provided` }, isError: true };
+      }
+    }
+    const contractDriver = typeof contract?.verification?.driver === 'string' && contract.verification.driver.trim() ? contract.verification.driver.trim() : null;
+    const payload = await runVerifierAsync({
+      driverPath: args.driver_path || (!featureMap ? contractDriver : null),
+      contract,
+      featureMap,
+      featureMapPath,
+      repoDir: repo.repoDir,
+      outPath: args.out_path ? resolveInRepo(repo.repoDir, args.out_path) : null,
+      actor: args.actor || 'verifier-runner',
+      scenario: args.feature_id || null,
+    });
+    return { payload, isError: false };
+  },
+  async sp_scope_review(args, ctx) {
+    const repo = resolveRepoDir(args, ctx);
+    if (!repo.ok) return { payload: repo, isError: true };
+    const loaded = loadJsonStrict(resolveInRepo(repo.repoDir, args.contract_path, path.join('.stackpowers', 'contract.json')), 'Contract file');
+    if (!loaded.ok) return { payload: loaded, isError: true };
+    return { payload: reviewScope({ contract: loaded.data, repoDir: repo.repoDir, base: args.diff_base || null }), isError: false };
+  },
+  async sp_gate_evaluate(args, ctx) {
+    const repo = resolveRepoDir(args, ctx);
+    if (!repo.ok) return { payload: repo, isError: true };
+    const c = loadJsonStrict(resolveInRepo(repo.repoDir, args.contract_path, path.join('.stackpowers', 'contract.json')), 'Contract file');
+    if (!c.ok) return { payload: c, isError: true };
+    const r = loadJsonStrict(resolveInRepo(repo.repoDir, args.receipt_path, path.join('.stackpowers', 'receipt.json')), 'Receipt file');
+    if (!r.ok) return { payload: r, isError: true };
+    return { payload: evaluateGate({ contract: c.data, receipt: r.data, repoDir: repo.repoDir, diffBase: args.diff_base || null, baseDir: repo.repoDir }), isError: false };
+  },
+};
+
+export async function handleMcpRequest(msg, ctx = {}) {
+  if (!isPlainObject(msg) || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string' || !msg.method.trim()) {
+    return rpcError(isPlainObject(msg) && 'id' in msg ? msg.id : null, -32600, 'Invalid Request');
+  }
+  if (!Object.prototype.hasOwnProperty.call(msg, 'id') || msg.id === undefined) return null;
+
+  const { id, method, params } = msg;
+  if (method === 'initialize') {
+    if (params !== undefined && !isPlainObject(params)) return rpcError(id, -32602, 'Invalid params: initialize params must be an object');
+    const reqVer = typeof params?.protocolVersion === 'string' ? params.protocolVersion : '';
+    const protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.has(reqVer) ? reqVer : DEFAULT_PROTOCOL_VERSION;
+    return { jsonrpc: '2.0', id, result: { protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'stackpowers', version: SERVER_VERSION } } };
+  }
+  if (method === 'ping') return { jsonrpc: '2.0', id, result: {} };
+  if (method === 'tools/list') return { jsonrpc: '2.0', id, result: { tools: MCP_TOOLS } };
+  if (method === 'tools/call') {
+    if (!isPlainObject(params) || typeof params.name !== 'string' || !params.name.trim()) {
+      return rpcError(id, -32602, 'Invalid params: tools/call requires a non-empty string "name"');
+    }
+    const tool = TOOL_MAP.get(params.name);
+    if (!tool) return rpcError(id, -32602, `Unknown tool: ${params.name}`);
+    if (params.arguments !== undefined && !isPlainObject(params.arguments)) {
+      return rpcError(id, -32602, 'Invalid params: "arguments" must be an object');
+    }
+    const args = params.arguments || {};
+    const argErr = validateToolArgs(tool, args);
+    if (argErr) return rpcError(id, -32602, `Invalid params: ${argErr}`);
+    try {
+      const { payload, isError } = await TOOL_HANDLERS[params.name](args, ctx);
+      return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }], isError: Boolean(isError) } };
+    } catch (err) {
+      return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: err?.message || String(err) }, null, 2) }], isError: true } };
+    }
+  }
+  return rpcError(id, -32601, `Method not found: ${method}`);
+}
+
+function extractFrames(inputBuf) {
+  let buf = inputBuf;
+  const frames = [];
+  while (buf.length > 0) {
+    let start = 0;
+    while (start < buf.length && (buf[start] === 0x0d || buf[start] === 0x0a)) start++;
+    if (start > 0) buf = buf.subarray(start);
+    if (buf.length === 0) break;
+
+    const nlIdx = buf.indexOf(0x0a);
+    if (nlIdx === -1) break;
+    const firstLine = buf.subarray(0, nlIdx).toString('utf8').replace(/\r$/, '');
+    if (/^content-(?:length|type)\s*:/i.test(firstLine)) {
+      const crlfIdx = buf.indexOf('\r\n\r\n');
+      const lfIdx = buf.indexOf('\n\n');
+      const headerEnd = crlfIdx !== -1 && (lfIdx === -1 || crlfIdx < lfIdx) ? crlfIdx : lfIdx;
+      const sepLen = headerEnd === crlfIdx && crlfIdx !== -1 ? 4 : 2;
+      if (headerEnd === -1) break;
+
+      const match = buf.subarray(0, headerEnd).toString('utf8').match(/^content-length\s*:\s*(\d+)\s*$/im);
+      const len = match ? Number.parseInt(match[1], 10) : -1;
+      if (!match || !Number.isFinite(len) || len < 0 || len > MAX_CONTENT_LENGTH) {
+        buf = buf.subarray(headerEnd + sepLen);
+        frames.push({ raw: null, framing: 'content-length', parseError: 'Invalid Content-Length header' });
+        continue;
+      }
+      const bodyStart = headerEnd + sepLen;
+      if (buf.length < bodyStart + len) break;
+      frames.push({ raw: buf.subarray(bodyStart, bodyStart + len).toString('utf8'), framing: 'content-length' });
+      buf = buf.subarray(bodyStart + len);
+      continue;
+    }
+    buf = buf.subarray(nlIdx + 1);
+    const trimmed = firstLine.trim();
+    if (trimmed) frames.push({ raw: trimmed, framing: 'ndjson' });
+  }
+  return { frames, remaining: buf };
+}
+
+function formatFrame(payload, framing) {
+  const json = JSON.stringify(payload);
+  return framing === 'content-length' ? `Content-Length: ${Buffer.byteLength(json, 'utf8')}\r\n\r\n${json}` : `${json}\n`;
+}
+
+export function startMcpServer({ defaultRepoDir = process.cwd(), stdin = process.stdin, stdout = process.stdout } = {}) {
+  const ctx = { defaultRepoDir: path.resolve(defaultRepoDir || process.cwd()) };
+  let buffer = Buffer.alloc(0);
+  let queue = Promise.resolve();
+
+  const writeSafe = (response, framing) => {
+    if (!response || stdout.destroyed || stdout.writableEnded) return;
+    try { stdout.write(formatFrame(response, framing)); } catch { /* ignore closed pipe */ }
+  };
+  const enqueue = (frame) => {
+    queue = queue.then(async () => {
+      if (frame.parseError) return writeSafe(rpcError(null, -32700, `Parse error: ${frame.parseError}`), frame.framing);
+      let msg;
+      try { msg = JSON.parse(frame.raw); } catch (err) {
+        return writeSafe(rpcError(null, -32700, `Parse error: ${err.message}`), frame.framing);
+      }
+      const response = await handleMcpRequest(msg, ctx);
+      if (response) writeSafe(response, frame.framing);
+    });
+  };
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => { if (!settled) { settled = true; stdout.off?.('error', onOutErr); resolve(); } };
+    const onOutErr = () => {};
+    stdout.on?.('error', onOutErr);
+
+    stdin.on('data', (chunk) => {
+      buffer = Buffer.concat([buffer, Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8')]);
+      const { frames, remaining } = extractFrames(buffer);
+      buffer = remaining;
+      for (const frame of frames) enqueue(frame);
+    });
+    stdin.on('end', () => {
+      const tail = buffer.toString('utf8').trim();
+      buffer = Buffer.alloc(0);
+      if (tail) {
+        enqueue(/^content-(?:length|type)\s*:/i.test(tail)
+          ? { raw: null, framing: 'content-length', parseError: 'Incomplete Content-Length frame' }
+          : { raw: tail, framing: 'ndjson' });
+      }
+      queue.finally(finish);
+    });
+    stdin.on('error', () => queue.finally(finish));
+    stdin.resume?.();
+  });
+}
