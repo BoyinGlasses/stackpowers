@@ -18,6 +18,36 @@ const SAFE_FLAG_VALUE_RE = /^[A-Za-z0-9._:/@#=-]+$/;
 const FORBIDDEN_SECRET_KEY_RE = /^(?:api[_-]?key|secret|token|password|headers|authorization|auth[_-]?header|bearer)$/i;
 const INFRA_ERROR_RE = /provider\.transport|provider\.quota|rate[_ -]?limit|429|502|503|504|ECONNREFUSED|ETIMEDOUT|overloaded|out of credits/i;
 const TELEMETRY_UNAVAILABLE = 'unavailable';
+const RAW_FINAL_MESSAGE_MAX_CHARS = 256 * 1024;
+const MAX_STDOUT_BUF_CHARS = 256 * 1024;
+const MAX_STDERR_BUF_CHARS = 64 * 1024;
+
+const activeSignalHandlers = new Set();
+const dispatchParentSignal = () => {
+  for (const handler of [...activeSignalHandlers]) {
+    try {
+      handler();
+    } catch {
+      // ignore handler errors during parent signal shutdown
+    }
+  }
+};
+
+function registerSignalHandler(handler) {
+  if (activeSignalHandlers.size === 0) {
+    process.on('SIGINT', dispatchParentSignal);
+    process.on('SIGTERM', dispatchParentSignal);
+  }
+  activeSignalHandlers.add(handler);
+}
+
+function unregisterSignalHandler(handler) {
+  activeSignalHandlers.delete(handler);
+  if (activeSignalHandlers.size === 0) {
+    process.removeListener('SIGINT', dispatchParentSignal);
+    process.removeListener('SIGTERM', dispatchParentSignal);
+  }
+}
 
 function isPlainObject(v) {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -892,6 +922,7 @@ function spawnMonitoredCli({
     });
 
     let stdoutBuf = '';
+    let stdoutTruncated = false;
     let stderrBuf = '';
     let lineRemainder = '';
     let turns = 0;
@@ -946,8 +977,7 @@ function spawnMonitoredCli({
     };
 
     const onSignal = () => killAndMark('timeout', 'Interrupted by parent signal');
-    process.once('SIGINT', onSignal);
-    process.once('SIGTERM', onSignal);
+    registerSignalHandler(onSignal);
 
     // Provisional text is only meaningful within its own complete turn.
     // Keep the plain legacy format separate from event streams.
@@ -1154,7 +1184,12 @@ function spawnMonitoredCli({
     child.stdout.on('data', (chunk) => {
       resetStallTimer();
       const text = chunk.toString('utf8');
-      stdoutBuf += text;
+      if (stdoutBuf.length + text.length > MAX_STDOUT_BUF_CHARS) {
+        stdoutTruncated = true;
+        stdoutBuf = (stdoutBuf + text).slice(-MAX_STDOUT_BUF_CHARS);
+      } else {
+        stdoutBuf += text;
+      }
       lineRemainder += text;
       const lines = lineRemainder.split(/\r?\n/);
       lineRemainder = lines.pop() ?? '';
@@ -1165,7 +1200,12 @@ function spawnMonitoredCli({
 
     child.stderr.on('data', (chunk) => {
       resetStallTimer();
-      stderrBuf += chunk.toString('utf8');
+      const errText = chunk.toString('utf8');
+      if (stderrBuf.length + errText.length > MAX_STDERR_BUF_CHARS) {
+        stderrBuf = (stderrBuf + errText).slice(-MAX_STDERR_BUF_CHARS);
+      } else {
+        stderrBuf += errText;
+      }
     });
 
     if (stdinText !== null && child.stdin) {
@@ -1180,15 +1220,22 @@ function spawnMonitoredCli({
       settled = true;
       clearTimeout(hardTimer);
       clearTimeout(stallTimer);
-      process.removeListener('SIGINT', onSignal);
-      process.removeListener('SIGTERM', onSignal);
+      unregisterSignalHandler(onSignal);
 
       if (lineRemainder.trim()) processJsonLine(lineRemainder.trim());
       const durationMs = Math.max(0, Date.now() - startedAt);
       const combinedErr = `${infraErrorDetail || ''}\n${stderrBuf}`.trim();
       const incomplete = reviewer && hasEvents && (invalidStream || pendingResult || !finalMessage);
+      const rawBase = incomplete
+        ? 'Incomplete or ambiguous review stream'
+        : sanitizeSecrets(finalMessage || stdoutBuf);
+      const rawTruncated =
+        rawBase.length > RAW_FINAL_MESSAGE_MAX_CHARS || (!finalMessage && stdoutTruncated);
+      const rawFinalMessage = rawTruncated
+        ? rawBase.slice(0, RAW_FINAL_MESSAGE_MAX_CHARS - 12) + '\n[truncated]'
+        : rawBase;
       const message = incomplete ? 'Incomplete or ambiguous review stream' : sanitizeSecrets(finalMessage || stdoutBuf.slice(-1000));
-      const truncated = message.length > 3000 || (!finalMessage && stdoutBuf.length > 1000);
+      const truncated = message.length > 3000 || (!finalMessage && (stdoutTruncated || stdoutBuf.length > 1000));
 
       let status = 'ok';
       if (spawnErr) {
@@ -1209,6 +1256,7 @@ function spawnMonitoredCli({
         tokens_out: toStrictPositiveOrUnavailable(tokensOut),
         cost_usd: toStrictPositiveOrUnavailable(costUsd),
         final_message: truncated ? message.slice(0, 2980) + '\n[truncated]' : message,
+        raw_final_message: rawFinalMessage,
         stderr_excerpt: sanitizeSecrets(combinedErr).slice(0, 1000),
         error: spawnErr ? spawnErr.message : infraErrorDetail || null,
       });
@@ -1248,6 +1296,7 @@ async function runSingleAttempt({
         tokens_out: toStrictPositiveOrUnavailable(res?.tokens_out),
         cost_usd: toStrictPositiveOrUnavailable(res?.cost_usd),
         final_message: sanitizeSecrets(res?.final_message || 'mock completed'),
+        raw_final_message: sanitizeSecrets(res?.raw_final_message ?? res?.final_message ?? 'mock completed'),
         stderr_excerpt: sanitizeSecrets(res?.stderr_excerpt || ''),
         error: res?.error || null,
       };
@@ -1262,6 +1311,7 @@ async function runSingleAttempt({
       tokens_out: TELEMETRY_UNAVAILABLE,
       cost_usd: TELEMETRY_UNAVAILABLE,
       final_message: 'mock worker completed',
+      raw_final_message: 'mock worker completed',
       stderr_excerpt: '',
       error: null,
     };
