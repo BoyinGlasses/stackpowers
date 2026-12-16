@@ -1526,6 +1526,12 @@ test('Tier5 R4-F1: transitionTask blocks owner-reassignment laundering and evide
     owner: 'contract-owner',
     endpoint: 'merged',
     verification: { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: true },
+    scope: {
+      rule: 'authorized files only',
+      allowed_paths: ['src/csv.mjs', 'tests/**'],
+      forbidden_abstractions: ['ExportRegistry', 'JobQueue'],
+      forbidden_writes: false,
+    },
     authority: {
       allow_write: true,
       allow_merge: true,
