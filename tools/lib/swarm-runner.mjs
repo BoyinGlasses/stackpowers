@@ -364,6 +364,25 @@ export function buildNormalizedPremise(gate, errorCode, detail = '') {
   return `${gate || 't0'}::${errorCode || 'ERROR'}::${cleaned || 'generic'}`;
 }
 
+function resolveGitLockPath(absRepo, runsDir) {
+  const dotGit = path.join(absRepo, '.git');
+  try {
+    const st = fs.statSync(dotGit);
+    if (st.isDirectory()) {
+      return path.join(dotGit, 'stackpowers-git-worktree.lock');
+    }
+    if (st.isFile()) {
+      const commonRes = runGit(absRepo, ['rev-parse', '--git-common-dir'], 3000);
+      if (commonRes.ok && commonRes.stdout) {
+        return path.join(path.resolve(absRepo, commonRes.stdout), 'stackpowers-git-worktree.lock');
+      }
+    }
+  } catch {
+    // Non-git directory fallback
+  }
+  return path.join(runsDir, 'git-worktree.lock');
+}
+
 function resolveGraphAndLedgerPaths(repoDir, graphPath) {
   const absRepo = path.resolve(repoDir);
   const absGraph = graphPath
@@ -374,7 +393,7 @@ function resolveGraphAndLedgerPaths(repoDir, graphPath) {
   const ledgerPath = path.join(runsDir, 'dispatch-ledger.jsonl');
   const briefsDir = path.join(runsDir, 'briefs');
   const liveDir = path.join(runsDir, 'live');
-  const gitLockPath = path.join(runsDir, 'git-worktree.lock');
+  const gitLockPath = resolveGitLockPath(absRepo, runsDir);
   return { absRepo, absGraph, spDir, runsDir, ledgerPath, briefsDir, liveDir, gitLockPath };
 }
 
@@ -1212,21 +1231,24 @@ export function prepareWorktreeLocked({
   });
 }
 
+function removeWorktreeUnlocked(absRepo, wtPath) {
+  if (!isNonEmptyString(wtPath)) return { ok: true };
+  const absWt = path.resolve(absRepo, wtPath);
+  if (fs.existsSync(absWt)) {
+    cleanupLinkedWorktreeDeps(absWt);
+    const rmRes = runGit(absRepo, ['worktree', 'remove', '--force', '--', absWt]);
+    if (!rmRes.ok && fs.existsSync(absWt)) {
+      // Git declining removal is not permission to delete an arbitrary directory.
+      return { ok: false, error: rmRes.stderr };
+    }
+  }
+  runGit(absRepo, ['worktree', 'prune']);
+  return { ok: true };
+}
+
 function removeWorktreeLocked(absRepo, gitLockPath, wtPath) {
   if (!isNonEmptyString(wtPath)) return { ok: true };
-  return withFileLockSync(gitLockPath, () => {
-    const absWt = path.resolve(absRepo, wtPath);
-    if (fs.existsSync(absWt)) {
-      cleanupLinkedWorktreeDeps(absWt);
-      const rmRes = runGit(absRepo, ['worktree', 'remove', '--force', '--', absWt]);
-      if (!rmRes.ok && fs.existsSync(absWt)) {
-        // Git declining removal is not permission to delete an arbitrary directory.
-        return { ok: false, error: rmRes.stderr };
-      }
-    }
-    runGit(absRepo, ['worktree', 'prune']);
-    return { ok: true };
-  });
+  return withFileLockSync(gitLockPath, () => removeWorktreeUnlocked(absRepo, wtPath));
 }
 
 function buildWorkerBriefText({ taskId, contract, graph, ledgerPath, failureSummary, branch, maxBytes, policies }) {
@@ -3506,16 +3528,43 @@ export function mergeSwarm({
       error: 'No accepted or merge-ready tasks to merge', pending, stack_landed: false,
       merged_count: 0, merged: [], reconciled_count: 0, reconciled: [] };
   }
-  if (merge_order.length) {
-    const checkoutRes = runGit(absRepo, ['checkout', branchCheck.value]);
-    if (!checkoutRes.ok || runGit(absRepo, ['symbolic-ref', '-q', 'HEAD']).stdout !== targetRef) {
-      return { ok: false, exitCode: 1, error: `Failed to checkout target branch "${branchCheck.value}": ${checkoutRes.stderr}` };
-    }
-  }
 
-  const merged = [];
-  const reconciled = [];
-  const cleanedWorktrees = [];
+  return withFileLockSync(gitLockPath, () => {
+    if (merge_order.length) {
+      const statusRes = runGit(absRepo, ['status', '--porcelain', '--untracked-files=normal']);
+      if (!statusRes.ok) {
+        return {
+          ok: false,
+          exitCode: 1,
+          status: 'BLOCKED',
+          code: 'DIRTY_WORKTREE',
+          error: `Unable to inspect working tree cleanliness before merge: ${statusRes.stderr}`,
+        };
+      }
+      const dirtyLines = statusRes.stdout
+        ? statusRes.stdout
+            .split(/\r?\n/)
+            .filter((line) => line.trim() && !/^\?\?\s+"?\.stackpowers(?:\/|$)/.test(line))
+        : [];
+      if (dirtyLines.length > 0) {
+        return {
+          ok: false,
+          exitCode: 1,
+          status: 'BLOCKED',
+          code: 'DIRTY_WORKTREE',
+          dirty_files: dirtyLines,
+          error: `Refusing to merge into "${branchCheck.value}": repository working tree has uncommitted changes (${dirtyLines.length} item(s))`,
+        };
+      }
+      const checkoutRes = runGit(absRepo, ['checkout', branchCheck.value]);
+      if (!checkoutRes.ok || runGit(absRepo, ['symbolic-ref', '-q', 'HEAD']).stdout !== targetRef) {
+        return { ok: false, exitCode: 1, error: `Failed to checkout target branch "${branchCheck.value}": ${checkoutRes.stderr}` };
+      }
+    }
+
+    const merged = [];
+    const reconciled = [];
+    const cleanedWorktrees = [];
 
   for (const item of plan) {
     const node = byId.get(item.id);
@@ -3681,7 +3730,7 @@ export function mergeSwarm({
           error: `Retained proof verification failed before cleanup for "${node.id}"; worktree preserved.`,
         };
       }
-      const removed = removeWorktreeLocked(absRepo, gitLockPath, wtPath);
+      const removed = removeWorktreeUnlocked(absRepo, wtPath);
       if (!removed.ok) {
         return { ok: false, exitCode: 1, status: 'BLOCKED', code: 'WORKTREE_CLEANUP_FAILED',
           blocked_task: node.id, merged, reconciled, error: removed.error };
@@ -3749,7 +3798,7 @@ export function mergeSwarm({
           error: `Historical MERGED node "${latestHist.id}" failed reconciliation; preserving worktree.`,
         };
       }
-      const removed = removeWorktreeLocked(absRepo, gitLockPath, latestHist.worktree);
+      const removed = removeWorktreeUnlocked(absRepo, latestHist.worktree);
       if (!removed.ok) {
         return {
           ok: false,
@@ -3819,6 +3868,7 @@ export function mergeSwarm({
     stack_landed: stackLanded,
     head: runGit(absRepo, ['show-ref', '--verify', '--hash', targetRef]).stdout,
   };
+  });
 }
 
 export async function exploreSwarm({
