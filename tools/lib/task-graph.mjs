@@ -1012,41 +1012,46 @@ export function listTasks(graph, { repoDir = null, baseDir = null } = {}) {
   };
 }
 
-export function invalidateDownstream({ graph = null, graphPath = null, id, reason = null, dryRun = false } = {}) {
-  let workingGraph = graph ? cloneGraph(graph) : null;
-  let resolvedGraphPath = graphPath ? path.resolve(graphPath) : null;
+class GraphMutationAbortError extends Error {
+  constructor(result) {
+    super(result?.error || 'Graph mutation aborted');
+    this.name = 'GraphMutationAbortError';
+    this.result = result;
+  }
+}
 
-  if (!workingGraph && resolvedGraphPath) {
-    const loaded = readJsonSafe(resolvedGraphPath);
-    if (!loaded.ok) {
-      return { ok: false, exitCode: 2, error: loaded.error, invalidated: [] };
-    }
-    workingGraph = loaded.data;
+function applyInvalidationInPlace(targetGraph, id, reason, ts) {
+  if (!targetGraph || !Array.isArray(targetGraph.nodes)) {
+    return {
+      ok: false,
+      result: { ok: false, exitCode: 2, error: 'Missing or invalid task graph', invalidated: [] },
+    };
   }
 
-  if (!workingGraph || !Array.isArray(workingGraph.nodes)) {
-    return { ok: false, exitCode: 2, error: 'Missing or invalid task graph', invalidated: [] };
-  }
-
-  const targetNode = workingGraph.nodes.find((n) => n.id === id);
+  const targetNode = targetGraph.nodes.find((n) => n && n.id === id);
   if (!targetNode) {
     return {
       ok: false,
-      exitCode: 1,
-      error: `Task node "${id}" not found in graph "${workingGraph.graph_id || 'unknown'}"`,
-      target_id: id,
-      invalidated: [],
+      result: {
+        ok: false,
+        exitCode: 1,
+        error: `Task node "${id}" not found in graph "${targetGraph.graph_id || 'unknown'}"`,
+        target_id: id,
+        invalidated: [],
+      },
     };
   }
 
   // Build reverse dependency map: upstream -> direct dependents
   const dependentsByUpstream = new Map();
   const nodeById = new Map();
-  for (const n of workingGraph.nodes) {
+  for (const n of targetGraph.nodes) {
+    if (!n || !isNonEmptyString(n.id)) continue;
     nodeById.set(n.id, n);
     if (!dependentsByUpstream.has(n.id)) dependentsByUpstream.set(n.id, []);
   }
-  for (const n of workingGraph.nodes) {
+  for (const n of targetGraph.nodes) {
+    if (!n || !isNonEmptyString(n.id)) continue;
     for (const dep of n.depends_on || []) {
       if (!dependentsByUpstream.has(dep)) dependentsByUpstream.set(dep, []);
       dependentsByUpstream.get(dep).push(n.id);
@@ -1074,11 +1079,16 @@ export function invalidateDownstream({ graph = null, graphPath = null, id, reaso
       }
       if (['VERIFYING', 'ACCEPTED', 'MERGE_READY'].includes(depNode.state)) {
         depNode.state = 'NEEDS_FIX';
+        delete depNode.ready_into;
+        delete depNode.ready_sha;
+        delete depNode.reviewer_claim;
+        delete depNode.reviewer_dispatch_id;
         resetToNeedsFix.push(depNode.id);
       }
       if (isNonEmptyString(reason)) {
         depNode.invalidation_reason = reason.trim();
       }
+      depNode.updated_at = ts;
       invalidatedIds.push(depNode.id);
     }
 
@@ -1087,28 +1097,37 @@ export function invalidateDownstream({ graph = null, graphPath = null, id, reaso
     }
   }
 
-  workingGraph.updated_at = new Date().toISOString();
+  targetGraph.updated_at = ts;
+  return { ok: true, invalidatedIds, resetToNeedsFix };
+}
+
+export function invalidateDownstream({ graph = null, graphPath = null, id, reason = null, dryRun = false } = {}) {
+  let workingGraph = graph ? cloneGraph(graph) : null;
+  const resolvedGraphPath = graphPath ? path.resolve(graphPath) : null;
+  const ts = new Date().toISOString();
 
   if (resolvedGraphPath && !dryRun) {
-    const invalidatedSet = new Set(invalidatedIds);
-    const resetSet = new Set(resetToNeedsFix);
-    workingGraph = updateJsonAtomicSync(resolvedGraphPath, (latest) => {
-      if (Array.isArray(latest?.nodes)) {
-        for (const n of latest.nodes) {
-          if (!n || !invalidatedSet.has(n.id)) continue;
-          if (!Array.isArray(n.invalidated_by)) n.invalidated_by = [];
-          if (!n.invalidated_by.includes(id)) n.invalidated_by.push(id);
-          if (resetSet.has(n.id) && ['VERIFYING', 'ACCEPTED', 'MERGE_READY'].includes(n.state)) {
-            n.state = 'NEEDS_FIX';
-          }
-          if (isNonEmptyString(reason)) {
-            n.invalidation_reason = reason.trim();
-          }
+    if (!fs.existsSync(resolvedGraphPath)) {
+      return { ok: false, exitCode: 2, error: `File not found: ${graphPath}`, invalidated: [] };
+    }
+    let invalidatedIds = [];
+    let resetToNeedsFix = [];
+    try {
+      workingGraph = updateJsonAtomicSync(resolvedGraphPath, (latest) => {
+        const applied = applyInvalidationInPlace(latest, id, reason, ts);
+        if (!applied.ok) {
+          throw new GraphMutationAbortError(applied.result);
         }
+        invalidatedIds = applied.invalidatedIds;
+        resetToNeedsFix = applied.resetToNeedsFix;
+        return latest;
+      });
+    } catch (err) {
+      if (err instanceof GraphMutationAbortError) {
+        return err.result;
       }
-      latest.updated_at = workingGraph.updated_at;
-      return latest;
-    });
+      return { ok: false, exitCode: 2, error: `Invalid JSON in ${graphPath}: ${err.message}`, invalidated: [] };
+    }
     appendDecisionLog({
       graphPath: resolvedGraphPath,
       graphId: workingGraph.graph_id,
@@ -1116,6 +1135,30 @@ export function invalidateDownstream({ graph = null, graphPath = null, id, reaso
       action: 'INVALIDATE_DOWNSTREAM',
       detail: `invalidated=[${invalidatedIds.join(',')}] reason=${reason || '-'}`,
     });
+    return {
+      ok: true,
+      exitCode: 0,
+      graph_id: workingGraph.graph_id,
+      target_id: id,
+      reason: isNonEmptyString(reason) ? reason.trim() : null,
+      invalidated: invalidatedIds,
+      reset_to_needs_fix: resetToNeedsFix,
+      graph_file: resolvedGraphPath,
+      graph: workingGraph,
+    };
+  }
+
+  if (!workingGraph && resolvedGraphPath) {
+    const loaded = readJsonSafe(resolvedGraphPath);
+    if (!loaded.ok) {
+      return { ok: false, exitCode: 2, error: loaded.error, invalidated: [] };
+    }
+    workingGraph = loaded.data;
+  }
+
+  const applied = applyInvalidationInPlace(workingGraph, id, reason, ts);
+  if (!applied.ok) {
+    return applied.result;
   }
 
   return {
@@ -1125,8 +1168,8 @@ export function invalidateDownstream({ graph = null, graphPath = null, id, reaso
     graph_id: workingGraph.graph_id,
     target_id: id,
     reason: isNonEmptyString(reason) ? reason.trim() : null,
-    invalidated: invalidatedIds,
-    reset_to_needs_fix: resetToNeedsFix,
+    invalidated: applied.invalidatedIds,
+    reset_to_needs_fix: applied.resetToNeedsFix,
     graph_file: resolvedGraphPath,
     graph: workingGraph,
   };
