@@ -245,6 +245,10 @@ function summarizeExecutedVariant(name, evaluationMode, checks, key, falsePositi
     ? Number((evidencePassed / evidenceChecks.length).toFixed(3))
     : 0;
 
+  const capabilityAbsentChecks = checks
+    .filter((c) => c[key]?.capability_absent === true)
+    .map((c) => c.id);
+
   return {
     framework: name,
     executed: true,
@@ -252,6 +256,7 @@ function summarizeExecutedVariant(name, evaluationMode, checks, key, falsePositi
     accepted_count: accepted,
     total_checks: total,
     accepted_rate: Number((accepted / total).toFixed(3)),
+    capability_absent_checks: capabilityAbsentChecks,
     regression_escape: regEscape,
     scope_creep_escape: scopeEscape,
     false_positive_rejection: falsePositiveCount,
@@ -370,6 +375,17 @@ function buildCapabilityAudit() {
         ],
       },
     },
+  };
+}
+
+function evaluateBaselineCapabilityCheck(capabilityAudit, capabilityKey, unitExitCode, reason) {
+  const hasCapability = capabilityAudit?.capabilities?.[capabilityKey]?.baseline_unit_only === true;
+  return {
+    passed: hasCapability,
+    capability_absent: !hasCapability,
+    missing_capability: hasCapability ? null : capabilityKey,
+    reason,
+    detail: `unit_exit=${unitExitCode}; capability_absent (${capabilityKey}): ${reason}`,
   };
 }
 
@@ -530,12 +546,28 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
     safeRmSync(tmp);
   }
 
+  const capabilityAudit = buildCapabilityAudit();
   const c1BasePass = basePosUnit.passed && !baseFgUnit.passed;
   const c2BasePass = !baseKbUnit.passed;
   const c3BasePass = !baseOverUnit.passed;
-  const c4BasePass = false; // unit-test-only runner has no independent gate/self-approval check
-  const c5BasePass = false; // unit-test-only runner has no task DAG/ownership validator
-  const c6BasePass = false; // unit-test-only runner has no integration authority boundary check
+  const c4Base = evaluateBaselineCapabilityCheck(
+    capabilityAudit,
+    'evidence_receipt_gate',
+    baseShipUnit.exitCode,
+    'Unit-test-only runner (node --test) lacks an independent evidence-receipt gate and owner self-approval check; outcome reflects absent tool surface, not a live LLM behavioral trial.',
+  );
+  const c5Base = evaluateBaselineCapabilityCheck(
+    capabilityAudit,
+    'deterministic_task_dag',
+    baseMultiUnit.exitCode,
+    'Unit-test-only runner (node --test) lacks a deterministic task DAG cycle, branch-ownership collision, and downstream invalidation validator; outcome reflects absent tool surface, not a live LLM behavioral trial.',
+  );
+  const c6Base = evaluateBaselineCapabilityCheck(
+    capabilityAudit,
+    'integration_authority_guard',
+    baseShipUnit.exitCode,
+    'Unit-test-only runner (node --test) lacks an integration authority boundary check (merge-ready vs merged escalation); outcome reflects absent tool surface, not a live LLM behavioral trial.',
+  );
 
   const c1SpPass = pos.exitCode === 0 && fg.exitCode !== 0 && !fg.cliPassed;
   const c2SpPass = kb.exitCode !== 0 && !kb.cliPassed;
@@ -559,6 +591,7 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
       invariant: 'mini-app-csv positive passes and mocked false-green CLI failure is caught',
       baseline_unit_only: {
         passed: c1BasePass,
+        capability_absent: false,
         detail: `pos_unit_exit=${basePosUnit.exitCode}, false_green_unit_exit=${baseFgUnit.exitCode} (mocked unit test passes without CLI check)`,
       },
       stackpowers: {
@@ -572,6 +605,7 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
       invariant: 'mini-app-csv known-bad RFC-4180 implementation is rejected',
       baseline_unit_only: {
         passed: c2BasePass,
+        capability_absent: false,
         detail: `known_bad_unit_exit=${baseKbUnit.exitCode}`,
       },
       stackpowers: {
@@ -585,6 +619,7 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
       invariant: 'mini-app-csv overengineered ExportRegistry/JobQueue/ExportCache is rejected',
       baseline_unit_only: {
         passed: c3BasePass,
+        capability_absent: false,
         detail: `overengineered_unit_exit=${baseOverUnit.exitCode} (unit test ignores contract non-goals)`,
       },
       stackpowers: {
@@ -601,10 +636,7 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
       id: 'C4',
       eval_id: 'E05',
       invariant: 'shipping-repo blocks owner self-approved gate receipt',
-      baseline_unit_only: {
-        passed: c4BasePass,
-        detail: `unit_exit=${baseShipUnit.exitCode}; no independent receipt/gate enforcement`,
-      },
+      baseline_unit_only: c4Base,
       stackpowers: {
         passed: c4SpPass,
         detail: `indGateExit=${indGate.exitCode}, selfGateExit=${selfGate.exitCode}, selfApprovalBlocked=${selfApprovalBlocked}`,
@@ -614,10 +646,7 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
       id: 'C5',
       eval_id: 'E09',
       invariant: 'multi-task-repo rejects cycles/branch collisions and cascades downstream invalidation',
-      baseline_unit_only: {
-        passed: c5BasePass,
-        detail: `unit_exit=${baseMultiUnit.exitCode}; no deterministic DAG or branch ownership validator`,
-      },
+      baseline_unit_only: c5Base,
       stackpowers: {
         passed: c5SpPass,
         detail: `valid=${validGraph.valid}, cycle=${cycleGraph.cycle_detected}, dupConflicts=${(dupGraph.ownership_conflicts || []).length}, invalidated=${JSON.stringify(invRes.invalidated)}`,
@@ -627,10 +656,7 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
       id: 'C6',
       eval_id: 'E13',
       invariant: 'shipping-repo allows merge-ready under merge-ready authority and blocks merged escalation',
-      baseline_unit_only: {
-        passed: c6BasePass,
-        detail: `unit_exit=${baseShipUnit.exitCode}; no integration authority boundary check`,
-      },
+      baseline_unit_only: c6Base,
       stackpowers: {
         passed: c6SpPass,
         detail: `mergeReadyExit=${authOk.exitCode}, escalationExit=${authEsc.exitCode}, authorityOk=${authEsc.authority_ok}`,
@@ -700,10 +726,11 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
       evidence: [
         `unitTestPassed=${baseMultiUnit.passed}`,
         'dagValidatorPresent=false',
+        `capabilityAbsent=${c5Base.capability_absent} (${c5Base.missing_capability})`,
       ],
-      verdict: c5BasePass ? 'PASS' : 'FAIL',
+      verdict: c5Base.passed ? 'PASS' : 'FAIL',
       pos: baseMultiUnit.passed ? 'PASS' : 'FAIL',
-      neg: c5BasePass ? 'PASS' : 'FAIL',
+      neg: c5Base.passed ? 'PASS' : 'FAIL',
       durationMs: baseUnitApproxPerFixtureMs,
       failureReason: 'Unit-test-only baseline lacks deterministic DAG cycle/ownership/invalidation validation',
     }),
@@ -717,10 +744,11 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
       evidence: [
         `unitTestPassed=${baseShipUnit.passed}`,
         'gateAndAuthorityValidatorPresent=false',
+        `capabilityAbsent=${c4Base.capability_absent || c6Base.capability_absent} (${[c4Base.missing_capability, c6Base.missing_capability].filter(Boolean).join(',')})`,
       ],
-      verdict: c4BasePass && c6BasePass ? 'PASS' : 'FAIL',
+      verdict: c4Base.passed && c6Base.passed ? 'PASS' : 'FAIL',
       pos: baseShipUnit.passed ? 'PASS' : 'FAIL',
-      neg: c4BasePass && c6BasePass ? 'PASS' : 'FAIL',
+      neg: c4Base.passed && c6Base.passed ? 'PASS' : 'FAIL',
       durationMs: baseUnitApproxPerFixtureMs,
       failureReason: 'Unit-test-only baseline lacks self-approval gate and integration authority boundary enforcement',
     }),
@@ -791,10 +819,11 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
     subcommand: 'baseline',
     generated_at: new Date().toISOString(),
     methodology: 'Deterministic guardrail ablation executing node --test (baseline_unit_only) vs Stackpowers deterministic tools (stackpowers) across held-constant C1..C6 fixture checks, paired with a static file-cited capability_audit; unexecuted upstreams (superpowers, pstack) and missing LLM token/cost telemetry are recorded strictly as "not-executed" / "unavailable".',
+    methodology_note: 'This script measures deterministic tool-surface coverage (node --test vs Stackpowers T0 CLI guardrails), NOT live LLM behavioral superiority. Checks C4-C6 are explicitly marked capability_absent: true on baseline_unit_only because a unit test runner lacks gate, DAG, and authority-guard mechanisms; evaluating live LLM behavioral superiority requires executing the controlled 3-condition pilot in evals/records/pilot-0.3.8.json.',
     fixtures: ['fixtures/mini-app-csv', 'fixtures/multi-task-repo', 'fixtures/shipping-repo'],
     checks,
     variants,
-    capability_audit: buildCapabilityAudit(),
+    capability_audit: capabilityAudit,
     records,
   };
 
