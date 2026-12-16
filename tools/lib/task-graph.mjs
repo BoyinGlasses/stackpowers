@@ -123,6 +123,29 @@ function isCommitAncestor(repoDir, ancestorSha, descendantSha) {
   }
 }
 
+function hasConfiguredGitRemote(repoDir) {
+  if (!repoDir) return false;
+  try {
+    const out = execFileSync('git', ['-C', path.resolve(repoDir), 'remote'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 3000,
+      shell: false,
+    }).trim();
+    return out.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+function resolveEffectiveVerifierRef(targetRepoDir, targetHeadSha, { forceRef = false } = {}) {
+  if (!targetRepoDir || !isNonEmptyString(targetHeadSha)) return null;
+  const cleanSha = targetHeadSha.trim();
+  if (forceRef) return cleanSha;
+  const checkedOutHead = resolveCommitSha(targetRepoDir, 'HEAD');
+  return checkedOutHead && checkedOutHead !== cleanSha ? cleanSha : null;
+}
+
 function cloneGraph(graph) {
   return JSON.parse(JSON.stringify(graph));
 }
@@ -1609,11 +1632,17 @@ export function transitionTask({
         );
       }
     }
+    const mergedIntoTrunk = Boolean(
+      effectiveRepoDir && branchSha && trunkSha && isCommitAncestor(effectiveRepoDir, branchSha, trunkSha),
+    );
     const fresh = checkFreshness({
       receipt: resolvedReceipt,
       contract: resolvedContract,
       repoDir: effectiveRepoDir,
       verifierBaseDir: effectiveRepoDir || effectiveBase,
+      verifierRef: resolveEffectiveVerifierRef(effectiveRepoDir, branchSha, {
+        forceRef: to === 'MERGED' && mergedIntoTrunk,
+      }),
       headSha: branchSha,
       owner: nextOwner ?? node.owner ?? null,
       ownerHistory: [
@@ -1646,8 +1675,18 @@ export function transitionTask({
       return reject(1, `E32: Task "${id}" head or target changed after MERGE_READY; recheck readiness.`);
     }
     const targetEndpoint = to === 'MERGED' ? 'merged' : 'merge-ready';
+    const hasRemote = Boolean(effectiveRepoDir && hasConfiguredGitRemote(effectiveRepoDir));
+    const isRemoteTrunk = Boolean(trunkRef && trunkRef.startsWith('refs/remotes/'));
+    const hasConfiguredRemotePrCi = hasRemote || isRemoteTrunk || Boolean(node.pr || workingGraph.pr);
     const requireCiExplicit =
-      typeof resolvedContract?.verification === 'object' && resolvedContract?.verification?.require_ci === true;
+      (typeof resolvedContract?.verification === 'object' &&
+        (resolvedContract.verification?.require_ci === true ||
+          (Array.isArray(resolvedContract.verification?.ci_checks) && resolvedContract.verification.ci_checks.length > 0) ||
+          (Array.isArray(resolvedContract.verification?.required_checks) && resolvedContract.verification.required_checks.length > 0))) ||
+      workingGraph.require_ci === true ||
+      node.require_ci === true;
+    const requireCiDisabledExplicit =
+      typeof resolvedContract?.verification === 'object' && resolvedContract?.verification?.require_ci === false;
     const branchMergedAdvance = Boolean(
       effectiveRepoDir &&
         branchSha &&
@@ -1658,12 +1697,13 @@ export function transitionTask({
     const localDagCiOptional =
       Boolean(effectiveRepoDir) &&
       !requireCiExplicit &&
-      (isNonEmptyString(workingGraph.integration_branch) ||
-        workingGraph.nodes.length > 1 ||
-        ['implement-and-verify', 'accepted'].includes(String(resolvedContract?.endpoint || '').trim()) ||
-        (typeof resolvedContract?.verification === 'object' && resolvedContract?.verification?.require_ci === false) ||
-        branchMergedAdvance ||
-        recoveredDeletedMergedBranch);
+      (requireCiDisabledExplicit ||
+        (!hasConfiguredRemotePrCi &&
+          (isNonEmptyString(workingGraph.integration_branch) ||
+            workingGraph.nodes.length > 1 ||
+            ['implement-and-verify', 'accepted'].includes(String(resolvedContract?.endpoint || '').trim()) ||
+            branchMergedAdvance ||
+            recoveredDeletedMergedBranch)));
     const intRes = checkIntegration({
       repoDir: effectiveRepoDir,
       prHead: branchSha,
@@ -2081,7 +2121,7 @@ export function reconcileGraph(graph, { repoDir = null, baseDir = null, nodeIds 
                 contract: resolvedContract,
                 repoDir: nodeRepoDir,
                 verifierBaseDir: nodeRepoDir || effectiveBase,
-                verifierRef: landedIncluded && isNonEmptyString(effectiveHeadSha) ? effectiveHeadSha : null,
+                verifierRef: resolveEffectiveVerifierRef(nodeRepoDir, effectiveHeadSha, { forceRef: landedIncluded }),
                 headSha: effectiveHeadSha,
                 owner: node.owner ?? null,
                 ownerHistory: Array.isArray(node.owner_history) ? node.owner_history : [],
