@@ -1741,6 +1741,7 @@ export function postMergeAudit({
   receiptPath = null,
   baseDir = null,
   verifierBaseDir = null,
+  verifierRef = null,
   owner = null,
   ownerHistory = [],
 } = {}) {
@@ -1834,11 +1835,17 @@ export function postMergeAudit({
           );
         }
       }
+      const effectiveVerifierRef = isNonEmptyString(verifierRef)
+        ? verifierRef.trim()
+        : mergedIntoTrunk && isNonEmptyString(targetSha)
+          ? targetSha
+          : null;
       const fresh = checkFreshness({
         receipt: receiptLoaded.data,
         contract: contractLoaded.data,
         repoDir: absRepo,
         verifierBaseDir: verifierBaseDir || (absRepo ? null : effectiveBaseDir),
+        verifierRef: effectiveVerifierRef,
         headSha: targetSha,
         owner,
         ownerHistory,
