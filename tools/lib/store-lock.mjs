@@ -92,6 +92,71 @@ export function sanitizeObjectSecrets(value) {
   return value;
 }
 
+function inspectLockSnapshot(lockPath, leaseMs) {
+  let st;
+  try {
+    st = fs.statSync(lockPath);
+  } catch {
+    return null;
+  }
+  let raw = null;
+  try {
+    raw = fs.readFileSync(lockPath, 'utf8');
+  } catch {
+    return null;
+  }
+  let info = null;
+  let stale = false;
+  try {
+    info = JSON.parse(raw);
+    const ageMs = Date.now() - Number(info?.acquired_at || 0);
+    const ownerDead = Number.isInteger(info?.pid) && info.pid > 0 && !isProcessAlive(info.pid);
+    stale = ownerDead || ageMs >= leaseMs * 2;
+  } catch {
+    stale = Date.now() - st.mtimeMs >= leaseMs * 2;
+  }
+  return {
+    ino: st.ino,
+    mtimeMs: st.mtimeMs,
+    size: st.size,
+    raw,
+    nonce: typeof info?.nonce === 'string' ? info.nonce : null,
+    pid: Number.isInteger(info?.pid) ? info.pid : null,
+    stale,
+  };
+}
+
+function sameLockIdentity(a, b) {
+  if (!a || !b) return false;
+  if (a.nonce !== null || b.nonce !== null) {
+    return a.nonce === b.nonce && a.pid === b.pid && a.ino === b.ino && a.mtimeMs === b.mtimeMs;
+  }
+  return a.ino === b.ino && a.mtimeMs === b.mtimeMs && a.size === b.size && a.raw === b.raw;
+}
+
+function tryCleanStaleReclaimLock(reclaimPath, reclaimLeaseMs) {
+  const snap = inspectLockSnapshot(reclaimPath, Math.max(500, Math.floor(reclaimLeaseMs / 2)));
+  if (!snap || !snap.stale) return;
+  try {
+    const verify = inspectLockSnapshot(reclaimPath, Math.max(500, Math.floor(reclaimLeaseMs / 2)));
+    if (sameLockIdentity(snap, verify) && verify.stale) {
+      fs.rmSync(reclaimPath, { force: true });
+    }
+  } catch {
+    // ignore reclaim cleanup race
+  }
+}
+
+function writeLockFileExcl(targetPath, payload) {
+  const fd = fs.openSync(targetPath, 'wx', 0o600);
+  try {
+    fs.writeSync(fd, payload, 0, 'utf8');
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function tryAcquireLock(lockPath, nonce, leaseMs) {
   const dir = path.dirname(lockPath);
   fs.mkdirSync(dir, { recursive: true });
@@ -103,46 +168,75 @@ function tryAcquireLock(lockPath, nonce, leaseMs) {
   });
 
   try {
-    const fd = fs.openSync(lockPath, 'wx', 0o600);
-    try {
-      fs.writeSync(fd, payload, 0, 'utf8');
-      fs.fsyncSync(fd);
-    } finally {
-      fs.closeSync(fd);
-    }
+    writeLockFileExcl(lockPath, payload);
     return { acquired: true, retryable: false };
   } catch (err) {
     if (err?.code === 'EEXIST') {
-      // Check whether existing lock is stale (dead owner PID or doubly-expired lease)
-      try {
-        const raw = fs.readFileSync(lockPath, 'utf8');
-        const info = JSON.parse(raw);
-        const ageMs = Date.now() - Number(info?.acquired_at || 0);
-        const ownerDead = Number.isInteger(info?.pid) && info.pid > 0 && !isProcessAlive(info.pid);
-        if (ownerDead || ageMs >= leaseMs * 2) {
-          const stalePath = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
-          try {
-            fs.renameSync(lockPath, stalePath);
-            try {
-              fs.rmSync(stalePath, { force: true });
-            } catch {
-              // ignore cleanup error on stale file
-            }
-          } catch {
-            // another contender won the stale reclaim race
+      // Inspect existing lock snapshot; only attempt atomic reclaim if stale (dead PID or doubly-expired lease).
+      const before = inspectLockSnapshot(lockPath, leaseMs);
+      if (before?.stale) {
+        const reclaimPath = `${lockPath}.reclaim`;
+        const reclaimNonce = `${nonce}-reclaim`;
+        const reclaimPayload = JSON.stringify({
+          pid: process.pid,
+          nonce: reclaimNonce,
+          acquired_at: Date.now(),
+        });
+        let holdsReclaim = false;
+        try {
+          writeLockFileExcl(reclaimPath, reclaimPayload);
+          holdsReclaim = true;
+        } catch (recErr) {
+          if (recErr?.code === 'EEXIST') {
+            tryCleanStaleReclaimLock(reclaimPath, Math.min(leaseMs, 5000));
           }
         }
-      } catch {
-        // lock file might be mid-write or already removed; retry
-        try {
-          const st = fs.statSync(lockPath);
-          if (Date.now() - st.mtimeMs >= leaseMs * 2) {
-            const stalePath = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
-            fs.renameSync(lockPath, stalePath);
-            fs.rmSync(stalePath, { force: true });
+
+        if (holdsReclaim) {
+          try {
+            // Re-verify lock identity & staleness INSIDE the reclaim mutex so ABA replacement can never be stolen.
+            const verified = inspectLockSnapshot(lockPath, leaseMs);
+            if (verified?.stale && sameLockIdentity(before, verified)) {
+              const stalePath = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
+              let moved = false;
+              try {
+                fs.renameSync(lockPath, stalePath);
+                moved = true;
+              } catch {
+                // lock disappeared or busy
+              }
+              if (moved) {
+                const movedSnap = inspectLockSnapshot(stalePath, leaseMs);
+                if (movedSnap && !sameLockIdentity(before, movedSnap) && !movedSnap.stale) {
+                  // A fresh live lock replaced lockPath in the rename window; restore instead of deleting.
+                  try {
+                    fs.linkSync(stalePath, lockPath);
+                    fs.rmSync(stalePath, { force: true });
+                  } catch {
+                    try {
+                      if (!fs.existsSync(lockPath)) fs.renameSync(stalePath, lockPath);
+                    } catch {
+                      // another contender already created lockPath
+                    }
+                  }
+                } else {
+                  try {
+                    fs.rmSync(stalePath, { force: true });
+                  } catch {
+                    // ignore cleanup error on stale file
+                  }
+                  try {
+                    writeLockFileExcl(lockPath, payload);
+                    return { acquired: true, retryable: false };
+                  } catch {
+                    // another contender acquired lockPath first; retry
+                  }
+                }
+              }
+            }
+          } finally {
+            releaseLock(reclaimPath, reclaimNonce);
           }
-        } catch {
-          // ignore
         }
       }
       return { acquired: false, retryable: true };
