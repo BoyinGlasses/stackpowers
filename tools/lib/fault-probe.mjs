@@ -36,7 +36,7 @@ function probeBinaryAvailable(bin, args = ['--version']) {
   }
 }
 
-export function resolveRuntimeInvocation(driverPath, { runtime = null, extraArgs = [] } = {}) {
+export function resolveRuntimeInvocation(driverPath, { runtime = null, preArgs = [], extraArgs = [] } = {}) {
   const ext = path.extname(driverPath).toLowerCase();
   const effectiveRuntime =
     runtime ||
@@ -53,13 +53,13 @@ export function resolveRuntimeInvocation(driverPath, { runtime = null, extraArgs
               : 'exec');
 
   if (effectiveRuntime === 'node') {
-    return { ok: true, runtime: 'node', command: process.execPath, args: [driverPath, ...extraArgs] };
+    return { ok: true, runtime: 'node', command: process.execPath, args: [...preArgs, driverPath, ...extraArgs] };
   }
 
   if (effectiveRuntime === 'python') {
     for (const candidate of process.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python']) {
       if (probeBinaryAvailable(candidate, ['--version'])) {
-        return { ok: true, runtime: 'python', command: candidate, args: [driverPath, ...extraArgs] };
+        return { ok: true, runtime: 'python', command: candidate, args: [...preArgs, driverPath, ...extraArgs] };
       }
     }
     return {
@@ -73,14 +73,14 @@ export function resolveRuntimeInvocation(driverPath, { runtime = null, extraArgs
     if (!probeBinaryAvailable('go', ['version'])) {
       return { ok: false, runtime: 'go', error: 'Go runtime unavailable on PATH (E10)' };
     }
-    return { ok: true, runtime: 'go', command: 'go', args: ['run', driverPath, ...extraArgs] };
+    return { ok: true, runtime: 'go', command: 'go', args: ['run', ...preArgs, driverPath, ...extraArgs] };
   }
 
   if (effectiveRuntime === 'cargo') {
     if (!probeBinaryAvailable('cargo', ['--version'])) {
       return { ok: false, runtime: 'cargo', error: 'Cargo runtime unavailable on PATH (E10)' };
     }
-    return { ok: true, runtime: 'cargo', command: 'cargo', args: ['test', ...extraArgs] };
+    return { ok: true, runtime: 'cargo', command: 'cargo', args: ['test', ...preArgs, ...extraArgs] };
   }
 
   if (effectiveRuntime === 'pwsh') {
@@ -90,17 +90,89 @@ export function resolveRuntimeInvocation(driverPath, { runtime = null, extraArgs
         ? 'powershell.exe'
         : null;
     if (!bin) return { ok: false, runtime: 'pwsh', error: 'PowerShell runtime unavailable on PATH (E10)' };
-    return { ok: true, runtime: 'pwsh', command: bin, args: ['-NoProfile', '-File', driverPath, ...extraArgs] };
+    return { ok: true, runtime: 'pwsh', command: bin, args: ['-NoProfile', ...preArgs, '-File', driverPath, ...extraArgs] };
   }
 
   if (effectiveRuntime === 'sh') {
     if (!probeBinaryAvailable('sh', ['-c', 'exit 0'])) {
       return { ok: false, runtime: 'sh', error: 'POSIX sh runtime unavailable on PATH (E10)' };
     }
-    return { ok: true, runtime: 'sh', command: 'sh', args: [driverPath, ...extraArgs] };
+    return { ok: true, runtime: 'sh', command: 'sh', args: [...preArgs, driverPath, ...extraArgs] };
   }
 
-  return { ok: true, runtime: 'exec', command: driverPath, args: [...extraArgs] };
+  return { ok: true, runtime: 'exec', command: driverPath, args: [...preArgs, ...extraArgs] };
+}
+
+function parseCommandFormDriver(rawDriver) {
+  const trimmed = String(rawDriver || '').trim();
+  if (!trimmed || /[\0\r\n;&|<>`$]/.test(trimmed)) return null;
+  const tokens = [];
+  let cur = '';
+  let quote = null;
+  let inToken = false;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      } else {
+        cur += ch;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      inToken = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (inToken) {
+        tokens.push(cur);
+        cur = '';
+        inToken = false;
+      }
+      continue;
+    }
+    cur += ch;
+    inToken = true;
+  }
+  if (quote) return null;
+  if (inToken) tokens.push(cur);
+  if (tokens.length < 2) return null;
+
+  let cmdRt = null;
+  let idx = 1;
+  if (tokens[0] === 'go' && tokens[1] === 'run') {
+    cmdRt = 'go';
+    idx = 2;
+  } else if (tokens[0] === 'node') {
+    cmdRt = 'node';
+  } else if (/^python3?$/.test(tokens[0])) {
+    cmdRt = 'python';
+  } else if (tokens[0] === 'sh') {
+    cmdRt = 'sh';
+  } else if (tokens[0] === 'pwsh') {
+    cmdRt = 'pwsh';
+  } else {
+    return null;
+  }
+
+  const preArgs = [];
+  while (idx < tokens.length && tokens[idx].startsWith('-')) {
+    const flag = tokens[idx];
+    if (/^(?:-e|--eval|-p|--print|-c|-m|-command|-encodedcommand|-enc)(?:=|$)/i.test(flag)) {
+      return null;
+    }
+    preArgs.push(flag);
+    idx++;
+  }
+  if (idx >= tokens.length || !tokens[idx]) return null;
+  return {
+    runtime: cmdRt,
+    preArgs,
+    target: tokens[idx],
+    extraArgs: tokens.slice(idx + 1),
+  };
 }
 
 function copyWorkspaceTree(srcDir, dstDir) {
@@ -226,6 +298,13 @@ export function mutateProductContent(content, filePath = '', hunks = []) {
   return collectForIndices(lines.map((_, idx) => idx));
 }
 
+function buildProbeEnv(extra = {}) {
+  const env = { ...process.env, PYTHONDONTWRITEBYTECODE: '1', ...extra };
+  delete env.NODE_TEST_CONTEXT;
+  delete env.NODE_TEST_WORKER_ID;
+  return env;
+}
+
 export function runFaultProbe({
   repoDir = null,
   driverPath = null,
@@ -269,21 +348,19 @@ export function runFaultProbe({
     : path.resolve(resolvedRepo, effectiveDriver);
   let absDriver = directAbs;
   let effectiveRuntime = runtime || null;
+  let driverPreArgs = [];
   let driverExtraArgs = [];
   if (!fs.existsSync(directAbs) || !fs.statSync(directAbs).isFile()) {
-    const cmdMatch = /^(node|python3?|go run|sh|pwsh)\s+((?!-)\S+)((?:\s+[^\0\r\n;&|<>`$]*)?)$/.exec(
-      effectiveDriver.trim(),
-    );
-    if (cmdMatch) {
-      const cmdRt = cmdMatch[1] === 'go run' ? 'go' : cmdMatch[1].startsWith('python') ? 'python' : cmdMatch[1];
-      const parsedTarget = cmdMatch[2];
-      const candidateAbs = path.isAbsolute(parsedTarget)
-        ? path.resolve(parsedTarget)
-        : path.resolve(resolvedRepo, parsedTarget);
+    const parsedCmd = parseCommandFormDriver(effectiveDriver);
+    if (parsedCmd) {
+      const candidateAbs = path.isAbsolute(parsedCmd.target)
+        ? path.resolve(parsedCmd.target)
+        : path.resolve(resolvedRepo, parsedCmd.target);
       if (fs.existsSync(candidateAbs) && fs.statSync(candidateAbs).isFile()) {
         absDriver = candidateAbs;
-        if (!effectiveRuntime) effectiveRuntime = cmdRt;
-        driverExtraArgs = cmdMatch[3] ? cmdMatch[3].trim().split(/\s+/).filter(Boolean) : [];
+        if (!effectiveRuntime) effectiveRuntime = parsedCmd.runtime;
+        driverPreArgs = parsedCmd.preArgs;
+        driverExtraArgs = parsedCmd.extraArgs;
       }
     }
   }
@@ -319,7 +396,11 @@ export function runFaultProbe({
   }
 
   // First verify runtime availability & positive HEAD pass
-  const headInv = resolveRuntimeInvocation(absDriver, { runtime: effectiveRuntime, extraArgs: driverExtraArgs });
+  const headInv = resolveRuntimeInvocation(absDriver, {
+    runtime: effectiveRuntime,
+    preArgs: driverPreArgs,
+    extraArgs: driverExtraArgs,
+  });
   if (!headInv.ok) {
     return {
       ok: false,
@@ -333,6 +414,7 @@ export function runFaultProbe({
 
   const posProc = spawnSync(headInv.command, headInv.args, {
     cwd: resolvedRepo,
+    env: buildProbeEnv(),
     encoding: 'utf8',
     shell: false,
     timeout: timeoutMs,
@@ -363,7 +445,7 @@ export function runFaultProbe({
   if (effectiveMode === 'negative-control') {
     let absNeg = null;
     const extraArgs = [];
-    const env = { ...process.env };
+    const env = buildProbeEnv();
     if (negativeControlPath) {
       absNeg = path.isAbsolute(negativeControlPath)
         ? path.resolve(negativeControlPath)
@@ -399,6 +481,7 @@ export function runFaultProbe({
 
     const negInv = resolveRuntimeInvocation(absDriver, {
       runtime: effectiveRuntime,
+      preArgs: driverPreArgs,
       extraArgs: [...driverExtraArgs, ...extraArgs],
     });
     const negProc = spawnSync(negInv.command, negInv.args, {
@@ -550,10 +633,14 @@ export function runFaultProbe({
         }
       }
 
-      const baseInv = resolveRuntimeInvocation(probeDriver, { runtime: effectiveRuntime, extraArgs: driverExtraArgs });
+      const baseInv = resolveRuntimeInvocation(probeDriver, {
+        runtime: effectiveRuntime,
+        preArgs: driverPreArgs,
+        extraArgs: driverExtraArgs,
+      });
       const baseProc = spawnSync(baseInv.command, baseInv.args, {
         cwd: tmpCwd,
-        env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
+        env: buildProbeEnv(),
         encoding: 'utf8',
         shell: false,
         timeout: timeoutMs,
@@ -625,10 +712,14 @@ export function runFaultProbe({
 
       for (const cand of candidates) {
         fs.writeFileSync(targetAbs, cand.content, 'utf8');
-        const inv = resolveRuntimeInvocation(probeDriver, { runtime: effectiveRuntime, extraArgs: driverExtraArgs });
+        const inv = resolveRuntimeInvocation(probeDriver, {
+          runtime: effectiveRuntime,
+          preArgs: driverPreArgs,
+          extraArgs: driverExtraArgs,
+        });
         const proc = spawnSync(inv.command, inv.args, {
           cwd: tmpCwd,
-          env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
+          env: buildProbeEnv(),
           encoding: 'utf8',
           shell: false,
           timeout: timeoutMs,

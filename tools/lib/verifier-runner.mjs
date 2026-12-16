@@ -106,21 +106,36 @@ function resolvePathAgainst(baseDir, inputPath) {
   return path.resolve(baseDir || process.cwd(), trimmed);
 }
 
-function normalizePathKey(p) {
+function safeRealPath(p) {
   if (!p || typeof p !== 'string') return null;
   const resolved = path.resolve(p);
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  try {
+    return fs.realpathSync.native(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+function normalizePathKey(p) {
+  const real = safeRealPath(p);
+  if (!real) return null;
+  return process.platform === 'win32' ? real.toLowerCase() : real;
 }
 
 function readableControl(file, repo) {
   try {
     const target = fs.realpathSync(file);
+    const nativeTarget = fs.realpathSync.native(file);
     if (repo) {
-      const rel = path.relative(fs.realpathSync(repo), target);
+      const realRepo = fs.realpathSync.native(repo);
+      const rel =
+        process.platform === 'win32'
+          ? path.relative(realRepo.toLowerCase(), nativeTarget.toLowerCase())
+          : path.relative(realRepo, nativeTarget);
       if (path.isAbsolute(rel) || rel === '..' || rel.startsWith('..' + path.sep)) return null;
     }
-    if (!fs.statSync(target).isFile()) return null;
-    fs.accessSync(target, fs.constants.R_OK);
+    if (!fs.statSync(nativeTarget).isFile()) return null;
+    fs.accessSync(nativeTarget, fs.constants.R_OK);
     return target;
   } catch {
     return null;
@@ -312,7 +327,9 @@ export function runVerifier({
   }
 
   const execCwd = resolvedRepo || (absDriver ? path.dirname(absDriver) : process.cwd());
-  const childEnv = scrubEnv ? buildScrubbedEnv() : process.env;
+  const childEnv = scrubEnv ? buildScrubbedEnv() : { ...process.env };
+  delete childEnv.NODE_TEST_CONTEXT;
+  delete childEnv.NODE_TEST_WORKER_ID;
 
   if (dryRun) {
     return {
@@ -467,11 +484,13 @@ export function runVerifier({
   fs.writeFileSync(logPath, `${logLines.join('\n')}\n`, 'utf8');
 
   const resolvedLogPath = path.resolve(logPath);
-  const repoKey = normalizePathKey(resolvedRepo);
-  const logKey = normalizePathKey(resolvedLogPath);
+  const realLogPath = safeRealPath(resolvedLogPath);
+  const realRepoPath = resolvedRepo ? safeRealPath(resolvedRepo) : null;
+  const repoKey = normalizePathKey(realRepoPath);
+  const logKey = normalizePathKey(realLogPath);
   const logInsideRepo = Boolean(repoKey && (logKey === repoKey || logKey.startsWith(`${repoKey}${path.sep}`)));
-  const baseForValidation = logInsideRepo ? resolvedRepo : logDir;
-  const artifactRef = logInsideRepo ? path.relative(resolvedRepo, resolvedLogPath).replace(/\\/g, '/') : resolvedLogPath;
+  const baseForValidation = logInsideRepo ? realRepoPath : safeRealPath(logDir);
+  const artifactRef = logInsideRepo ? path.relative(realRepoPath, realLogPath).replace(/\\/g, '/') : resolvedLogPath;
 
   const extraDriverArtifacts = Array.isArray(driverOutcome.parsedJson?.artifacts)
     ? driverOutcome.parsedJson.artifacts.filter((a) => typeof a === 'string' && a.trim())

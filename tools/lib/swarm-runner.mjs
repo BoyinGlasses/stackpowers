@@ -1555,7 +1555,13 @@ export async function execSwarmTask({
     }
     const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
     const recVal = validateReceipt(receipt, { baseDir: wtPath });
-    const fresh = checkFreshness({ receipt, contract, repoDir: wtPath });
+    const fresh = checkFreshness({
+      receipt,
+      contract,
+      repoDir: wtPath,
+      owner: node.owner ?? null,
+      ownerHistory: Array.isArray(node.owner_history) ? node.owner_history : [],
+    });
     if (!recVal.valid || !fresh.fresh || receipt.verdict !== 'PASS') {
       return {
         ok: false,
@@ -2901,14 +2907,14 @@ export function retainWorkerEvidence(
   expectedSha,
   { inspectOnly = false, onTempWritten = null } = {},
 ) {
-  const dest = fs.realpathSync(repoDir);
-  const source = node.worktree ? fs.realpathSync(path.resolve(repoDir, node.worktree)) : dest;
+  const dest = fs.realpathSync.native(repoDir);
+  const source = node.worktree ? fs.realpathSync.native(path.resolve(repoDir, node.worktree)) : dest;
   if (node.worktree && isInsideDir(source, dest)) throw new Error('Expected a separate worker worktree');
   const runs = source === dest ? source : path.join(source, '.stackpowers', 'runs');
   function sourceFile(ref) {
     const file = path.resolve(source, ref);
     if ((source !== dest && path.isAbsolute(ref)) || !isInsideDir(file, runs) ||
-        !isInsideDir(fs.realpathSync(file), runs) || !fs.lstatSync(file).isFile()) {
+        !isInsideDir(fs.realpathSync.native(file), runs) || !fs.lstatSync(file).isFile()) {
       throw new Error('Cannot retain proof outside the worktree run store');
     }
     return file;

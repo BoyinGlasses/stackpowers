@@ -229,6 +229,7 @@ export function evaluateGate({
   verifierBaseDir = null,
   verifierPath = null,
   verifierRevision = null,
+  verifierRef = null,
   diffText = null,
   diffBase = null,
   history = null,
@@ -289,6 +290,7 @@ export function evaluateGate({
     verifierBaseDir: verifierBaseDir || (repoDir ? null : baseDir),
     verifierPath,
     verifierRevision,
+    verifierRef,
     owner,
     ownerHistory,
   });
