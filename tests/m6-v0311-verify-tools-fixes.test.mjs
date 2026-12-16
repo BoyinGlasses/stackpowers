@@ -1,0 +1,836 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { buildProbeEnv, mutateProductContent, runFaultProbe } from '../tools/lib/fault-probe.mjs';
+import { generateKetchupBrief } from '../tools/lib/ketchup.mjs';
+import { runVerifier, runVerifierAsync } from '../tools/lib/verifier-runner.mjs';
+import { checkStatechartPreservation } from '../tools/lib/statechart-check.mjs';
+import { runGardenAudit } from '../tools/lib/garden.mjs';
+import { runProseAblation } from '../tools/lib/prose-ablation.mjs';
+import { vetPerfBenchmark } from '../tools/lib/perf-vet.mjs';
+import { postMergeAudit, probeGithubPr } from '../tools/lib/integration.mjs';
+import { createReceipt } from '../tools/lib/evidence.mjs';
+import { buildContractFixture, makeTempDir, makeTempGitRepo, writeJson } from './e2e/_helpers.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '..');
+
+function git(dir, args) {
+  return execFileSync('git', ['-C', dir, ...args], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    shell: false,
+  }).trim();
+}
+
+test('v0.3.11-1: fault-probe excludes heavy dirs, symlinks node_modules safely, guards string/comment mutations, classifies compile crashes, and scrubs secrets', (t) => {
+  // 1. copyWorkspaceTree excludes heavy dirs (target, .venv, venv, build, .next, .nuxt, .turbo, coverage)
+  //    and symlinks/junctions node_modules so dependencies resolve without copying or deleting source node_modules
+  const repo = makeTempGitRepo((dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'tests'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'node_modules', 'demo-dep'), { recursive: true });
+    for (const heavy of ['target', '.venv', 'venv', 'build', '.next', '.nuxt', '.turbo', 'coverage']) {
+      fs.mkdirSync(path.join(dir, heavy), { recursive: true });
+      fs.writeFileSync(path.join(dir, heavy, 'heavy.bin'), 'should-not-copy\n', 'utf8');
+    }
+    fs.writeFileSync(
+      path.join(dir, '.gitignore'),
+      'node_modules/\ntarget/\n.venv/\nvenv/\nbuild/\n.next/\n.nuxt/\n.turbo/\ncoverage/\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(dir, 'node_modules', 'demo-dep', 'package.json'),
+      JSON.stringify({ name: 'demo-dep', type: 'module', main: 'index.mjs' }),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(dir, 'node_modules', 'demo-dep', 'index.mjs'),
+      'export const scale = (n) => n * 3;\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(dir, 'src', 'calc.mjs'),
+      "import { scale } from 'demo-dep';\nexport const compute = (x) => scale(x);\n",
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(dir, 'tests', 'calc.test.mjs'),
+      [
+        "import assert from 'node:assert/strict';",
+        "import fs from 'node:fs';",
+        "import path from 'node:path';",
+        "import { compute } from '../src/calc.mjs';",
+        'assert.equal(compute(4), 14);',
+        "// Ensure heavy build dirs were excluded in copied temp workspace (when running inside sp-fault-probe)",
+        "if (path.basename(process.cwd()).startsWith('sp-fault-probe-')) {",
+        "  for (const d of ['target', '.venv', 'venv', 'build', '.next', '.nuxt', '.turbo', 'coverage']) {",
+        "    assert.equal(fs.existsSync(path.join(process.cwd(), d)), false, `Heavy dir copied: ${d}`);",
+        '  }',
+        "  assert.equal(process.env.SP_TEST_SECRET, undefined, 'Secret env leaked into probe');",
+        "  assert.equal(process.env.SP_TEST_API_KEY, undefined, 'API key leaked into probe');",
+        "  assert.equal(process.env.SP_TEST_TOKEN, undefined, 'Token leaked into probe');",
+        "  assert.equal(process.env.SP_TEST_PASSWORD, undefined, 'Password leaked into probe');",
+        '}',
+      ].join('\n') + '\n',
+      'utf8',
+    );
+  }, { t });
+
+  fs.writeFileSync(
+    path.join(repo, 'src', 'calc.mjs'),
+    "import { scale } from 'demo-dep';\nexport const compute = (x) => scale(x) + 2;\n",
+    'utf8',
+  );
+  git(repo, ['add', 'src/calc.mjs']);
+  git(repo, ['commit', '-m', 'feat(calc): add offset of 2']);
+
+  const savedEnv = {
+    SP_TEST_SECRET: process.env.SP_TEST_SECRET,
+    SP_TEST_API_KEY: process.env.SP_TEST_API_KEY,
+    SP_TEST_TOKEN: process.env.SP_TEST_TOKEN,
+    SP_TEST_PASSWORD: process.env.SP_TEST_PASSWORD,
+  };
+  process.env.SP_TEST_SECRET = 'top-secret';
+  process.env.SP_TEST_API_KEY = 'sk-test-123';
+  process.env.SP_TEST_TOKEN = 'ghp-token-456';
+  process.env.SP_TEST_PASSWORD = 'pw-789';
+  try {
+    const probe = runFaultProbe({
+      repoDir: repo,
+      driverPath: 'tests/calc.test.mjs',
+      mode: 'hunk-revert',
+      base: 'HEAD~1',
+    });
+    assert.equal(probe.verdict, 'PASS', JSON.stringify(probe));
+    assert.equal(probe.fault_caught, true);
+    // Original node_modules must remain intact after temp workspace cleanup
+    assert.equal(fs.existsSync(path.join(repo, 'node_modules', 'demo-dep', 'index.mjs')), true);
+  } finally {
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+
+  // 2. mutateProductContent avoids mutating string literals, glob patterns, block/line comments, exponentiation, Go pointers, Rust lifetimes
+  const guardedSrc = [
+    'const glob = "src/**";',
+    "const expr = 'a + b === c';",
+    '/* multi-line block comment: x * y + 1',
+    '   return true; === !== */',
+    'const label = "x * y"; // a + b === c',
+    'export const pow = (a, b) => a ** b;',
+    'export const mul = (a, b) => a * b;',
+  ].join('\n');
+  const variants = mutateProductContent(guardedSrc, 'src/guard.mjs');
+  assert.equal(variants.length, 1, JSON.stringify(variants));
+  assert.equal(variants[0].line, 7);
+  assert.ok(variants[0].mutatedContent.includes('const glob = "src/**";'));
+  assert.ok(variants[0].mutatedContent.includes('export const pow = (a, b) => a ** b;'));
+  assert.ok(variants[0].mutatedContent.includes('export const mul = (a, b) => a / b;'));
+
+  const rustLifetimeSrc = "pub fn bump<'a>(label: &'a str, n: i32) -> i32 {\n  return n + 1;\n}\n";
+  const rustVars = mutateProductContent(rustLifetimeSrc, 'src/lib.rs', [{ modifiedNewLines: [1, 2] }]);
+  assert.ok(rustVars.some((v) => v.line === 2 && v.mutatedContent.includes('return n - 1;')));
+
+  // 3. Go/Rust/TypeScript compile errors classify as E05_INVALID_RED_CRASH instead of false fault_caught=true PASS
+  const compileCrashMessages = [
+    'cannot use x (variable of type string) as int value in return statement',
+    'error[E0308]: mismatched types',
+    'expected `i32`, found `&str`',
+    "src/app.ts(12,5): error TS2322: Type 'string' is not assignable to type 'number'.",
+    'syntax error: unexpected newline, expecting comma or )',
+    'undeclared name: missingHelper',
+  ];
+  for (const crashMsg of compileCrashMessages) {
+    const crashRepo = makeTempDir('sp-v0311-crash-', { t });
+    const driver = path.join(crashRepo, 'driver.mjs');
+    const neg = path.join(crashRepo, 'neg.mjs');
+    fs.writeFileSync(
+      driver,
+      `if (process.env.SP_NEGATIVE_CONTROL_PATH) { console.error(${JSON.stringify(crashMsg)}); process.exit(1); }\nprocess.exit(0);\n`,
+      'utf8',
+    );
+    fs.writeFileSync(neg, 'export const broken = true;\n', 'utf8');
+    const res = runFaultProbe({
+      repoDir: crashRepo,
+      driverPath: driver,
+      mode: 'negative-control',
+      negativeControlPath: neg,
+    });
+    assert.equal(res.verdict, 'FAIL', `Expected crash rejection for: ${crashMsg}`);
+    assert.equal(res.code, 'E05_INVALID_RED_CRASH', `Expected E05_INVALID_RED_CRASH for: ${crashMsg}`);
+    assert.equal(res.fault_caught, false);
+  }
+
+  // 4. buildProbeEnv scrubs sensitive keys directly
+  const scrubbed = buildProbeEnv(
+    { SP_EXTRA: 'kept' },
+    {
+      PATH: '/usr/bin',
+      SAFE_SETTING: '1',
+      OPENAI_API_KEY: 'sk-1',
+      CUSTOM_SECRET: 'sec-2',
+      SERVICE_TOKEN: 'tok-3',
+      DB_PASSWORD: 'pw-4',
+      AWS_ACCESS_KEY_ID: 'akia-5',
+      DATABASE_URL: 'postgres://x',
+    },
+  );
+  assert.equal(scrubbed.SAFE_SETTING, '1');
+  assert.equal(scrubbed.SP_EXTRA, 'kept');
+  for (const k of ['OPENAI_API_KEY', 'CUSTOM_SECRET', 'SERVICE_TOKEN', 'DB_PASSWORD', 'AWS_ACCESS_KEY_ID', 'DATABASE_URL']) {
+    assert.equal(scrubbed[k], undefined, `Expected ${k} to be scrubbed`);
+  }
+});
+
+test('v0.3.11-2: ketchup discovers newest receipt under .stackpowers/runs and rejects stale, dirty-tree, wrong-revision, or invalid receipts per E07', (t) => {
+  const repo = makeTempGitRepo((dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'app.mjs'), 'export const v = 1;\n', 'utf8');
+    fs.writeFileSync(
+      path.join(dir, 'verify.mjs'),
+      "import assert from 'node:assert/strict';\nimport { v } from './src/app.mjs';\nassert.ok(v >= 1);\nconsole.log(JSON.stringify({ verdict: 'PASS' }));\n",
+      'utf8',
+    );
+  }, { t });
+
+  const contract = buildContractFixture({
+    id: 'ketchup-e07',
+    revision: 1,
+    endpoint: 'merge-ready',
+    authority: { allow_write: true, allow_merge: false, allow_deploy: false, allow_gate_change: false, owner: 'dev' },
+    verification: { strategy: 'cli', driver: 'node verify.mjs', independent_required: false },
+  });
+  writeJson(path.join(repo, '.stackpowers', 'contract.json'), contract);
+
+  // 1. No receipt -> UNVERIFIED, no merge sign-off door
+  const unverified = generateKetchupBrief({ repoDir: repo });
+  assert.equal(unverified.verdict, 'UNVERIFIED');
+  assert.match(unverified.brief, /verdict=UNVERIFIED/);
+  assert.equal(unverified.one_way_doors.some((d) => /merge sign-off/i.test(d)), false);
+
+  // 2. Write valid receipt strictly under .stackpowers/runs/r1/receipt.json (no top-level receipt.json)
+  const runReceiptPath = path.join(repo, '.stackpowers', 'runs', 'r1', 'receipt.json');
+  const vRes = runVerifier({ repoDir: repo, contract, driverPath: 'verify.mjs', outPath: runReceiptPath });
+  assert.equal(vRes.verdict, 'PASS', vRes.error);
+
+  const freshBrief = generateKetchupBrief({ repoDir: repo });
+  assert.equal(freshBrief.verdict, 'PASS');
+  assert.equal(freshBrief.receipt_valid, true);
+  assert.equal(freshBrief.receipt_fresh, true);
+  assert.equal(freshBrief.receipt_path, '.stackpowers/runs/r1/receipt.json');
+  assert.match(freshBrief.brief, /verdict=PASS/);
+  assert.ok(freshBrief.one_way_doors.some((d) => /awaiting human merge sign-off/i.test(d)));
+
+  // 3. Dirty working tree invalidates commit-bound receipt -> STALE, never PASS or merge sign-off
+  fs.writeFileSync(path.join(repo, 'src', 'app.mjs'), 'export const v = 2;\n', 'utf8');
+  const dirtyBrief = generateKetchupBrief({ repoDir: repo });
+  assert.equal(dirtyBrief.verdict, 'STALE');
+  assert.equal(dirtyBrief.receipt_fresh, false);
+  assert.match(dirtyBrief.brief, /verdict=STALE/);
+  assert.equal(dirtyBrief.one_way_doors.some((d) => /merge sign-off/i.test(d)), false);
+
+  // 4. New commit -> wrong HEAD revision -> STALE
+  git(repo, ['add', 'src/app.mjs']);
+  git(repo, ['commit', '-m', 'feat: advance head after verify']);
+  const wrongHeadBrief = generateKetchupBrief({ repoDir: repo });
+  assert.equal(wrongHeadBrief.verdict, 'STALE');
+  assert.match(wrongHeadBrief.brief, /verdict=STALE/);
+  assert.equal(wrongHeadBrief.one_way_doors.some((d) => /merge sign-off/i.test(d)), false);
+
+  // 5. Re-verify on new HEAD into runs/r2 (newer than runs/r1), then bump contract.revision -> STALE
+  const run2Path = path.join(repo, '.stackpowers', 'runs', 'r2', 'receipt.json');
+  const vRes2 = runVerifier({ repoDir: repo, contract, driverPath: 'verify.mjs', outPath: run2Path });
+  assert.equal(vRes2.verdict, 'PASS');
+  const fresh2 = generateKetchupBrief({ repoDir: repo });
+  assert.equal(fresh2.verdict, 'PASS');
+  assert.equal(fresh2.receipt_path, '.stackpowers/runs/r2/receipt.json');
+
+  writeJson(path.join(repo, '.stackpowers', 'contract.json'), { ...contract, revision: 2 });
+  const wrongRevBrief = generateKetchupBrief({ repoDir: repo });
+  assert.equal(wrongRevBrief.verdict, 'STALE');
+  assert.equal(wrongRevBrief.one_way_doors.some((d) => /merge sign-off/i.test(d)), false);
+
+  // 6. Unvalidated / schema-invalid receipt (missing artifacts) -> INVALID
+  writeJson(path.join(repo, '.stackpowers', 'contract.json'), contract);
+  const badReceipt = createReceipt({
+    contractId: contract.id,
+    contractRevision: 1,
+    artifactKind: 'git-commit',
+    artifactIdentity: git(repo, ['rev-parse', 'HEAD']),
+    verifierId: 'verify.mjs',
+    verifierRevision: 'sha256:bad',
+    scenario: 'bad',
+    properties: [],
+    command: 'node verify.mjs',
+    exitStatus: 0,
+    expected: 'ok',
+    observed: 'ok',
+    artifacts: [],
+    verdict: 'PASS',
+    actor: 'dev',
+  });
+  const badPath = path.join(repo, '.stackpowers', 'runs', 'r3', 'receipt.json');
+  writeJson(badPath, badReceipt);
+  const invalidBrief = generateKetchupBrief({ repoDir: repo, receiptPath: badPath });
+  assert.equal(invalidBrief.verdict, 'INVALID');
+  assert.equal(invalidBrief.receipt_valid, false);
+  assert.match(invalidBrief.brief, /verdict=INVALID/);
+  assert.equal(invalidBrief.one_way_doors.some((d) => /merge sign-off/i.test(d)), false);
+});
+
+test('v0.3.11-3: verifier-runner scrubs env in doctor & cleanup phases and runVerifierAsync runs non-blocking with identical schema', async (t) => {
+  const repo = makeTempGitRepo((dir) => {
+    fs.mkdirSync(path.join(dir, 'verify'), { recursive: true });
+    const assertCleanEnv = [
+      "for (const k of ['OPENAI_API_KEY', 'MY_APP_SECRET', 'CUSTOM_TOKEN', 'DB_PASSWORD', 'AWS_SECRET_ACCESS_KEY']) {",
+      "  if (process.env[k]) { console.error('LEAKED:' + k); process.exit(1); }",
+      '}',
+    ].join('\n');
+    fs.writeFileSync(path.join(dir, 'verify', 'doctor.mjs'), `${assertCleanEnv}\nprocess.exit(0);\n`, 'utf8');
+    fs.writeFileSync(
+      path.join(dir, 'verify', 'driver.mjs'),
+      [
+        assertCleanEnv,
+        'if (process.env.SP_NEGATIVE_CONTROL_PATH) { console.log(JSON.stringify({ verdict: "FAIL" })); process.exit(1); }',
+        'await new Promise((r) => setTimeout(r, 180));',
+        'console.log(JSON.stringify({ verdict: "PASS", properties: ["async-check"] }));',
+      ].join('\n') + '\n',
+      'utf8',
+    );
+    fs.writeFileSync(path.join(dir, 'verify', 'neg.mjs'), 'export const bad = true;\n', 'utf8');
+    fs.writeFileSync(
+      path.join(dir, 'verify', 'cleanup.mjs'),
+      `${assertCleanEnv}\nif (!process.env.SP_VERIFY_LOG_PATH) process.exit(1);\nprocess.exit(0);\n`,
+      'utf8',
+    );
+  }, { t });
+
+  const contract = buildContractFixture({
+    id: 'verifier-async-scrub',
+    verification: { strategy: 'cli', driver: 'node verify/driver.mjs', independent_required: false },
+  });
+
+  const saved = {
+    OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+    MY_APP_SECRET: process.env.MY_APP_SECRET,
+    CUSTOM_TOKEN: process.env.CUSTOM_TOKEN,
+    DB_PASSWORD: process.env.DB_PASSWORD,
+    AWS_SECRET_ACCESS_KEY: process.env.AWS_SECRET_ACCESS_KEY,
+  };
+  process.env.OPENAI_API_KEY = 'sk-leak';
+  process.env.MY_APP_SECRET = 'sec-leak';
+  process.env.CUSTOM_TOKEN = 'tok-leak';
+  process.env.DB_PASSWORD = 'pw-leak';
+  process.env.AWS_SECRET_ACCESS_KEY = 'aws-leak';
+
+  try {
+    // 1. Sync runVerifier with scrubEnv=true scrubs doctor, driver, negative-control, and cleanup
+    const syncOut = path.join(repo, '.stackpowers', 'runs', 'sync', 'receipt.json');
+    const syncRes = runVerifier({
+      repoDir: repo,
+      contract,
+      driverPath: 'verify/driver.mjs',
+      doctorPath: 'verify/doctor.mjs',
+      negativeControlPath: 'verify/neg.mjs',
+      cleanupPath: 'verify/cleanup.mjs',
+      outPath: syncOut,
+      scrubEnv: true,
+    });
+    assert.equal(syncRes.verdict, 'PASS', JSON.stringify(syncRes));
+    assert.equal(syncRes.cleanup_exit_status, 0);
+    assert.equal(syncRes.negative_control_caught, true);
+    assert.equal(syncRes.receipt_valid, true);
+
+    // 2. Async runVerifierAsync does not block the event loop while child runs
+    let ticks = 0;
+    const interval = setInterval(() => {
+      ticks++;
+    }, 20);
+    const asyncOut = path.join(repo, '.stackpowers', 'runs', 'async', 'receipt.json');
+    let asyncRes;
+    try {
+      asyncRes = await runVerifierAsync({
+        repoDir: repo,
+        contract,
+        driverPath: 'verify/driver.mjs',
+        doctorPath: 'verify/doctor.mjs',
+        negativeControlPath: 'verify/neg.mjs',
+        cleanupPath: 'verify/cleanup.mjs',
+        outPath: asyncOut,
+        scrubEnv: true,
+      });
+    } finally {
+      clearInterval(interval);
+    }
+
+    assert.ok(ticks >= 3, `Expected event loop to keep ticking during runVerifierAsync (>=3 ticks, got ${ticks})`);
+    assert.equal(asyncRes.verdict, 'PASS', JSON.stringify(asyncRes));
+    assert.equal(asyncRes.exitCode, 0);
+    assert.equal(asyncRes.cleanup_exit_status, 0);
+    assert.equal(asyncRes.negative_control_caught, true);
+    assert.equal(asyncRes.artifacts_survived_cleanup, true);
+    assert.equal(asyncRes.receipt_valid, true);
+    assert.deepEqual(Object.keys(asyncRes).sort(), Object.keys(syncRes).sort());
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
+test('v0.3.11-4: statechart-check forbids PASS on proof holes/reachable violations even with honest Mermaid, fixes Lean type arrows, and detects TLA+ proof holes', (t) => {
+  const tmpDir = makeTempDir('sp-v0311-statechart-', { t });
+
+  // 1. Model with proof_holes + HONEST Mermaid disclosing them MUST NOT return PASS / exit 0
+  const holeModel = {
+    initial: 'Idle',
+    proof_holes: ['sorry', 'axiom:trusted_oracle'],
+    states: [
+      { id: 'Idle', label: 'Idle' },
+      { id: 'Done', label: 'Done', terminal: true },
+    ],
+    transitions: [{ from: 'Idle', to: 'Done', event: 'finish' }],
+  };
+  const compiledHole = checkStatechartPreservation({ model: holeModel });
+  const honestMermaidHole = checkStatechartPreservation({ model: holeModel, mermaidText: compiledHole.mermaid });
+  assert.equal(honestMermaidHole.diagram_fidelity, 'PRESERVED');
+  assert.equal(honestMermaidHole.diagram_preserved, true);
+  assert.equal(honestMermaidHole.soundness_verdict, 'UNSOUND');
+  assert.equal(honestMermaidHole.model_sound, false);
+  assert.equal(honestMermaidHole.verdict, 'FAIL');
+  assert.equal(honestMermaidHole.exitCode, 1);
+  assert.ok(honestMermaidHole.soundness_violations.some((v) => v.code === 'UNPROVED_PROOF_HOLE'));
+
+  // 2. Unreachable invariant violation with no proof holes + honest Mermaid IS sound -> PASS (exit 0)
+  const unreachableBadModel = {
+    initial: 'Idle',
+    states: [
+      { id: 'Idle', label: 'Idle' },
+      { id: 'Done', label: 'Done', terminal: true },
+      { id: 'ImpossibleDoubleSpend', label: 'Impossible Double Spend', invariant_violation: true },
+    ],
+    transitions: [{ from: 'Idle', to: 'Done', event: 'settle' }],
+  };
+  const soundRes = checkStatechartPreservation({ model: unreachableBadModel });
+  assert.equal(soundRes.verdict, 'PASS');
+  assert.equal(soundRes.exitCode, 0);
+  assert.equal(soundRes.model_sound, true);
+  assert.deepEqual(soundRes.reachable_invariant_violations, []);
+
+  // 3. Lean 4 parser does NOT misparse type arrows (`Nat -> Bool`, `Int → String`, `def step : Idle -> Done`)
+  const leanCleanPath = path.join(tmpDir, 'clean.lean');
+  fs.writeFileSync(
+    leanCleanPath,
+    [
+      'inductive EscrowState where',
+      '  | Pending',
+      '  | Released',
+      '  | Completed',
+      '',
+      'def isPositive : Nat -> Bool := fun n => n > 0',
+      'def helper (f : Int → String) : Nat -> Bool := fun _ => true',
+      'def step : EscrowState -> EscrowState',
+      '  | .Pending => .Released',
+      '  | .Released => .Completed',
+    ].join('\n') + '\n',
+    'utf8',
+  );
+  const leanClean = checkStatechartPreservation({ modelPath: leanCleanPath });
+  assert.equal(leanClean.format, 'lean4');
+  assert.equal(leanClean.verdict, 'PASS', JSON.stringify(leanClean));
+  assert.equal(leanClean.exitCode, 0);
+  assert.equal(leanClean.state_count, 3);
+  assert.equal(leanClean.transition_count, 2);
+  assert.doesNotMatch(leanClean.mermaid, /\bNat\b|\bBool\b|\bInt\b|\bString\b/);
+
+  // Lean 4 file with only type arrows (no inductive) must not invent fake Nat -> Bool states
+  const leanTypesOnly = path.join(tmpDir, 'types-only.lean');
+  fs.writeFileSync(leanTypesOnly, 'def check : Nat -> Bool := fun _ => true\ntheorem t : Int → String := by exact ""\n', 'utf8');
+  const leanTypesRes = checkStatechartPreservation({ modelPath: leanTypesOnly });
+  assert.equal(leanTypesRes.state_count, 0);
+  assert.equal(leanTypesRes.transition_count, 0);
+
+  // 4. TLA+ parser detects PROOF OMITTED, ASSUME FALSE, AXIOM ... instead of hardcoding proof_holes: []
+  const tlaHolePath = path.join(tmpDir, 'unsafe.tla');
+  fs.writeFileSync(
+    tlaHolePath,
+    [
+      '---- MODULE Unsafe ----',
+      'States == {"Idle", "Done"}',
+      'Next == state = "Idle" /\\ state\' = "Done"',
+      'ASSUME FALSE',
+      'AXIOM ForgedAuth == TRUE',
+      'THEOREM Safety == TRUE',
+      'PROOF OMITTED',
+      '====',
+    ].join('\n') + '\n',
+    'utf8',
+  );
+  const tlaHole = checkStatechartPreservation({ modelPath: tlaHolePath });
+  assert.equal(tlaHole.format, 'tla+');
+  assert.equal(tlaHole.verdict, 'FAIL');
+  assert.equal(tlaHole.exitCode, 1);
+  assert.equal(tlaHole.soundness_verdict, 'UNSOUND');
+  assert.ok(tlaHole.proof_holes.includes('PROOF OMITTED'));
+  assert.ok(tlaHole.proof_holes.includes('ASSUME FALSE'));
+  assert.ok(tlaHole.proof_holes.includes('axiom:ForgedAuth'));
+
+  // Even if Mermaid documents the TLA+ proof holes, verdict remains FAIL (exit 1)
+  const tlaWithMermaid = checkStatechartPreservation({ modelPath: tlaHolePath, mermaidText: tlaHole.mermaid });
+  assert.equal(tlaWithMermaid.diagram_fidelity, 'PRESERVED');
+  assert.equal(tlaWithMermaid.verdict, 'FAIL');
+  assert.equal(tlaWithMermaid.exitCode, 1);
+
+  // Clean TLA+ spec with no proof holes and no reachable violations passes
+  const tlaCleanPath = path.join(tmpDir, 'clean.tla');
+  fs.writeFileSync(
+    tlaCleanPath,
+    [
+      '---- MODULE Clean ----',
+      '\\* Comment mentioning PROOF OMITTED and ASSUME FALSE should be ignored',
+      'States == {"Idle", "Done"}',
+      'Next == state = "Idle" /\\ state\' = "Done"',
+      '====',
+    ].join('\n') + '\n',
+    'utf8',
+  );
+  const tlaClean = checkStatechartPreservation({ modelPath: tlaCleanPath });
+  assert.equal(tlaClean.verdict, 'PASS', JSON.stringify(tlaClean));
+  assert.equal(tlaClean.exitCode, 0);
+  assert.deepEqual(tlaClean.proof_holes, []);
+});
+
+test('v0.3.11-5: garden audit has 0 contagion false positives on stackpowers repo while still catching real contagion', (t) => {
+  // 1. Self-audit of stackpowers repo yields 0 contagion false positives
+  const selfAudit = runGardenAudit({ repoDir: REPO_ROOT });
+  assert.equal(selfAudit.ok, true);
+  assert.equal(
+    selfAudit.summary.contagion_total,
+    0,
+    `Expected 0 false-positive contagion on stackpowers repo, got: ${JSON.stringify(selfAudit.contagion_findings)}`,
+  );
+
+  // 2. Fixture repo: ignores tests/, fixtures/, evals/, and string/regex literals in detectors, while catching real contagion
+  const repo = makeTempDir('sp-v0311-garden-', { t });
+  fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(repo, 'tests'), { recursive: true });
+  fs.mkdirSync(path.join(repo, 'fixtures'), { recursive: true });
+  fs.mkdirSync(path.join(repo, 'evals'), { recursive: true });
+
+  // Ignored directories & detector regex/string literals must produce 0 findings
+  fs.writeFileSync(path.join(repo, 'tests', 'demo.test.mjs'), '// @ts-ignore\nsetTimeout(() => x(), 0);\n', 'utf8');
+  fs.writeFileSync(path.join(repo, 'fixtures', 'sample.js'), '// FIXME: fixture\n/** @deprecated */\n', 'utf8');
+  fs.writeFileSync(path.join(repo, 'evals', 'eval.mjs'), '// HACK: eval\n', 'utf8');
+  fs.writeFileSync(
+    path.join(repo, 'src', 'detector.mjs'),
+    [
+      'export const SUPPRESS_RE = /(?:@ts-ignore|eslint-disable|@deprecated)/;',
+      'export const MSG = "// DO NOT REMOVE: fake string literal";',
+      'export const TIMER_STR = "setTimeout(fn, 0)";',
+      '// Explaining Rust #[allow(dead_code)] syntax in a JS comment is not a pragma',
+    ].join('\n') + '\n',
+    'utf8',
+  );
+
+  // Real contagion in production source files MUST still be caught
+  fs.writeFileSync(
+    path.join(repo, 'src', 'real-contagion.ts'),
+    [
+      '// @ts-ignore',
+      'setTimeout(() => boot(), 0);',
+      '/** @deprecated use bootV2 */',
+      '// FIXME: fragile init order',
+      'export const boot = () => 1;',
+    ].join('\n') + '\n',
+    'utf8',
+  );
+  fs.writeFileSync(path.join(repo, 'src', 'lib.rs'), '#[allow(dead_code)]\npub fn unused() {}\n', 'utf8');
+  fs.writeFileSync(path.join(repo, 'src', 'mod.py'), 'x = 1  # noqa\n', 'utf8');
+
+  const audit = runGardenAudit({ repoDir: repo });
+  assert.equal(audit.summary.contagion_by_category['suppressed-check'], 3);
+  assert.equal(audit.summary.contagion_by_category['timer-hack'], 1);
+  assert.equal(audit.summary.contagion_by_category['deprecated-shim'], 1);
+  assert.equal(audit.summary.contagion_by_category['confession-comment'], 1);
+  assert.equal(
+    audit.contagion_findings.some((f) => f.file.startsWith('tests/') || f.file.startsWith('fixtures/') || f.file.startsWith('evals/') || f.file === 'src/detector.mjs'),
+    false,
+    JSON.stringify(audit.contagion_findings),
+  );
+});
+
+test('v0.3.11-6: prose-ablation scans all 7 knowledge dirs and defeats 900-char line Goodharting via token/byte/line-length thresholds', (t) => {
+  const root = makeTempDir('sp-v0311-ablate-', { t });
+  const all7 = ['rules', 'skills', 'playbooks', 'principles', 'lenses', 'roles', 'integrations'];
+  for (const d of all7) {
+    fs.mkdirSync(path.join(root, d), { recursive: true });
+    fs.writeFileSync(path.join(root, d, 'compact.md'), `# ${d}\nShort clean guidance line.\n`, 'utf8');
+  }
+  fs.mkdirSync(path.join(root, 'skills', 'using-stackpowers'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'skills', 'using-stackpowers', 'SKILL.md'), '# Router\nCompact router.\n', 'utf8');
+
+  // 1. All 7 directories compact -> 0 candidates, and lenses/roles/integrations are counted in arm_a_full
+  const cleanRes = runProseAblation({ rootDir: root });
+  assert.equal(cleanRes.ok, true);
+  assert.deepEqual(cleanRes.scanned_directories, all7);
+  assert.equal(cleanRes.ablation_candidates_count, 0);
+  assert.equal(cleanRes.arms.arm_a_full.file_count, 8);
+  assert.equal(cleanRes.directories.lenses.file_count, 1);
+  assert.equal(cleanRes.directories.roles.file_count, 1);
+  assert.equal(cleanRes.directories.integrations.file_count, 1);
+
+  // 2. 900-char single-line file (only 2 lines!) cannot Goodhart ablation_candidates_count to 0
+  fs.writeFileSync(path.join(root, 'playbooks', 'packed.md'), `# Packed\n${'word '.repeat(180)}\n`, 'utf8');
+  // 3. Oversized >4800 byte / >1200 token file with <=75 short lines in integrations/ is also caught
+  const fiftyShortLines = Array.from({ length: 50 }, (_, i) => `Line ${i}: ${'x'.repeat(100)}`).join('\n') + '\n';
+  fs.writeFileSync(path.join(root, 'integrations', 'bloated.md'), fiftyShortLines, 'utf8');
+
+  const flaggedRes = runProseAblation({ rootDir: root });
+  assert.equal(flaggedRes.ablation_candidates_count, 2, JSON.stringify(flaggedRes.ablation_candidates));
+  const packedCand = flaggedRes.ablation_candidates.find((c) => c.file === 'playbooks/packed.md');
+  const bloatedCand = flaggedRes.ablation_candidates.find((c) => c.file === 'integrations/bloated.md');
+  assert.ok(packedCand && packedCand.max_line_length > 300);
+  assert.ok(packedCand.reasons.includes('max_line_length>300'));
+  assert.ok(bloatedCand && bloatedCand.bytes > 4800 && bloatedCand.estimated_tokens > 1200);
+  assert.ok(bloatedCand.reasons.includes('bytes>4800'));
+  assert.ok(bloatedCand.reasons.includes('estimated_tokens>1200'));
+});
+
+test('v0.3.11-7: perf-vet supports paired A-B-A-B delta median/IQR/sign-consistency while preserving unpaired compatibility', () => {
+  const baseReport = {
+    limiter: 'CPU serialization hot loop',
+    prod_config_parity: true,
+    component_share: 0.9,
+    error_count: 0,
+    end_to_end_weight: 0.8,
+    work_counter_a: 10000,
+    work_counter_b: 10000,
+  };
+
+  // 1. Drifting baseline (A swings 80..120 -> unpaired spread 20 > delta 10),
+  //    but EVERY pair improves by exactly -10ms -> paired evaluation PASSES cleanly!
+  const driftingSamples = [
+    { arm: 'A', ms: 80 }, { arm: 'B', ms: 70 },
+    { arm: 'A', ms: 100 }, { arm: 'B', ms: 90 },
+    { arm: 'A', ms: 120 }, { arm: 'B', ms: 110 },
+    { arm: 'A', ms: 90 }, { arm: 'B', ms: 80 },
+    { arm: 'A', ms: 110 }, { arm: 'B', ms: 100 },
+  ];
+  const pairedPass = vetPerfBenchmark({ report: { ...baseReport, samples: driftingSamples } });
+  assert.equal(pairedPass.verdict, 'PASS', JSON.stringify(pairedPass));
+  assert.equal(pairedPass.exitCode, 0);
+  assert.equal(pairedPass.stats.evaluation_mode, 'paired');
+  assert.equal(pairedPass.stats.paired_delta_median, -10);
+  assert.equal(pairedPass.stats.paired_delta_iqr, 0);
+  assert.equal(pairedPass.stats.paired_sign_consistency, 1);
+  assert.equal(pairedPass.stats.unpaired_noise_band, 20);
+
+  // 2. Explicit unpaired mode (paired: false) preserves legacy unpaired INCONCLUSIVE on the same drifting dataset
+  const unpairedLegacy = vetPerfBenchmark({ report: { ...baseReport, paired: false, samples: driftingSamples } });
+  assert.equal(unpairedLegacy.verdict, 'INCONCLUSIVE');
+  assert.equal(unpairedLegacy.code, 'E31_WITHIN_VARIANCE');
+  assert.equal(unpairedLegacy.stats.evaluation_mode, 'unpaired');
+
+  // 3. Paired rounds with poor sign consistency (3/5 = 0.6 < 0.8) -> INCONCLUSIVE (E31_WITHIN_VARIANCE)
+  const inconsistentRounds = vetPerfBenchmark({
+    report: {
+      ...baseReport,
+      rounds: [
+        { a: 100, b: 85 },
+        { a: 100, b: 85 },
+        { a: 100, b: 85 },
+        { a: 100, b: 103 },
+        { a: 100, b: 102 },
+      ],
+    },
+  });
+  assert.equal(inconsistentRounds.verdict, 'INCONCLUSIVE');
+  assert.equal(inconsistentRounds.code, 'E31_WITHIN_VARIANCE');
+  assert.equal(inconsistentRounds.stats.paired_sign_consistency, 0.6);
+
+  // 4. Consistent paired regression -> FAIL (E18_PERF_REGRESSION)
+  const regressed = vetPerfBenchmark({
+    report: {
+      ...baseReport,
+      rounds: [
+        { a: 80, b: 92 },
+        { a: 100, b: 111 },
+        { a: 120, b: 132 },
+        { a: 90, b: 102 },
+        { a: 110, b: 122 },
+      ],
+    },
+  });
+  assert.equal(regressed.verdict, 'FAIL');
+  assert.ok(regressed.violations.some((v) => v.code === 'E18_PERF_REGRESSION'));
+  assert.equal(regressed.stats.paired_delta_median, 12);
+
+  // 5. Higher-is-better paired throughput improvement -> PASS with positive paired_delta_median
+  const throughput = vetPerfBenchmark({
+    report: {
+      ...baseReport,
+      higher_is_better: true,
+      rounds: [
+        { a: 1000, b: 1200 },
+        { a: 1100, b: 1300 },
+        { a: 900, b: 1100 },
+        { a: 1050, b: 1250 },
+        { a: 950, b: 1150 },
+      ],
+    },
+  });
+  assert.equal(throughput.verdict, 'PASS');
+  assert.equal(throughput.stats.paired_delta_median, 200);
+  assert.equal(throughput.stats.paired_sign_consistency, 1);
+});
+
+test('v0.3.11-8: integration unwraps Windows .cmd shims safely, paginates >100 reviewThreads, and passes verifierRef in postMergeAudit', (t) => {
+  const repo = makeTempGitRepo((dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'a.mjs'), 'export const a = 1;\n', 'utf8');
+    fs.writeFileSync(
+      path.join(dir, 'verify.mjs'),
+      "import assert from 'node:assert/strict';\nimport { a } from './src/a.mjs';\nassert.equal(a, 1);\nconsole.log(JSON.stringify({ verdict: 'PASS' }));\n",
+      'utf8',
+    );
+  }, { t });
+
+  const headSha = git(repo, ['rev-parse', 'HEAD']);
+  const mockDir = makeTempDir('sp-v0311-gh-', { t });
+  const argsLog = path.join(mockDir, 'argv-log.jsonl');
+  const mockScript = path.join(mockDir, 'gh-mock.mjs');
+
+  fs.writeFileSync(
+    mockScript,
+    [
+      "import fs from 'node:fs';",
+      'const args = process.argv.slice(2);',
+      `fs.appendFileSync(${JSON.stringify(argsLog)}, JSON.stringify(args) + '\\n', 'utf8');`,
+      "if (args[0] === 'pr' && args[1] === 'view') {",
+      `  process.stdout.write(JSON.stringify({`,
+      '    number: 99,',
+      "    url: 'https://github.com/example/repo/pull/99',",
+      "    state: 'OPEN',",
+      `    headRefOid: ${JSON.stringify(headSha)},`,
+      "    baseRefName: 'main',",
+      "    mergeStateStatus: 'CLEAN',",
+      "    reviewDecision: 'APPROVED',",
+      "    statusCheckRollup: [{ __typename: 'CheckRun', name: 'ci', workflowName: 'CI', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'https://github.com/example/repo/actions/runs/1/job/1', startedAt: '2026-01-01T00:00:00Z', completedAt: '2026-01-01T00:01:00Z' }],",
+      '  }));',
+      "  process.exit(0);",
+      '}',
+      "if (args[0] === 'api' && args[1] === 'graphql') {",
+      "  const cursorArg = args.find((a) => a.startsWith('cursor='));",
+      "  const cursor = cursorArg ? cursorArg.slice('cursor='.length) : null;",
+      "  const mode = process.env.SP_MOCK_GQL_MODE || 'unresolved-p2';",
+      '  if (!cursor) {',
+      '    const page1 = Array.from({ length: 100 }, () => ({ isResolved: true }));',
+      `    process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: { headRefOid: ${JSON.stringify(headSha)}, reviewThreads: { nodes: page1, pageInfo: { hasNextPage: true, endCursor: 'cursor-page-1' } } } } } }));`,
+      '    process.exit(0);',
+      '  }',
+      "  if (cursor === 'cursor-page-1') {",
+      "    const p2Head = mode === 'head-changed' ? '0'.repeat(40) : " + JSON.stringify(headSha) + ';',
+      "    const page2 = mode === 'all-resolved' ? [{ isResolved: true }, { isResolved: true }] : [{ isResolved: true }, { isResolved: false }];",
+      '    process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: { headRefOid: p2Head, reviewThreads: { nodes: page2, pageInfo: { hasNextPage: false, endCursor: "cursor-page-2" } } } } } }));',
+      '    process.exit(0);',
+      '  }',
+      '}',
+      'process.exit(1);',
+    ].join('\n') + '\n',
+    'utf8',
+  );
+
+  const mockBin = process.platform === 'win32' ? path.join(mockDir, 'gh.cmd') : path.join(mockDir, 'gh');
+  if (process.platform === 'win32') {
+    fs.writeFileSync(mockBin, `@echo off\r\n"${process.execPath}" "${mockScript}" %*\r\n`, 'utf8');
+  } else {
+    fs.writeFileSync(mockBin, `#!/bin/sh\nexec "${process.execPath}" "${mockScript}" "$@"\n`, { mode: 0o755 });
+  }
+
+  // 1. Page 1 has 100 resolved threads, Page 2 has 1 unresolved thread -> MUST detect unresolved_threads === 1
+  const prevMode = process.env.SP_MOCK_GQL_MODE;
+  try {
+    process.env.SP_MOCK_GQL_MODE = 'unresolved-p2';
+    const pagedUnresolved = probeGithubPr('99', { repoDir: repo, ghBin: mockBin });
+    assert.equal(pagedUnresolved.ok, true, JSON.stringify(pagedUnresolved));
+    assert.equal(pagedUnresolved.pr.unresolved_threads, 1);
+
+    // Verify GraphQL query arrived intact with cursor pagination syntax (uncorrupted by cmd.exe escaping)
+    const loggedCalls = fs.readFileSync(argsLog, 'utf8').trim().split(/\r?\n/).map((l) => JSON.parse(l));
+    const gqlCalls = loggedCalls.filter((c) => c[0] === 'api' && c[1] === 'graphql');
+    assert.equal(gqlCalls.length, 2);
+    assert.ok(gqlCalls[0].some((a) => a.includes('after:$cursor') && a.includes('endCursor')));
+    assert.ok(gqlCalls[1].includes('cursor=cursor-page-1'));
+
+    // 2. All 102 threads resolved across 2 pages -> unresolved_threads === 0
+    process.env.SP_MOCK_GQL_MODE = 'all-resolved';
+    const pagedClear = probeGithubPr('99', { repoDir: repo, ghBin: mockBin });
+    assert.equal(pagedClear.ok, true, JSON.stringify(pagedClear));
+    assert.equal(pagedClear.pr.unresolved_threads, 0);
+
+    // 3. Head SHA changes between page 1 and page 2 -> blocked (E10)
+    process.env.SP_MOCK_GQL_MODE = 'head-changed';
+    const headChanged = probeGithubPr('99', { repoDir: repo, ghBin: mockBin });
+    assert.equal(headChanged.ok, false);
+    assert.equal(headChanged.blocked, true);
+    assert.match(headChanged.error, /headRefOid/);
+  } finally {
+    if (prevMode === undefined) delete process.env.SP_MOCK_GQL_MODE;
+    else process.env.SP_MOCK_GQL_MODE = prevMode;
+  }
+
+  // 4. postMergeAudit passes verifierRef so Wave 1 receipt remains fresh after Wave 2 updates shared verify.mjs on main
+  const contract = buildContractFixture({
+    id: 'audit-verifier-ref',
+    endpoint: 'merged',
+    authority: { allow_write: true, allow_merge: true, allow_deploy: false, allow_gate_change: false, owner: 'orch' },
+    verification: { strategy: 'cli', driver: 'node verify.mjs', independent_required: true },
+  });
+
+  // Wave 1: merge slice/a with verify.mjs v1
+  git(repo, ['checkout', '-b', 'slice/a']);
+  fs.writeFileSync(path.join(repo, 'src', 'a2.mjs'), 'export const a2 = 2;\n', 'utf8');
+  git(repo, ['add', 'src/a2.mjs']);
+  git(repo, ['commit', '-m', 'feat(a): add a2']);
+  const shaA = git(repo, ['rev-parse', 'HEAD']);
+  const receiptA = runVerifier({
+    repoDir: repo,
+    contract,
+    driverPath: 'verify.mjs',
+    outPath: path.join(repo, '.stackpowers', 'runs', 'wave1', 'receipt.json'),
+    actor: 'reviewer-ind',
+  });
+  assert.equal(receiptA.verdict, 'PASS', receiptA.error);
+  git(repo, ['checkout', 'main']);
+  git(repo, ['merge', '--no-ff', 'slice/a', '-m', 'merge slice/a']);
+
+  // Wave 2: update shared verify.mjs on main (v2)
+  fs.writeFileSync(
+    path.join(repo, 'verify.mjs'),
+    "import assert from 'node:assert/strict';\nimport { a } from './src/a.mjs';\nimport { a2 } from './src/a2.mjs';\nassert.equal(a + a2, 3);\nconsole.log(JSON.stringify({ verdict: 'PASS' }));\n",
+    'utf8',
+  );
+  git(repo, ['add', 'verify.mjs']);
+  git(repo, ['commit', '-m', 'test(wave2): extend shared verify.mjs']);
+
+  // postMergeAudit on Wave 1 shaA MUST pass because verifierRef checks verify.mjs at shaA, not current main v2
+  const wave1Audit = postMergeAudit({
+    repoDir: repo,
+    trunk: 'main',
+    mergeSha: shaA,
+    receipt: receiptA.receipt,
+    contract,
+    owner: 'worker-a',
+  });
+  assert.equal(wave1Audit.ok, true, JSON.stringify(wave1Audit));
+  assert.equal(wave1Audit.exitCode, 0);
+});
