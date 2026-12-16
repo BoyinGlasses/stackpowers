@@ -645,6 +645,80 @@ export function killProcessTree(pid) {
 
 const REVIEW_LENS = /^(?:#{1,6}\s+)?(?:correctness|scope integrity|verification gap|intent alignment|(?:regression & )?blast radius|security|performance|architecture|simplicity)(?: lens)?(?:\s*[:=–—-]\s*(.*))?$/i;
 
+function isStandaloneVerdictJson(body) {
+  try {
+    const parsed = JSON.parse(String(body || '').trim());
+    return Boolean(
+      parsed &&
+        typeof parsed === 'object' &&
+        !Array.isArray(parsed) &&
+        typeof parsed.verdict === 'string' &&
+        ['PASS', 'FAIL', 'INCONCLUSIVE', 'BLOCKED'].includes(parsed.verdict.trim().toUpperCase()),
+    );
+  } catch {
+    return false;
+  }
+}
+
+function stripReviewNonDecisionRegions(text) {
+  const out = [];
+  const lines = String(text || '').split(/\r?\n/);
+  let fence = '';
+  let fenceInfo = '';
+  let fenceLines = [];
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (fence) {
+      if (line === fence) {
+        const body = fenceLines.join('\n');
+        const lang = fenceInfo.trim().toLowerCase();
+        if ((!lang || lang === 'json') && isStandaloneVerdictJson(body)) {
+          out.push(body);
+        }
+        fence = '';
+        fenceInfo = '';
+        fenceLines = [];
+      } else {
+        fenceLines.push(rawLine);
+      }
+      continue;
+    }
+    if (line.startsWith('>')) continue;
+    const opening = line.match(/^(`{3,}|~{3,})(.*)$/);
+    if (opening) {
+      fence = opening[1];
+      fenceInfo = opening[2] || '';
+      fenceLines = [];
+      continue;
+    }
+    out.push(rawLine.replace(/`[^`]*`/g, ''));
+  }
+
+  if (fence) {
+    out.push(fenceLines.join('\n'));
+  }
+  return out.join('\n');
+}
+
+function isCleanBlockerNegation(statement, labelMatch) {
+  const prefix = statement.slice(0, labelMatch.index);
+  const tail = labelMatch[1].trim();
+  if (/(?:^|[\s(,;–—-])(?:no|zero|0|without|not\s+a)\s+$/i.test(prefix)) {
+    return !/^(?:FAIL|BLOCKED|INCONCLUSIVE)\b/i.test(tail);
+  }
+  if (/^(?:none|n\/a|nil|null|0|\[\s*\]|no\s+blockers?(?:\s+found)?)\.?$/i.test(tail)) {
+    return true;
+  }
+  if (
+    /^(?:none|n\/a|0|\[\s*\])(?:\s*[—–:,(-].*)$/i.test(tail) &&
+    !/\b(?:except|but|however|fail(?:ed|s|ing)?|broken|missing|bug|issue|error|blocked)\b/i.test(tail)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function hasNegativeReview(text) {
   let fence = '';
   let pendingLens = false;
@@ -671,18 +745,30 @@ function hasNegativeReview(text) {
     const statement = plain.replace(/`/g, '').trim();
     if (/^(?:#{1,6}\s+.*?[:=–—-]\s*)?(?:FAIL|BLOCKED|INCONCLUSIVE)(?:$|\s*[:;.=–—-])/i.test(statement)) return true;
     const label = statement.match(/(?:\bblockers?\s*[:=–—-]|\[blockers?\])(.*)$/i);
-    if (label && !/^(?:none|0|\[\s*\])\.?$/i.test(label[1].trim())) return true;
+    if (label && !isCleanBlockerNegation(statement, label)) return true;
   }
   return Boolean(fence); // Never approve a marker inside an unfinished sample.
 }
 
-function conflictingApproval(raw, decision, preface) {
+function unescapeJsonUnicode(text) {
+  return String(text || '').replace(/\\u([0-9a-f]{4})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+}
+
+function conflictingApproval(raw, decision, preface, decisionSource = raw) {
   // JSON.parse keeps only the last duplicate key. Count declarations in the
-  // original reply, including escaped field names and quoted decisions.
-  const source = raw.replace(/\\u([0-9a-f]{4})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
-  const verdicts = source.match(/"verdict"\s*:|\bVERDICT\s*[:=]/gi);
-  const blockers = source.match(/"blockers?"\s*:/gi) || [];
-  if (verdicts?.length !== 1 || blockers.length !== Number(Object.hasOwn(decision, 'blockers'))) return true;
+  // terminal decision (including escaped field names) and check non-quoted preface separately.
+  const decodedDecision = unescapeJsonUnicode(decisionSource);
+  const decisionVerdicts = decodedDecision.match(/"verdict"\s*:|\bVERDICT\s*[:=]/gi) || [];
+  const decisionBlockers = decodedDecision.match(/"blockers?"\s*:/gi) || [];
+  if (decisionVerdicts.length !== 1 || decisionBlockers.length !== Number(Object.hasOwn(decision, 'blockers'))) {
+    return true;
+  }
+  if (preface) {
+    const cleanedPreface = unescapeJsonUnicode(stripReviewNonDecisionRegions(preface));
+    if (/"verdict"\s*:|\bVERDICT\s*[:=]|"blockers?"\s*:/i.test(cleanedPreface)) {
+      return true;
+    }
+  }
   return hasNegativeReview(preface) || (typeof decision.summary === 'string' && hasNegativeReview(decision.summary));
 }
 
@@ -696,14 +782,19 @@ export function parseReviewVerdictFromText(text) {
   const marker = raw.match(/(?:^|\n)[ \t]*VERDICT[ \t]*[:=][ \t]*(PASS|FAIL|INCONCLUSIVE|BLOCKED)$/i);
   let decision;
   let preface = '';
+  let decisionSource = raw;
   if (marker) {
     preface = raw.slice(0, marker.index);
+    decisionSource = marker[0];
     decision = { verdict: marker[1] };
   } else {
     // A preceding code sample is not part of the terminal decision.
     const fence = raw.match(/(?:^|\n)[ \t]*```(?:json)?\s*(\{(?:(?!\n[ \t]*```)[\s\S])*\})\s*```$/i);
     try {
-      if (fence) preface = raw.slice(0, fence.index);
+      if (fence) {
+        preface = raw.slice(0, fence.index);
+        decisionSource = fence[1];
+      }
       decision = JSON.parse(fence ? fence[1] : raw);
     } catch {
       return unknown;
@@ -714,7 +805,7 @@ export function parseReviewVerdictFromText(text) {
   if (!['PASS', 'FAIL', 'INCONCLUSIVE', 'BLOCKED'].includes(verdict)) return unknown;
   const { blockers = [], summary } = decision;
   if (verdict === 'PASS') {
-    if (!Array.isArray(blockers) || blockers.length || conflictingApproval(raw, decision, preface)) {
+    if (!Array.isArray(blockers) || blockers.length || conflictingApproval(raw, decision, preface, decisionSource)) {
       return { ...unknown, blockers: Array.isArray(blockers) ? blockers : [] };
     }
   }
@@ -865,8 +956,11 @@ function spawnMonitoredCli({
     let pendingResult = false;
     let resultSeen = false;
     let reviewTurnId;
-    const hasDecision = (text) => isNonEmptyString(text) &&
-      (/"verdict"\s*:|\bVERDICT\s*[:=]/i.test(text) || hasNegativeReview(text));
+    const hasDecision = (text) => {
+      if (!isNonEmptyString(text)) return false;
+      const cleaned = stripReviewNonDecisionRegions(text);
+      return /"verdict"\s*:|\bVERDICT\s*[:=]/i.test(cleaned) || hasNegativeReview(text);
+    };
     const observeReview = (ev) => {
       if (!isNonEmptyString(ev?.type)) {
         invalidStream = true;
@@ -879,7 +973,10 @@ function spawnMonitoredCli({
 
       if (harness === 'claude' || harness === 'agy') {
         if (ev.type === 'result' || (harness === 'agy' && ev.type === 'step_finish')) {
-          const payload = harness === 'agy' && typeof ev.result !== 'string' ? ev.text : ev.result;
+          let payload = harness === 'agy' && typeof ev.result !== 'string' ? ev.text : ev.result;
+          if (!isNonEmptyString(payload) && isPlainObject(ev.structured_output)) {
+            payload = JSON.stringify(ev.structured_output);
+          }
           pendingResult = !isNonEmptyString(payload);
           if (failed || resultSeen || (ev.type === 'result' && pendingResult)) invalidStream = true;
           resultSeen = ev.type === 'result' || hasDecision(payload);
@@ -908,7 +1005,14 @@ function spawnMonitoredCli({
         pendingResult = false;
       } else if (message) {
         const payload = turn ? ev.item.text : ev.part?.text;
-        if (!pendingResult || !isNonEmptyString(payload) || hasDecision(finalMessage)) invalidStream = true;
+        if (!pendingResult) {
+          invalidStream = true;
+        } else if (!isNonEmptyString(payload)) {
+          // Ignore empty/whitespace-only intermediate text chunks without poisoning the stream.
+          return;
+        } else if (hasDecision(finalMessage)) {
+          invalidStream = true;
+        }
       }
     };
 
@@ -965,7 +1069,7 @@ function spawnMonitoredCli({
             if (typeof ev.usage.output_tokens === 'number' && ev.usage.output_tokens > 0) {
               tokensOut = (tokensOut || 0) + ev.usage.output_tokens;
             }
-          } else if (ev.type === 'item.completed' && ev.item?.type === 'agent_message' && typeof ev.item.text === 'string') {
+          } else if (ev.type === 'item.completed' && ev.item?.type === 'agent_message' && typeof ev.item.text === 'string' && ev.item.text.trim()) {
             meaningfulOutput = true;
             finalMessage = ev.item.text;
           }
