@@ -542,6 +542,11 @@ function inspectRepoContext(repoDir) {
     exists: false,
     hasGit: false,
     hasPackageJson: false,
+    hasPyproject: false,
+    hasGoMod: false,
+    hasCargoToml: false,
+    isMonorepo: false,
+    ecosystems: [],
     hasTests: false,
     signals: [],
   };
@@ -554,52 +559,167 @@ function inspectRepoContext(repoDir) {
   }
 
   context.exists = true;
-  let hasSrcDir = false;
+  const addSignal = (sig) => {
+    if (!context.signals.includes(sig)) context.signals.push(sig);
+  };
+  const addEcosystem = (eco) => {
+    if (!context.ecosystems.includes(eco)) context.ecosystems.push(eco);
+  };
   const scanName = (n) => {
-    if (/auth|acl|perm|tenant/.test(n) && !context.signals.includes('access-control')) {
-      context.signals.push('access-control');
-    }
-    if (/db|sql|store|query|indexer|search[-_.]?index|db[-_.]?index/.test(n) && !context.signals.includes('database')) {
-      context.signals.push('database');
-    }
-    if (/api|client|route|server/.test(n) && !context.signals.includes('api-or-ui')) {
-      context.signals.push('api-or-ui');
+    if (/auth|acl|perm|tenant/.test(n)) addSignal('access-control');
+    if (/db|sql|store|query|indexer|search[-_.]?index|db[-_.]?index/.test(n)) addSignal('database');
+    if (/api|client|route|server/.test(n)) addSignal('api-or-ui');
+  };
+  const scanPackageJson = (filePath) => {
+    try {
+      const raw = fs.readFileSync(filePath, 'utf8');
+      const pkgText = raw.toLowerCase();
+      addEcosystem('node');
+      if (/postgres|pg|mysql|sqlite|prisma|drizzle|mongoose/.test(pkgText)) addSignal('database');
+      if (/express|fastify|hono|koa|next|react|vue|fetch/.test(pkgText)) addSignal('api-or-ui');
+      if (/auth|jwt|oauth|session|rbac|acl|permission/.test(pkgText)) addSignal('access-control');
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed?.workspaces) context.isMonorepo = true;
+      } catch {
+        // ignore malformed JSON
+      }
+    } catch {
+      // ignore unreadable package.json
     }
   };
+  const scanPythonManifest = (filePath) => {
+    try {
+      const txt = fs.readFileSync(filePath, 'utf8').toLowerCase();
+      addEcosystem('python');
+      if (/sqlalchemy|psycopg|asyncpg|pymongo|sqlite|django\.db|tortoise|sqlmodel|alembic|peewee|mysql|postgres|redis/.test(txt)) {
+        addSignal('database');
+      }
+      if (/fastapi|flask|django|starlette|aiohttp|tornado|sanic|streamlit|gradio/.test(txt)) {
+        addSignal('api-or-ui');
+      }
+      if (/pyjwt|python-jose|authlib|oauth|rbac|casbin|passlib|permission|acl/.test(txt)) {
+        addSignal('access-control');
+      }
+    } catch {
+      // ignore unreadable Python manifest
+    }
+  };
+  const scanGoMod = (filePath) => {
+    try {
+      const txt = fs.readFileSync(filePath, 'utf8').toLowerCase();
+      addEcosystem('go');
+      if (/pgx|lib\/pq|gorm|sqlx|entgo|go-sql-driver|sqlite|mongo-driver|database\/sql/.test(txt)) {
+        addSignal('database');
+      }
+      if (/gin-gonic|labstack\/echo|gofiber|go-chi|gorilla\/mux|net\/http|grpc/.test(txt)) {
+        addSignal('api-or-ui');
+      }
+      if (/golang-jwt|oauth2|casbin|rbac|acl|oidc|auth0/.test(txt)) {
+        addSignal('access-control');
+      }
+    } catch {
+      // ignore unreadable go.mod
+    }
+  };
+  const scanCargoToml = (filePath) => {
+    try {
+      const raw = fs.readFileSync(filePath, 'utf8');
+      const txt = raw.toLowerCase();
+      addEcosystem('rust');
+      if (/^\s*\[workspace\]/m.test(raw)) context.isMonorepo = true;
+      if (/sqlx|diesel|sea-orm|rusqlite|tokio-postgres|mongodb|sled|surrealdb/.test(txt)) {
+        addSignal('database');
+      }
+      if (/axum|actix-web|rocket|warp|tide|tonic|leptos|yew/.test(txt)) {
+        addSignal('api-or-ui');
+      }
+      if (/jsonwebtoken|oauth2|casbin|biscuit-auth|argon2|rbac|acl/.test(txt)) {
+        addSignal('access-control');
+      }
+    } catch {
+      // ignore unreadable Cargo.toml
+    }
+  };
+
+  const codeDirs = [];
+  const workspaceContainerDirs = [];
+  let hasRequirementsTxt = false;
 
   for (const entry of rootEntries) {
     const n = entry.name.toLowerCase();
     if (entry.name === '.git') context.hasGit = true;
     else if (n === 'package.json') context.hasPackageJson = true;
-    else if (n === 'tests' || n === 'test') context.hasTests = true;
-    else if (n === 'src' && entry.isDirectory()) hasSrcDir = true;
+    else if (n === 'pyproject.toml') context.hasPyproject = true;
+    else if (n === 'requirements.txt') hasRequirementsTxt = true;
+    else if (n === 'go.mod') context.hasGoMod = true;
+    else if (n === 'go.work') {
+      context.isMonorepo = true;
+      addEcosystem('go');
+    } else if (n === 'cargo.toml') context.hasCargoToml = true;
+    else if (n === 'pnpm-workspace.yaml' || n === 'lerna.json' || n === 'nx.json' || n === 'turbo.json') {
+      context.isMonorepo = true;
+    } else if (n === 'tests' || n === 'test' || n === '__tests__') context.hasTests = true;
+    else if (entry.isDirectory() && (n === 'src' || n === 'lib' || n === 'app' || n === 'cmd' || n === 'internal' || n === 'pkg')) {
+      codeDirs.push(entry.name);
+    } else if (entry.isDirectory() && (n === 'packages' || n === 'apps' || n === 'services' || n === 'crates')) {
+      workspaceContainerDirs.push(entry.name);
+    }
     scanName(n);
   }
 
-  if (context.hasPackageJson) {
-    try {
-      const pkgText = fs.readFileSync(path.join(repoDir, 'package.json'), 'utf8').toLowerCase();
-      if (/postgres|pg|mysql|sqlite|prisma|drizzle|mongoose/.test(pkgText) && !context.signals.includes('database')) {
-        context.signals.push('database');
-      }
-      if (/express|fastify|hono|koa|next|react|vue|fetch/.test(pkgText) && !context.signals.includes('api-or-ui')) {
-        context.signals.push('api-or-ui');
-      }
-      if (/auth|jwt|oauth|session|rbac|acl|permission/.test(pkgText) && !context.signals.includes('access-control')) {
-        context.signals.push('access-control');
-      }
-    } catch {
-      // ignore malformed package.json during preflight
-    }
-  }
+  if (context.hasPackageJson) scanPackageJson(path.join(repoDir, 'package.json'));
+  if (context.hasPyproject) scanPythonManifest(path.join(repoDir, 'pyproject.toml'));
+  if (hasRequirementsTxt) scanPythonManifest(path.join(repoDir, 'requirements.txt'));
+  if (context.hasGoMod) scanGoMod(path.join(repoDir, 'go.mod'));
+  if (context.hasCargoToml) scanCargoToml(path.join(repoDir, 'Cargo.toml'));
 
-  if (hasSrcDir) {
+  for (const dirName of codeDirs) {
     try {
-      for (const entry of fs.readdirSync(path.join(repoDir, 'src'), { withFileTypes: true })) {
+      for (const entry of fs.readdirSync(path.join(repoDir, dirName), { withFileTypes: true })) {
         scanName(entry.name.toLowerCase());
       }
     } catch {
-      // ignore unreadable src directory
+      // ignore unreadable source directory
+    }
+  }
+
+  // Inspect monorepo subpackages (bounded to 20 subpackages so preflight stays fast).
+  let scannedSubpackages = 0;
+  for (const container of workspaceContainerDirs) {
+    let children;
+    try {
+      children = fs.readdirSync(path.join(repoDir, container), { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    const subDirs = children.filter((c) => c.isDirectory() && !c.name.startsWith('.'));
+    if (subDirs.length >= 2) context.isMonorepo = true;
+    for (const sub of subDirs) {
+      if (scannedSubpackages >= 20) break;
+      scannedSubpackages++;
+      const subPath = path.join(repoDir, container, sub.name);
+      scanName(sub.name.toLowerCase());
+      const subPkg = path.join(subPath, 'package.json');
+      const subPy = path.join(subPath, 'pyproject.toml');
+      const subGo = path.join(subPath, 'go.mod');
+      const subCargo = path.join(subPath, 'Cargo.toml');
+      if (fs.existsSync(subPkg)) {
+        context.isMonorepo = true;
+        scanPackageJson(subPkg);
+      }
+      if (fs.existsSync(subPy)) {
+        context.isMonorepo = true;
+        scanPythonManifest(subPy);
+      }
+      if (fs.existsSync(subGo)) {
+        context.isMonorepo = true;
+        scanGoMod(subGo);
+      }
+      if (fs.existsSync(subCargo)) {
+        context.isMonorepo = true;
+        scanCargoToml(subCargo);
+      }
     }
   }
 
