@@ -8,6 +8,36 @@ import { findContractRepoRoot } from '../tools/lib/contract-root.mjs';
 export { findContractRepoRoot };
 
 const __filename = fileURLToPath(import.meta.url);
+const PLUGIN_SP_BIN = path.resolve(path.dirname(__filename), '..', 'bin', 'sp.mjs');
+
+function canonicalizePath(targetPath) {
+  const resolved = path.resolve(targetPath);
+  try {
+    return fs.realpathSync.native(resolved);
+  } catch {
+    // Walk up to the nearest existing ancestor so new files inside 8.3 short-path
+    // or symlinked directories still canonicalize to the real target root.
+    const suffix = [];
+    let cursor = resolved;
+    while (true) {
+      const parent = path.dirname(cursor);
+      if (parent === cursor) return resolved;
+      suffix.push(path.basename(cursor));
+      cursor = parent;
+      try {
+        const realAncestor = fs.realpathSync.native(cursor);
+        return path.join(realAncestor, ...suffix.reverse());
+      } catch {
+        // continue walking up
+      }
+    }
+  }
+}
+
+function normPathKey(p) {
+  const canonical = canonicalizePath(p);
+  return process.platform === 'win32' ? canonical.toLowerCase() : canonical;
+}
 
 const NON_CONTINUABLE_STOP_REASONS = new Set([
   'ERROR',
@@ -1525,17 +1555,18 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
             )
           : [];
         if (activeWorkerNodes.length > 0) {
-          const normKey = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
-          const repoKey = normKey(repoRoot);
+          const canonRepoRoot = canonicalizePath(repoRoot);
+          const repoKey = process.platform === 'win32' ? canonRepoRoot.toLowerCase() : canonRepoRoot;
           const wtKeys = activeWorkerNodes.map((n) =>
-            normKey(path.isAbsolute(n.worktree.trim()) ? n.worktree.trim() : path.resolve(repoRoot, n.worktree.trim())),
+            normPathKey(path.isAbsolute(n.worktree.trim()) ? n.worktree.trim() : path.resolve(repoRoot, n.worktree.trim())),
           );
           const insideRoot = (targetKey, baseKey) => targetKey === baseKey || targetKey.startsWith(`${baseKey}${path.sep}`);
           const violatesOrchestratorBoundary = writeTargets.some((targetPath) => {
-            const tKey = normKey(targetPath);
+            const canonTarget = canonicalizePath(targetPath);
+            const tKey = process.platform === 'win32' ? canonTarget.toLowerCase() : canonTarget;
             if (!insideRoot(tKey, repoKey)) return false;
             if (wtKeys.some((wk) => insideRoot(tKey, wk))) return false;
-            const rel = path.relative(repoRoot, targetPath).replace(/\\/g, '/');
+            const rel = path.relative(canonRepoRoot, canonTarget).replace(/\\/g, '/');
             if (rel === '.stackpowers' || rel.startsWith('.stackpowers/')) return false;
             return true;
           });
