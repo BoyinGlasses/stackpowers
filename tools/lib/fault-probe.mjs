@@ -175,20 +175,40 @@ function parseCommandFormDriver(rawDriver) {
   };
 }
 
+const COPY_EXCLUDED_DIRS = new Set([
+  '.git',
+  'node_modules',
+  'dist',
+  '__pycache__',
+  '.pytest_cache',
+  'target',
+  '.venv',
+  'venv',
+  'build',
+  '.next',
+  '.nuxt',
+  '.turbo',
+  'coverage',
+]);
+
 function copyWorkspaceTree(srcDir, dstDir) {
   fs.mkdirSync(dstDir, { recursive: true });
   for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
-    if (
-      entry.name === '.git' ||
-      entry.name === 'node_modules' ||
-      entry.name === 'dist' ||
-      entry.name === '__pycache__' ||
-      entry.name === '.pytest_cache'
-    ) {
-      continue;
-    }
     const srcAbs = path.join(srcDir, entry.name);
     const dstAbs = path.join(dstDir, entry.name);
+    if (entry.name === 'node_modules') {
+      try {
+        if (fs.statSync(srcAbs).isDirectory()) {
+          fs.symlinkSync(path.resolve(srcAbs), dstAbs, process.platform === 'win32' ? 'junction' : 'dir');
+        }
+      } catch {
+        // Ignore broken symlink or platform symlink restriction
+      }
+      continue;
+    }
+    if (COPY_EXCLUDED_DIRS.has(entry.name)) {
+      continue;
+    }
     if (entry.isDirectory()) {
       copyWorkspaceTree(srcAbs, dstAbs);
     } else if (entry.isFile()) {
