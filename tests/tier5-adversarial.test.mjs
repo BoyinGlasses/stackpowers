@@ -730,7 +730,14 @@ test('Tier5 F5: reviewScope rejects .stackpowers/contract.json and feature-map.j
 
 test('Tier5 F6: detectTestWeakening flags truthy node:test skip, only: true, and .todo while allowing falsy skip and non-test code', (t) => {
   const workDir = makeTempGitRepo(t, null, 'sp-t5-gate-');
-  const contract = makeContract();
+  const contract = makeContract({
+    scope: {
+      rule: 'authorized files only',
+      allowed_paths: ['src/csv.mjs', 'tests/**'],
+      forbidden_abstractions: ['ExportRegistry', 'JobQueue'],
+      forbidden_writes: false,
+    },
+  });
   const contractPath = path.join(workDir, 'contract.json');
   fs.writeFileSync(contractPath, JSON.stringify(contract, null, 2), 'utf8');
   fs.writeFileSync(path.join(workDir, 'verify.log'), 'PASS\n', 'utf8');
@@ -1012,7 +1019,14 @@ test('Tier5 R2-F2: reviewScope rejects git mv / renamed files originating outsid
 
 test('Tier5 R2-F3: detectTestWeakening catches t.skip/todo, suite.skip/only/todo, truthy only, and shorthand skip/only without false positives', (t) => {
   const workDir = makeTempGitRepo(t, null, 'sp-t5-r2f3-');
-  const contract = makeContract();
+  const contract = makeContract({
+    scope: {
+      rule: 'authorized files only',
+      allowed_paths: ['src/csv.mjs', 'tests/**'],
+      forbidden_abstractions: ['ExportRegistry', 'JobQueue'],
+      forbidden_writes: false,
+    },
+  });
   const contractPath = path.join(workDir, 'contract.json');
   fs.writeFileSync(contractPath, JSON.stringify(contract, null, 2), 'utf8');
   fs.writeFileSync(path.join(workDir, 'verify.log'), 'PASS\n', 'utf8');
@@ -4012,6 +4026,12 @@ test('Tier5 CHAL-R17-1: arbitrary subdirectory deferred-work.md does not bypass 
 test('Tier5 CHAL-R17-4: assert monkeypatching and local assert/expect shadowing fail gate while legitimate imports pass', (t) => {
   const gateContract = makeContract({
     verification: { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: true },
+    scope: {
+      rule: 'authorized files only',
+      allowed_paths: ['src/csv.mjs', 'test/**'],
+      forbidden_abstractions: ['ExportRegistry', 'JobQueue'],
+      forbidden_writes: false,
+    },
   });
   const baseTest = [
     "import test from 'node:test';",
