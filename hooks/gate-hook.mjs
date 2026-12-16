@@ -1561,7 +1561,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
         });
       }
 
-      // E09 orchestrator-no-worker-code: block direct product edits in main repoRoot while active worker worktrees own slices
+      // E09 orchestrator-no-worker-code & single-agent scope enforcement (allowed_paths / denied_paths)
       if (writeTargets.length > 0) {
         const activeGraph = loadTaskGraphSafe(repoRoot);
         const activeWorkerNodes = Array.isArray(activeGraph?.nodes)
@@ -1573,13 +1573,13 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
                 n.worktree.trim().length > 0,
             )
           : [];
+        const canonRepoRoot = canonicalizePath(repoRoot);
+        const repoKey = process.platform === 'win32' ? canonRepoRoot.toLowerCase() : canonRepoRoot;
+        const insideRoot = (targetKey, baseKey) => targetKey === baseKey || targetKey.startsWith(`${baseKey}${path.sep}`);
+        const wtKeys = activeWorkerNodes.map((n) =>
+          normPathKey(path.isAbsolute(n.worktree.trim()) ? n.worktree.trim() : path.resolve(repoRoot, n.worktree.trim())),
+        );
         if (activeWorkerNodes.length > 0) {
-          const canonRepoRoot = canonicalizePath(repoRoot);
-          const repoKey = process.platform === 'win32' ? canonRepoRoot.toLowerCase() : canonRepoRoot;
-          const wtKeys = activeWorkerNodes.map((n) =>
-            normPathKey(path.isAbsolute(n.worktree.trim()) ? n.worktree.trim() : path.resolve(repoRoot, n.worktree.trim())),
-          );
-          const insideRoot = (targetKey, baseKey) => targetKey === baseKey || targetKey.startsWith(`${baseKey}${path.sep}`);
           const violatesOrchestratorBoundary = writeTargets.some((targetPath) => {
             const canonTarget = canonicalizePath(targetPath);
             const tKey = process.platform === 'win32' ? canonTarget.toLowerCase() : canonTarget;
@@ -1596,6 +1596,40 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
               mode,
               reason: `E09 (orchestrator-no-worker-code): Active swarm DAG "${activeGraph.graph_id || 'current'}" has active worker worktrees; orchestrator must not modify product files directly in main repo root.`,
             });
+          }
+        }
+
+        const hasAllowedPaths = Array.isArray(contract.scope?.allowed_paths);
+        const deniedPaths = Array.isArray(contract.scope?.denied_paths)
+          ? contract.scope.denied_paths.filter((p) => typeof p === 'string' && p.trim()).map((p) => p.trim())
+          : [];
+        if (hasAllowedPaths || deniedPaths.length > 0) {
+          const { isExemptStatePath, pathMatchesAllowed } = await import('../tools/lib/diff-core.mjs');
+          const allowedPaths = hasAllowedPaths ? contract.scope.allowed_paths : [];
+          const normalizedDenied = deniedPaths.map((p) => p.replace(/^!/, '').trim()).filter(Boolean);
+          for (const targetPath of writeTargets) {
+            const canonTarget = canonicalizePath(targetPath);
+            const tKey = process.platform === 'win32' ? canonTarget.toLowerCase() : canonTarget;
+            if (!insideRoot(tKey, repoKey)) continue;
+            if (wtKeys.some((wk) => insideRoot(tKey, wk))) continue;
+            const rel = path.relative(canonRepoRoot, canonTarget).replace(/\\/g, '/');
+            if (!rel || rel === '.stackpowers' || isExemptStatePath(rel, contract)) continue;
+            if (normalizedDenied.length > 0 && pathMatchesAllowed(rel, normalizedDenied)) {
+              return formatHookVerdict({
+                host,
+                eventName,
+                mode,
+                reason: `E09 (OUT_OF_SCOPE_PATH): Write to "${rel}" is denied by active contract "${contract.id || 'current'}" scope.denied_paths.`,
+              });
+            }
+            if (hasAllowedPaths && !pathMatchesAllowed(rel, allowedPaths, { deniedPatterns: deniedPaths })) {
+              return formatHookVerdict({
+                host,
+                eventName,
+                mode,
+                reason: `E09 (OUT_OF_SCOPE_PATH): Write to "${rel}" is outside active contract "${contract.id || 'current'}" scope.allowed_paths.`,
+              });
+            }
           }
         }
       }
