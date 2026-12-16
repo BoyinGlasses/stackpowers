@@ -1,7 +1,157 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { contractIntentDigest } from './contract-identity.mjs';
 import { routePreflight } from './trigger-lint.mjs';
+
+const HEX_SHA_RE = /^[0-9a-f]{40,64}$/i;
+
+function readPackedRef(gitDir, refRel) {
+  try {
+    const packedPath = path.join(gitDir, 'packed-refs');
+    if (!fs.existsSync(packedPath)) return null;
+    const raw = fs.readFileSync(packedPath, 'utf8');
+    for (const line of raw.split(/\r?\n/)) {
+      if (!line || line.startsWith('#') || line.startsWith('^')) continue;
+      const spaceIdx = line.indexOf(' ');
+      if (spaceIdx <= 0) continue;
+      const sha = line.slice(0, spaceIdx).trim();
+      const ref = line.slice(spaceIdx + 1).trim();
+      if (ref === refRel && HEX_SHA_RE.test(sha)) return sha;
+    }
+  } catch {
+    // ignore packed-refs read errors
+  }
+  return null;
+}
+
+function findGitMetadata(startDir) {
+  if (!startDir) return null;
+  let dir = path.resolve(startDir);
+  while (true) {
+    const dotGit = path.join(dir, '.git');
+    const stat = fs.statSync(dotGit, { throwIfNoEntry: false });
+    if (stat?.isDirectory()) {
+      return { gitDir: dotGit, commonDir: dotGit, worktreeRoot: dir };
+    }
+    if (stat?.isFile()) {
+      try {
+        const raw = fs.readFileSync(dotGit, 'utf8').trim();
+        const match = raw.match(/^gitdir:\s*(.+)$/i);
+        if (match) {
+          const gitDir = path.resolve(dir, match[1].trim());
+          let commonDir = gitDir;
+          const commonFile = path.join(gitDir, 'commondir');
+          if (fs.existsSync(commonFile)) {
+            const rel = fs.readFileSync(commonFile, 'utf8').trim();
+            if (rel) commonDir = path.resolve(gitDir, rel);
+          }
+          return { gitDir, commonDir, worktreeRoot: dir };
+        }
+      } catch {
+        return null;
+      }
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+export function resolveRepoBaseSha(repoDir) {
+  if (!repoDir) return null;
+  const absRepo = path.resolve(repoDir);
+  const meta = findGitMetadata(absRepo);
+  if (!meta) return null;
+  try {
+    const headRaw = fs.readFileSync(path.join(meta.gitDir, 'HEAD'), 'utf8').trim();
+    if (HEX_SHA_RE.test(headRaw)) return headRaw;
+    if (headRaw.startsWith('ref:')) {
+      const refRel = headRaw.slice(4).trim();
+      for (const base of [meta.gitDir, meta.commonDir]) {
+        if (!base) continue;
+        const refPath = path.join(base, refRel);
+        if (fs.existsSync(refPath)) {
+          const sha = fs.readFileSync(refPath, 'utf8').trim();
+          if (HEX_SHA_RE.test(sha)) return sha;
+        }
+        const packed = readPackedRef(base, refRel);
+        if (packed) return packed;
+      }
+    }
+  } catch {
+    // fall back to git rev-parse
+  }
+  try {
+    const out = execFileSync('git', ['-C', absRepo, 'rev-parse', '--verify', '--quiet', 'HEAD'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 3000,
+      shell: false,
+    }).trim();
+    return HEX_SHA_RE.test(out) ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+function readStoredBaseSha(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) return undefined;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Object.hasOwn(parsed, 'base_sha')) {
+      return typeof parsed.base_sha === 'string' && parsed.base_sha.trim() ? parsed.base_sha.trim() : null;
+    }
+  } catch {
+    // ignore unreadable existing contract
+  }
+  return undefined;
+}
+
+export function loadContract(contractPath) {
+  const absPath = path.resolve(contractPath);
+  const parsed = JSON.parse(fs.readFileSync(absPath, 'utf8'));
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`Invalid contract JSON at ${absPath}`);
+  }
+  return parsed;
+}
+
+export function reviseContract({
+  contract = null,
+  contractPath = null,
+  updates = {},
+  save = false,
+} = {}) {
+  const existing = contract || (contractPath ? loadContract(contractPath) : null);
+  if (!existing || typeof existing !== 'object' || Array.isArray(existing)) {
+    throw new Error('reviseContract requires an existing contract object or contractPath');
+  }
+  const patch = updates && typeof updates === 'object' && !Array.isArray(updates) ? updates : {};
+  const nextRevision =
+    Number.isInteger(patch.revision) && patch.revision >= (existing.revision || 1)
+      ? patch.revision
+      : (Number.isInteger(existing.revision) ? existing.revision : 1) + 1;
+
+  const revised = {
+    ...existing,
+    ...patch,
+    id: existing.id,
+    revision: nextRevision,
+  };
+  // Never advance or drop an already-recorded base_sha during contract revision.
+  if (Object.hasOwn(existing, 'base_sha')) {
+    revised.base_sha = existing.base_sha;
+  }
+
+  if (save && contractPath) {
+    const absPath = path.resolve(contractPath);
+    fs.mkdirSync(path.dirname(absPath), { recursive: true });
+    fs.writeFileSync(absPath, `${JSON.stringify(revised, null, 2)}\n`, 'utf8');
+  }
+  return revised;
+}
 
 function slugifyPrompt(prompt) {
   const slug = String(prompt || '')
@@ -41,6 +191,7 @@ export function initContract({
   owner = 'worker-1',
   outPath = null,
   dryRun = false,
+  baseSha = undefined,
 } = {}) {
   const startedAt = performance.now();
   const cleanPrompt = String(prompt || '').trim();
@@ -73,6 +224,19 @@ export function initContract({
 
   const { endpoint, authority } = preflight;
   const readOnly = !authority.allow_write;
+
+  const targetOut = outPath
+    ? path.resolve(outPath)
+    : path.join(resolvedRepo || process.cwd(), '.stackpowers', 'contract.json');
+
+  const storedBaseSha =
+    baseSha !== undefined
+      ? (typeof baseSha === 'string' && baseSha.trim() ? baseSha.trim() : null)
+      : (outPath ? readStoredBaseSha(targetOut) : undefined) ??
+        (preflight.active_contract && resolvedRepo
+          ? readStoredBaseSha(path.join(resolvedRepo, '.stackpowers', 'contract.json'))
+          : undefined);
+  const resolvedBaseSha = storedBaseSha !== undefined ? storedBaseSha : resolveRepoBaseSha(resolvedRepo);
 
   const contract = {
     id: explicitId || `${preflight.route}-${slugifyPrompt(cleanPrompt)}`,
@@ -113,14 +277,11 @@ export function initContract({
       max_retries: 2,
       stop_on_blocked: true,
     },
+    base_sha: resolvedBaseSha,
     route: preflight.route,
     rigor: preflight.rigor,
     created_at: new Date().toISOString(),
   };
-
-  const targetOut = outPath
-    ? path.resolve(outPath)
-    : path.join(resolvedRepo || process.cwd(), '.stackpowers', 'contract.json');
 
   let saved = false;
   let error = null;
