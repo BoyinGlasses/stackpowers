@@ -295,6 +295,25 @@ function writeProbeDiskCache(updates) {
   }
 }
 
+function readStaticEchoShimVersion(shimPath) {
+  try {
+    const lines = fs
+      .readFileSync(shimPath, 'utf8')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !/^@?echo\s+off$/i.test(l) && !/^rem\b/i.test(l) && !l.startsWith('::'));
+    if (lines.length === 1) {
+      const m = lines[0].match(/^@?echo\s+([^\r\n&|<>%]+?)$/i);
+      if (m && m[1].trim() && !/^(?:on|off)$/i.test(m[1].trim())) {
+        return m[1].trim();
+      }
+    }
+  } catch {
+    // ignore unreadable shim
+  }
+  return null;
+}
+
 function probeBinary(name, { dirCache = new Map(), diskCache = undefined, diskUpdates = null } = {}) {
   const isWin = process.platform === 'win32';
   const resolvedPath = resolveBinaryOnPath(name, dirCache);
@@ -336,11 +355,21 @@ function probeBinary(name, { dirCache = new Map(), diskCache = undefined, diskUp
   try {
     let verOut;
     if (isWin && /\.(cmd|bat)$/i.test(resolvedPath)) {
-      verOut = execFileSync('cmd.exe', ['/d', '/c', resolvedPath, '--version'], {
-        encoding: 'utf8',
-        timeout: 2500,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
+      const direct = resolveDirectExecutableFromShim(resolvedPath);
+      if (direct) {
+        verOut = execFileSync(direct.command, [...direct.prefixArgs, '--version'], {
+          encoding: 'utf8',
+          timeout: 2500,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+      } else {
+        const staticVer = readStaticEchoShimVersion(resolvedPath);
+        if (staticVer !== null) {
+          verOut = staticVer;
+        } else {
+          throw new Error('Windows shim could not be unwrapped to a direct executable');
+        }
+      }
     } else {
       verOut = execFileSync(resolvedPath, ['--version'], {
         encoding: 'utf8',
