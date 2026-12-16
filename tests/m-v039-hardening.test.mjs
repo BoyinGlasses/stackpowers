@@ -311,6 +311,7 @@ test('HIGH-3: OpenCode V1/V2 apply_patch, patch, and shell tools allow clean rep
     buildContractFixture({
       endpoint: 'implement-and-verify',
       authority: { allow_write: true, allow_merge: false, allow_deploy: false, allow_gate_change: false, owner: 'dev' },
+      scope: { rule: 'authorized files only', allowed_paths: ['src/csv.mjs', 'verify/run-verify.mjs', 'README.md'], forbidden_writes: false },
     }),
   );
   const patchWithShellText = '*** Begin Patch\n*** Update File: README.md\n@@\n-git merge main\n--- old divider\n+docs\n*** End Patch\n';
