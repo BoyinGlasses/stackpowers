@@ -11,7 +11,7 @@ import { normalizePosix, pathMatchesAllowed, resolveGitWorktreeRoot, verifyGitRe
 import { resolveRuntimeInvocation } from './fault-probe.mjs';
 import { sanitizeSecrets } from './store-lock.mjs';
 
-const SCRUB_ENV_KEY_RE = /^(?:AWS_|GITHUB_TOKEN$|GH_TOKEN$|OPENAI_API_KEY$|ANTHROPIC_API_KEY$|GEMINI_API_KEY$|GOOGLE_API_KEY$|DATABASE_URL$|NPM_TOKEN$|NODE_AUTH_TOKEN$|.*_SECRET$|.*_API_KEY$)/i;
+const SCRUB_ENV_KEY_RE = /^(?:AWS_|GITHUB_TOKEN$|GH_TOKEN$|OPENAI_API_KEY$|ANTHROPIC_API_KEY$|GEMINI_API_KEY$|GOOGLE_API_KEY$|DATABASE_URL$|NPM_TOKEN$|NODE_AUTH_TOKEN$|.*_SECRET$|.*_API_KEY$|.*_TOKEN$|.*_PASSWORD$|.*_PASSWD$|.*_PRIVATE_KEY$)/i;
 
 function buildScrubbedEnv(extraEnv = {}) {
   const clean = {};
@@ -367,6 +367,7 @@ export function runVerifier({
     }
     const docProc = spawnSync(docInv.command, docInv.args, {
       cwd: execCwd,
+      env: childEnv,
       encoding: 'utf8',
       shell: false,
       timeout: timeoutMs,
@@ -504,7 +505,7 @@ export function runVerifier({
     if (cleanInv.ok) {
       const cleanProc = spawnSync(cleanInv.command, cleanInv.args, {
         cwd: execCwd,
-        env: { ...process.env, SP_VERIFY_LOG_PATH: logPath },
+        env: { ...childEnv, SP_VERIFY_LOG_PATH: logPath },
         encoding: 'utf8',
         shell: false,
         timeout: timeoutMs,
