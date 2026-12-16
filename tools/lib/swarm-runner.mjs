@@ -41,7 +41,21 @@ const PACKAGE_CLI_PATH = path.resolve(__dirname, '..', '..', 'bin', 'sp.mjs');
 
 function resolveSpCliCommand() {
   if (isNonEmptyString(process.env.STACKPOWERS_CLI)) {
-    return process.env.STACKPOWERS_CLI.trim();
+    const raw = process.env.STACKPOWERS_CLI.trim();
+    if (/^(?:node(?:\.exe)?|"[^"]*node(?:\.exe)?")\s+/i.test(raw)) {
+      return raw;
+    }
+    const unquoted =
+      (raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))
+        ? raw.slice(1, -1)
+        : raw;
+    if (/\.(?:m?js|cjs)$/i.test(unquoted)) {
+      return `node ${JSON.stringify(unquoted)}`;
+    }
+    if (/\s/.test(unquoted) && raw === unquoted) {
+      return JSON.stringify(unquoted);
+    }
+    return raw;
   }
   return `node ${JSON.stringify(PACKAGE_CLI_PATH)}`;
 }
