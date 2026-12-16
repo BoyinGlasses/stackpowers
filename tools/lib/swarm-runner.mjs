@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { endpointRank, minEndpoint, resolveAuthority } from './authority.mjs';
 import { generateBudgetReport } from './budget.mjs';
@@ -32,7 +33,18 @@ import {
   writeFileAtomicSync,
 } from './store-lock.mjs';
 import { appendDecisionLog, canonicalTrunkRef, computeReadyQueue, inspectBaseInputs, reconcileGraph, transitionTask, validateTaskGraph } from './task-graph.mjs';
-import { runVerifier } from './verifier-runner.mjs';
+import * as verifierMod from './verifier-runner.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const PACKAGE_CLI_PATH = path.resolve(__dirname, '..', '..', 'bin', 'sp.mjs');
+
+function resolveSpCliCommand() {
+  if (isNonEmptyString(process.env.STACKPOWERS_CLI)) {
+    return process.env.STACKPOWERS_CLI.trim();
+  }
+  return `node ${JSON.stringify(PACKAGE_CLI_PATH)}`;
+}
 
 const TASK_ID_SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
@@ -1445,7 +1457,7 @@ export function prepareSwarm({
       base_sha: wtRes.base_sha,
       base_inputs: wtRes.base_inputs,
       brief_path: briefPath,
-      exec_command: `node bin/sp.mjs swarm exec --graph ${JSON.stringify(absGraph)} --task ${taskId} --role worker-owner${workerSpec ? ` --worker ${JSON.stringify(workerSpec)}` : ''}${reviewerSpec ? ` --reviewer ${JSON.stringify(reviewerSpec)}` : ''} --repo ${JSON.stringify(absRepo)} --json`,
+      exec_command: `${resolveSpCliCommand()} swarm exec --graph ${JSON.stringify(absGraph)} --task ${taskId} --role worker-owner${workerSpec ? ` --worker ${JSON.stringify(workerSpec)}` : ''}${reviewerSpec ? ` --reviewer ${JSON.stringify(reviewerSpec)}` : ''} --repo ${JSON.stringify(absRepo)} --json`,
     });
   }
 
@@ -1662,7 +1674,7 @@ export async function execSwarmTask({
     }
 
     const parsedVerdict = dispatchRes.ok
-      ? parseReviewVerdictFromText(dispatchRes.final_message)
+      ? parseReviewVerdictFromText(dispatchRes.raw_final_message || dispatchRes.final_message)
       : { verdict: 'BLOCKED', blockers: [], summary: dispatchRes.error || `Reviewer ${dispatchRes.status}` };
 
     const failurePremise =
@@ -2210,7 +2222,7 @@ export async function execSwarmTask({
   // runVerifier writes verify.log beside the receipt, so isolate both by graph, task, and attempt.
   const relReceipt = buildRunReceiptRelPath(graph.graph_id, taskId, attempt, claim.id);
   const absReceipt = path.join(wtPath, relReceipt);
-  const verifyRes = runVerifier({
+  const verifyOpts = {
     driverPath,
     verifySpec,
     driverArgs: Array.isArray(node.verifier_args) ? node.verifier_args : [],
@@ -2220,7 +2232,11 @@ export async function execSwarmTask({
     actor: 't0-verifier',
     scenario: `swarm-${taskId}`,
     scrubEnv: true,
-  });
+  };
+  const verifyRes =
+    typeof verifierMod.runVerifierAsync === 'function'
+      ? await verifierMod.runVerifierAsync(verifyOpts)
+      : verifierMod.runVerifier(verifyOpts);
 
   if (!verifyRes.ok || verifyRes.verdict !== 'PASS') {
     return handleT0Failure(
@@ -2254,7 +2270,7 @@ export async function execSwarmTask({
     },
   });
 
-  const handoffNote = extractHandoffNotesFromText(dispatchRes.final_message);
+  const handoffNote = extractHandoffNotesFromText(dispatchRes.raw_final_message || dispatchRes.final_message);
   if (handoffNote) {
     recordDispatchEvent(ledgerPath, {
       kind: 'WORKER_NOTE',
@@ -2282,7 +2298,7 @@ export async function execSwarmTask({
     base_inputs: wtRes.base_inputs,
     changed_files: fence.changed_files,
     handoff_note: handoffNote,
-    next_command: `node bin/sp.mjs swarm exec --graph ${JSON.stringify(absGraph)} --task ${taskId} --role reviewer${reviewerSpec ? ` --reviewer ${JSON.stringify(reviewerSpec)}` : ''} --repo ${JSON.stringify(absRepo)} --json`,
+    next_command: `${resolveSpCliCommand()} swarm exec --graph ${JSON.stringify(absGraph)} --task ${taskId} --role reviewer${reviewerSpec ? ` --reviewer ${JSON.stringify(reviewerSpec)}` : ''} --repo ${JSON.stringify(absRepo)} --json`,
     dispatch: dispatchRes,
   };
 }
