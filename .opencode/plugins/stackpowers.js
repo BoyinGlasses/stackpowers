@@ -15,7 +15,8 @@ import { fileURLToPath } from 'node:url';
 import { evaluateGateHook } from '../../hooks/gate-hook.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const stackpowersSkillsDir = path.resolve(__dirname, '../../skills');
+const stackpowersPluginRoot = path.resolve(__dirname, '../..');
+const stackpowersSkillsDir = path.resolve(stackpowersPluginRoot, 'skills');
 
 export const BOOTSTRAP_MARKER = '<EXTREMELY_IMPORTANT>\nYou have Stackpowers.';
 
@@ -78,7 +79,11 @@ export const getBootstrapContent = (toolMapping, skillsDir = stackpowersSkillsDi
 
   const raw = fs.readFileSync(skillPath, 'utf8');
   const { content } = extractAndStripFrontmatter(raw);
+  const cliPath = path.resolve(skillsDir, '..', 'bin', 'sp.mjs');
   const rendered = `${BOOTSTRAP_MARKER}
+
+STACKPOWERS_CLI=${cliPath}
+When invoking the Stackpowers CLI from any external repository, run \`node "${cliPath}" <command> ...\` instead of relative \`node bin/sp.mjs\`.
 
 **IMPORTANT: The \`using-stackpowers\` skill is already loaded below. Do NOT reload it.**
 
