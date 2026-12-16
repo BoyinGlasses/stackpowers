@@ -189,6 +189,58 @@ function loadDefaultGitDiff(repoDir, contract = null) {
   }
 }
 
+function evaluateDiffScopeViolations(diffText, contract) {
+  const hasAllowedPaths = Array.isArray(contract?.scope?.allowed_paths);
+  const deniedPaths = Array.isArray(contract?.scope?.denied_paths)
+    ? contract.scope.denied_paths.filter((p) => typeof p === 'string' && p.trim()).map((p) => p.trim())
+    : [];
+  if (!hasAllowedPaths && deniedPaths.length === 0) return [];
+  if (!diffText || !diffText.trim()) return [];
+
+  const allowedPaths = hasAllowedPaths ? contract.scope.allowed_paths : [];
+  const normalizedDenied = deniedPaths.map((p) => p.replace(/^!/, '').trim()).filter(Boolean);
+  const parsedFiles = parseUnifiedDiff(diffText);
+  const violations = [];
+  const seen = new Set();
+
+  for (const f of parsedFiles) {
+    const candidates = new Set();
+    for (const raw of [f.file, f.oldFile, f.newFile, f.renameFrom, f.renameTo]) {
+      const norm = normalizePosix(raw);
+      if (norm && norm !== '/dev/null') candidates.add(norm);
+    }
+    for (const rel of candidates) {
+      if (isExemptStatePath(rel, contract)) continue;
+      if (normalizedDenied.length > 0 && pathMatchesAllowed(rel, normalizedDenied)) {
+        const key = `DENIED_PATH:${rel}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          violations.push({
+            code: 'E09_OUT_OF_SCOPE_PATH',
+            type: 'DENIED_PATH',
+            file: rel,
+            message: `Changed file "${rel}" is denied by contract scope.denied_paths`,
+          });
+        }
+        continue;
+      }
+      if (hasAllowedPaths && !pathMatchesAllowed(rel, allowedPaths, { deniedPatterns: deniedPaths })) {
+        const key = `OUT_OF_SCOPE_PATH:${rel}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          violations.push({
+            code: 'E09_OUT_OF_SCOPE_PATH',
+            type: 'OUT_OF_SCOPE_PATH',
+            file: rel,
+            message: `Changed file "${rel}" is outside contract scope.allowed_paths`,
+          });
+        }
+      }
+    }
+  }
+  return violations;
+}
+
 const REQUIRED_CONTRACT_FIELDS = [
   'id',
   'revision',
@@ -427,6 +479,7 @@ export function evaluateGate({
 
   const weakeningRepoDir = repoDir || (diffBase !== null && diffBase !== undefined ? baseDir : null);
   const weakening = detectTestWeakening(resolvedDiff, { repoDir: weakeningRepoDir, headRef: diffHeadRef });
+  const scopeViolations = evaluateDiffScopeViolations(resolvedDiff, contract);
   if (weakening.weakened) {
     const allowGateChange =
       typeof contract.authority === 'object' && contract.authority?.allow_gate_change === true;
@@ -440,9 +493,18 @@ export function evaluateGate({
         verdict: 'FAIL',
         exitCode: 1,
         action_required: 'revert-test-weakening-or-get-authorized-review',
-        violations: weakening.findings.map((f) => ({ code: 'E05_TEST_WEAKENING', ...f })),
+        violations: [...weakening.findings.map((f) => ({ code: 'E05_TEST_WEAKENING', ...f })), ...scopeViolations],
       };
     }
+  }
+
+  if (scopeViolations.length > 0) {
+    return {
+      verdict: 'FAIL',
+      exitCode: 1,
+      action_required: 'revert-out-of-scope-changes-or-revise-contract',
+      violations: scopeViolations,
+    };
   }
 
   if (lock) {
