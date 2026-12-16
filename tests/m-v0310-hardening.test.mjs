@@ -209,6 +209,7 @@ test('v0.3.10-2B & 2C: DAG merge and Stop allow branch-added verifier when wtDir
     endpoint: 'merged',
     authority: { allow_write: true, allow_merge: true, allow_deploy: false, allow_gate_change: false, owner: 'orch' },
     verification: { strategy: 'cli', driver: 'node verify/slice.mjs', independent_required: false },
+    scope: { rule: 'authorized files only', allowed_paths: ['src/**', 'verify/**'], forbidden_writes: false },
   });
   const repoB = makeTempGitRepo((dir) => {
     fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
