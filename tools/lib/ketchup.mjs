@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { isMergeAuthorized } from './authority.mjs';
-import { resolveGitHead } from './evidence.mjs';
+import { checkFreshness, resolveGitHead, validateReceipt } from './evidence.mjs';
+
+const RECEIPT_FILE_RE = /(?:^|[\s._-])receipt(?:[\s._-][^/]*)?\.json$/i;
 
 function readJsonIfExists(filePath) {
   if (!filePath || !fs.existsSync(filePath)) return null;
@@ -10,6 +12,53 @@ function readJsonIfExists(filePath) {
   } catch {
     return null;
   }
+}
+
+function resolveLatestReceiptPath(absRepo, spDir, explicitReceiptPath) {
+  if (explicitReceiptPath) {
+    return path.resolve(absRepo, explicitReceiptPath);
+  }
+  const candidates = [];
+  let seq = 0;
+  const addCandidate = (filePath) => {
+    try {
+      const st = fs.statSync(filePath, { bigint: true });
+      if (st.isFile()) {
+        candidates.push({ filePath: path.resolve(filePath), mtimeNs: st.mtimeNs, seq: ++seq });
+      }
+    } catch {
+      // ignore unreadable or racing candidate
+    }
+  };
+
+  const defaultReceipt = path.join(spDir, 'receipt.json');
+  if (fs.existsSync(defaultReceipt)) {
+    addCandidate(defaultReceipt);
+  }
+
+  const runsDir = path.join(spDir, 'runs');
+  if (fs.existsSync(runsDir)) {
+    const walk = (dir, depth = 0) => {
+      if (depth > 4) return;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(full, depth + 1);
+        } else if (entry.isFile() && RECEIPT_FILE_RE.test(entry.name) && !/\.schema\.json$/i.test(entry.name)) {
+          addCandidate(full);
+        }
+      }
+    };
+    try {
+      walk(runsDir);
+    } catch {
+      // ignore partial runs directory scan
+    }
+  }
+
+  if (candidates.length === 0) return defaultReceipt;
+  candidates.sort((a, b) => (b.mtimeNs > a.mtimeNs ? 1 : b.mtimeNs < a.mtimeNs ? -1 : b.seq - a.seq));
+  return candidates[0].filePath;
 }
 
 function countWords(text) {
@@ -62,14 +111,51 @@ export function generateKetchupBrief({
   const resolvedContractPath = contractPath ? path.resolve(absRepo, contractPath) : path.join(spDir, 'contract.json');
   const resolvedCheckpointPath = checkpointPath ? path.resolve(absRepo, checkpointPath) : path.join(spDir, 'checkpoint.json');
   const resolvedGraphPath = graphPath ? path.resolve(absRepo, graphPath) : path.join(spDir, 'task-graph.json');
-  const resolvedReceiptPath = receiptPath ? path.resolve(absRepo, receiptPath) : path.join(spDir, 'receipt.json');
+  const resolvedReceiptPath = resolveLatestReceiptPath(absRepo, spDir, receiptPath);
   const decisionsTsvPath = path.join(spDir, 'runs', 'decisions.tsv');
 
   const contract = readJsonIfExists(resolvedContractPath);
   const checkpoint = readJsonIfExists(resolvedCheckpointPath);
   const graph = readJsonIfExists(resolvedGraphPath);
-  const receipt = readJsonIfExists(resolvedReceiptPath);
+  const receiptFileExists = Boolean(resolvedReceiptPath && fs.existsSync(resolvedReceiptPath));
+  const receipt = receiptFileExists ? readJsonIfExists(resolvedReceiptPath) : null;
   const headSha = resolveGitHead(absRepo);
+
+  // Validate receipt schema/artifacts and check freshness against current repo & contract (E07)
+  let effectiveVerdict = 'UNVERIFIED';
+  let receiptValid = null;
+  let receiptFresh = null;
+  const receiptIssues = [];
+
+  if (receiptFileExists && (!receipt || typeof receipt !== 'object')) {
+    effectiveVerdict = 'INVALID';
+    receiptValid = false;
+    receiptFresh = false;
+    receiptIssues.push('Receipt file is malformed JSON');
+  } else if (receipt) {
+    const validation = validateReceipt(receipt, { baseDir: absRepo });
+    const freshness = checkFreshness({
+      receipt,
+      contract,
+      repoDir: absRepo,
+      headSha,
+    });
+    receiptValid = validation.valid;
+    receiptFresh = freshness.fresh;
+    if (!validation.valid) {
+      effectiveVerdict = 'INVALID';
+      for (const err of validation.errors) {
+        receiptIssues.push(`${err.code}: ${err.message}`);
+      }
+    } else if (!freshness.fresh) {
+      effectiveVerdict = 'STALE';
+      for (const m of freshness.mismatches) {
+        receiptIssues.push(`E07(${m.field}): ${m.message}`);
+      }
+    } else {
+      effectiveVerdict = receipt.verdict || 'UNVERIFIED';
+    }
+  }
 
   const evidencePaths = [];
   if (receipt) {
@@ -102,7 +188,7 @@ export function generateKetchupBrief({
       if (typeof b === 'string' && b.trim()) oneWayDoors.push(b.trim());
     }
   }
-  if (contract && !isMergeAuthorized(contract) && receipt?.verdict === 'PASS') {
+  if (contract && !isMergeAuthorized(contract) && effectiveVerdict === 'PASS') {
     if (!oneWayDoors.some((d) => /merge approval/i.test(d))) {
       oneWayDoors.push(`Contract ${contract.id}: verified PASS, awaiting human merge sign-off`);
     }
@@ -110,7 +196,7 @@ export function generateKetchupBrief({
 
   const goalSummary = String(contract?.goal || checkpoint?.goal_intent?.goal || checkpoint?.goal || 'No active contract').slice(0, 90);
   const headLabel = headSha ? headSha.slice(0, 8) : 'no-git';
-  let statusLine = `Status: HEAD=${headLabel} verdict=${receipt?.verdict || 'UNVERIFIED'}`;
+  let statusLine = `Status: HEAD=${headLabel} verdict=${effectiveVerdict}`;
   if (graph && Array.isArray(graph.nodes)) {
     const done = graph.nodes.filter((n) => ['ACCEPTED', 'MERGE_READY', 'MERGED'].includes(n?.state)).length;
     const blocked = graph.nodes.filter((n) => ['BLOCKED', 'NEEDS_DECISION', 'NEEDS_FIX'].includes(n?.state)).length;
@@ -142,6 +228,11 @@ export function generateKetchupBrief({
     ...(dryRun && outPath ? { dry_run: true, would_write: path.resolve(outPath) } : {}),
     ...(savedFile ? { out_file: savedFile } : {}),
     head_sha: headSha,
+    verdict: effectiveVerdict,
+    receipt_path: receiptFileExists ? path.relative(absRepo, resolvedReceiptPath).replace(/\\/g, '/') : null,
+    receipt_valid: receiptValid,
+    receipt_fresh: receiptFresh,
+    receipt_issues: receiptIssues,
     word_count: wordCount,
     max_words: 100,
     hold_active: Boolean(graph?.hold?.active),
