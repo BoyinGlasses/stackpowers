@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { validateBundle } from './lib/manifest-validator.mjs';
+import { resolveDirectExecutableFromShim } from './lib/trigger-lint.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -489,17 +490,20 @@ function runHostVerifier(host, hostDir) {
 
   if (host === 'agy') {
     const bin = resolveHostBinary('agy');
-    const useCmd = process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin);
-    const stdout = execFileSync(
-      useCmd ? 'cmd.exe' : bin,
-      useCmd
-        ? ['/d', '/c', bin, 'plugin', 'validate', '--strict', '--json', hostDir]
-        : ['plugin', 'validate', '--strict', '--json', hostDir],
-      {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-      },
-    );
+    let execBin = bin;
+    let execArgs = ['plugin', 'validate', '--strict', '--json', hostDir];
+    if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin)) {
+      const direct = resolveDirectExecutableFromShim(bin);
+      if (!direct) {
+        throw new Error(`Refusing to invoke Antigravity Windows shim "${bin}" via cmd.exe; direct executable could not be resolved`);
+      }
+      execBin = direct.command;
+      execArgs = [...direct.prefixArgs, ...execArgs];
+    }
+    const stdout = execFileSync(execBin, execArgs, {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
     const parsed = JSON.parse(stdout);
     const findings = parsed?.findings || [];
     if (findings.length > 0) {
