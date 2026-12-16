@@ -286,7 +286,7 @@ Control-hierarchy, polyglot verification, and zero-ceremony operational hardenin
 ### Added & Improved
 
 - **Pillar 1 — Opt-in `PreToolUse` & `Stop` Lifecycle Gate Hooks (`hooks/gate-hook.mjs`):**
-  - Exits in `<10ms` (`{}`) with zero friction when no `.stackpowers/contract.json` is active (`direct` mode).
+  - Fast-exits in-process in `<1ms` (~0.2ms; subprocess CLI hook invocations incur ~50ms on Windows due to the Node.js startup floor) with `{}` and zero friction when no `.stackpowers/contract.json` is active (`direct` mode).
   - Hard-blocks (`SP_GATE_HOOK_MODE=warn` / `contract.gate_hook_mode: "warn"` to downgrade) unauthorized writes on read-only endpoints (`E15`), unauthorized merges (`E13`), stale/dirty `git commit`/`git push`/`gh pr merge` (`E07`), and unverified task stops while allowing transparent `BLOCKED` stops (`E10`).
 - **Pillar 2 — `<1,500 LOC` `diff-core.mjs` & Route-Aware Polyglot `sp verify fault-probe`:**
   - Replaced 22,362 lines of duplicated JS constant-folding pseudo-parsers in [tools/lib/gate.mjs](tools/lib/gate.mjs) and [tools/lib/scope-diff.mjs](tools/lib/scope-diff.mjs) with [tools/lib/diff-core.mjs](tools/lib/diff-core.mjs) (`<1,500 LOC`, 0-dep) covering unified diffs, path containment, consumer arity blast radius, and polyglot (JS/TS, Python, Go, Rust) test/guard weakening signals.
