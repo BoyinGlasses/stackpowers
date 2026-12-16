@@ -329,9 +329,10 @@ function stageCursorBundle(srcRoot, dstRoot, outDirAbs, resolvedVersion) {
   );
 
   const coreRulePath = path.join(srcRoot, 'rules', 'stackpowers.md');
-  const coreRuleBody = fs.existsSync(coreRulePath)
-    ? fs.readFileSync(coreRulePath, 'utf8').trim()
+  const rawCoreRule = fs.existsSync(coreRulePath)
+    ? fs.readFileSync(coreRulePath, 'utf8')
     : '# Stackpowers Core Rules\n\nRoute requests through `skills/using-stackpowers/SKILL.md`.';
+  const coreRuleBody = rawCoreRule.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n*/, '').trim();
   const mdcContent = [
     '---',
     'description: Stackpowers adaptive engineering router and real-product verification policy',
@@ -434,6 +435,41 @@ function resolveHostBinary(name) {
   return name;
 }
 
+export function verifyCursorMdcFrontmatter(mdcContent) {
+  const text = String(mdcContent || '');
+  const match = text.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)([\s\S]*)$/);
+  if (!match) {
+    return { ok: false, error: 'stackpowers.mdc must start with a single valid YAML frontmatter block' };
+  }
+  const frontmatterBlock = match[1];
+  const body = match[2];
+  const lines = frontmatterBlock.split(/\r?\n/).filter((l) => l.trim() && !l.trim().startsWith('#'));
+  const fields = {};
+  for (const line of lines) {
+    const colonIdx = line.indexOf(':');
+    if (colonIdx <= 0) {
+      return { ok: false, error: `Invalid YAML frontmatter line in stackpowers.mdc: "${line}"` };
+    }
+    const key = line.slice(0, colonIdx).trim();
+    const val = line.slice(colonIdx + 1).trim();
+    fields[key] = val;
+  }
+  if (fields.alwaysApply !== 'true') {
+    return { ok: false, error: 'stackpowers.mdc frontmatter must set alwaysApply: true' };
+  }
+  if (!fields.description) {
+    return { ok: false, error: 'stackpowers.mdc frontmatter must include a non-empty description' };
+  }
+  const trimmedBody = body.trimStart();
+  if (!trimmedBody) {
+    return { ok: false, error: 'stackpowers.mdc body after frontmatter must not be empty' };
+  }
+  if (/^---(?:\r?\n|$)/.test(trimmedBody)) {
+    return { ok: false, error: 'stackpowers.mdc contains nested/duplicate YAML frontmatter immediately following the header' };
+  }
+  return { ok: true, fields };
+}
+
 function runHostVerifier(host, hostDir) {
   if (host === 'claude') {
     const bin = resolveHostBinary('claude');
@@ -504,6 +540,10 @@ function runHostVerifier(host, hostDir) {
     const plugin = JSON.parse(fs.readFileSync(pluginJsonPath, 'utf8'));
     if (!plugin.skills || !fs.existsSync(path.resolve(hostDir, plugin.skills)) || !fs.existsSync(mdcPath)) {
       throw new Error(`Cursor manifest or stackpowers.mdc missing in ${hostDir}`);
+    }
+    const mdcCheck = verifyCursorMdcFrontmatter(fs.readFileSync(mdcPath, 'utf8'));
+    if (!mdcCheck.ok) {
+      throw new Error(`Cursor stackpowers.mdc invalid in ${hostDir}: ${mdcCheck.error}`);
     }
     return { ok: true, validator: 'cursor-static-manifest-check', status: 'static-packaged-unverified-live' };
   }
