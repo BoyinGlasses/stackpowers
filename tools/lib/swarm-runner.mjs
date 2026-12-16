@@ -1158,7 +1158,17 @@ export function prepareWorktreeLocked({
       };
     }
 
-    const effectiveBaseSha = reset ? resolvedBaseSha : (node.base_sha || inspectedCandidateSha);
+    let effectiveBaseSha;
+    if (reset) {
+      effectiveBaseSha = resolvedBaseSha;
+    } else if (isNonEmptyString(node.base_sha)) {
+      effectiveBaseSha = node.base_sha.trim();
+    } else if (wtExists || branchExists) {
+      const mergeBaseRes = runGit(absRepo, ['merge-base', resolvedBaseSha, inspectedCandidateSha]);
+      effectiveBaseSha = mergeBaseRes.ok && mergeBaseRes.stdout ? mergeBaseRes.stdout : resolvedBaseSha;
+    } else {
+      effectiveBaseSha = resolvedBaseSha;
+    }
     const persistedBaseInputs = {
       base_ref: baseInputs.base_ref,
       base_sha: baseInputs.base_sha || inspectedCandidateSha,
@@ -1189,6 +1199,7 @@ export function prepareWorktreeLocked({
       runGit(absRepo, ['worktree', 'prune']);
     }
 
+    let createdNewWorktree = false;
     if (!wtExists || reset) {
       let addRes;
       if (branchExists && !reset) {
@@ -1199,23 +1210,44 @@ export function prepareWorktreeLocked({
       if (!addRes.ok) {
         return { ok: false, exitCode: 1, error: `git worktree add failed for "${taskId}": ${addRes.stderr}` };
       }
+      createdNewWorktree = true;
     }
 
-    const linkedDeps = autoLinkDeps ? linkWorktreeDependencies(absRepo, wtRes.worktreePath) : [];
+    const cleanupOrphanedWorktree = () => {
+      if (!createdNewWorktree) return;
+      cleanupLinkedWorktreeDeps(wtRes.worktreePath);
+      runGit(absRepo, ['worktree', 'remove', '--force', '--', wtRes.worktreePath]);
+      runGit(absRepo, ['worktree', 'prune']);
+    };
 
-    const registered = updateJsonAtomicSync(absGraph, (latest) => {
-      const target = latest.nodes?.find((n) => n && n.id === taskId);
-      if (claim && !ownsClaim(target, claim)) return latest;
-      if (target) {
-        target.worktree = wtRes.worktreePath;
-        target.base_sha = effectiveBaseSha;
-        target.base_inputs = persistedBaseInputs;
-        target.updated_at = new Date().toISOString();
+    let linkedDeps = [];
+    let registered;
+    try {
+      linkedDeps = autoLinkDeps ? linkWorktreeDependencies(absRepo, wtRes.worktreePath) : [];
+      registered = updateJsonAtomicSync(absGraph, (latest) => {
+        const target = latest.nodes?.find((n) => n && n.id === taskId);
+        if (claim && !ownsClaim(target, claim)) return latest;
+        if (target) {
+          target.worktree = wtRes.worktreePath;
+          target.base_sha = effectiveBaseSha;
+          target.base_inputs = persistedBaseInputs;
+          target.updated_at = new Date().toISOString();
+        }
+        latest.updated_at = new Date().toISOString();
+        return latest;
+      });
+    } catch (err) {
+      cleanupOrphanedWorktree();
+      throw err;
+    }
+
+    const registeredTarget = registered.nodes?.find((n) => n && n.id === taskId);
+    if (claim && !ownsClaim(registeredTarget, claim)) {
+      if (registeredTarget?.worktree !== wtRes.worktreePath) {
+        cleanupOrphanedWorktree();
       }
-      latest.updated_at = new Date().toISOString();
-      return latest;
-    });
-    if (claim && !ownsClaim(registered.nodes.find((n) => n.id === taskId), claim)) return claimBlocked(taskId);
+      return claimBlocked(taskId);
+    }
 
     return {
       ok: true,
@@ -1580,7 +1612,7 @@ export async function execSwarmTask({
         error: `Reviewer requires task "${taskId}" in state VERIFYING (current: ${node.state})`,
       };
     }
-    const wtPath = node.worktree ? path.resolve(node.worktree) : null;
+    const wtPath = isNonEmptyString(node.worktree) ? path.resolve(absRepo, node.worktree.trim()) : null;
     if (!wtPath || !fs.existsSync(wtPath)) {
       return { ok: false, exitCode: 1, status: 'BLOCKED', task_id: taskId, error: `Missing worktree for "${taskId}"` };
     }
@@ -2785,7 +2817,7 @@ export function getSwarmStatus({ repoDir, graphPath = null, limit = 15 } = {}) {
       owner: n.owner,
       branch: n.branch,
       worktree: n.worktree,
-      worktree_exists: Boolean(n.worktree && fs.existsSync(n.worktree)),
+      worktree_exists: Boolean(isNonEmptyString(n.worktree) && fs.existsSync(path.resolve(absRepo, n.worktree.trim()))),
       evidence_ref: n.evidence_ref,
       depends_on: n.depends_on,
       live,
