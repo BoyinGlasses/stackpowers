@@ -506,8 +506,16 @@ export function mutateProductContent(content, filePath = '', hunks = []) {
   return collectForIndices(lines.map((_, idx) => idx));
 }
 
-function buildProbeEnv(extra = {}) {
-  const env = { ...process.env, PYTHONDONTWRITEBYTECODE: '1', ...extra };
+const PROBE_SCRUB_ENV_KEY_RE =
+  /^(?:AWS_|GITHUB_TOKEN$|GH_TOKEN$|OPENAI_API_KEY$|ANTHROPIC_API_KEY$|GEMINI_API_KEY$|GOOGLE_API_KEY$|DATABASE_URL$|NPM_TOKEN$|NODE_AUTH_TOKEN$|.*_API_KEY$|.*_SECRET$|.*_TOKEN$|.*_PASSWORD$|.*_PASSWD$|.*_PRIVATE_KEY$|.*_CREDENTIAL(?:S)?$)/i;
+
+export function buildProbeEnv(extra = {}, baseEnv = process.env) {
+  const env = {};
+  for (const [k, v] of Object.entries(baseEnv || {})) {
+    if (PROBE_SCRUB_ENV_KEY_RE.test(k)) continue;
+    env[k] = v;
+  }
+  Object.assign(env, { PYTHONDONTWRITEBYTECODE: '1' }, extra);
   delete env.NODE_TEST_CONTEXT;
   delete env.NODE_TEST_WORKER_ID;
   return env;
