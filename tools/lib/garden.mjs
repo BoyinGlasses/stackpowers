@@ -224,7 +224,7 @@ function scanLinesForContagion(relFile, numberedLines) {
         });
       }
       const hasConfession = comments.some((c) =>
-        /^(?:\/\/|\/\*+|\*|#)\s*.*\b(?:DO NOT REMOVE|IMPORTANT:|HACK:|WORKAROUND:|FIXME:)\b/i.test(c),
+        /^(?:\/\/|\/\*+|\*|#)\s*.*\b(?:DO NOT REMOVE\b|(?:IMPORTANT|HACK|WORKAROUND|FIXME):)/i.test(c),
       );
       if (hasConfession) {
         findings.push({
