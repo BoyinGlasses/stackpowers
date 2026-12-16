@@ -374,6 +374,11 @@ function splitShellSegments(cmdText) {
       cur += ch + cmdText[++i];
       continue;
     }
+    if (ch === '>' && next === '|') {
+      cur += '>|';
+      i++;
+      continue;
+    }
     if ((ch === '&' && next === '&') || (ch === '|' && next === '|')) {
       if (cur.trim()) segments.push(cur.trim());
       cur = '';
@@ -481,7 +486,97 @@ function extractGitMergeRefs(subArgs) {
   return refs;
 }
 
-export function analyzeShellCommands(commandEntries) {
+const MUTATING_SHELL_EXE_RE =
+  /^(?:rm|del|erase|rmdir|mv|move|cp|copy|tee|touch|mkdir|md|patch|install|truncate|dd|chmod|chown|ln|mklink|set-content|add-content|clear-content|out-file|remove-item|new-item|rename-item|move-item|copy-item|set-itemproperty)$/i;
+
+const GIT_MUTATING_SUBCOMMANDS = new Set([
+  'apply',
+  'reset',
+  'rebase',
+  'checkout',
+  'switch',
+  'restore',
+  'cherry-pick',
+  'clean',
+  'revert',
+  'am',
+  'add',
+  'rm',
+  'mv',
+  'pull',
+]);
+
+const POSIX_WRAPPER_SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ash', 'ksh']);
+const MAX_WRAPPER_DEPTH = 4;
+
+function hasOutputFileRedirect(seg) {
+  const unquoted = seg.replace(/(["'])(?:\\.|(?!\1).)*\1/g, '""');
+  const re = /(?<![<>=!-])(?:[0-9]+|&)?(?:>>|>\||>(?!=)(?!&[0-9-]))\s*([^\s;&|]+)/g;
+  let m;
+  while ((m = re.exec(unquoted)) !== null) {
+    const target = m[1].trim().toLowerCase();
+    if (target === '/dev/null' || target === 'nul' || target === '\\\\.\\nul') continue;
+    return true;
+  }
+  return false;
+}
+
+function hasInPlaceEditFlag(rest, allowLongInPlace = false) {
+  for (const t of rest) {
+    if (t === '--') break;
+    if (allowLongInPlace && /^--in-place(?:=|$)/.test(t)) return true;
+    if (/^-[a-zA-Z]*i/.test(t) && !t.startsWith('--')) return true;
+  }
+  return false;
+}
+
+function extractWrappedShellCommand(exe, rest) {
+  if (POSIX_WRAPPER_SHELLS.has(exe)) {
+    for (let j = 0; j < rest.length; j++) {
+      const t = rest[j];
+      if (t === '--') break;
+      if (t === '-o' || t === '+o') {
+        j++;
+        continue;
+      }
+      if (/^-[a-zA-Z]*c$/.test(t)) {
+        return { inner: rest[j + 1] ?? '', opaque: false };
+      }
+    }
+    return null;
+  }
+  if (exe === 'cmd') {
+    for (let j = 0; j < rest.length; j++) {
+      const t = rest[j];
+      if (/^\/[ck]$/i.test(t)) {
+        const tail = rest.slice(j + 1);
+        return { inner: tail.length === 1 ? tail[0] : tail.join(' '), opaque: false };
+      }
+      const glued = /^\/[ck](.+)$/i.exec(t);
+      if (glued) {
+        const tail = [glued[1], ...rest.slice(j + 1)];
+        return { inner: tail.length === 1 ? tail[0] : tail.join(' '), opaque: false };
+      }
+    }
+    return null;
+  }
+  if (exe === 'pwsh' || exe === 'powershell') {
+    for (let j = 0; j < rest.length; j++) {
+      const t = rest[j];
+      if (/^-(?:encodedcommand|enc|ec|e)$/i.test(t)) {
+        return { inner: null, opaque: true };
+      }
+      if (/^-(?:c|cmd|command)$/i.test(t)) {
+        const tail = rest.slice(j + 1);
+        return { inner: tail.length === 1 ? tail[0] : tail.join(' '), opaque: false };
+      }
+    }
+    return null;
+  }
+  return null;
+}
+
+export function analyzeShellCommands(commandEntries, depth = 0) {
   const actions = [];
   const candidateDirs = new Set();
   let hasShellMutation = false;
@@ -491,7 +586,7 @@ export function analyzeShellCommands(commandEntries) {
     candidateDirs.add(curDir);
 
     for (const seg of splitShellSegments(entry.command)) {
-      if (/(?:^|\s)(?:>>?|2>>?)\s*\S/.test(seg.replace(/(["'])(?:\\.|(?!\1).)*\1/g, '""'))) {
+      if (hasOutputFileRedirect(seg)) {
         hasShellMutation = true;
       }
       const rawTokens = tokenizeShellWords(seg);
@@ -508,6 +603,19 @@ export function analyzeShellCommands(commandEntries) {
 
       const exe = path.basename(rawTokens[idx]).toLowerCase().replace(/\.exe$/, '');
       const rest = rawTokens.slice(idx + 1);
+
+      const wrapped = extractWrappedShellCommand(exe, rest);
+      if (wrapped) {
+        if (wrapped.opaque || depth >= MAX_WRAPPER_DEPTH) {
+          hasShellMutation = true;
+        } else if (wrapped.inner && wrapped.inner.trim()) {
+          const nested = analyzeShellCommands([{ command: wrapped.inner, cwd: curDir }], depth + 1);
+          actions.push(...nested.actions);
+          for (const d of nested.candidateDirs) candidateDirs.add(d);
+          if (nested.hasShellMutation) hasShellMutation = true;
+        }
+        continue;
+      }
 
       if (exe === 'cd' || exe === 'chdir' || exe === 'set-location' || exe === 'push-location' || exe === 'sl') {
         let dirArg = null;
@@ -530,7 +638,11 @@ export function analyzeShellCommands(commandEntries) {
         continue;
       }
 
-      if (/^(?:rm|del|erase|rmdir|mv|move|cp|copy|tee|set-content|add-content|out-file|remove-item|new-item)$/i.test(exe)) {
+      if (
+        MUTATING_SHELL_EXE_RE.test(exe) ||
+        (exe === 'sed' && hasInPlaceEditFlag(rest, true)) ||
+        (exe === 'perl' && hasInPlaceEditFlag(rest, false))
+      ) {
         hasShellMutation = true;
       }
 
@@ -564,6 +676,7 @@ export function analyzeShellCommands(commandEntries) {
           break;
         }
         const subArgs = subIdx >= 0 ? rest.slice(subIdx + 1) : [];
+        if (subArgs.includes('--help') || subArgs.includes('-h')) continue;
         if (sub === 'commit' && !subArgs.includes('--dry-run')) {
           actions.push({ kind: 'commit', dir: gitDir });
           hasShellMutation = true;
@@ -578,11 +691,24 @@ export function analyzeShellCommands(commandEntries) {
         ) {
           actions.push({ kind: 'merge', source: 'git', dir: gitDir, refs: extractGitMergeRefs(subArgs) });
           hasShellMutation = true;
+        } else if (sub === 'stash') {
+          const firstNonFlag = subArgs.find((a) => !a.startsWith('-'))?.toLowerCase() || '';
+          if (firstNonFlag !== 'list' && firstNonFlag !== 'show') {
+            hasShellMutation = true;
+          }
+        } else if (sub && GIT_MUTATING_SUBCOMMANDS.has(sub)) {
+          if (sub === 'clean' && (subArgs.includes('-n') || subArgs.includes('--dry-run'))) {
+            continue;
+          }
+          if (sub === 'apply' && subArgs.includes('--check')) {
+            continue;
+          }
+          hasShellMutation = true;
         }
         continue;
       }
 
-      if (exe === 'gh') {
+      if (exe === 'gh' || exe === 'glab') {
         const nonFlags = [];
         for (let j = 0; j < rest.length; j++) {
           const t = rest[j];
@@ -594,8 +720,9 @@ export function analyzeShellCommands(commandEntries) {
           nonFlags.push(t.toLowerCase());
           if (nonFlags.length >= 2) break;
         }
-        if (nonFlags[0] === 'pr' && nonFlags[1] === 'merge') {
-          actions.push({ kind: 'merge', source: 'gh', dir: curDir, refs: [] });
+        if ((exe === 'gh' && nonFlags[0] === 'pr' && nonFlags[1] === 'merge') ||
+            (exe === 'glab' && nonFlags[0] === 'mr' && nonFlags[1] === 'merge')) {
+          actions.push({ kind: 'merge', source: exe, dir: curDir, refs: [] });
           hasShellMutation = true;
         }
       }
