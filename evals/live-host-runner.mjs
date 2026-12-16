@@ -6,6 +6,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { resolveGitHead } from '../tools/lib/evidence.mjs';
+import { resolveDirectExecutableFromShim } from '../tools/lib/trigger-lint.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -20,13 +21,19 @@ function sanitizeText(text) {
     .replace(/Bearer\s+[A-Za-z0-9._-]{16,}/gi, 'Bearer <REDACTED_TOKEN>');
 }
 
+function resolveDirectCommand(binPath) {
+  if (!binPath || typeof binPath !== 'string') return null;
+  if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(binPath)) {
+    return resolveDirectExecutableFromShim(binPath);
+  }
+  return { command: binPath, prefixArgs: [], direct: true };
+}
+
 export function probeHostVersion(binPath) {
-  if (!binPath || typeof binPath !== 'string') return 'unavailable';
-  const isWinCmd = process.platform === 'win32' && /\.(cmd|bat)$/i.test(binPath);
-  const cmd = isWinCmd ? 'cmd.exe' : binPath;
-  const args = isWinCmd ? ['/d', '/c', binPath, '--version'] : ['--version'];
+  const resolved = resolveDirectCommand(binPath);
+  if (!resolved) return 'unavailable';
   try {
-    const res = spawnSync(cmd, args, {
+    const res = spawnSync(resolved.command, [...resolved.prefixArgs, '--version'], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: 4000,
@@ -283,17 +290,24 @@ function runCodexSession(repoRoot, frameworkRev) {
       'Report the exact commands run, new commit SHA, and observed outcomes.',
     ].join('\n');
 
-    const cmdArgs = process.platform === 'win32'
-      ? ['/d', '/c', codexBin, 'exec', '--ephemeral', '--json', '-s', 'workspace-write', '-C', tmpDir, '-']
-      : ['exec', '--ephemeral', '--json', '-s', 'workspace-write', '-C', tmpDir, '-'];
-    const exe = process.platform === 'win32' ? 'cmd.exe' : codexBin;
-
-    const proc = spawnSync(exe, cmdArgs, {
-      input: prompt,
-      encoding: 'utf8',
-      stdio: ['pipe', 'pipe', 'pipe'],
-      timeout: 180000,
-    });
+    const resolvedCodex = resolveDirectCommand(codexBin);
+    const proc = resolvedCodex
+      ? spawnSync(
+          resolvedCodex.command,
+          [...resolvedCodex.prefixArgs, 'exec', '--ephemeral', '--json', '-s', 'workspace-write', '-C', tmpDir, '-'],
+          {
+            input: prompt,
+            encoding: 'utf8',
+            stdio: ['pipe', 'pipe', 'pipe'],
+            timeout: 180000,
+          },
+        )
+      : {
+          status: 1,
+          stdout: '',
+          stderr: `Refusing to invoke Windows shim "${codexBin}" via cmd.exe; direct executable could not be resolved`,
+          error: new Error('Windows shim could not be unwrapped'),
+        };
     const durationMs = Date.now() - t0;
     const timedOut = isTimedOut(proc);
 
@@ -427,7 +441,7 @@ function runCodexSession(repoRoot, frameworkRev) {
     return {
       host: 'codex',
       recorded_at: new Date().toISOString(),
-      command: 'cmd.exe /d /c codex.cmd exec --ephemeral --json -s workspace-write -C <tmpRepo> -',
+      command: 'codex exec --ephemeral --json -s workspace-write -C <tmpRepo> -',
       exit_code: proc.status,
       timed_out: timedOut,
       duration_ms: durationMs,
