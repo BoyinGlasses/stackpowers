@@ -2,6 +2,27 @@ import { Buffer } from 'node:buffer';
 import fs from 'node:fs';
 import path from 'node:path';
 
+const KNOWLEDGE_DIRS = ['rules', 'skills', 'playbooks', 'principles', 'lenses', 'roles', 'integrations'];
+
+const ABLATION_THRESHOLDS = {
+  max_lines: 75,
+  max_estimated_tokens: 1200,
+  max_bytes: 4800,
+  max_line_length: 300,
+};
+
+function measureMarkdownFile(filePath) {
+  const content = fs.readFileSync(filePath, 'utf8');
+  const bytes = Buffer.byteLength(content, 'utf8');
+  const lineArr = content.split(/\r?\n/);
+  const lines = lineArr.length;
+  let maxLineLength = 0;
+  for (const line of lineArr) {
+    if (line.length > maxLineLength) maxLineLength = line.length;
+  }
+  return { path: filePath, content, bytes, lines, maxLineLength };
+}
+
 function collectMarkdownStats(dirPath, { maxDepth = 3 } = {}) {
   const files = [];
   if (!dirPath || !fs.existsSync(dirPath)) return { files, totalBytes: 0, totalLines: 0 };
@@ -15,19 +36,13 @@ function collectMarkdownStats(dirPath, { maxDepth = 3 } = {}) {
       if (entry.isDirectory()) {
         walk(full, depth + 1);
       } else if (entry.isFile() && /\.(md|mdc)$/i.test(entry.name)) {
-        const content = fs.readFileSync(full, 'utf8');
-        const bytes = Buffer.byteLength(content, 'utf8');
-        const lines = content.split(/\r?\n/).length;
-        files.push({ path: full, content, bytes, lines });
+        files.push(measureMarkdownFile(full));
       }
     }
   }
 
   if (fs.statSync(dirPath).isFile()) {
-    const content = fs.readFileSync(dirPath, 'utf8');
-    const bytes = Buffer.byteLength(content, 'utf8');
-    const lines = content.split(/\r?\n/).length;
-    files.push({ path: dirPath, content, bytes, lines });
+    files.push(measureMarkdownFile(dirPath));
   } else {
     walk(dirPath, 0);
   }
@@ -55,46 +70,72 @@ export function runProseAblation({ rootDir = process.cwd(), outPath = null, dryR
     };
   }
 
-  const rulesStats = collectMarkdownStats(path.join(absRoot, 'rules'));
-  const skillsStats = collectMarkdownStats(path.join(absRoot, 'skills'));
-  const playbooksStats = collectMarkdownStats(path.join(absRoot, 'playbooks'));
-  const principlesStats = collectMarkdownStats(path.join(absRoot, 'principles'));
+  const statsByDir = {};
+  for (const dirName of KNOWLEDGE_DIRS) {
+    statsByDir[dirName] = collectMarkdownStats(path.join(absRoot, dirName));
+  }
+  const rulesStats = statsByDir.rules;
   const routerSkillPath = path.join(absRoot, 'skills', 'using-stackpowers', 'SKILL.md');
   const routerSkillStats = collectMarkdownStats(routerSkillPath);
 
   const armCBytes = rulesStats.totalBytes;
   const armBBytes = rulesStats.totalBytes + routerSkillStats.totalBytes;
-  const armABytes =
-    rulesStats.totalBytes +
-    skillsStats.totalBytes +
-    playbooksStats.totalBytes +
-    principlesStats.totalBytes;
+  const armABytes = KNOWLEDGE_DIRS.reduce((sum, d) => sum + statsByDir[d].totalBytes, 0);
+  const armAFileCount = KNOWLEDGE_DIRS.reduce((sum, d) => sum + statsByDir[d].files.length, 0);
 
   const toTokens = (bytes) => Math.ceil(bytes / 4);
 
   const ablationCandidates = [];
-  const inspectableFiles = [...skillsStats.files, ...playbooksStats.files];
+  const inspectableFiles = KNOWLEDGE_DIRS.flatMap((d) => statsByDir[d].files);
   for (const file of inspectableFiles) {
     const rel = path.relative(absRoot, file.path).replace(/\\/g, '/');
+    const estimatedTokens = toTokens(file.bytes);
     const overlappingEnforcers = [];
     for (const pat of MECHANICALLY_ENFORCED_PATTERNS) {
       if (pat.re.test(file.content)) {
         overlappingEnforcers.push({ rule: pat.id, t0_enforcer: pat.enforcer });
       }
     }
-    if (file.lines > 75 || overlappingEnforcers.length >= 3) {
+    const reasons = [];
+    if (file.lines > ABLATION_THRESHOLDS.max_lines) reasons.push(`lines>${ABLATION_THRESHOLDS.max_lines}`);
+    if (estimatedTokens > ABLATION_THRESHOLDS.max_estimated_tokens) {
+      reasons.push(`estimated_tokens>${ABLATION_THRESHOLDS.max_estimated_tokens}`);
+    }
+    if (file.bytes > ABLATION_THRESHOLDS.max_bytes) reasons.push(`bytes>${ABLATION_THRESHOLDS.max_bytes}`);
+    if (file.maxLineLength > ABLATION_THRESHOLDS.max_line_length) {
+      reasons.push(`max_line_length>${ABLATION_THRESHOLDS.max_line_length}`);
+    }
+    if (overlappingEnforcers.length >= 3) reasons.push('t0_overlaps>=3');
+
+    if (reasons.length > 0) {
       ablationCandidates.push({
         file: rel,
         lines: file.lines,
         bytes: file.bytes,
-        estimated_tokens: toTokens(file.bytes),
+        estimated_tokens: estimatedTokens,
+        max_line_length: file.maxLineLength,
+        reasons,
         t0_overlaps: overlappingEnforcers,
         recommendation:
-          file.lines > 75
-            ? 'Trim prose exceeding 75-line reference budget; delegate mechanical checks to sp CLI / gate-hook'
-            : 'Candidate for /no-prose ablation: >=3 rules already mechanically enforced by T0 CLI & hooks',
+          file.maxLineLength > ABLATION_THRESHOLDS.max_line_length
+            ? 'Unpack dense >300-char lines and trim redundant prose; delegate mechanical checks to sp CLI / gate-hook'
+            : file.lines > ABLATION_THRESHOLDS.max_lines ||
+                estimatedTokens > ABLATION_THRESHOLDS.max_estimated_tokens ||
+                file.bytes > ABLATION_THRESHOLDS.max_bytes
+              ? 'Trim prose exceeding line/token/byte budget; delegate mechanical checks to sp CLI / gate-hook'
+              : 'Candidate for /no-prose ablation: >=3 rules already mechanically enforced by T0 CLI & hooks',
       });
     }
+  }
+
+  const directoryBreakdown = {};
+  for (const dirName of KNOWLEDGE_DIRS) {
+    directoryBreakdown[dirName] = {
+      file_count: statsByDir[dirName].files.length,
+      bytes: statsByDir[dirName].totalBytes,
+      estimated_tokens: toTokens(statsByDir[dirName].totalBytes),
+      lines: statsByDir[dirName].totalLines,
+    };
   }
 
   const arms = {
@@ -102,11 +143,7 @@ export function runProseAblation({ rootDir = process.cwd(), outPath = null, dryR
       label: 'Full Prose + T0 CLI + Hooks',
       bytes: armABytes,
       estimated_tokens: toTokens(armABytes),
-      file_count:
-        rulesStats.files.length +
-        skillsStats.files.length +
-        playbooksStats.files.length +
-        principlesStats.files.length,
+      file_count: armAFileCount,
     },
     arm_b_router_plus_t0: {
       label: 'Router Skill + T0 CLI + Hooks (/no-prose playbooks)',
@@ -131,6 +168,9 @@ export function runProseAblation({ rootDir = process.cwd(), outPath = null, dryR
     verdict: 'PASS',
     exitCode: 0,
     root: absRoot,
+    scanned_directories: [...KNOWLEDGE_DIRS],
+    directories: directoryBreakdown,
+    thresholds: { ...ABLATION_THRESHOLDS },
     arms,
     counterbalanced_schedule: [
       ['arm_a_full', 'arm_b_router_plus_t0', 'arm_c_minimal_rule'],
