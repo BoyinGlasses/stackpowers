@@ -71,6 +71,54 @@ function stripTlaComments(src) {
     .replace(/\\\*[^\r\n]*/g, ' ');
 }
 
+const LEAN_BUILTIN_TYPES = new Set([
+  'Nat',
+  'Int',
+  'Bool',
+  'String',
+  'Prop',
+  'Type',
+  'Sort',
+  'Unit',
+  'PUnit',
+  'Empty',
+  'List',
+  'Option',
+  'Array',
+  'Float',
+  'Char',
+  'IO',
+  'Except',
+  'Result',
+  'Fin',
+  'BitVec',
+  'UInt8',
+  'UInt16',
+  'UInt32',
+  'UInt64',
+  'USize',
+  'Prod',
+  'Sum',
+  'True',
+  'False',
+  'ByteArray',
+  'Subarray',
+]);
+
+function stripLeanTypeAnnotations(line) {
+  let out = String(line || '');
+  // On declaration headers (`def`, `theorem`, `axiom`, etc.), strip signature before `:=`
+  // (or entire line if there is no `:=`, since it is only a type signature).
+  if (/^\s*(?:(?:private|protected|noncomputable|partial|unsafe)\s+)*(?:def|theorem|lemma|axiom|constant|opaque|abbrev|variable|structure|class|instance|example)\b/.test(out)) {
+    const bodyIdx = out.indexOf(':=');
+    if (bodyIdx === -1) return '';
+    out = out.slice(bodyIdx + 2);
+  }
+  // Remove parenthesized/braced parameter type annotations like `(x : Nat -> Bool)`
+  out = out.replace(/[({\[][^()\[\]{}:]*:[^()\[\]{}]*[)}\]]/g, ' ');
+  return out;
+}
+
 function parseModelInput(filePath, rawContent) {
   const ext = filePath ? path.extname(filePath).toLowerCase() : '.json';
   if (ext === '.json') {
@@ -117,27 +165,62 @@ function parseModelInput(filePath, rawContent) {
     }
 
     const statesMap = new Map();
-    const indMatch = clean.match(/inductive\s+[A-Za-z0-9_]+\s*(?:where)?([\s\S]*?)(?:\n\S|\nend\b|$)/);
-    if (indMatch) {
+    for (const indMatch of clean.matchAll(/inductive\s+[A-Za-z0-9_]+\s*(?:where)?([\s\S]*?)(?:\n\S|\nend\b|$)/g)) {
       for (const m of indMatch[1].matchAll(/\|\s*([A-Za-z0-9_']+)/g)) {
         const id = m[1];
-        statesMap.set(id, {
-          id,
-          label: id,
-          terminal: /done|merged|closed|terminal|completed/i.test(id),
-          invariant_violation: /invalid|violation|corrupt|bad|error|double_spend|unauthorized/i.test(id),
-        });
+        if (!statesMap.has(id)) {
+          statesMap.set(id, {
+            id,
+            label: id,
+            terminal: /done|merged|closed|terminal|completed/i.test(id),
+            invariant_violation: /invalid|violation|corrupt|bad|error|double_spend|unauthorized/i.test(id),
+          });
+        }
       }
     }
 
     const transitions = [];
-    for (const m of clean.matchAll(/([A-Za-z0-9_']+)\s*(?:=>|→|->)\s*([A-Za-z0-9_']+)/g)) {
-      const from = m[1];
-      const to = m[2];
-      if (statesMap.size === 0 || (statesMap.has(from) && statesMap.has(to))) {
-        if (!statesMap.has(from)) statesMap.set(from, { id: from, label: from, terminal: false, invariant_violation: false });
-        if (!statesMap.has(to)) statesMap.set(to, { id: to, label: to, terminal: false, invariant_violation: /violation|invalid|unauthorized/i.test(to) });
-        transitions.push({ from, to, event: 'step', code_ref: null });
+    const seenEdges = new Set();
+    const recordEdge = (from, to) => {
+      if (!from || !to) return;
+      if (LEAN_BUILTIN_TYPES.has(from) || LEAN_BUILTIN_TYPES.has(to)) return;
+      const key = `${from}->${to}`;
+      if (seenEdges.has(key)) return;
+      seenEdges.add(key);
+      if (!statesMap.has(from)) statesMap.set(from, { id: from, label: from, terminal: false, invariant_violation: false });
+      if (!statesMap.has(to)) statesMap.set(to, { id: to, label: to, terminal: false, invariant_violation: /violation|invalid|unauthorized/i.test(to) });
+      transitions.push({ from, to, event: 'step', code_ref: null });
+    };
+
+    for (const rawLine of clean.split(/\r?\n/)) {
+      const codeLine = stripLeanTypeAnnotations(rawLine);
+      if (!codeLine.trim()) continue;
+
+      // Match-arm transitions: `| State.Idle => State.Active` or `| .Idle => .Active` or `| Idle => Active`
+      const armMatch = codeLine.match(/\|\s*(?:[A-Za-z0-9_']*\.)?([A-Za-z0-9_']+)\b[^=\r\n]*=>\s*(?:[A-Za-z0-9_']*\.)?([A-Za-z0-9_']+)/);
+      if (armMatch) {
+        const from = armMatch[1];
+        const to = armMatch[2];
+        if (statesMap.size === 0 || (statesMap.has(from) && statesMap.has(to))) {
+          recordEdge(from, to);
+          continue;
+        }
+      }
+
+      // Only accept explicit non-type transitions: `=>` (anywhere) or `->`/`→` strictly between declared inductive states
+      // and never inside `: ...` type annotations.
+      const beforeTypeColon = codeLine.includes(':') ? codeLine.slice(0, codeLine.indexOf(':')) : codeLine;
+      for (const m of beforeTypeColon.matchAll(/(?:[A-Za-z0-9_']*\.)?([A-Za-z0-9_']+)\s*(=>|→|->)\s*(?:[A-Za-z0-9_']*\.)?([A-Za-z0-9_']+)/g)) {
+        const from = m[1];
+        const arrow = m[2];
+        const to = m[3];
+        if (arrow === '=>') {
+          if (statesMap.size === 0 || (statesMap.has(from) && statesMap.has(to))) {
+            recordEdge(from, to);
+          }
+        } else if (statesMap.size > 0 && statesMap.has(from) && statesMap.has(to)) {
+          recordEdge(from, to);
+        }
       }
     }
 
@@ -154,6 +237,23 @@ function parseModelInput(filePath, rawContent) {
 
   // TLA+ (.tla) or generic text spec
   const clean = stripTlaComments(rawContent);
+  const proofHoles = [];
+  for (const m of clean.matchAll(/\b(PROOF\s+)?OMITTED\b/g)) {
+    proofHoles.push(m[1] ? 'PROOF OMITTED' : 'OMITTED');
+  }
+  for (const m of clean.matchAll(/\bASSUME\s+FALSE\b/gi)) {
+    proofHoles.push('ASSUME FALSE');
+  }
+  for (const m of clean.matchAll(/\bAXIOM\s+FALSE\b/gi)) {
+    proofHoles.push('AXIOM FALSE');
+  }
+  for (const m of clean.matchAll(/\bAXIOM\s+([A-Za-z0-9_]+)\s*==/g)) {
+    proofHoles.push(`axiom:${m[1]}`);
+  }
+  for (const m of clean.matchAll(/\bBY\s+FALSE\b/gi)) {
+    proofHoles.push('BY FALSE');
+  }
+
   const statesMap = new Map();
   const setMatch = clean.match(/(?:States?|state\s*\\in)\s*(?:==|=)?\s*\{([^}]+)\}/i);
   if (setMatch) {
@@ -182,7 +282,7 @@ function parseModelInput(filePath, rawContent) {
     initial: states[0]?.id || null,
     states,
     transitions,
-    proof_holes: [],
+    proof_holes: proofHoles,
     runtime_replayed: false,
   };
 }
@@ -404,12 +504,26 @@ export function checkStatechartPreservation({
         });
       }
     }
-  } else if (parsedModel.proof_holes.length > 0) {
-    // Even without an external Mermaid file, unproved sorry/admit/axiom holes forbid PASS (E31)
-    preservationViolations.push({
+  }
+
+  const reachableSet = new Set(analysis.reachable);
+  const reachableInvariantViolations = analysis.invariantViolations.filter(
+    (id) => !parsedModel.initial || reachableSet.has(id),
+  );
+  const soundnessViolations = [];
+  if (parsedModel.proof_holes.length > 0) {
+    // Unproved sorry/admit/axiom/TLA+ proof holes ALWAYS fail soundness, even if documented in Mermaid (E31)
+    soundnessViolations.push({
       code: 'UNPROVED_PROOF_HOLE',
       holes: parsedModel.proof_holes,
       message: `Model contains unproved proof holes [${parsedModel.proof_holes.join(', ')}]`,
+    });
+  }
+  for (const badId of reachableInvariantViolations) {
+    soundnessViolations.push({
+      code: 'REACHABLE_INVARIANT_VIOLATION',
+      state: badId,
+      message: `Model has reachable invariant violation state "${badId}"`,
     });
   }
 
@@ -482,18 +596,63 @@ export function checkStatechartPreservation({
     }
   }
 
-  if (preservationViolations.length > 0) {
+  const diagramPreserved = preservationViolations.length === 0;
+  const modelSound = soundnessViolations.length === 0;
+  const diagramFidelity = diagramPreserved ? 'PRESERVED' : 'PRESERVATION_VIOLATION';
+  const soundnessVerdict = modelSound ? 'SOUND' : 'UNSOUND';
+
+  if (!diagramPreserved) {
     return {
       ok: false,
       verdict: 'PRESERVATION_VIOLATION',
       exitCode: 2,
+      ...(dryRun && emitMermaidPath ? { dry_run: true, would_write: path.resolve(emitMermaidPath) } : {}),
+      ...(savedMermaid ? { emitted_mermaid: savedMermaid } : {}),
       format: parsedModel.format,
+      state_count: parsedModel.states.length,
+      transition_count: parsedModel.transitions.length,
+      diagram_fidelity: diagramFidelity,
+      diagram_preserved: false,
+      soundness_verdict: soundnessVerdict,
+      model_sound: modelSound,
       proof_holes: parsedModel.proof_holes,
       deadlocks: analysis.deadlocks,
       invariant_violations: analysis.invariantViolations,
+      reachable_invariant_violations: reachableInvariantViolations,
       counterexamples: analysis.counterexamples,
       runtime_replay_required: analysis.counterexamples.length > 0,
-      violations: preservationViolations,
+      runtime_replayed: runtimeReplayed,
+      preservation_violations: preservationViolations,
+      soundness_violations: soundnessViolations,
+      violations: [...preservationViolations, ...soundnessViolations],
+      mermaid: generatedMermaid,
+    };
+  }
+
+  if (!modelSound) {
+    return {
+      ok: false,
+      verdict: 'FAIL',
+      exitCode: 1,
+      ...(dryRun && emitMermaidPath ? { dry_run: true, would_write: path.resolve(emitMermaidPath) } : {}),
+      ...(savedMermaid ? { emitted_mermaid: savedMermaid } : {}),
+      format: parsedModel.format,
+      state_count: parsedModel.states.length,
+      transition_count: parsedModel.transitions.length,
+      diagram_fidelity: diagramFidelity,
+      diagram_preserved: true,
+      soundness_verdict: soundnessVerdict,
+      model_sound: false,
+      proof_holes: parsedModel.proof_holes,
+      deadlocks: analysis.deadlocks,
+      invariant_violations: analysis.invariantViolations,
+      reachable_invariant_violations: reachableInvariantViolations,
+      counterexamples: analysis.counterexamples,
+      runtime_replay_required: analysis.counterexamples.length > 0,
+      runtime_replayed: runtimeReplayed,
+      preservation_violations: [],
+      soundness_violations: soundnessViolations,
+      violations: soundnessViolations,
       mermaid: generatedMermaid,
     };
   }
@@ -507,12 +666,19 @@ export function checkStatechartPreservation({
     format: parsedModel.format,
     state_count: parsedModel.states.length,
     transition_count: parsedModel.transitions.length,
+    diagram_fidelity: diagramFidelity,
+    diagram_preserved: true,
+    soundness_verdict: soundnessVerdict,
+    model_sound: true,
     proof_holes: parsedModel.proof_holes,
     deadlocks: analysis.deadlocks,
     invariant_violations: analysis.invariantViolations,
+    reachable_invariant_violations: reachableInvariantViolations,
     counterexamples: analysis.counterexamples,
     runtime_replay_required: analysis.counterexamples.length > 0,
     runtime_replayed: runtimeReplayed,
+    preservation_violations: [],
+    soundness_violations: [],
     violations: [],
     mermaid: generatedMermaid,
   };
