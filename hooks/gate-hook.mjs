@@ -39,6 +39,25 @@ function normPathKey(p) {
   return process.platform === 'win32' ? canonical.toLowerCase() : canonical;
 }
 
+function formatNodeCliCommand(cliPath) {
+  const clean = String(cliPath || '').trim();
+  if (!clean) return 'node bin/sp.mjs';
+  if (/^node(?:\.exe)?\s+/i.test(clean)) return clean;
+  const normalized = clean.replace(/\\/g, '/');
+  return /\s/.test(normalized) ? `node "${normalized}"` : `node ${normalized}`;
+}
+
+export function resolveSpCliCommand(repoRoot = null, env = process.env) {
+  const envCli = typeof env?.STACKPOWERS_CLI === 'string' ? env.STACKPOWERS_CLI.trim() : '';
+  if (envCli) return formatNodeCliCommand(envCli);
+  const baseDir = repoRoot ? path.resolve(repoRoot) : process.cwd();
+  const localBin = path.join(baseDir, 'bin', 'sp.mjs');
+  if (fs.existsSync(localBin) && normPathKey(localBin) === normPathKey(PLUGIN_SP_BIN)) {
+    return 'node bin/sp.mjs';
+  }
+  return formatNodeCliCommand(PLUGIN_SP_BIN);
+}
+
 const NON_CONTINUABLE_STOP_REASONS = new Set([
   'ERROR',
   'USER_CANCELED',
@@ -1431,7 +1450,7 @@ export async function evaluateGateHook({
     // An explicit host context is a ceiling; the CLI launch directory is only a fallback.
     const effectiveCwd = eventCwd || path.resolve(cwd || absoluteToolCwd || process.cwd());
     const ambiguous = !eventCwd && !absoluteToolCwd && Array.isArray(input?.workspacePaths) && input.workspacePaths.length > 1;
-    return await evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, tool, ambiguous });
+    return await evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, tool, ambiguous, env });
   } catch {
     // OpenCode calls the evaluator directly; CLI hosts need the same safe verdict.
     return formatHookVerdict({
@@ -1441,7 +1460,7 @@ export async function evaluateGateHook({
   }
 }
 
-async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, tool, ambiguous }) {
+async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, tool, ambiguous, env = process.env }) {
   const allowPayload = formatAllowVerdict(host, eventName);
   const baseContractHit = loadActiveContract(findContractRepoRoot(effectiveCwd));
   const invalidInput = (policy = baseContractHit) => {
@@ -1616,11 +1635,12 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
 
         const receiptPath = findLatestReceiptPath(repoRoot);
         if (!receiptPath) {
+          const spCli = resolveSpCliCommand(repoRoot, env);
           return formatHookVerdict({
             host,
             eventName,
             mode,
-            reason: `E07/E31: Missing evidence receipt for active contract "${contract.id}". Run "node bin/sp.mjs verify run --contract .stackpowers/contract.json --out .stackpowers/receipt.json --json" before ${isMergeCmd ? 'merging' : 'pushing'}.`,
+            reason: `E07/E31: Missing evidence receipt for active contract "${contract.id}". Run "${spCli} verify run --contract .stackpowers/contract.json --out .stackpowers/receipt.json --json" before ${isMergeCmd ? 'merging' : 'pushing'}.`,
           });
         }
 
@@ -1644,11 +1664,12 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
         });
         if (gateRes.verdict !== 'PASS') {
           const codes = (gateRes.violations || []).map((v) => v.code).join(', ') || gateRes.verdict;
+          const spCli = resolveSpCliCommand(repoRoot, env);
           return formatHookVerdict({
             host,
             eventName,
             mode,
-            reason: `Gate evaluation ${gateRes.verdict} (${codes}) on active contract "${contract.id}". Re-verify current HEAD via "node bin/sp.mjs gate evaluate --contract .stackpowers/contract.json --receipt ${path.relative(repoRoot, receiptPath).replace(/\\/g, '/')} --repo . --json".`,
+            reason: `Gate evaluation ${gateRes.verdict} (${codes}) on active contract "${contract.id}". Re-verify current HEAD via "${spCli} gate evaluate --contract .stackpowers/contract.json --receipt ${path.relative(repoRoot, receiptPath).replace(/\\/g, '/')} --repo . --json".`,
           });
         }
       }
@@ -1686,11 +1707,12 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
 
     const receiptPath = findLatestReceiptPath(repoRoot);
     if (!receiptPath) {
+      const spCli = resolveSpCliCommand(repoRoot, env);
       return formatHookVerdict({
         host,
         eventName,
         mode,
-        reason: `Active contract "${contract.id}" (endpoint=${contract.endpoint}) has no evidence receipt. Run "node bin/sp.mjs verify run --contract .stackpowers/contract.json --out .stackpowers/receipt.json --json" or record an honest BLOCKED receipt before stopping.`,
+        reason: `Active contract "${contract.id}" (endpoint=${contract.endpoint}) has no evidence receipt. Run "${spCli} verify run --contract .stackpowers/contract.json --out .stackpowers/receipt.json --json" or record an honest BLOCKED receipt before stopping.`,
       });
     }
 
