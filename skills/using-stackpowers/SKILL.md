@@ -20,7 +20,7 @@ Route natural-language engineering requests to the smallest sufficient route, pr
 4. **Select** initial route (1 of 11), rigor mode (1 of 5), and proof requirements.
 5. **Clarify or bound** if ambiguity materially blocks progress (e.g., `"fast"` without workload or baseline -> clarify or measure baseline; never invent an SLA).
 6. **Load** methods and references progressively for the active decision only.
-7. **Execute** a verifiable slice, preferring deterministic T0 tools (`sp`, test runners, git SHA) for mechanical checks.
+7. **Execute** a verifiable slice, preferring deterministic T0 tools (`sp` or `node "$STACKPOWERS_CLI"`, test runners, git SHA) for mechanical checks.
 8. **React** to new evidence by routing to targeted investigation, repair, replan, or verifier maintenance (after 2 same-premise failures at the same gate -> `attack-the-premise`).
 9. **Accept** only when applicable gates hold on the current artifact (`INCONCLUSIVE` / `BLOCKED` != `PASS`, fresh SHA/contract/verifier, no self-approved test weakening).
 10. **Stop** at the authorized endpoint; report remaining gaps, deferred findings, and unsupported host capabilities honestly.

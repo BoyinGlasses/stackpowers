@@ -29,5 +29,5 @@ Keep the feature goal fixed; let observed context change the proof:
 
 ## Ambiguity & Missing Telemetry (`E18`, `E10`)
 - When a prompt asks to "make it fast" or "optimize" without a workload or target metric, do NOT invent an SLA or claim PASS. Clarify the target or measure a reproducible baseline first.
-- Use `node bin/sp.mjs route-preflight --prompt "<text>" [--repo <dir>] --json` to inspect recommendations. Validate them against the original instruction and active contract before acting; a keyword or repository signal cannot grant authority.
+- Use `sp route-preflight --prompt "<text>" [--repo <dir>] --json` to inspect recommendations. Validate them against the original instruction and active contract before acting; a keyword or repository signal cannot grant authority.
 - When host capabilities (subagents, model selection, forge CLI, wakeups) are unavailable locally, degrade honestly or report `BLOCKED` instead of simulating missing capabilities.
