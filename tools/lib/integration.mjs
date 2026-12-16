@@ -3,6 +3,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { checkFreshness, resolveContractOwner, resolveContractOwners, resolveGitHead, validateReceipt } from './evidence.mjs';
 import { canonicalTrunkRef, inspectBaseInputs, normalizeWorktreeKey } from './task-graph.mjs';
+import { resolveDirectExecutableFromShim } from './trigger-lint.mjs';
 
 import { ENDPOINT_ORDER, endpointRank, resolveAuthority } from './authority.mjs';
 export { ENDPOINT_ORDER, endpointRank, resolveAuthority, resolveAllowedEndpoint } from './authority.mjs';
@@ -289,6 +290,54 @@ function retryAttempt(item, runUrl, urlAttempt) {
     ? attempt : NaN;
 }
 
+function resolveGhCommand(bin) {
+  if (process.platform !== 'win32') {
+    return { command: bin, prefixArgs: [] };
+  }
+  const isWinCmd = /\.(cmd|bat)$/i.test(bin);
+  if (!isWinCmd) {
+    return { command: bin, prefixArgs: [] };
+  }
+  const direct = resolveDirectExecutableFromShim(bin);
+  if (direct) {
+    return { command: direct.command, prefixArgs: direct.prefixArgs };
+  }
+  try {
+    const resolved = path.resolve(bin);
+    if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
+      const raw = fs.readFileSync(resolved, 'utf8');
+      const shimDir = path.dirname(resolved);
+      const expand = (s) =>
+        s.replace(/%~dp0\\?/gi, `${shimDir}${path.sep}`).replace(/%dp0%\\?/gi, `${shimDir}${path.sep}`);
+      const exeAndScript = raw.match(
+        /(?:"([^"\r\n]+\.exe)"|([^\s"\r\n]+\.exe))\s+"([^"\r\n]+\.(?:m?js|cjs))"\s+%\*/i,
+      );
+      if (exeAndScript) {
+        const exeAbs = path.resolve(shimDir, expand(exeAndScript[1] || exeAndScript[2]));
+        const scriptAbs = path.resolve(shimDir, expand(exeAndScript[3]));
+        if (
+          fs.existsSync(exeAbs) &&
+          fs.statSync(exeAbs).isFile() &&
+          fs.existsSync(scriptAbs) &&
+          fs.statSync(scriptAbs).isFile()
+        ) {
+          return { command: exeAbs, prefixArgs: [scriptAbs] };
+        }
+      }
+      const bareExe = raw.match(/(?:^|\r?\n)\s*(?:@?call\s+)?([^\s"\r\n]+\.exe)\s+%\*/i);
+      if (bareExe) {
+        const exeAbs = path.resolve(shimDir, expand(bareExe[1]));
+        if (fs.existsSync(exeAbs) && fs.statSync(exeAbs).isFile()) {
+          return { command: exeAbs, prefixArgs: [] };
+        }
+      }
+    }
+  } catch {
+    // Fall back to cmd.exe only for pure batch scripts without a wrapped executable
+  }
+  return { command: 'cmd.exe', prefixArgs: ['/d', '/c', bin] };
+}
+
 export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
   if (!isNonEmptyString(String(prRef ?? ''))) {
     return { ok: false, blocked: true, error: 'Missing --pr <number|url> reference' };
@@ -301,10 +350,10 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
   const cwd = repoDir && fs.existsSync(repoDir) ? path.resolve(repoDir) : process.cwd();
   const target = String(prRef).trim();
 
-  const isWinCmd = process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin);
+  const ghInv = resolveGhCommand(bin);
   const execGh = (ghArgs) => {
-    const exe = isWinCmd ? 'cmd.exe' : bin;
-    const args = isWinCmd ? ['/d', '/c', bin, ...ghArgs] : ghArgs;
+    const exe = ghInv.command;
+    const args = [...ghInv.prefixArgs, ...ghArgs];
     try {
       const stdout = execFileSync(exe, args, {
         cwd,
