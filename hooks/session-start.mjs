@@ -50,7 +50,9 @@ export function detectHost(argv = process.argv, env = process.env) {
 }
 
 export function buildBootstrapText(pluginRoot = DEFAULT_PLUGIN_ROOT) {
-  const skillPath = path.join(pluginRoot, 'skills', 'using-stackpowers', 'SKILL.md');
+  const resolvedRoot = path.resolve(pluginRoot);
+  const cliPath = path.join(resolvedRoot, 'bin', 'sp.mjs');
+  const skillPath = path.join(resolvedRoot, 'skills', 'using-stackpowers', 'SKILL.md');
   let body = 'Entrypoint skill skills/using-stackpowers/SKILL.md is unavailable.';
   if (fs.existsSync(skillPath)) {
     body = stripFrontmatter(fs.readFileSync(skillPath, 'utf8'));
@@ -59,6 +61,9 @@ export function buildBootstrapText(pluginRoot = DEFAULT_PLUGIN_ROOT) {
   return [
     '<EXTREMELY_IMPORTANT>',
     'You have Stackpowers.',
+    '',
+    `STACKPOWERS_CLI=${cliPath}`,
+    `When invoking the Stackpowers CLI from any external repository, run \`node "${cliPath}" <command> ...\` instead of relative \`node bin/sp.mjs\`.`,
     '',
     'Below is your `using-stackpowers` adaptive entrypoint. Load references and capabilities on demand for the active route and rigor mode:',
     '',
