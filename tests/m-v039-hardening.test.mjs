@@ -156,6 +156,7 @@ test('HIGH-2 & MEDIUM-1: evaluateGate and DAG wave merge block node owner self-a
   const contract = buildContractFixture({
     id: 'dag-merge-e05-wt',
     endpoint: 'merged',
+    scope: { rule: 'slice and verifier', allowed_paths: ['src/**', 'verify/**'], forbidden_writes: false },
     authority: { allow_write: true, allow_merge: true, allow_deploy: false, allow_gate_change: false, owner: 'orchestrator' },
     verification: { strategy: 'cli', driver: 'node verify/slice.mjs', independent_required: true },
   });
@@ -551,40 +552,75 @@ test('LOW-1, LOW-2, LOW-7, LOW-9: ketchup goal/authority, garden --since validat
   assert.match(cpBrief.brief, /Ship clean CSV parser/);
 
   // String authority "merged" with endpoint "merged" IS merge-authorized (no false merge sign-off door)
-  writeJson(
-    path.join(dir, '.stackpowers', 'contract.json'),
-    buildContractFixture({ id: 'str-merge', endpoint: 'merged', authority: 'merged' }),
-  );
+  fs.mkdirSync(path.join(dir, '.stackpowers', 'runs'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'verify.mjs'), 'process.exit(0);\n', 'utf8');
+  fs.writeFileSync(path.join(dir, '.stackpowers', 'runs', 'verify.log'), 'PASS\n', 'utf8');
+  const strMergeContract = buildContractFixture({
+    id: 'str-merge',
+    endpoint: 'merged',
+    authority: 'merged',
+    verification: { strategy: 'cli', driver: 'node verify.mjs', independent_required: false },
+  });
+  writeJson(path.join(dir, '.stackpowers', 'contract.json'), strMergeContract);
   const rcpt = createReceipt({
     contractId: 'str-merge',
     contractRevision: 1,
+    contractIntentDigest: strMergeContract.intent_digest,
     artifactKind: 'working-tree',
     artifactIdentity: 'working-tree',
-    verifierId: 'v1',
-    verifierRevision: 'sha256:0',
+    repoDir: dir,
+    verifierId: 'verify.mjs',
+    verifierPath: path.join(dir, 'verify.mjs'),
     scenario: 'ok',
+    properties: ['ok'],
     command: 'node verify.mjs',
     exitStatus: 0,
     expected: 'ok',
     observed: 'ok',
-    artifacts: [],
+    artifacts: ['.stackpowers/runs/verify.log'],
     verdict: 'PASS',
     actor: 'rev',
   });
   writeJson(path.join(dir, '.stackpowers', 'receipt.json'), rcpt);
   const strMergeBrief = generateKetchupBrief({ repoDir: dir });
+  assert.equal(strMergeBrief.verdict, 'PASS');
   assert.equal(strMergeBrief.one_way_doors.length, 0, JSON.stringify(strMergeBrief.one_way_doors));
 
-  // Object authority with allow_merge:true but endpoint:'merge-ready' is NOT merge-authorized -> must flag sign-off
-  writeJson(
-    path.join(dir, '.stackpowers', 'contract.json'),
-    buildContractFixture({
-      id: 'cap-merge',
-      endpoint: 'merge-ready',
-      authority: { allow_write: true, allow_merge: true, allow_deploy: false, allow_gate_change: false, owner: 'dev' },
-    }),
-  );
+  // Object authority with allow_merge:true but endpoint:'merge-ready' is NOT merge-authorized -> must flag sign-off once receipt matches
+  const capMergeContract = buildContractFixture({
+    id: 'cap-merge',
+    endpoint: 'merge-ready',
+    authority: { allow_write: true, allow_merge: true, allow_deploy: false, allow_gate_change: false, owner: 'dev' },
+    verification: { strategy: 'cli', driver: 'node verify.mjs', independent_required: false },
+  });
+  writeJson(path.join(dir, '.stackpowers', 'contract.json'), capMergeContract);
+  // Stale receipt for str-merge must report STALE and NEVER claim merge sign-off
+  const staleCapBrief = generateKetchupBrief({ repoDir: dir });
+  assert.equal(staleCapBrief.verdict, 'STALE');
+  assert.equal(staleCapBrief.one_way_doors.some((d) => /merge sign-off/i.test(d)), false);
+
+  const capRcpt = createReceipt({
+    contractId: 'cap-merge',
+    contractRevision: 1,
+    contractIntentDigest: capMergeContract.intent_digest,
+    artifactKind: 'working-tree',
+    artifactIdentity: 'working-tree',
+    repoDir: dir,
+    verifierId: 'verify.mjs',
+    verifierPath: path.join(dir, 'verify.mjs'),
+    scenario: 'ok',
+    properties: ['ok'],
+    command: 'node verify.mjs',
+    exitStatus: 0,
+    expected: 'ok',
+    observed: 'ok',
+    artifacts: ['.stackpowers/runs/verify.log'],
+    verdict: 'PASS',
+    actor: 'rev',
+  });
+  writeJson(path.join(dir, '.stackpowers', 'receipt.json'), capRcpt);
   const cappedBrief = generateKetchupBrief({ repoDir: dir });
+  assert.equal(cappedBrief.verdict, 'PASS');
   assert.ok(cappedBrief.one_way_doors.some((d) => /merge sign-off/i.test(d)), JSON.stringify(cappedBrief.one_way_doors));
 
   // LOW-2: garden rejects dash-prefixed --since refs
@@ -616,8 +652,30 @@ test('LOW-1, LOW-2, LOW-7, LOW-9: ketchup goal/authority, garden --since validat
     assert.ok(nodeProps[field], `task-graph.schema.json missing node property: ${field}`);
   }
 
-  // LOW-9: ablate-prose reports 0 ablation candidates
+  // LOW-9: ablate-prose scans all 7 knowledge dirs and catches packed/oversized prose honestly
   const ablate = runSp(['eval', 'ablate-prose', '--json'], { cwd: REPO_ROOT });
   assert.equal(ablate.status, 0);
-  assert.equal(ablate.json?.ablation_candidates_count, 0, JSON.stringify(ablate.json?.ablation_candidates));
+  assert.deepEqual(ablate.json?.scanned_directories, [
+    'rules',
+    'skills',
+    'playbooks',
+    'principles',
+    'lenses',
+    'roles',
+    'integrations',
+  ]);
+  assert.ok(
+    ablate.json?.ablation_candidates_count > 0,
+    `Expected real packed/oversized prose candidates > 0, got ${ablate.json?.ablation_candidates_count}`,
+  );
+  assert.ok(
+    ablate.json?.ablation_candidates.every(
+      (c) =>
+        c.lines > 75 ||
+        c.estimated_tokens > 1200 ||
+        c.bytes > 4800 ||
+        c.max_line_length > 300 ||
+        (c.t0_overlaps || []).length >= 3,
+    ),
+  );
 });
