@@ -12,7 +12,7 @@
 
 | Area | Cursor (`cursor`) Status | Honest `E10` Behavior |
 |---|---|---|
-| **1. Discovery / Activation (`discovery`)** | `unsupported` / `unverified` | No Cursor plugin manifest packaged. |
+| **1. Discovery / Activation (`discovery`)** | `unverified-live` (`static-packaged`; live runtime `unsupported`) | Static `hosts/cursor` bundle packages `.cursor-plugin/plugin.json` and single-frontmatter `.cursor/rules/stackpowers.mdc` (`alwaysApply: true`), but live Cursor discovery remains `unverified-live` / `unsupported`. |
 | **2. Agent Launch / Messaging (`launch`)** | `unsupported` / `unverified` | `subagents_via_sp_cli: false`; no Cursor runtime available. |
 | **3. Model / Reasoning & Telemetry (`model`)** | `unsupported` / `unverified` | `sp budget route --step-type <tool|semantic> --host cursor --json` exits `2` (`status: "BLOCKED"`, `unsupported: true`, `tier: null`); telemetry stays `"unavailable"`. |
 | **4. Isolation & Git Worktree (`worktree`)** | `unsupported` / `unverified` | Not tested on Cursor. |
