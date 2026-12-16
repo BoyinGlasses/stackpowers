@@ -16,10 +16,12 @@ node bin/sp.mjs <command> [subcommand] [--json] [options]
 
 Pass `--json` (before or after the command/subcommand; boolean flags never consume positional tokens) for structured machine output with explicit file paths and diagnostic codes.
 
-## Command Groups (18)
+## Command Groups (20)
 
 | Command | Subcommands & Key Flags | Purpose | Backing Module |
 |---|---|---|---|
+| `init` | `[--repo <dir>] [--dry-run] [--json]` | Initialize `.stackpowers/` in a target repository, idempotently append `.stackpowers/runs/` to `.gitignore`, detect JS/TS/Python/Go/Rust stacks, and print resolved `STACKPOWERS_CLI` path. | [sp.mjs](../bin/sp.mjs) |
+| `doctor` | `[--repo <dir>] [--json]` | Run unified environment health checks: Node.js version (`>=20`), git availability, resolved CLI path, detected hosts & dispatch capabilities, and plugin hook status. | [sp.mjs](../bin/sp.mjs) |
 | `validate` | `[--root <dir>] [--strict] [--json]` | Validate unified or single-host manifests (`claude`, `agy`, `codex`, `opencode`, `cursor`), release version consistency with `package.json`, 2-key `SKILL.md` frontmatter, bundle relative markdown links (`E23`), `node`-only hooks, schemas, templates, trigger overlap (`E22`), and `registry/capabilities.json`. | [manifest-validator.mjs](../tools/lib/manifest-validator.mjs) |
 | `route-preflight` | `--prompt <text> [--repo <dir>] [--root <dir>] [--host <name>] [--json]` | Run deterministic lexical trigger lint, route/rigor/endpoint classification (including read-only `endpoint: "plan"` and Vietnamese keywords), ambiguity flags (`E18`), and host capability probes (`E10`). | [trigger-lint.mjs](../tools/lib/trigger-lint.mjs) |
 | `contract` | `init --prompt <text> [--repo <dir>] [--id <id>] [--owner <name>] [--host <name>] [--out <path>] [--dry-run] [--json]` | Preview task permissions or create a new contract. An existing contract is never replaced. | [contract-init.mjs](../tools/lib/contract-init.mjs) |
