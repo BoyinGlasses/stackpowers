@@ -430,6 +430,42 @@ export function copyFileAtomicExclSync(fromPath, toPath, { onTempWritten = null 
   return { path: absTo, created };
 }
 
+function loadJsonForAtomicUpdate(absPath, { expectedRevision, revisionField, createIfMissing, defaultValue }) {
+  let current;
+  if (fs.existsSync(absPath)) {
+    const raw = fs.readFileSync(absPath, 'utf8');
+    current = JSON.parse(raw);
+  } else if (createIfMissing) {
+    current = defaultValue !== null ? JSON.parse(JSON.stringify(defaultValue)) : {};
+  } else {
+    const err = new Error(`File not found: ${absPath}`);
+    err.code = 'ENOENT';
+    throw err;
+  }
+
+  const currentRev = Number.isInteger(current?.[revisionField]) ? current[revisionField] : 0;
+  if (expectedRevision !== null && expectedRevision !== undefined && Number(expectedRevision) !== currentRev) {
+    const err = new Error(
+      `Revision conflict on ${path.basename(absPath)}: expected ${revisionField}=${expectedRevision}, found ${currentRev}`,
+    );
+    err.code = 'REVISION_CONFLICT';
+    err.expectedRevision = Number(expectedRevision);
+    err.actualRevision = currentRev;
+    throw err;
+  }
+
+  return { current, currentRev };
+}
+
+function finalizeJsonAtomicUpdate(absPath, current, mutated, currentRev, revisionField) {
+  const next = mutated === undefined ? current : mutated;
+  if (next && typeof next === 'object' && !Array.isArray(next) && revisionField) {
+    next[revisionField] = currentRev + 1;
+  }
+  writeJsonAtomicSync(absPath, next);
+  return next;
+}
+
 export function updateJsonAtomicSync(
   filePath,
   mutator,
@@ -449,36 +485,46 @@ export function updateJsonAtomicSync(
   return withFileLockSync(
     effectiveLock,
     () => {
-      let current;
-      if (fs.existsSync(absPath)) {
-        const raw = fs.readFileSync(absPath, 'utf8');
-        current = JSON.parse(raw);
-      } else if (createIfMissing) {
-        current = defaultValue !== null ? JSON.parse(JSON.stringify(defaultValue)) : {};
-      } else {
-        const err = new Error(`File not found: ${absPath}`);
-        err.code = 'ENOENT';
-        throw err;
-      }
-
-      const currentRev = Number.isInteger(current?.[revisionField]) ? current[revisionField] : 0;
-      if (expectedRevision !== null && expectedRevision !== undefined && Number(expectedRevision) !== currentRev) {
-        const err = new Error(
-          `Revision conflict on ${path.basename(absPath)}: expected ${revisionField}=${expectedRevision}, found ${currentRev}`,
-        );
-        err.code = 'REVISION_CONFLICT';
-        err.expectedRevision = Number(expectedRevision);
-        err.actualRevision = currentRev;
-        throw err;
-      }
-
+      const { current, currentRev } = loadJsonForAtomicUpdate(absPath, {
+        expectedRevision,
+        revisionField,
+        createIfMissing,
+        defaultValue,
+      });
       const mutated = mutator(current);
-      const next = mutated === undefined ? current : mutated;
-      if (next && typeof next === 'object' && !Array.isArray(next) && revisionField) {
-        next[revisionField] = currentRev + 1;
-      }
-      writeJsonAtomicSync(absPath, next);
-      return next;
+      return finalizeJsonAtomicUpdate(absPath, current, mutated, currentRev, revisionField);
+    },
+    { leaseMs, timeoutMs },
+  );
+}
+
+export async function updateJsonAtomic(
+  filePath,
+  mutator,
+  {
+    expectedRevision = null,
+    revisionField = 'graph_revision',
+    lockPath = null,
+    leaseMs = 30_000,
+    timeoutMs = 15_000,
+    createIfMissing = false,
+    defaultValue = null,
+  } = {},
+) {
+  const absPath = path.resolve(filePath);
+  const effectiveLock = lockPath || `${absPath}.lock`;
+
+  return withFileLock(
+    effectiveLock,
+    async () => {
+      const { current, currentRev } = loadJsonForAtomicUpdate(absPath, {
+        expectedRevision,
+        revisionField,
+        createIfMissing,
+        defaultValue,
+      });
+      const mutated = await mutator(current);
+      return finalizeJsonAtomicUpdate(absPath, current, mutated, currentRev, revisionField);
     },
     { leaseMs, timeoutMs },
   );
@@ -515,6 +561,63 @@ export function readNdjsonSafe(filePath) {
   return { records, corruptLines, lastSeq };
 }
 
+function appendNdjsonLockedBody(absPath, record, { assignSeq, sanitize }) {
+  fs.mkdirSync(path.dirname(absPath), { recursive: true });
+  let lastSeq = 0;
+
+  if (fs.existsSync(absPath)) {
+    const raw = fs.readFileSync(absPath, 'utf8');
+    const endsWithNewline = raw.length === 0 || raw.endsWith('\n');
+    const rawLines = raw.split('\n');
+    const validLines = [];
+    let hadCorruptTail = false;
+
+    for (let i = 0; i < rawLines.length; i++) {
+      const line = rawLines[i].replace(/\r$/, '');
+      const isLast = i === rawLines.length - 1;
+      if (line.trim() === '') continue;
+      try {
+        const parsed = JSON.parse(line);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          validLines.push(line);
+          if (Number.isInteger(parsed.seq) && parsed.seq > lastSeq) {
+            lastSeq = parsed.seq;
+          }
+        } else if (isLast) {
+          hadCorruptTail = true;
+        }
+      } catch {
+        if (isLast) {
+          hadCorruptTail = true;
+        }
+      }
+    }
+
+    if (hadCorruptTail || !endsWithNewline) {
+      const repaired = validLines.length > 0 ? `${validLines.join('\n')}\n` : '';
+      writeFileAtomicSync(absPath, repaired);
+    }
+  }
+
+  const baseRecord = sanitize ? sanitizeObjectSecrets(record) : { ...record };
+  const finalRecord = {
+    ...(assignSeq ? { seq: lastSeq + 1 } : {}),
+    ts: baseRecord.ts || new Date().toISOString(),
+    ...baseRecord,
+    ...(assignSeq ? { seq: lastSeq + 1 } : {}),
+  };
+
+  const line = `${JSON.stringify(finalRecord)}\n`;
+  const fd = fs.openSync(absPath, 'a', 0o600);
+  try {
+    fs.writeSync(fd, line, null, 'utf8');
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  return finalRecord;
+}
+
 export function appendNdjsonAtomicSync(
   filePath,
   record,
@@ -525,62 +628,22 @@ export function appendNdjsonAtomicSync(
 
   return withFileLockSync(
     effectiveLock,
-    () => {
-      fs.mkdirSync(path.dirname(absPath), { recursive: true });
-      let lastSeq = 0;
+    () => appendNdjsonLockedBody(absPath, record, { assignSeq, sanitize }),
+    { leaseMs, timeoutMs },
+  );
+}
 
-      if (fs.existsSync(absPath)) {
-        const raw = fs.readFileSync(absPath, 'utf8');
-        const endsWithNewline = raw.length === 0 || raw.endsWith('\n');
-        const rawLines = raw.split('\n');
-        const validLines = [];
-        let hadCorruptTail = false;
+export async function appendNdjsonAtomic(
+  filePath,
+  record,
+  { lockPath = null, assignSeq = true, sanitize = true, leaseMs = 30_000, timeoutMs = 15_000 } = {},
+) {
+  const absPath = path.resolve(filePath);
+  const effectiveLock = lockPath || `${absPath}.lock`;
 
-        for (let i = 0; i < rawLines.length; i++) {
-          const line = rawLines[i].replace(/\r$/, '');
-          const isLast = i === rawLines.length - 1;
-          if (line.trim() === '') continue;
-          try {
-            const parsed = JSON.parse(line);
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-              validLines.push(line);
-              if (Number.isInteger(parsed.seq) && parsed.seq > lastSeq) {
-                lastSeq = parsed.seq;
-              }
-            } else if (isLast) {
-              hadCorruptTail = true;
-            }
-          } catch {
-            if (isLast) {
-              hadCorruptTail = true;
-            }
-          }
-        }
-
-        if (hadCorruptTail || !endsWithNewline) {
-          const repaired = validLines.length > 0 ? `${validLines.join('\n')}\n` : '';
-          writeFileAtomicSync(absPath, repaired);
-        }
-      }
-
-      const baseRecord = sanitize ? sanitizeObjectSecrets(record) : { ...record };
-      const finalRecord = {
-        ...(assignSeq ? { seq: lastSeq + 1 } : {}),
-        ts: baseRecord.ts || new Date().toISOString(),
-        ...baseRecord,
-        ...(assignSeq ? { seq: lastSeq + 1 } : {}),
-      };
-
-      const line = `${JSON.stringify(finalRecord)}\n`;
-      const fd = fs.openSync(absPath, 'a', 0o600);
-      try {
-        fs.writeSync(fd, line, null, 'utf8');
-        fs.fsyncSync(fd);
-      } finally {
-        fs.closeSync(fd);
-      }
-      return finalRecord;
-    },
+  return withFileLock(
+    effectiveLock,
+    () => appendNdjsonLockedBody(absPath, record, { assignSeq, sanitize }),
     { leaseMs, timeoutMs },
   );
 }
