@@ -101,6 +101,9 @@ const LEAN_BUILTIN_TYPES = new Set([
   'Sum',
   'True',
   'False',
+  'true',
+  'false',
+  '_',
   'ByteArray',
   'Subarray',
 ]);
@@ -197,7 +200,7 @@ function parseModelInput(filePath, rawContent) {
       if (!codeLine.trim()) continue;
 
       // Match-arm transitions: `| State.Idle => State.Active` or `| .Idle => .Active` or `| Idle => Active`
-      const armMatch = codeLine.match(/\|\s*(?:[A-Za-z0-9_']*\.)?([A-Za-z0-9_']+)\b[^=\r\n]*=>\s*(?:[A-Za-z0-9_']*\.)?([A-Za-z0-9_']+)/);
+      const armMatch = codeLine.match(/\|\s*(?:[A-Za-z0-9_']*\.)?([A-Za-z][A-Za-z0-9_']*)\b[^=\r\n]*=>\s*(?:[A-Za-z0-9_']*\.)?([A-Za-z][A-Za-z0-9_']*)/);
       if (armMatch) {
         const from = armMatch[1];
         const to = armMatch[2];
@@ -207,10 +210,13 @@ function parseModelInput(filePath, rawContent) {
         }
       }
 
-      // Only accept explicit non-type transitions: `=>` (anywhere) or `->`/`→` strictly between declared inductive states
+      // Skip lambda expressions (`fun x => body`) and type annotations (`: A -> B`)
+      if (/\bfun\b[^=\r\n]*=>/.test(codeLine)) continue;
+
+      // Only accept explicit non-type transitions: `=>` (non-lambda) or `->`/`→` strictly between declared inductive states
       // and never inside `: ...` type annotations.
       const beforeTypeColon = codeLine.includes(':') ? codeLine.slice(0, codeLine.indexOf(':')) : codeLine;
-      for (const m of beforeTypeColon.matchAll(/(?:[A-Za-z0-9_']*\.)?([A-Za-z0-9_']+)\s*(=>|→|->)\s*(?:[A-Za-z0-9_']*\.)?([A-Za-z0-9_']+)/g)) {
+      for (const m of beforeTypeColon.matchAll(/(?:[A-Za-z0-9_']*\.)?([A-Za-z][A-Za-z0-9_']*)\s*(=>|→|->)\s*(?:[A-Za-z0-9_']*\.)?([A-Za-z][A-Za-z0-9_']*)/g)) {
         const from = m[1];
         const arrow = m[2];
         const to = m[3];
