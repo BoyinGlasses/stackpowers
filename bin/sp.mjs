@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { validateBundle } from '../tools/lib/manifest-validator.mjs';
-import { detectHostCapabilities, routePreflight } from '../tools/lib/trigger-lint.mjs';
+import { routePreflight } from '../tools/lib/trigger-lint.mjs';
 import { checkFreshness, createReceipt, validateReceipt } from '../tools/lib/evidence.mjs';
 import { evaluateGate } from '../tools/lib/gate.mjs';
 import { reviewScope } from '../tools/lib/scope-diff.mjs';
@@ -49,6 +49,7 @@ import {
   steerSwarmTask,
 } from '../tools/lib/swarm-runner.mjs';
 import { configureSwarmProfile } from '../tools/lib/dispatch.mjs';
+import { MCP_TOOLS, runDoctor, runInitRepo, startMcpServer } from '../tools/lib/mcp-server.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -77,6 +78,7 @@ const BOOLEAN_FLAGS = new Set([
   'no-cleanup',
   'board',
   'no-cancel',
+  'list-tools',
 ]);
 
 function parseArgs(argv) {
@@ -196,6 +198,10 @@ const COMMAND_EXAMPLES = {
   doctor: [
     'node bin/sp.mjs doctor --repo . --json',
     'node bin/sp.mjs doctor --json',
+  ],
+  mcp: [
+    'node bin/sp.mjs mcp --repo .',
+    'node bin/sp.mjs mcp --list-tools --json',
   ],
   validate: [
     'node bin/sp.mjs validate --strict --json',
@@ -327,6 +333,7 @@ function usageText() {
     'Implemented commands:',
     '  init [--repo <dir>] [--dry-run] [--json]',
     '  doctor [--repo <dir>] [--json]',
+    '  mcp [--repo <dir>] [--list-tools] [--json]',
     '  validate [--root <dir>] [--strict] [--json]',
     '  route-preflight --prompt <text> [--repo <dir>] [--root <dir>] [--host <name>] [--json]',
     '  contract init --prompt <text> [--repo <dir>] [--id <id>] [--owner <name>] [--host <name>] [--out <path>] [--dry-run] [--json]',
@@ -380,82 +387,6 @@ function usageText() {
     '  swarm steer --task <id> --note <text> [--no-cancel] [--graph <path>] [--repo <dir>] [--dry-run] [--json]',
     '  swarm merge [--graph <path>] [--target <branch>] [--authority <ep>] [--ci <path>] [--no-cleanup] [--repo <dir>] [--dry-run] [--json]',
   ].join('\n');
-}
-
-function detectRepoStacks(repoDir) {
-  const stacks = new Set();
-  let isMonorepo = false;
-  if (!repoDir || !fs.existsSync(repoDir)) {
-    return { detectedStacks: [], isMonorepo: false };
-  }
-
-  const hasFile = (name) => fs.existsSync(path.join(repoDir, name));
-  if (hasFile('package.json')) {
-    stacks.add('javascript');
-    try {
-      const pkg = JSON.parse(fs.readFileSync(path.join(repoDir, 'package.json'), 'utf8'));
-      const allDeps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
-      if ('typescript' in allDeps || hasFile('tsconfig.json')) stacks.add('typescript');
-      if (pkg.workspaces) isMonorepo = true;
-    } catch {
-      if (hasFile('tsconfig.json')) stacks.add('typescript');
-    }
-  } else if (hasFile('tsconfig.json')) {
-    stacks.add('typescript');
-  }
-
-  if (
-    hasFile('pyproject.toml') ||
-    hasFile('requirements.txt') ||
-    hasFile('setup.py') ||
-    hasFile('setup.cfg') ||
-    hasFile('Pipfile')
-  ) {
-    stacks.add('python');
-  }
-  if (hasFile('go.mod') || hasFile('go.work')) {
-    stacks.add('go');
-    if (hasFile('go.work')) isMonorepo = true;
-  }
-  if (hasFile('Cargo.toml')) {
-    stacks.add('rust');
-    try {
-      const cargoText = fs.readFileSync(path.join(repoDir, 'Cargo.toml'), 'utf8');
-      if (/^\s*\[workspace\]/m.test(cargoText)) isMonorepo = true;
-    } catch {
-      // ignore unreadable Cargo.toml
-    }
-  }
-  if (hasFile('pnpm-workspace.yaml') || hasFile('lerna.json') || hasFile('nx.json') || hasFile('turbo.json')) {
-    isMonorepo = true;
-  }
-
-  return { detectedStacks: [...stacks].sort(), isMonorepo };
-}
-
-function inspectPluginHookFile(rootDir, relPath, parseJson = false) {
-  const abs = path.join(rootDir, relPath);
-  const exists = fs.existsSync(abs) && fs.statSync(abs).isFile();
-  if (!parseJson) return { path: relPath, exists, ok: exists };
-  if (!exists) return { path: relPath, exists: false, valid_json: false, ok: false };
-  try {
-    JSON.parse(fs.readFileSync(abs, 'utf8'));
-    return { path: relPath, exists: true, valid_json: true, ok: true };
-  } catch (err) {
-    return { path: relPath, exists: true, valid_json: false, ok: false, error: err.message };
-  }
-}
-
-function inspectActiveContractSafe(repoDir) {
-  const contractPath = path.join(repoDir, '.stackpowers', 'contract.json');
-  if (!fs.existsSync(contractPath)) return { exists: false, active: false, id: null };
-  try {
-    const parsed = JSON.parse(fs.readFileSync(contractPath, 'utf8'));
-    const active = parsed?.active !== false;
-    return { exists: true, active, id: typeof parsed?.id === 'string' ? parsed.id : null };
-  } catch {
-    return { exists: true, active: false, id: null, invalid_json: true };
-  }
 }
 
 function inferGitRepoFromStateFile(explicitRepoDir, stateFilePath, hasExplicitFileFlag = false) {
@@ -530,187 +461,56 @@ async function main() {
   try {
     if (cmd === 'init') {
       const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'init') || path.resolve(process.cwd());
-      const spDir = path.join(repoDir, '.stackpowers');
-      const runsDir = path.join(spDir, 'runs');
-      const spDirExisted = fs.existsSync(spDir);
-      const gitignorePath = path.join(repoDir, '.gitignore');
-      const gitignoreExisted = fs.existsSync(gitignorePath);
-      const gitignoreRaw = gitignoreExisted ? fs.readFileSync(gitignorePath, 'utf8') : '';
-      const hasRunsIgnore = gitignoreRaw
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .some((line) =>
-          line === '.stackpowers/runs/' ||
-          line === '.stackpowers/runs' ||
-          line === '/.stackpowers/runs/' ||
-          line === '/.stackpowers/runs' ||
-          line === '.stackpowers/' ||
-          line === '.stackpowers' ||
-          line === '/.stackpowers/' ||
-          line === '/.stackpowers',
-        );
-
-      let gitignoreStatus = 'already-present';
-      let gitignoreUpdated = false;
-      if (!hasRunsIgnore) {
-        if (dryRun) {
-          gitignoreStatus = gitignoreExisted ? 'would-append' : 'would-create';
-        } else {
-          const prefix = gitignoreRaw.length > 0 && !gitignoreRaw.endsWith('\n') ? '\n' : '';
-          fs.writeFileSync(gitignorePath, `${gitignoreRaw}${prefix}.stackpowers/runs/\n`, 'utf8');
-          gitignoreStatus = gitignoreExisted ? 'appended' : 'created';
-          gitignoreUpdated = true;
-        }
+      const res = runInitRepo({ repoDir, dryRun, cliPath: path.resolve(__filename) });
+      if (!res.ok) {
+        emit(res, jsonMode, [`Error: ${res.error}`]);
+        return 2;
       }
-
-      if (!dryRun) {
-        fs.mkdirSync(runsDir, { recursive: true });
-      }
-
-      const { detectedStacks, isMonorepo } = detectRepoStacks(repoDir);
-      const cliPath = path.resolve(__filename);
-      const res = {
-        ok: true,
-        ready: true,
-        dry_run: dryRun,
-        repo: repoDir,
-        stackpowers_dir: spDir,
-        runs_dir: runsDir,
-        stackpowers_created: !spDirExisted && !dryRun,
-        gitignore_path: gitignorePath,
-        gitignore_status: gitignoreStatus,
-        gitignore_updated: gitignoreUpdated,
-        detected_stacks: detectedStacks,
-        is_monorepo: isMonorepo,
-        cli_path: cliPath,
-        env_hint: `STACKPOWERS_CLI=${cliPath}`,
-        usage_hint: `node "${cliPath}" doctor --repo "${repoDir}" --json`,
-      };
+      const spState = res.stackpowers_created ? 'created' : dryRun && !fs.existsSync(res.stackpowers_dir) ? 'would-create' : 'exists';
       emit(res, jsonMode, [
-        `init: ready=true repo=${repoDir}${dryRun ? ' (dry-run)' : ''}`,
-        `  stackpowers_dir: ${spDir} (${spDirExisted ? 'exists' : dryRun ? 'would-create' : 'created'})`,
-        `  gitignore: ${gitignoreStatus} (${gitignorePath})`,
-        `  detected_stacks: ${detectedStacks.length > 0 ? detectedStacks.join(', ') : 'none'}${isMonorepo ? ' (monorepo)' : ''}`,
-        `  STACKPOWERS_CLI=${cliPath}`,
+        `init: ready=true repo=${res.repo}${dryRun ? ' (dry-run)' : ''}`,
+        `  stackpowers_dir: ${res.stackpowers_dir} (${spState})`,
+        `  gitignore: ${res.gitignore_status} (${res.gitignore_path})`,
+        `  detected_stacks: ${res.detected_stacks.length > 0 ? res.detected_stacks.join(', ') : 'none'}${res.is_monorepo ? ' (monorepo)' : ''}`,
+        `  STACKPOWERS_CLI=${res.cli_path}`,
       ]);
       return 0;
     }
 
     if (cmd === 'doctor') {
       const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'doctor') || path.resolve(process.cwd());
-      const cliPath = path.resolve(__filename);
-      const nodeMajor = Number(String(process.versions.node || '0').split('.')[0]);
-      const nodeCheck = {
-        version: process.version,
-        major: nodeMajor,
-        min_major: 20,
-        ok: Number.isFinite(nodeMajor) && nodeMajor >= 20,
-        path: process.execPath,
-      };
-      const cliCheck = {
-        path: cliPath,
-        plugin_root: DEFAULT_ROOT,
-        exists: fs.existsSync(cliPath),
-        ok: fs.existsSync(cliPath),
-      };
-      const caps = detectHostCapabilities();
-      const { detectedStacks, isMonorepo } = detectRepoStacks(repoDir);
-      const contractInfo = inspectActiveContractSafe(repoDir);
-      const hasGit = fs.existsSync(path.join(repoDir, '.git'));
-      const repoCheck = {
-        path: repoDir,
-        exists: fs.existsSync(repoDir),
-        has_git: hasGit,
-        has_stackpowers_dir: fs.existsSync(path.join(repoDir, '.stackpowers')),
-        has_active_contract: contractInfo.active,
-        contract: contractInfo,
-        detected_stacks: detectedStacks,
-        is_monorepo: isMonorepo,
-      };
-      const hasManifest = (rel) => fs.existsSync(path.join(DEFAULT_ROOT, rel));
-      const hookFiles = {
-        session_start: {
-          ...inspectPluginHookFile(DEFAULT_ROOT, 'hooks/session-start.mjs', false),
-          required: hasManifest('.claude-plugin/plugin.json') || hasManifest('plugin.json'),
-        },
-        gate_hook: {
-          ...inspectPluginHookFile(DEFAULT_ROOT, 'hooks/gate-hook.mjs', false),
-          required:
-            hasManifest('.claude-plugin/plugin.json') ||
-            hasManifest('plugin.json') ||
-            hasManifest('.codex-plugin/plugin.json') ||
-            hasManifest('index.js'),
-        },
-        claude: {
-          ...inspectPluginHookFile(DEFAULT_ROOT, 'hooks/hooks.json', true),
-          required: hasManifest('.claude-plugin/plugin.json'),
-        },
-        codex: {
-          ...inspectPluginHookFile(DEFAULT_ROOT, 'hooks/codex-hooks.json', true),
-          required: hasManifest('.codex-plugin/plugin.json'),
-        },
-        agy: {
-          ...inspectPluginHookFile(DEFAULT_ROOT, 'hooks.json', true),
-          required: hasManifest('plugin.json'),
-        },
-        opencode: {
-          ...inspectPluginHookFile(DEFAULT_ROOT, '.opencode/plugins/stackpowers.js', false),
-          required: hasManifest('index.js'),
-        },
-      };
-      const hooksOk = Object.values(hookFiles).every((h) => !h.required || h.ok);
-      const hooksCheck = {
-        all_present_and_valid: hooksOk,
-        files: hookFiles,
-        env: {
-          STACKPOWERS_CLI: process.env.STACKPOWERS_CLI || null,
-          PLUGIN_ROOT: process.env.PLUGIN_ROOT || null,
-          AGY_PLUGIN_ROOT: process.env.AGY_PLUGIN_ROOT || null,
-          CLAUDE_PLUGIN_ROOT: process.env.CLAUDE_PLUGIN_ROOT || null,
-        },
-      };
-      const issues = [];
-      const warnings = [];
-      if (!nodeCheck.ok) issues.push(`Node.js >= 20 required (found ${nodeCheck.version})`);
-      if (!cliCheck.ok) issues.push(`Stackpowers CLI missing at ${cliPath}`);
-      if (!hooksOk) {
-        for (const [name, info] of Object.entries(hookFiles)) {
-          if (info.required && !info.ok) issues.push(`Hook "${name}" (${info.path}) missing or invalid`);
-        }
+      const res = runDoctor({ repoDir, pluginRoot: DEFAULT_ROOT, cliPath: path.resolve(__filename) });
+      if (!res.ok && res.error) {
+        emit(res, jsonMode, [`Error: ${res.error}`]);
+        return 2;
       }
-      if (!caps.git.available) warnings.push('git binary not available on PATH');
-      if (!hasGit) warnings.push(`Target repo ${repoDir} is not a git repository`);
-      if (!repoCheck.has_stackpowers_dir) warnings.push(`Target repo ${repoDir} has no .stackpowers/ directory (run "init")`);
-
-      const ok = issues.length === 0;
-      const res = {
-        ok,
-        node: nodeCheck,
-        git: { ...caps.git, repo_is_git: hasGit },
-        cli: cliCheck,
-        repo: repoCheck,
-        hosts: {
-          claude: caps.claude,
-          agy: caps.agy,
-          codex: caps.codex,
-          gh: caps.gh,
-          opencode: caps.opencode,
-          cursor: caps.cursor,
-          dispatch_capabilities: caps.dispatch_capabilities,
-        },
-        hooks: hooksCheck,
-        issues,
-        warnings,
-      };
       emit(res, jsonMode, [
-        `doctor: ${ok ? 'HEALTHY' : 'UNHEALTHY'} (node=${nodeCheck.version}, git=${caps.git.available ? caps.git.version : 'missing'}, hooks=${hooksOk ? 'ok' : 'invalid'})`,
-        `  cli_path: ${cliPath}`,
-        `  repo: ${repoDir} (git=${hasGit}, .stackpowers=${repoCheck.has_stackpowers_dir}, stacks=${detectedStacks.join(',') || 'none'})`,
-        `  hosts: claude=${caps.claude.available} agy=${caps.agy.available} codex=${caps.codex.available} opencode=${caps.opencode.status} cursor=${caps.cursor.status}`,
-        ...issues.map((i) => `  ISSUE: ${i}`),
-        ...warnings.map((w) => `  WARN: ${w}`),
+        `doctor: ${res.ok ? 'HEALTHY' : 'UNHEALTHY'} (node=${res.node.version}, git=${res.git.available ? res.git.version : 'missing'}, hooks=${res.hooks.all_present_and_valid ? 'ok' : 'invalid'})`,
+        `  cli_path: ${res.cli.path}`,
+        `  repo: ${res.repo.path} (git=${res.repo.has_git}, .stackpowers=${res.repo.has_stackpowers_dir}, stacks=${res.repo.detected_stacks.join(',') || 'none'})`,
+        `  hosts: claude=${res.hosts.claude.available} agy=${res.hosts.agy.available} codex=${res.hosts.codex.available} opencode=${res.hosts.opencode.status} cursor=${res.hosts.cursor.status}`,
+        ...res.issues.map((i) => `  ISSUE: ${i}`),
+        ...res.warnings.map((w) => `  WARN: ${w}`),
       ]);
-      return ok ? 0 : 1;
+      return res.ok ? 0 : 1;
+    }
+
+    if (cmd === 'mcp') {
+      if (sub) {
+        emit({ ok: false, error: `Unknown mcp subcommand: ${sub}` }, jsonMode, [`Unknown mcp subcommand: ${sub}`]);
+        return 2;
+      }
+      if (flags['list-tools']) {
+        const payload = { ok: true, server: 'stackpowers', count: MCP_TOOLS.length, tools: MCP_TOOLS };
+        emit(payload, jsonMode, [
+          `mcp tools (${MCP_TOOLS.length}):`,
+          ...MCP_TOOLS.map((t) => `  ${t.name}: ${t.description}`),
+        ]);
+        return 0;
+      }
+      const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'mcp') || path.resolve(process.cwd());
+      await startMcpServer({ defaultRepoDir: repoDir, stdin: process.stdin, stdout: process.stdout });
+      return 0;
     }
 
     if (cmd === 'validate') {
