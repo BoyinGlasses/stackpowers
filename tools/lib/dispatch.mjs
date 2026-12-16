@@ -14,6 +14,33 @@ const PACKAGE_ROOT = path.resolve(__dirname, '..', '..');
 export const ALLOWED_HARNESSES = new Set(['opencode', 'codex', 'claude', 'agy', 'mock']);
 export const IMPLEMENTED_CLI_HARNESSES = new Set(['opencode', 'codex', 'claude', 'agy', 'mock']);
 const ALLOWED_EFFORTS = new Set(['none', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+export const ALLOWED_EFFORTS_BY_HARNESS = {
+  claude: new Set(['low', 'medium', 'high', 'xhigh', 'max']),
+  agy: new Set(['none', 'low', 'medium', 'high', 'xhigh', 'max']),
+  codex: new Set(['none', 'low', 'medium', 'high', 'xhigh', 'max']),
+  opencode: new Set(['none', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']),
+  mock: new Set(['none', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']),
+};
+
+function getAllowedEffortsForHarness(harness) {
+  return ALLOWED_EFFORTS_BY_HARNESS[String(harness || '').trim().toLowerCase()] || ALLOWED_EFFORTS;
+}
+
+function serializeOutputSchema(schema) {
+  if (!schema) return null;
+  if (isPlainObject(schema)) {
+    return JSON.stringify(schema);
+  }
+  if (isNonEmptyString(schema)) {
+    try {
+      const parsed = JSON.parse(schema);
+      if (isPlainObject(parsed)) return JSON.stringify(parsed);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
 const SAFE_FLAG_VALUE_RE = /^[A-Za-z0-9._:/@#=-]+$/;
 const FORBIDDEN_SECRET_KEY_RE = /^(?:api[_-]?key|secret|token|password|headers|authorization|auth[_-]?header|bearer)$/i;
 const INFRA_ERROR_RE = /provider\.transport|provider\.quota|rate[_ -]?limit|429|502|503|504|ECONNREFUSED|ETIMEDOUT|overloaded|out of credits/i;
@@ -113,8 +140,15 @@ export function validateProfilesConfig(config) {
           }
         }
       }
-      if (actor.effort !== undefined && !ALLOWED_EFFORTS.has(actor.effort)) {
-        errors.push({ code: 'SCHEMA_BAD_EFFORT', field: `actors.${actorId}.effort`, message: `Invalid effort "${actor.effort}"` });
+      if (actor.effort !== undefined) {
+        const harnessEfforts = getAllowedEffortsForHarness(actor.harness);
+        if (!harnessEfforts.has(actor.effort)) {
+          errors.push({
+            code: 'SCHEMA_BAD_EFFORT',
+            field: `actors.${actorId}.effort`,
+            message: `Invalid effort "${actor.effort}" for harness "${actor.harness}" (allowed: ${[...harnessEfforts].join('|')})`,
+          });
+        }
       }
       for (const numKey of ['max_turns', 'timeout_sec', 'stall_timeout_sec']) {
         if (actor[numKey] !== undefined && (!Number.isInteger(actor[numKey]) || actor[numKey] <= 0)) {
@@ -234,9 +268,6 @@ export function parseActorSpec(spec, { readOnly = false } = {}) {
   if (hashIdx > 0) {
     effort = rest.slice(hashIdx + 1).trim().toLowerCase();
     rest = rest.slice(0, hashIdx).trim();
-    if (!ALLOWED_EFFORTS.has(effort)) {
-      return { ok: false, error: `Invalid #effort "${effort}" in actor spec "${raw}" (allowed: ${[...ALLOWED_EFFORTS].join('|')})` };
-    }
   }
 
   const colonIdx = rest.indexOf(':');
@@ -248,6 +279,15 @@ export function parseActorSpec(spec, { readOnly = false } = {}) {
       ok: false,
       error: `Unsupported harness "${harness}" in actor spec "${raw}" (allowed: ${[...ALLOWED_HARNESSES].join('|')})`,
     };
+  }
+  if (effort !== null) {
+    const allowedForHarness = getAllowedEffortsForHarness(harness);
+    if (!allowedForHarness.has(effort)) {
+      return {
+        ok: false,
+        error: `Invalid #effort "${effort}" for harness "${harness}" in actor spec "${raw}" (allowed: ${[...allowedForHarness].join('|')})`,
+      };
+    }
   }
   if (model !== null) {
     if (!model || !SAFE_FLAG_VALUE_RE.test(model)) {
@@ -1119,6 +1159,9 @@ function spawnMonitoredCli({
             if (typeof ev.result === 'string' && ev.result.trim()) {
               meaningfulOutput = true;
               finalMessage = ev.result;
+            } else if (isPlainObject(ev.structured_output)) {
+              meaningfulOutput = true;
+              finalMessage = JSON.stringify(ev.structured_output);
             }
             if (ev.usage) {
               if (typeof ev.usage.input_tokens === 'number' && ev.usage.input_tokens > 0) {
@@ -1154,7 +1197,14 @@ function spawnMonitoredCli({
               finalMessage = text;
             }
           } else if (ev.type === 'result' || ev.type === 'step_finish') {
-            const resText = typeof ev.result === 'string' ? ev.result : typeof ev.text === 'string' ? ev.text : '';
+            const resText =
+              typeof ev.result === 'string' && ev.result.trim()
+                ? ev.result
+                : typeof ev.text === 'string' && ev.text.trim()
+                  ? ev.text
+                  : isPlainObject(ev.structured_output)
+                    ? JSON.stringify(ev.structured_output)
+                    : '';
             if (resText.trim()) {
               meaningfulOutput = true;
               finalMessage = resText;
@@ -1278,6 +1328,7 @@ async function runSingleAttempt({
   allowUnverifiedReadOnly = false,
   capabilities = null,
   onProgress = null,
+  outputSchema = null,
 }) {
   const effectiveModel = modelOverride || actor.model || null;
 
@@ -1352,10 +1403,14 @@ async function runSingleAttempt({
 
   const env = buildScrubbedChildEnv(actor.harness);
 
+  const effectiveSchemaStr = serializeOutputSchema(outputSchema ?? actor.output_schema ?? actor.json_schema ?? null);
+  const validEffort =
+    actor.effort && getAllowedEffortsForHarness(actor.harness).has(actor.effort) ? actor.effort : null;
+
   if (actor.harness === 'opencode') {
     const modelArg =
-      effectiveModel && actor.effort && !effectiveModel.includes('#')
-        ? `${effectiveModel}#${actor.effort}`
+      effectiveModel && validEffort && !effectiveModel.includes('#')
+        ? `${effectiveModel}#${validEffort}`
         : effectiveModel;
     const args = [
       ...exeRes.prefixArgs,
@@ -1387,6 +1442,14 @@ async function runSingleAttempt({
 
   if (actor.harness === 'codex') {
     const sandbox = actor.read_only ? 'read-only' : actor.sandbox || 'workspace-write';
+    let tempSchemaPath = null;
+    if (effectiveSchemaStr) {
+      tempSchemaPath = path.join(
+        os.tmpdir(),
+        `sp-output-schema-${process.pid}-${crypto.randomBytes(6).toString('hex')}.json`,
+      );
+      writeFileAtomicSync(tempSchemaPath, `${effectiveSchemaStr}\n`);
+    }
     const args = [
       ...exeRes.prefixArgs,
       'exec',
@@ -1397,22 +1460,33 @@ async function runSingleAttempt({
       '-C',
       path.resolve(cwd),
       ...(effectiveModel ? ['-m', effectiveModel] : []),
-      ...(actor.effort ? ['-c', `model_reasoning_effort=${actor.effort}`] : []),
+      ...(validEffort ? ['-c', `model_reasoning_effort=${validEffort}`] : []),
+      ...(tempSchemaPath ? ['--output-schema', tempSchemaPath] : []),
       '-',
     ];
-    return spawnMonitoredCli({
-      command: exeRes.command,
-      args,
-      cwd,
-      env,
-      stdinText: briefText,
-      harness: 'codex',
-      reviewer: role === 'reviewer',
-      timeoutSec: actor.timeout_sec || 600,
-      stallTimeoutSec: actor.stall_timeout_sec || 180,
-      maxTurns: actor.max_turns || 60,
-      onProgress,
-    });
+    try {
+      return await spawnMonitoredCli({
+        command: exeRes.command,
+        args,
+        cwd,
+        env,
+        stdinText: briefText,
+        harness: 'codex',
+        reviewer: role === 'reviewer',
+        timeoutSec: actor.timeout_sec || 600,
+        stallTimeoutSec: actor.stall_timeout_sec || 180,
+        maxTurns: actor.max_turns || 60,
+        onProgress,
+      });
+    } finally {
+      if (tempSchemaPath) {
+        try {
+          fs.rmSync(tempSchemaPath, { force: true });
+        } catch {
+          // ignore temp schema cleanup error
+        }
+      }
+    }
   }
 
   if (actor.harness === 'claude') {
@@ -1422,11 +1496,14 @@ async function runSingleAttempt({
       '--output-format',
       'stream-json',
       '--verbose',
+      '--no-session-persistence',
+      '--disable-slash-commands',
       ...(effectiveModel ? ['--model', effectiveModel] : []),
-      ...(actor.effort ? ['--effort', actor.effort] : []),
+      ...(validEffort ? ['--effort', validEffort] : []),
       ...(actor.fallback_model ? ['--fallback-model', actor.fallback_model] : []),
+      ...(effectiveSchemaStr ? ['--json-schema', effectiveSchemaStr] : []),
       ...(actor.read_only
-        ? ['--permission-mode', 'plan', '--disallowedTools', 'Edit,Write,NotebookEdit,Bash']
+        ? ['--permission-mode', 'plan', '--disallowedTools', 'Edit,Write,NotebookEdit,Bash,PowerShell,MultiEdit,Agent']
         : ['--permission-mode', 'bypassPermissions']),
     ];
     return spawnMonitoredCli({
@@ -1452,7 +1529,7 @@ async function runSingleAttempt({
       'stream-json',
       '--disable-slash-commands',
       ...(effectiveModel ? ['--model', effectiveModel] : []),
-      ...(actor.effort ? ['--effort', actor.effort] : []),
+      ...(validEffort ? ['--effort', validEffort] : []),
       ...(actor.agent ? ['--agent', actor.agent] : []),
       ...(actor.read_only
         ? ['--mode', 'plan', '--sandbox']
@@ -1509,6 +1586,7 @@ export async function executeDispatch({
   dryRun = false,
   capabilities = null,
   shouldContinue = null,
+  outputSchema = null,
 } = {}) {
   const effectiveDispatchId =
     dispatchId || `dsp-${taskId}-a${attempt}-${crypto.randomBytes(4).toString('hex')}`;
@@ -1626,6 +1704,7 @@ export async function executeDispatch({
     allowUnverifiedReadOnly,
     capabilities,
     onProgress: makeLiveReporter(effectiveDispatchId, actor.model),
+    outputSchema,
   });
   finalizeLiveStatus(effectiveDispatchId, actor.model, primaryRes);
 
@@ -1698,6 +1777,7 @@ export async function executeDispatch({
       allowUnverifiedReadOnly,
       capabilities,
       onProgress: makeLiveReporter(fbDispatchId, actor.fallback_model, effectiveDispatchId),
+      outputSchema,
     });
     finalizeLiveStatus(fbDispatchId, actor.fallback_model, fbRes, effectiveDispatchId);
 
