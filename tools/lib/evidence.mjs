@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { probeGitState } from './checkpoint.mjs';
 import { matchesReceiptIntent } from './contract-identity.mjs';
-import { resolveGitWorktreeRoot } from './diff-core.mjs';
+import { resolveGitWorktreeRoot, unquoteGitPath } from './diff-core.mjs';
 
 export const REQUIRED_RECEIPT_FIELDS = [
   'contract_id',
@@ -64,13 +64,28 @@ function parsePorcelainStatusPath(line) {
   const raw = String(line || '');
   let p = raw.slice(3).trim();
   if (!raw.startsWith('?? ')) {
-    const arrowIdx = p.indexOf(' -> ');
-    if (arrowIdx !== -1) p = p.slice(arrowIdx + 4).trim();
+    let inQuote = false;
+    for (let i = 0; i < p.length; i++) {
+      const ch = p[i];
+      if (inQuote) {
+        if (ch === '\\') {
+          i++;
+          continue;
+        }
+        if (ch === '"') inQuote = false;
+        continue;
+      }
+      if (ch === '"') {
+        inQuote = true;
+        continue;
+      }
+      if (p.startsWith(' -> ', i)) {
+        p = p.slice(i + 4).trim();
+        break;
+      }
+    }
   }
-  if (p.startsWith('"') && p.endsWith('"') && p.length >= 2) {
-    p = p.slice(1, -1);
-  }
-  return p.replace(/\\/g, '/').replace(/^\.\//, '');
+  return unquoteGitPath(p).replace(/\\/g, '/').replace(/^\.\//, '');
 }
 
 function resolveCommonRepoRoot(worktreeDir) {
@@ -126,19 +141,23 @@ export function isAutoLinkedWorktreeDep(worktreeDir, porcelainLine) {
 
 export function isIgnorableUntrackedStateLine(porcelainLine, repoDir = null) {
   const raw = String(porcelainLine || '');
+  // Tracked modifications are ALWAYS dirty (including inside .stackpowers/); only untracked state artifacts are ignored.
+  if (!raw.startsWith('?? ')) return false;
   if (repoDir && isAutoLinkedWorktreeDep(repoDir, raw)) {
     return true;
   }
   const rel = parsePorcelainStatusPath(raw);
   const lower = rel.toLowerCase();
-  // Stackpowers control-plane data/log files under .stackpowers/ (never executable scripts)
-  if (lower.startsWith('.stackpowers/') && /\.(?:json|diff|patch|log|txt|md|ya?ml|tsv)$/.test(lower)) {
+  // Stackpowers untracked control-plane data/log files under .stackpowers/ (never executable scripts or path traversal)
+  if (
+    lower.startsWith('.stackpowers/') &&
+    !rel.split('/').includes('..') &&
+    /\.(?:json|diff|patch|log|txt|md|ya?ml|tsv)$/.test(lower)
+  ) {
     return true;
   }
-  // Outside .stackpowers/, tracked modifications are ALWAYS dirty; only untracked CLI I/O artifacts are ignored.
-  if (!raw.startsWith('?? ')) return false;
   // swarm-runner writes this one ledger in the integration repo, not the worker.
-  if (raw === '?? .stackpowers/runs/dispatch-ledger.jsonl') return true;
+  if (rel === '.stackpowers/runs/dispatch-ledger.jsonl') return true;
   const base = path.posix.basename(lower);
   if (/\.(?:diff|patch|log)$/.test(base)) return true;
   if (
