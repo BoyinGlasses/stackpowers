@@ -1880,6 +1880,17 @@
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
       "activation_cues": ["sp swarm prepare", "sp swarm exec", "sp swarm run", "sp swarm status", "sp swarm merge"]
+    },
+    {
+      "id": "mcp-server",
+      "kind": "tool",
+      "path": "tools/lib/mcp-server.mjs",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["sp mcp", "stdio MCP server", "sp_init", "sp_doctor", "sp_contract_status", "sp_verify_run", "sp_scope_review", "sp_gate_evaluate"]
     }
   ]
 }
