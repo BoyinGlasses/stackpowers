@@ -4,8 +4,24 @@ import { execFileSync } from 'node:child_process';
 import { normalizePosix, parseUnifiedDiff, resolveGitWorktreeRoot } from './diff-core.mjs';
 
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', '.stackpowers', 'coverage', 'target', '__pycache__']);
+const CONTAGION_SKIP_DIRS = new Set([
+  'test',
+  'tests',
+  '__tests__',
+  'fixture',
+  'fixtures',
+  '__fixtures__',
+  'eval',
+  'evals',
+  'mock',
+  'mocks',
+  '__mocks__',
+]);
+const CONTAGION_IGNORED_PATH_RE =
+  /(?:^|\/)(?:tests?|__tests__|fixtures?|__fixtures__|evals?|mocks?|__mocks__)\/|(?:\.(?:test|spec)\.[^/]+)$/i;
 const CODE_OR_DOC_RE = /\.(?:mjs|js|cjs|ts|tsx|jsx|py|go|rs|java|rb|sh|md|mdc)$/i;
 const CODE_ONLY_RE = /\.(?:mjs|js|cjs|ts|tsx|jsx|py|go|rs|java|rb|sh)$/i;
+const HASH_COMMENT_RE = /\.(?:py|rb|sh)$/i;
 
 const COMMENT_SICKO_EXCEPTIONS = [
   /https?:\/\/\S+/, // 1. External issue/bug tracker URL
@@ -20,15 +36,21 @@ const PROSE_SLOP_PATTERNS = [
   /\b(?:delve\s+into|testament\s+to|tapestry\s+of|game[- ]changer|paradigm\s+shift)\b/i,
 ];
 
+function isContagionIgnoredPath(relFile) {
+  const norm = normalizePosix(relFile);
+  return CONTAGION_IGNORED_PATH_RE.test(norm);
+}
+
 function walkRepoFiles(rootDir, curDir = rootDir, out = []) {
   if (!fs.existsSync(curDir)) return out;
   for (const entry of fs.readdirSync(curDir, { withFileTypes: true })) {
-    if (SKIP_DIRS.has(entry.name)) continue;
+    if (SKIP_DIRS.has(entry.name) || CONTAGION_SKIP_DIRS.has(entry.name.toLowerCase())) continue;
     const full = path.join(curDir, entry.name);
     if (entry.isDirectory()) {
       walkRepoFiles(rootDir, full, out);
     } else if (entry.isFile() && CODE_OR_DOC_RE.test(entry.name)) {
-      out.push(normalizePosix(path.relative(rootDir, full)));
+      const rel = normalizePosix(path.relative(rootDir, full));
+      if (!isContagionIgnoredPath(rel)) out.push(rel);
     }
   }
   return out;
@@ -38,17 +60,143 @@ function isExemptSickoComment(commentText) {
   return COMMENT_SICKO_EXCEPTIONS.some((re) => re.test(commentText));
 }
 
+function splitCodeAndComments(line, relFile) {
+  const isHashLang = HASH_COMMENT_RE.test(relFile);
+  const isRust = /\.rs$/i.test(relFile);
+  const isGo = /\.go$/i.test(relFile);
+  const isJsLike = /\.(?:mjs|js|cjs|ts|tsx|jsx)$/i.test(relFile);
+  const trimmed = line.trim();
+
+  // Leading JSDoc/block comment continuation line (`* ...`)
+  if (!isHashLang && /^\*(?:\s|$|\/)/.test(trimmed)) {
+    return { codeOnly: '', comments: [trimmed] };
+  }
+
+  const codeChars = [];
+  const comments = [];
+  let quote = null;
+  let i = 0;
+
+  const prevNonSpaceCode = () => {
+    for (let j = codeChars.length - 1; j >= 0; j--) {
+      if (!/\s/.test(codeChars[j])) return codeChars[j];
+    }
+    return '';
+  };
+
+  while (i < line.length) {
+    const ch = line[i];
+    const next = i + 1 < line.length ? line[i + 1] : '';
+
+    if (quote) {
+      if (ch === '\\' && !(isGo && quote === '`') && i + 1 < line.length) {
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      i++;
+      continue;
+    }
+
+    if (isHashLang && ch === '#') {
+      comments.push(line.slice(i).trim());
+      break;
+    }
+
+    if (!isHashLang && ch === '/' && next === '/') {
+      comments.push(line.slice(i).trim());
+      break;
+    }
+
+    if (!isHashLang && ch === '/' && next === '*') {
+      const end = line.indexOf('*/', i + 2);
+      if (end !== -1) {
+        comments.push(line.slice(i, end + 2).trim());
+        i = end + 2;
+      } else {
+        comments.push(line.slice(i).trim());
+        break;
+      }
+      continue;
+    }
+
+    if (ch === '"' || ch === "'" || (!isHashLang && ch === '`')) {
+      if (isRust && ch === "'") {
+        const charLit = line.slice(i).match(/^'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^'\\])'/);
+        if (charLit) {
+          i += charLit[0].length;
+          continue;
+        }
+        codeChars.push(ch);
+        i++;
+        continue;
+      }
+      quote = ch;
+      codeChars.push(' ');
+      i++;
+      continue;
+    }
+
+    // Skip JS/TS regex literals so pattern detectors do not self-flag
+    if (isJsLike && ch === '/') {
+      const prev = prevNonSpaceCode();
+      const canStartRegex =
+        prev === '' ||
+        '=([,:!?&|{};~+-*%^<>'.includes(prev) ||
+        /\b(?:return|case|typeof|void|in|of|throw|new)\s*$/.test(codeChars.join(''));
+      if (canStartRegex) {
+        let closeIdx = -1;
+        let cls = false;
+        for (let k = i + 1; k < line.length; k++) {
+          if (line[k] === '\\') {
+            k++;
+            continue;
+          }
+          if (line[k] === '[') cls = true;
+          else if (line[k] === ']') cls = false;
+          else if (line[k] === '/' && !cls) {
+            closeIdx = k;
+            break;
+          }
+        }
+        if (closeIdx !== -1) {
+          codeChars.push(' ');
+          i = closeIdx + 1;
+          while (i < line.length && /[a-z]/i.test(line[i])) i++;
+          continue;
+        }
+      }
+    }
+
+    codeChars.push(ch);
+    i++;
+  }
+
+  return { codeOnly: codeChars.join(''), comments };
+}
+
 function scanLinesForContagion(relFile, numberedLines) {
+  if (isContagionIgnoredPath(relFile)) return [];
   const findings = [];
   const isCode = CODE_ONLY_RE.test(relFile);
   const isDoc = /\.(?:md|mdc)$/i.test(relFile);
+  const isHashLang = HASH_COMMENT_RE.test(relFile);
+  const isRust = /\.rs$/i.test(relFile);
 
   for (const { lineNo, text } of numberedLines) {
     const trimmed = text.trim();
     if (!trimmed) continue;
 
     if (isCode) {
-      if (/(?:@ts-ignore|@ts-nocheck|eslint-disable|#\s*noqa\b|#\s*type:\s*ignore\b|#\[\s*allow\s*\(|\/\/\s*nolint\b)/.test(trimmed)) {
+      const { codeOnly, comments } = splitCodeAndComments(text, relFile);
+
+      const hasSuppressedComment = comments.some((c) =>
+        isHashLang
+          ? /^#\s*(?:noqa\b|type:\s*ignore\b)/.test(c)
+          : /^(?:\/\/|\/\*+|\*)\s*(?:@ts-ignore\b|@ts-nocheck\b|eslint-disable(?:-next-line|-line)?\b|nolint\b)/.test(c),
+      );
+      const hasRustAllowAttr = isRust && /^\s*#!?\[\s*allow\s*\(/.test(codeOnly);
+      if (hasSuppressedComment || hasRustAllowAttr) {
         findings.push({
           category: 'suppressed-check',
           file: relFile,
@@ -57,7 +205,7 @@ function scanLinesForContagion(relFile, numberedLines) {
           recommendation: 'Fix underlying type/lint violation at boundary instead of suppressing check.',
         });
       }
-      if (/\bsetTimeout\s*\([^,]+,\s*0\s*\)|\bsetImmediate\s*\(/.test(trimmed)) {
+      if (/\bsetTimeout\s*\([^,]+,\s*0\s*\)|\bsetImmediate\s*\(/.test(codeOnly)) {
         findings.push({
           category: 'timer-hack',
           file: relFile,
@@ -66,7 +214,7 @@ function scanLinesForContagion(relFile, numberedLines) {
           recommendation: 'Replace next-tick timer workaround with deterministic lifecycle/event ownership.',
         });
       }
-      if (/@deprecated\b/.test(trimmed)) {
+      if (comments.some((c) => /(?:^|[\s*])@deprecated\b/.test(c))) {
         findings.push({
           category: 'deprecated-shim',
           file: relFile,
@@ -75,7 +223,10 @@ function scanLinesForContagion(relFile, numberedLines) {
           recommendation: 'Migrate all callers and delete deprecated shim in one pass (migrate-and-delete).',
         });
       }
-      if (/(?:\/\/|#|\*)\s*.*\b(?:DO NOT REMOVE|IMPORTANT:|HACK:|WORKAROUND:|FIXME:)\b/i.test(trimmed)) {
+      const hasConfession = comments.some((c) =>
+        /^(?:\/\/|\/\*+|\*|#)\s*.*\b(?:DO NOT REMOVE|IMPORTANT:|HACK:|WORKAROUND:|FIXME:)\b/i.test(c),
+      );
+      if (hasConfession) {
         findings.push({
           category: 'confession-comment',
           file: relFile,
@@ -84,8 +235,11 @@ function scanLinesForContagion(relFile, numberedLines) {
           recommendation: 'Convert fragile prose warning into a type invariant, actionable lint rule, or regression test.',
         });
       } else if (
-        /^(?:\/\/|#)\s+(?:This\s+(?:function|method|helper|variable|code)|Here\s+we\s+|Simply\s+|Basically\s+)/i.test(trimmed) &&
-        !isExemptSickoComment(trimmed)
+        comments.some(
+          (c) =>
+            /^(?:\/\/|#)\s+(?:This\s+(?:function|method|helper|variable|code)|Here\s+we\s+|Simply\s+|Basically\s+)/i.test(c) &&
+            !isExemptSickoComment(c),
+        )
       ) {
         findings.push({
           category: 'comment-sicko',
