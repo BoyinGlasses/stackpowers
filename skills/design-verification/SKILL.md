@@ -26,7 +26,7 @@ Design, calibrate, execute, and maintain real-product verification that distingu
 
 **Specialized proof modes (load only what risk and surface require):**
 - **`feature-map` & `runtime-verification` (`E06`):** Map real `cli | ui | api | service | db` surfaces in `.stackpowers/feature-map.json` ([feature-map.json](../../templates/feature-map.json)); assert real persisted side effects, exit codes, and unauthorized-actor denials (`E20`).
-- **`mutation-testing`:** Verify negative/mutated variants fail via `node bin/sp.mjs verify run --driver <path> --negative-control <path>`.
+- **`mutation-testing`:** Verify negative/mutated variants fail via `sp verify run --driver <path> --negative-control <path>`.
 - **`formal-verification` & `maintain-formal-verifier`:** Model bounded state/concurrency/access invariants with code traceability ([formal-verification.md](../../playbooks/formal-verification.md)); return `BLOCKED` if no prover exists (`E10`).
 - **`visual-verification`:** Verify rendered UI state and layout parity; never claim visual checks prove backend persistence.
 - **`regression-verification` (`E20`, `E24`):** Run targeted downstream consumer checks ([blast-radius.md](../../playbooks/blast-radius.md)), reusing unchanged receipts only when SHA/contract/verifier still match.
@@ -38,7 +38,7 @@ From the Stackpowers checkout, run `node fixtures/mini-app-csv/verify/run-verify
 A feature map is a list of checks to perform, not a list of results. Bind each claim to the driver, arguments and output that exercised it. Distinct invocations in one map are `BLOCKED` in either order; run each separately. A shared invocation must report all mapped IDs in its top-level JSON `properties` for a full pass. Keep partial evidence `INCONCLUSIVE`. A passing export does not prove a different invocation or an untested library interface.
 
 ## Evidence Receipt & Freshness Rules (`E07`, `E31`)
-- Emit all 14 required fields ([evidence-receipt.json](../../templates/evidence-receipt.json)) bound to exact `git HEAD` SHA, `contract_revision`, and `verifier.revision` via `node bin/sp.mjs evidence create|validate|check-freshness` and `gate evaluate`.
+- Emit all 14 required fields ([evidence-receipt.json](../../templates/evidence-receipt.json)) bound to exact `git HEAD` SHA, `contract_revision`, and `verifier.revision` via `sp evidence create|validate|check-freshness` and `sp gate evaluate`.
 - Any new commit, rebase, or config change invalidates prior receipts unless a valid `equivalence_justification` is recorded (`E07`).
 
 ## Canonical References
