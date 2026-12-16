@@ -531,6 +531,10 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
         break;
       }
 
+      if (headMismatch) {
+        return { ok: false, blocked: true, error: 'Blocked (E10): PR headRefOid changed or is unavailable during review lookup.' };
+      }
+
       if (!failed) {
         unresolvedThreads = unresolvedReviewCount(allNodes, complete);
         if (unresolvedThreads === 0) {
@@ -545,7 +549,7 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
               }
             }
           }
-          if (headMismatch || !shasMatch(reviewHead, headRefOid)) {
+          if (!shasMatch(reviewHead, headRefOid)) {
             return { ok: false, blocked: true, error: 'Blocked (E10): PR headRefOid changed or is unavailable during review lookup.' };
           }
         }
