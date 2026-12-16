@@ -140,6 +140,21 @@ export const isChildSession = async (fetchSession, sessionID) => {
   return isChild;
 };
 
+const surfaceGateWarning = async (warning, targetObj, logFn) => {
+  console.warn(warning);
+  if (typeof logFn === 'function') {
+    try {
+      await logFn(warning);
+    } catch {
+      // best-effort host logger
+    }
+  }
+  if (targetObj && typeof targetObj === 'object') {
+    targetObj.warning = warning;
+  }
+  return { warning };
+};
+
 export const StackpowersPlugin = async ({ client, directory } = {}) => {
   const effectiveDir = directory || process.cwd();
   return {
@@ -164,6 +179,12 @@ export const StackpowersPlugin = async ({ client, directory } = {}) => {
       });
       if (res?.blocked) {
         throw new Error(res.reason || 'Blocked by Stackpowers PreToolUse gate hook');
+      }
+      if (res?.warning) {
+        const logFn = typeof client?.app?.log === 'function'
+          ? (message) => client.app.log({ level: 'warn', message })
+          : null;
+        return surfaceGateWarning(res.warning, output, logFn);
       }
     },
 
@@ -285,6 +306,12 @@ async function setup(ctx) {
         });
         if (res?.blocked) {
           throw new Error(res.reason || 'Blocked by Stackpowers PreToolUse gate hook');
+        }
+        if (res?.warning) {
+          const logFn = typeof ctx?.log?.warn === 'function'
+            ? (message) => ctx.log.warn(message)
+            : null;
+          return surfaceGateWarning(res.warning, event, logFn);
         }
       });
     } catch (err) {
