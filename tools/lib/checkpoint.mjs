@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { hasValidIntentBinding, matchesReceiptIntent } from './contract-identity.mjs';
+import { unquoteGitPath } from './diff-core.mjs';
 
 export const REQUIRED_CHECKPOINT_FIELDS = [
   'goal_intent',
@@ -91,13 +92,31 @@ function runGit(repoDir, args) {
 }
 
 function parsePorcelainPath(line) {
-  let p = line.slice(3).trim();
-  const arrowIdx = p.indexOf(' -> ');
-  if (arrowIdx !== -1) p = p.slice(arrowIdx + 4).trim();
-  if (p.startsWith('"') && p.endsWith('"') && p.length >= 2) {
-    p = p.slice(1, -1);
+  const raw = String(line || '');
+  let p = raw.slice(3).trim();
+  if (!raw.startsWith('?? ')) {
+    let inQuote = false;
+    for (let i = 0; i < p.length; i++) {
+      const ch = p[i];
+      if (inQuote) {
+        if (ch === '\\') {
+          i++;
+          continue;
+        }
+        if (ch === '"') inQuote = false;
+        continue;
+      }
+      if (ch === '"') {
+        inQuote = true;
+        continue;
+      }
+      if (p.startsWith(' -> ', i)) {
+        p = p.slice(i + 4).trim();
+        break;
+      }
+    }
   }
-  return p.replace(/\\/g, '/');
+  return unquoteGitPath(p).replace(/\\/g, '/').replace(/^\.\//, '');
 }
 
 const CANONICAL_UNTRACKED_STACKPOWERS_RE =
@@ -114,7 +133,7 @@ export function probeGitState(repoDir, { ignoreRepoRelPaths = [], ignoreCanonica
     return { isGitRepo: false, head: null, branch: null, dirty: false, dirtyFiles: [] };
   }
   const branchRes = runGit(resolved, ['rev-parse', '--abbrev-ref', 'HEAD']);
-  const statusRes = runGit(resolved, ['status', '--porcelain', '-uall']);
+  const statusRes = runGit(resolved, ['-c', 'core.quotePath=false', 'status', '--porcelain', '-uall']);
   const ignored = new Set(ignoreRepoRelPaths.map((p) => String(p).replace(/\\/g, '/')));
   const dirtyFiles = statusRes.ok
     ? statusRes.stdout
