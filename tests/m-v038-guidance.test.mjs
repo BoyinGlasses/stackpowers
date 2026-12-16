@@ -195,10 +195,12 @@ test('S (E06/E31): formal statechart-check replay requires --require-replay and 
     'utf8',
   );
 
-  // Without --require-replay or --replay-driver, CLI passes with runtime_replayed: false (reason playbook warns!)
+  // Without --require-replay or --replay-driver, diagram fidelity passes but reachable UNSAFE fails soundness (exit 1)
   const unguarded = runSp(['verify', 'statechart-check', '--model', modelPath, '--json'], tmpDir);
-  assert.equal(unguarded.status, 0);
-  assert.equal(unguarded.json?.verdict, 'PASS');
+  assert.equal(unguarded.status, 1);
+  assert.equal(unguarded.json?.verdict, 'FAIL');
+  assert.equal(unguarded.json?.diagram_fidelity, 'PRESERVED');
+  assert.equal(unguarded.json?.soundness_verdict, 'UNSOUND');
   assert.equal(unguarded.json?.runtime_replay_required, true);
   assert.equal(unguarded.json?.runtime_replayed, false);
 
@@ -257,8 +259,10 @@ test('S (E06/E31): formal statechart-check replay requires --require-replay and 
     ],
     tmpDir,
   );
-  assert.equal(replayed.status, 0, replayed.stdout + replayed.stderr);
-  assert.equal(replayed.json?.verdict, 'PASS');
+  assert.equal(replayed.status, 1, replayed.stdout + replayed.stderr);
+  assert.equal(replayed.json?.verdict, 'FAIL');
+  assert.equal(replayed.json?.diagram_fidelity, 'PRESERVED');
+  assert.equal(replayed.json?.soundness_verdict, 'UNSOUND');
   assert.equal(replayed.json?.runtime_replayed, true);
 
   // Playbook documents --replay-driver, --require-replay, SP_COUNTEREXAMPLES_JSON, and dry-run/omit caveat

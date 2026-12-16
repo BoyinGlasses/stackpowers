@@ -378,18 +378,26 @@ test('Pillar 10: sp verify statechart-check returns exit 2 when Mermaid hides in
     ],
   };
 
-  // 1. Auto-compiled Mermaid preserves both DEADLOCK and INVARIANT_VIOLATION -> PASS (exit 0)
+  // 1. Auto-compiled Mermaid preserves DEADLOCK and INVARIANT_VIOLATION (diagram fidelity = PRESERVED),
+  //    while reachable invariant violation forbids PASS (soundness = UNSOUND, verdict = FAIL, exit 1)
   const compiled = checkStatechartPreservation({ model });
-  assert.equal(compiled.exitCode, 0);
-  assert.equal(compiled.verdict, 'PASS');
+  assert.equal(compiled.exitCode, 1);
+  assert.equal(compiled.verdict, 'FAIL');
+  assert.equal(compiled.diagram_fidelity, 'PRESERVED');
+  assert.equal(compiled.diagram_preserved, true);
+  assert.equal(compiled.soundness_verdict, 'UNSOUND');
+  assert.equal(compiled.model_sound, false);
   assert.ok(compiled.deadlocks.includes('StuckLock'));
   assert.ok(compiled.invariant_violations.includes('DoubleSpend'));
   assert.equal(compiled.runtime_replay_required, true);
   assert.ok(compiled.counterexamples.length >= 2);
 
-  // Verify self-compiled Mermaid passes preservation check
+  // Verify self-compiled Mermaid preserves diagram fidelity while keeping unsound model FAIL (exit 1)
   const selfChecked = checkStatechartPreservation({ model, mermaidText: compiled.mermaid });
-  assert.equal(selfChecked.exitCode, 0);
+  assert.equal(selfChecked.diagram_fidelity, 'PRESERVED');
+  assert.equal(selfChecked.diagram_preserved, true);
+  assert.equal(selfChecked.exitCode, 1);
+  assert.equal(selfChecked.verdict, 'FAIL');
 
   // 2. Dishonest Mermaid diagram hiding DoubleSpend and StuckLock MUST exit 2
   const dishonestMermaid = [
@@ -421,9 +429,10 @@ test('Pillar 10: sp verify statechart-check returns exit 2 when Mermaid hides in
       'utf8',
     );
     const cliLean = runSp(['verify', 'statechart-check', '--model', tmpLean, '--json']);
-    assert.equal(cliLean.status, 2);
+    assert.equal(cliLean.status, 1);
     const leanJson = JSON.parse(cliLean.stdout);
-    assert.equal(leanJson.verdict, 'PRESERVATION_VIOLATION');
+    assert.equal(leanJson.verdict, 'FAIL');
+    assert.equal(leanJson.soundness_verdict, 'UNSOUND');
     assert.ok(leanJson.proof_holes.includes('sorry'));
   } finally {
     fs.rmSync(tmpLean, { force: true });
@@ -476,8 +485,10 @@ test('Pillar 10: sp verify statechart-check returns exit 2 when Mermaid hides in
       'utf8',
     );
     const replayed = checkStatechartPreservation({ model, replayDriverPath: replayDriver, requireReplay: true });
-    assert.equal(replayed.exitCode, 0);
+    assert.equal(replayed.diagram_fidelity, 'PRESERVED');
     assert.equal(replayed.runtime_replayed, true);
+    assert.equal(replayed.exitCode, 1);
+    assert.equal(replayed.verdict, 'FAIL');
   } finally {
     fs.rmSync(replayDriver, { force: true });
   }
