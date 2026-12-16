@@ -1160,7 +1160,14 @@ async function evaluateScenario(def, rootDir, context = {}) {
           fs.writeFileSync(path.join(tmp, 'README.md'), 'docs update\n', 'utf8');
           runGit(tmp, ['add', '.']);
           runGit(tmp, ['commit', '-m', 'docs']);
-          const contract = readJson(path.join(rootDir, 'fixtures', 'mini-app-csv', 'contract.json'));
+          const baseContract = readJson(path.join(rootDir, 'fixtures', 'mini-app-csv', 'contract.json'));
+          const contract = {
+            ...baseContract,
+            scope: {
+              ...baseContract.scope,
+              allowed_paths: [...(baseContract.scope?.allowed_paths || []), 'README.md'],
+            },
+          };
           const indReceipt = createReceipt({
             contractId: contract.id,
             contractRevision: contract.revision,
