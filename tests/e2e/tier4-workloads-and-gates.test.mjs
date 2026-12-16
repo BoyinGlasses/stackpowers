@@ -1271,9 +1271,8 @@ describe('Tier 4 — Realistic Multi-Feature Workloads & Release Gates (E01–E3
     assert.equal(driftCheck.status, 1, driftCheck.stdout);
     assert.equal(driftCheck.json?.trunk_drift, true);
 
-    // Rebase/merge main, refresh receipt, grant merged authority -> passes
+    // Rebase/merge main, commit merged authority contract, write fresh untracked r2 receipt -> passes
     assert.equal(runCmd('git', ['merge', 'main', '--no-edit'], { cwd: tmpRepo }).status, 0);
-    const rebasedSha = gitHeadSha(tmpRepo);
     writeJson(
       contractPath,
       buildContractFixture({
@@ -1283,6 +1282,9 @@ describe('Tier 4 — Realistic Multi-Feature Workloads & Release Gates (E01–E3
         authority: { allow_write: true, allow_merge: true, allow_deploy: false, allow_gate_change: false, owner: 'worker-1' },
       })
     );
+    const rebasedSha = gitCommitAll(tmpRepo, 'chore: authorize merged endpoint in contract');
+    const receiptPath2 = path.join(tmpRepo, '.stackpowers', 'runs', 'r2', 'receipt.json');
+    fs.mkdirSync(path.dirname(receiptPath2), { recursive: true });
     const mk2 = runSp([
       'evidence',
       'create',
@@ -1313,7 +1315,7 @@ describe('Tier 4 — Realistic Multi-Feature Workloads & Release Gates (E01–E3
       '--actor',
       'verifier-ind',
       '--out',
-      receiptPath,
+      receiptPath2,
       '--json',
     ]);
     assert.equal(mk2.status, 0, mk2.stdout);
@@ -1337,7 +1339,7 @@ describe('Tier 4 — Realistic Multi-Feature Workloads & Release Gates (E01–E3
         '--ci',
         ciPassPath,
         '--receipt',
-        receiptPath,
+        receiptPath2,
         '--json',
       ],
       { cwd: tmpRepo }
