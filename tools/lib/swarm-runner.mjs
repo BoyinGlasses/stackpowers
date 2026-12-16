@@ -1673,6 +1673,55 @@ export async function execSwarmTask({
       });
     }
 
+    // Bounded transport/infrastructure retry for reviewer (matching worker branch) before escalating to NEEDS_DECISION.
+    if (!dispatchRes.ok && dispatchRes.status === 'infra_failed') {
+      const consecutiveInfra = countConsecutiveInfraFailures(ledgerPath, taskId, 'reviewer');
+      const maxInfraAttempts = Math.max(1, Number(profiles.defaults?.max_infra_retries ?? 3) + 1);
+      const infraExhausted = consecutiveInfra >= maxInfraAttempts;
+      const summaryText = dispatchRes.error || dispatchRes.stderr_excerpt || 'Reviewer transport/infrastructure failure';
+      if (!infraExhausted) {
+        releaseReviewerClaim(reviewClaim);
+        return {
+          ok: false,
+          exitCode: 1,
+          task_id: taskId,
+          role: 'reviewer',
+          state: 'VERIFYING',
+          code: 'REVIEWER_INFRA_FAILED',
+          transport_failure: true,
+          consecutive_infra_failures: consecutiveInfra,
+          max_infra_attempts: maxInfraAttempts,
+          error: summaryText,
+          dispatch: dispatchRes,
+        };
+      }
+      const reasonText = `Reviewer transport retries exhausted (${consecutiveInfra}/${maxInfraAttempts}): ${summaryText}`;
+      const done = finishReviewer(reviewClaim, {
+        to: 'NEEDS_DECISION',
+        wtPath,
+        contract,
+        receipt: null,
+        reason: reasonText,
+      });
+      if (!done.ok) {
+        if (!done.stale_result) releaseReviewerClaim(reviewClaim);
+        return { ...done, dispatch: dispatchRes };
+      }
+      return {
+        ok: false,
+        exitCode: 2,
+        task_id: taskId,
+        role: 'reviewer',
+        state: 'NEEDS_DECISION',
+        code: 'REVIEWER_INFRA_RETRY_EXHAUSTED',
+        transport_failure: true,
+        consecutive_infra_failures: consecutiveInfra,
+        max_infra_attempts: maxInfraAttempts,
+        error: reasonText,
+        dispatch: dispatchRes,
+      };
+    }
+
     const parsedVerdict = dispatchRes.ok
       ? parseReviewVerdictFromText(dispatchRes.raw_final_message || dispatchRes.final_message)
       : { verdict: 'BLOCKED', blockers: [], summary: dispatchRes.error || `Reviewer ${dispatchRes.status}` };
