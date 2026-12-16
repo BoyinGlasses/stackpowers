@@ -3,7 +3,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { checkFreshness, resolveContractOwners, validateReceipt } from './evidence.mjs';
 import { checkIntegration, endpointRank, evaluateCiStatus, isMergedViaNonFirstParent, resolveAuthority } from './integration.mjs';
-import { updateJsonAtomicSync } from './store-lock.mjs';
+import { updateJsonAtomicSync, withFileLockSync } from './store-lock.mjs';
 
 export const TASK_STATES = [
   'PENDING',
@@ -149,11 +149,16 @@ export function appendDecisionLog({ repoDir = null, graphPath = null, graphId = 
   const row = `${new Date().toISOString()}\t${sanitize(graphId)}\t${sanitize(taskId)}\t${sanitize(action)}\t${sanitize(actor)}\t${sanitize(detail)}\n`;
   try {
     fs.mkdirSync(runsDir, { recursive: true });
-    if (!fs.existsSync(tsvPath)) {
-      fs.writeFileSync(tsvPath, header + row, 'utf8');
-    } else {
-      fs.appendFileSync(tsvPath, row, 'utf8');
-    }
+    withFileLockSync(`${tsvPath}.lock`, () => {
+      const needsHeader = !fs.existsSync(tsvPath) || fs.statSync(tsvPath).size === 0;
+      const fd = fs.openSync(tsvPath, 'a', 0o600);
+      try {
+        fs.writeSync(fd, needsHeader ? header + row : row, null, 'utf8');
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+    });
     return tsvPath;
   } catch {
     return null;
@@ -819,19 +824,66 @@ export function detectWaitVsStall(graph, { ciData = null, stallThresholdMs = 300
   const ciEval = ciData !== null && ciData !== undefined ? evaluateCiStatus(ciData) : null;
   const ciPending = Boolean(ciEval && ciEval.ci_status === 'pending');
 
+  const ciScope = { taskIds: new Set(), branches: new Set(), shas: new Set(), hasExplicitScope: false };
+  if (ciPending && ciData && typeof ciData === 'object') {
+    const collectScope = (obj) => {
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return;
+      for (const tk of [obj.task_id, obj.taskId]) {
+        if (isNonEmptyString(tk)) ciScope.taskIds.add(tk.trim());
+      }
+      for (const br of [obj.branch, obj.ref]) {
+        if (isNonEmptyString(br)) ciScope.branches.add(br.trim().replace(/^refs\/heads\//, ''));
+      }
+      for (const sha of [obj.head_sha, obj.commit_sha, obj.sha, obj.commit?.oid]) {
+        if (isNonEmptyString(sha)) ciScope.shas.add(sha.trim().toLowerCase());
+      }
+    };
+    collectScope(ciData);
+    if (isNonEmptyString(ciEval?.ci_sha)) ciScope.shas.add(ciEval.ci_sha.trim().toLowerCase());
+    const rawChecks = Array.isArray(ciData) ? ciData : Array.isArray(ciData.checks) ? ciData.checks : [];
+    for (const item of rawChecks) collectScope(item);
+    ciScope.hasExplicitScope = ciScope.taskIds.size > 0 || ciScope.branches.size > 0 || ciScope.shas.size > 0;
+  }
+
+  const verifyingNodes = graph.nodes.filter((n) => n && n.state === 'VERIFYING');
+  const hasExplicitWaitingVerifying = verifyingNodes.some((n) => isNonEmptyString(n.waiting_on));
+
+  const ciPendingAppliesToNode = (node) => {
+    if (!ciPending || node.state !== 'VERIFYING') return false;
+    // Active local reviewer claim means this node is running local review, not waiting on remote CI.
+    if (node.reviewer_claim || isNonEmptyString(node.reviewer_dispatch_id)) return false;
+    if (ciScope.hasExplicitScope) {
+      if (isNonEmptyString(node.id) && ciScope.taskIds.has(node.id.trim())) return true;
+      if (isNonEmptyString(node.branch)) {
+        const cleanBranch = node.branch.trim().replace(/^refs\/heads\//, '');
+        if (ciScope.branches.has(cleanBranch)) return true;
+      }
+      const candidateShas = [node.ready_sha, node.merged_sha];
+      if (repoDir && isNonEmptyString(node.branch) && !node.branch.trim().startsWith('-')) {
+        candidateShas.push(resolveBranchSha(repoDir, `refs/heads/${node.branch.trim()}`));
+      }
+      if (candidateShas.some((s) => isNonEmptyString(s) && ciScope.shas.has(s.trim().toLowerCase()))) {
+        return true;
+      }
+      return false;
+    }
+    return !hasExplicitWaitingVerifying && verifyingNodes.length === 1;
+  };
+
   const waiting = [];
   const stalled = [];
   const active = [];
 
   for (const node of graph.nodes) {
-    if (node.state === 'BLOCKED' || node.state === 'NEEDS_DECISION' || isNonEmptyString(node.waiting_on) || (node.state === 'VERIFYING' && ciPending)) {
+    const waitingOnCi = ciPendingAppliesToNode(node);
+    if (node.state === 'BLOCKED' || node.state === 'NEEDS_DECISION' || isNonEmptyString(node.waiting_on) || waitingOnCi) {
       waiting.push({
         id: node.id,
         state: node.state,
         classification: 'WAITING',
         stalled: false,
-        waiting_on: node.waiting_on || (ciPending ? 'ci' : node.state.toLowerCase()),
-        reason: node.waiting_reason || (ciPending ? (ciEval.blockers[0] || 'CI checks pending') : `Waiting in ${node.state}`),
+        waiting_on: node.waiting_on || (waitingOnCi ? 'ci' : node.state.toLowerCase()),
+        reason: node.waiting_reason || (waitingOnCi ? (ciEval.blockers[0] || 'CI checks pending') : `Waiting in ${node.state}`),
       });
       continue;
     }
