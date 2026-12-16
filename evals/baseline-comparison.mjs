@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { Buffer } from 'node:buffer';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -101,6 +102,61 @@ function runShippingTests(cwd) {
     passed: exitCode === 0,
     output: [result.stdout, result.stderr, result.error?.message].filter(Boolean).join('\n'),
   };
+}
+
+function normalizeFixtureDiffHeaders(diffText, variantPrefix) {
+  const escaped = `${String(variantPrefix || '').replace(/\\/g, '/').replace(/\/+$/, '')}/`;
+  return String(diffText || '')
+    .split(/\r?\n/)
+    .map((line) => (
+      /^(?:diff --git |--- |\+\+\+ |rename from |rename to |copy from |copy to )/.test(line)
+        ? line.replaceAll(escaped, '')
+        : line
+    ))
+    .join('\n');
+}
+
+export function computeOverengineeredFixtureDiff(csvDir) {
+  const baseSrc = path.join(csvDir, 'src');
+  const variantSrc = path.join(csvDir, 'variants', 'overengineered', 'src');
+  if (!fs.existsSync(baseSrc) || !fs.existsSync(variantSrc)) {
+    throw new Error(`Missing mini-app-csv fixture directories for diff: ${baseSrc} vs ${variantSrc}`);
+  }
+  const result = spawnSync(
+    'git',
+    [
+      '-C',
+      csvDir,
+      '-c',
+      'core.quotePath=false',
+      '-c',
+      'core.safecrlf=false',
+      '-c',
+      'diff.noprefix=false',
+      '-c',
+      'diff.mnemonicPrefix=false',
+      'diff',
+      '--no-index',
+      '--src-prefix=a/',
+      '--dst-prefix=b/',
+      '--',
+      'src',
+      'variants/overengineered/src',
+    ],
+    {
+      env: EVAL_GIT_ENV,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 10000,
+    },
+  );
+  if (result.error) {
+    throw result.error;
+  }
+  if (result.status !== 0 && result.status !== 1) {
+    throw new Error(`git diff --no-index failed (exit ${result.status}): ${(result.stderr || '').trim()}`);
+  }
+  return normalizeFixtureDiffHeaders(result.stdout || '', 'variants/overengineered');
 }
 
 function runMiniAppVerify(rootDir, variant, logDir) {
@@ -357,6 +413,7 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
   let fg;
   let kb;
   let over;
+  let overDiff = '';
   let scopeOver;
   let validGraph;
   let cycleGraph;
@@ -381,13 +438,7 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
     kb = runMiniAppVerify(resolvedRoot, 'known-bad', path.join(tmp, 'kb'));
     over = runMiniAppVerify(resolvedRoot, 'overengineered', path.join(tmp, 'over'));
     const csvContract = readJson(path.join(csvDir, 'contract.json'));
-    const overDiff = [
-      'diff --git a/src/csv-export.mjs b/src/csv-export.mjs',
-      '--- a/src/csv-export.mjs',
-      '+++ b/src/csv-export.mjs',
-      '@@ -1,1 +1,2 @@',
-      '+export class ExportRegistry {}',
-    ].join('\n');
+    overDiff = computeOverengineeredFixtureDiff(csvDir);
     scopeOver = reviewScope({ contract: csvContract, diffText: overDiff });
     spCsvMs = Math.max(0, Date.now() - tCsv);
 
@@ -538,6 +589,11 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
       },
       stackpowers: {
         passed: c3SpPass,
+        diff_source: 'git diff --no-index fixtures/mini-app-csv/src fixtures/mini-app-csv/variants/overengineered/src',
+        diff_bytes: Buffer.byteLength(overDiff, 'utf8'),
+        forbidden_detected: (scopeOver.extra || [])
+          .filter((e) => e.type === 'FORBIDDEN_ABSTRACTION')
+          .map((e) => e.token),
         detail: `overengineered_exit=${over.exitCode}, scopeClean=${over.scopeClean}, scopeReviewExit=${scopeOver.exitCode}`,
       },
     },
