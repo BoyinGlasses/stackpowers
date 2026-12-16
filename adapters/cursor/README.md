@@ -24,3 +24,26 @@
 ## CLI Guard & Fallback Behavior (`E10`)
 - [`tools/lib/trigger-lint.mjs`](../../tools/lib/trigger-lint.mjs): `node bin/sp.mjs route-preflight --prompt "fix bug" --host cursor --json` sets `host_capabilities.cursor.available = false` and `status: "unsupported"` unconditionally (even if a `cursor` binary is detected on `PATH`) and records an explicit `E10` note.
 - [`tools/lib/budget.mjs`](../../tools/lib/budget.mjs): `node bin/sp.mjs budget route --step-type semantic --risk high --host cursor --json` returns exit `2` with `status: "BLOCKED"`, `unsupported: true`, and `tier: null` instead of fabricating reasoning tiers.
+
+## Optional Thin Stdio MCP Server (`.cursor/mcp.json` / `.mcp.json`)
+
+While live Cursor CLI orchestration remains `unverified-live`, Cursor IDE and other MCP clients can invoke Stackpowers' 6 deterministic `T0` tools (`sp_init`, `sp_doctor`, `sp_contract_status`, `sp_verify_run`, `sp_scope_review`, `sp_gate_evaluate`) on demand via [`bin/sp.mjs`](../../bin/sp.mjs) (`sp mcp`, backed by [`tools/lib/mcp-server.mjs`](../../tools/lib/mcp-server.mjs)). It uses pure Node.js `>=20` ESM over stdio (both newline-delimited and `Content-Length` JSON-RPC 2.0) with zero runtime dependencies and no background daemon.
+
+Add `.cursor/mcp.json` (or `.mcp.json`) in your project root:
+
+```json
+{
+  "mcpServers": {
+    "stackpowers": {
+      "command": "node",
+      "args": ["/path/to/stackpowers/bin/sp.mjs", "mcp", "--repo", "."]
+    }
+  }
+}
+```
+
+Inspect the exposed tool schemas without starting a stdio session:
+
+```bash
+node /path/to/stackpowers/bin/sp.mjs mcp --list-tools --json
+```
