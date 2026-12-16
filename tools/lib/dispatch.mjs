@@ -207,8 +207,19 @@ export function validateProfilesConfig(config) {
 }
 
 function readJsonIfExists(filePath) {
-  if (!filePath || !fs.existsSync(filePath)) return null;
-  return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  if (!filePath || !fs.existsSync(filePath)) {
+    return { exists: false, ok: true, data: null, error: null };
+  }
+  try {
+    return { exists: true, ok: true, data: JSON.parse(fs.readFileSync(filePath, 'utf8')), error: null };
+  } catch (err) {
+    return {
+      exists: true,
+      ok: false,
+      data: null,
+      error: `Invalid JSON in profile file "${filePath}": ${err.message}`,
+    };
+  }
 }
 
 function loadBuiltInPreset(presetName = 'opencode-codex') {
@@ -223,7 +234,7 @@ function loadBuiltInPreset(presetName = 'opencode-codex') {
   return JSON.parse(fs.readFileSync(fullPath, 'utf8'));
 }
 
-function mergeSecurityCeilings(baseCeilings = {}, overrideCeilings = {}) {
+export function mergeSecurityCeilings(baseCeilings = {}, overrideCeilings = {}) {
   const base = isPlainObject(baseCeilings) ? baseCeilings : {};
   const over = isPlainObject(overrideCeilings) ? overrideCeilings : {};
 
@@ -238,11 +249,18 @@ function mergeSecurityCeilings(baseCeilings = {}, overrideCeilings = {}) {
     return vals.length > 0 ? Math.min(...vals) : fallback;
   };
 
+  const enforceReadOnly =
+    over.enforce_read_only === false
+      ? false
+      : over.enforce_read_only === true
+        ? true
+        : base.enforce_read_only !== false;
+
   return {
     allowed_harnesses: allowedHarnesses,
     max_turns_cap: minPositive(base.max_turns_cap, over.max_turns_cap, 80),
     timeout_sec_cap: minPositive(base.timeout_sec_cap, over.timeout_sec_cap, 1200),
-    enforce_read_only: base.enforce_read_only !== false || over.enforce_read_only !== false,
+    enforce_read_only: enforceReadOnly,
   };
 }
 
@@ -320,9 +338,11 @@ export function applyCliRoleOverrides(profiles, { workerSpec = null, reviewerSpe
     fallback_chains: { ...(profiles.fallback_chains || {}) },
   };
 
+  let workerActorId = null;
   if (workerSpec) {
     const parsed = parseActorSpec(workerSpec, { readOnly: false });
     if (!parsed.ok) return { ok: false, exitCode: 2, error: `Invalid --worker spec: ${parsed.error}` };
+    workerActorId = parsed.actor_id;
     const existing = next.actors[parsed.actor_id];
     next.actors[parsed.actor_id] = {
       ...(existing || {}),
@@ -342,11 +362,38 @@ export function applyCliRoleOverrides(profiles, { workerSpec = null, reviewerSpe
   if (reviewerSpec) {
     const parsed = parseActorSpec(reviewerSpec, { readOnly: true });
     if (!parsed.ok) return { ok: false, exitCode: 2, error: `Invalid --reviewer spec: ${parsed.error}` };
-    // Preserve canonical actor_id so E05 catches identical worker+reviewer overrides without clobbering worker sandbox/effort!
-    if (!next.actors[parsed.actor_id]) {
-      next.actors[parsed.actor_id] = {
+    // Preserve canonical actor_id so E05 catches identical worker+reviewer overrides while still updating effort/agent/read_only/sandbox.
+    const existing = next.actors[parsed.actor_id];
+    const workerRouteIds = new Set(Object.values(next.routes?.['worker-owner'] || {}));
+    const sharesWorkerActor =
+      (workerActorId !== null && workerActorId === parsed.actor_id) ||
+      (Boolean(existing) && workerRouteIds.has(parsed.actor_id));
+    if (!existing || !sharesWorkerActor) {
+      const mergedActor = {
+        ...(existing || {}),
         ...parsed.actor,
         read_only: true,
+      };
+      if (isPlainObject(mergedActor.role_overrides)) {
+        const restOverrides = { ...mergedActor.role_overrides };
+        delete restOverrides.reviewer;
+        if (Object.keys(restOverrides).length > 0) mergedActor.role_overrides = restOverrides;
+        else delete mergedActor.role_overrides;
+      }
+      next.actors[parsed.actor_id] = mergedActor;
+    } else {
+      const reviewerOverride = {
+        ...(parsed.actor.effort ? { effort: parsed.actor.effort } : {}),
+        ...(parsed.actor.agent ? { agent: parsed.actor.agent } : {}),
+        ...(parsed.actor.sandbox ? { sandbox: parsed.actor.sandbox } : {}),
+        read_only: true,
+      };
+      next.actors[parsed.actor_id] = {
+        ...existing,
+        role_overrides: {
+          ...(isPlainObject(existing.role_overrides) ? existing.role_overrides : {}),
+          reviewer: reviewerOverride,
+        },
       };
     }
     next.routes.reviewer = {
@@ -411,7 +458,11 @@ export function configureSwarmProfile({
       ? path.join(path.resolve(repoDir), '.stackpowers', 'profiles.json')
       : userProfilePath || path.join(os.homedir(), '.stackpowers', 'profiles.json');
 
-  const existing = readJsonIfExists(targetPath) || loadBuiltInPreset('opencode-codex');
+  const existingLoaded = readJsonIfExists(targetPath);
+  if (!existingLoaded.ok) {
+    return { ok: false, exitCode: 2, error: existingLoaded.error };
+  }
+  const existing = existingLoaded.data || loadBuiltInPreset('opencode-codex');
   const applied = applyCliRoleOverrides(existing, { workerSpec, reviewerSpec, explorerSpec });
   if (!applied.ok) return applied;
 
@@ -468,7 +519,11 @@ export function loadLayeredProfiles({
   let base = loadBuiltInPreset('opencode-codex');
   sources.push({ layer: 'builtin', path: 'templates/profile-opencode-codex.json' });
 
-  const userDoc = readJsonIfExists(defaultUserPath);
+  const userLoaded = readJsonIfExists(defaultUserPath);
+  if (!userLoaded.ok) {
+    return { ok: false, exitCode: 2, error: userLoaded.error, sources };
+  }
+  const userDoc = userLoaded.data;
   if (userDoc) {
     sources.push({ layer: 'user', path: defaultUserPath });
     base = {
@@ -487,7 +542,11 @@ export function loadLayeredProfiles({
     if (!fs.existsSync(absExplicit)) {
       return { ok: false, exitCode: 2, error: `Profile file not found: ${profilePath}`, sources };
     }
-    const explicitDoc = JSON.parse(fs.readFileSync(absExplicit, 'utf8'));
+    const explicitLoaded = readJsonIfExists(absExplicit);
+    if (!explicitLoaded.ok) {
+      return { ok: false, exitCode: 2, error: explicitLoaded.error, sources };
+    }
+    const explicitDoc = explicitLoaded.data;
     sources.push({ layer: 'explicit', path: absExplicit });
     base = {
       ...base,
@@ -501,7 +560,11 @@ export function loadLayeredProfiles({
   }
 
   // Trust-first boundary: untrusted repo .stackpowers/profiles.json cannot override security ceilings or inject arbitrary actors unless --trust-repo-profile is passed.
-  const repoDoc = !profilePath && repoProfilePath ? readJsonIfExists(repoProfilePath) : null;
+  const repoLoaded = !profilePath && repoProfilePath ? readJsonIfExists(repoProfilePath) : { exists: false, ok: true, data: null };
+  if (!repoLoaded.ok) {
+    return { ok: false, exitCode: 2, error: repoLoaded.error, sources };
+  }
+  const repoDoc = repoLoaded.data;
   let repoActorsIgnored = false;
   if (repoDoc) {
     sources.push({ layer: 'repo', path: repoProfilePath, trusted: Boolean(trustRepoProfile) });
@@ -509,12 +572,16 @@ export function loadLayeredProfiles({
       base = loadBuiltInPreset(repoDoc.preset);
     }
     if (trustRepoProfile) {
+      const repoCeilings =
+        userDoc?.security_ceilings?.enforce_read_only === true && isPlainObject(repoDoc.security_ceilings)
+          ? { ...repoDoc.security_ceilings, enforce_read_only: true }
+          : repoDoc.security_ceilings;
       base = {
         ...base,
         ...repoDoc,
         defaults: { ...(base.defaults || {}), ...(repoDoc.defaults || {}) },
         // User ceilings still dominate!
-        security_ceilings: mergeSecurityCeilings(base.security_ceilings, repoDoc.security_ceilings),
+        security_ceilings: mergeSecurityCeilings(base.security_ceilings, repoCeilings),
         actors: { ...(base.actors || {}), ...(repoDoc.actors || {}) },
         routes: { ...(base.routes || {}), ...(repoDoc.routes || {}) },
         fallback_chains: { ...(base.fallback_chains || {}), ...(repoDoc.fallback_chains || {}) },
@@ -656,12 +723,15 @@ export function resolveActor({
       }
     }
 
+    const roleOverride = isPlainObject(rawActor.role_overrides?.[roleKey]) ? rawActor.role_overrides[roleKey] : null;
+    const { role_overrides: _ignoredRoleOverrides, ...baseActorFields } = rawActor;
+    const effectiveRawActor = roleOverride ? { ...baseActorFields, ...roleOverride } : baseActorFields;
     const resolvedActor = {
-      ...rawActor,
-      read_only: isReadOnlyRole && ceilings.enforce_read_only ? true : Boolean(rawActor.read_only),
-      max_turns: Math.min(rawActor.max_turns || ceilings.max_turns_cap, ceilings.max_turns_cap),
-      timeout_sec: Math.min(rawActor.timeout_sec || ceilings.timeout_sec_cap, ceilings.timeout_sec_cap),
-      stall_timeout_sec: rawActor.stall_timeout_sec || profiles?.defaults?.stall_timeout_sec || 180,
+      ...effectiveRawActor,
+      read_only: isReadOnlyRole && ceilings.enforce_read_only ? true : Boolean(effectiveRawActor.read_only),
+      max_turns: Math.min(effectiveRawActor.max_turns || ceilings.max_turns_cap, ceilings.max_turns_cap),
+      timeout_sec: Math.min(effectiveRawActor.timeout_sec || ceilings.timeout_sec_cap, ceilings.timeout_sec_cap),
+      stall_timeout_sec: effectiveRawActor.stall_timeout_sec || profiles?.defaults?.stall_timeout_sec || 180,
     };
 
     if (resolvedActor.read_only && resolvedActor.harness === 'codex') {
