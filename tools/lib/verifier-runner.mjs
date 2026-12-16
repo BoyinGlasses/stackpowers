@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createReceipt, isIgnorableUntrackedStateLine, resolveGitHead, validateReceipt } from './evidence.mjs';
 import { probeGitState } from './checkpoint.mjs';
 import { hasValidIntentBinding } from './contract-identity.mjs';
@@ -142,7 +142,84 @@ function readableControl(file, repo) {
   }
 }
 
-export function runVerifier({
+function spawnAsync(command, args, { cwd, env, timeout = 30000 } = {}) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let timedOut = false;
+    let stdout = '';
+    let stderr = '';
+    let timer = null;
+    let killTimer = null;
+
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      resolve(result);
+    };
+
+    let child;
+    try {
+      child = spawn(command, args, {
+        cwd,
+        env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        shell: false,
+        windowsHide: true,
+      });
+    } catch (error) {
+      finish({ status: null, signal: null, stdout: '', stderr: '', error });
+      return;
+    }
+
+    if (child.stdout) {
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (chunk) => {
+        stdout += chunk;
+      });
+    }
+    if (child.stderr) {
+      child.stderr.setEncoding('utf8');
+      child.stderr.on('data', (chunk) => {
+        stderr += chunk;
+      });
+    }
+
+    if (Number.isFinite(timeout) && timeout > 0) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        try {
+          child.kill('SIGTERM');
+        } catch {
+          // ignore
+        }
+        killTimer = setTimeout(() => {
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // ignore
+          }
+        }, 250);
+        killTimer.unref?.();
+      }, timeout);
+      timer.unref?.();
+    }
+
+    child.on('error', (error) => {
+      finish({ status: null, signal: null, stdout, stderr, error });
+    });
+
+    child.on('close', (code, signal) => {
+      const error = timedOut
+        ? Object.assign(new Error(`spawn ${command} ETIMEDOUT`), { code: 'ETIMEDOUT' })
+        : null;
+      finish({ status: code, signal: signal || null, stdout, stderr, error });
+    });
+  });
+}
+
+function prepareVerifierExecution({
   driverPath = null,
   verifySpec = null,
   runtime = null,
@@ -162,15 +239,19 @@ export function runVerifier({
   scrubEnv = false,
 } = {}) {
   if (!hasValidIntentBinding(contract)) {
-    return { ok: false, verdict: 'BLOCKED', exitCode: 2, error: 'Contract intent does not match its declared digest.' };
+    return {
+      earlyReturn: { ok: false, verdict: 'BLOCKED', exitCode: 2, error: 'Contract intent does not match its declared digest.' },
+    };
   }
   const resolvedRepo = repoDir ? path.resolve(repoDir) : null;
   if (resolvedRepo && (!fs.existsSync(resolvedRepo) || !fs.statSync(resolvedRepo).isDirectory())) {
     return {
-      ok: false,
-      verdict: 'BLOCKED',
-      exitCode: 2,
-      error: `Repository directory does not exist: ${repoDir}`,
+      earlyReturn: {
+        ok: false,
+        verdict: 'BLOCKED',
+        exitCode: 2,
+        error: `Repository directory does not exist: ${repoDir}`,
+      },
     };
   }
 
@@ -193,12 +274,14 @@ export function runVerifier({
     if (!mapSpec || new Set(featureIds).size !== features.length || new Set(specs.map((s) => JSON.stringify(s))).size !== 1 ||
         hasVerifySpec || !matchesDriver || (runtime && mapSpec.runtime && runtime !== mapSpec.runtime) || driverArgs?.length) {
       return {
-        ok: false,
-        verdict: 'BLOCKED',
-        exitCode: 2,
-        code: 'E06_UNRESOLVED_DRIVER',
-        error: 'Feature map requires one unambiguous driver invocation; verify distinct mappings separately.',
-        uncovered_features: featureIds,
+        earlyReturn: {
+          ok: false,
+          verdict: 'BLOCKED',
+          exitCode: 2,
+          code: 'E06_UNRESOLVED_DRIVER',
+          error: 'Feature map requires one unambiguous driver invocation; verify distinct mappings separately.',
+          uncovered_features: featureIds,
+        },
       };
     }
   }
@@ -217,10 +300,12 @@ export function runVerifier({
 
   if (!effectiveDriverArg) {
     return {
-      ok: false,
-      verdict: 'BLOCKED',
-      exitCode: 2,
-      error: 'Missing required --driver <path>',
+      earlyReturn: {
+        ok: false,
+        verdict: 'BLOCKED',
+        exitCode: 2,
+        error: 'Missing required --driver <path>',
+      },
     };
   }
 
@@ -229,23 +314,27 @@ export function runVerifier({
     absDriver = explicit || resolvePathAgainst(mapRoot, effectiveDriverArg);
     if (effectiveRuntime !== 'cargo' && (!absDriver || !fs.existsSync(absDriver) || !fs.statSync(absDriver).isFile())) {
       return {
-        ok: false,
-        verdict: 'BLOCKED',
-        exitCode: 2,
-        driver: effectiveDriverArg,
-        error: `Driver file not found: ${effectiveDriverArg}`,
+        earlyReturn: {
+          ok: false,
+          verdict: 'BLOCKED',
+          exitCode: 2,
+          driver: effectiveDriverArg,
+          error: `Driver file not found: ${effectiveDriverArg}`,
+        },
       };
     }
   } else {
     const cmdBase = path.basename(effectiveDriverArg).toLowerCase();
     if (/^(?:cmd|cmd\.exe|sh|bash|zsh|pwsh|pwsh\.exe|powershell|powershell\.exe)$/.test(cmdBase)) {
       return {
-        ok: false,
-        verdict: 'BLOCKED',
-        exitCode: 2,
-        code: 'E15_SHELL_VERIFIER_FORBIDDEN',
-        driver: effectiveDriverArg,
-        error: `verifySpec.command forbids raw shell interpreter "${effectiveDriverArg}"; specify direct executable + args[]`,
+        earlyReturn: {
+          ok: false,
+          verdict: 'BLOCKED',
+          exitCode: 2,
+          code: 'E15_SHELL_VERIFIER_FORBIDDEN',
+          driver: effectiveDriverArg,
+          error: `verifySpec.command forbids raw shell interpreter "${effectiveDriverArg}"; specify direct executable + args[]`,
+        },
       };
     }
   }
@@ -254,24 +343,28 @@ export function runVerifier({
   if (negativeControlPath !== null && negativeControlPath !== undefined) {
     if (typeof negativeControlPath !== 'string' || !negativeControlPath.trim()) {
       return {
-        ok: false,
-        verdict: 'BLOCKED',
-        exitCode: 2,
-        driver: effectiveDriverArg,
-        negative_control_caught: false,
-        error: 'Invalid empty --negative-control path',
+        earlyReturn: {
+          ok: false,
+          verdict: 'BLOCKED',
+          exitCode: 2,
+          driver: effectiveDriverArg,
+          negative_control_caught: false,
+          error: 'Invalid empty --negative-control path',
+        },
       };
     }
     absNeg = readableControl(resolvePathAgainst(baseResolveDir, negativeControlPath), resolvedRepo);
     if (!absNeg) {
       return {
-        ok: false,
-        verdict: 'BLOCKED',
-        exitCode: 2,
-        driver: effectiveDriverArg,
-        negative_control: negativeControlPath,
-        negative_control_caught: false,
-        error: `Negative control file not found or unreadable within scope: ${negativeControlPath}`,
+        earlyReturn: {
+          ok: false,
+          verdict: 'BLOCKED',
+          exitCode: 2,
+          driver: effectiveDriverArg,
+          negative_control: negativeControlPath,
+          negative_control_caught: false,
+          error: `Negative control file not found or unreadable within scope: ${negativeControlPath}`,
+        },
       };
     }
   }
@@ -281,12 +374,14 @@ export function runVerifier({
     absDoctor = resolvePathAgainst(baseResolveDir, doctorPath);
     if (!absDoctor || !fs.existsSync(absDoctor) || !fs.statSync(absDoctor).isFile()) {
       return {
-        ok: false,
-        verdict: 'BLOCKED',
-        exitCode: 2,
-        phase: 'doctor',
-        code: 'E10_DOCTOR_BLOCKED',
-        error: `Doctor file not found: ${doctorPath}`,
+        earlyReturn: {
+          ok: false,
+          verdict: 'BLOCKED',
+          exitCode: 2,
+          phase: 'doctor',
+          code: 'E10_DOCTOR_BLOCKED',
+          error: `Doctor file not found: ${doctorPath}`,
+        },
       };
     }
   }
@@ -296,11 +391,13 @@ export function runVerifier({
     absCleanup = resolvePathAgainst(baseResolveDir, cleanupPath);
     if (!absCleanup || !fs.existsSync(absCleanup) || !fs.statSync(absCleanup).isFile()) {
       return {
-        ok: false,
-        verdict: 'BLOCKED',
-        exitCode: 2,
-        phase: 'cleanup',
-        error: `Cleanup file not found: ${cleanupPath}`,
+        earlyReturn: {
+          ok: false,
+          verdict: 'BLOCKED',
+          exitCode: 2,
+          phase: 'cleanup',
+          error: `Cleanup file not found: ${cleanupPath}`,
+        },
       };
     }
   }
@@ -315,14 +412,16 @@ export function runVerifier({
     : resolveRuntimeInvocation(absDriver, { runtime: effectiveRuntime, extraArgs: baseExtraArgs });
   if (!posInv.ok) {
     return {
-      ok: false,
-      verdict: 'BLOCKED',
-      exitCode: 2,
-      phase: 'runtime-probe',
-      code: 'E10_RUNTIME_UNAVAILABLE',
-      runtime: posInv.runtime,
-      driver: effectiveDriverArg,
-      error: posInv.error,
+      earlyReturn: {
+        ok: false,
+        verdict: 'BLOCKED',
+        exitCode: 2,
+        phase: 'runtime-probe',
+        code: 'E10_RUNTIME_UNAVAILABLE',
+        runtime: posInv.runtime,
+        driver: effectiveDriverArg,
+        error: posInv.error,
+      },
     };
   }
 
@@ -333,96 +432,83 @@ export function runVerifier({
 
   if (dryRun) {
     return {
-      ok: true,
-      dry_run: true,
-      verdict: 'PASS',
-      exitCode: 0,
-      driver: effectiveDriverArg,
-      runtime: posInv.runtime,
-      command: posInv.command,
-      args: posInv.args,
-      cwd: execCwd,
-      phases: [
-        ...(absDoctor ? ['doctor'] : []),
-        'positive-driver',
-        ...(absNeg ? ['negative-control'] : []),
-        ...(absCleanup ? ['cleanup', 'artifact-survival'] : []),
-      ],
-      would_write: outPath ? path.resolve(outPath) : null,
+      earlyReturn: {
+        ok: true,
+        dry_run: true,
+        verdict: 'PASS',
+        exitCode: 0,
+        driver: effectiveDriverArg,
+        runtime: posInv.runtime,
+        command: posInv.command,
+        args: posInv.args,
+        cwd: execCwd,
+        phases: [
+          ...(absDoctor ? ['doctor'] : []),
+          'positive-driver',
+          ...(absNeg ? ['negative-control'] : []),
+          ...(absCleanup ? ['cleanup', 'artifact-survival'] : []),
+        ],
+        would_write: outPath ? path.resolve(outPath) : null,
+      },
     };
   }
 
-  // Phase 1: Doctor preflight (environment/port/DB/service check -> BLOCKED exit 2 on failure)
-  if (absDoctor) {
-    const docInv = resolveRuntimeInvocation(absDoctor);
-    if (!docInv.ok) {
-      return {
-        ok: false,
-        verdict: 'BLOCKED',
-        exitCode: 2,
-        phase: 'doctor',
-        code: 'E10_DOCTOR_BLOCKED',
-        error: docInv.error,
-      };
-    }
-    const docProc = spawnSync(docInv.command, docInv.args, {
-      cwd: execCwd,
-      env: childEnv,
-      encoding: 'utf8',
-      shell: false,
-      timeout: timeoutMs,
-    });
-    if (docProc.error || docProc.status !== 0) {
-      const detail =
-        docProc.error?.message ||
-        String(docProc.stderr || docProc.stdout || '').trim() ||
-        `Doctor exited ${docProc.status}`;
-      return {
-        ok: false,
-        verdict: 'BLOCKED',
-        exitCode: 2,
-        phase: 'doctor',
-        code: 'E10_DOCTOR_BLOCKED',
-        driver: effectiveDriverArg,
-        doctor: doctorPath,
-        doctor_exit_status: docProc.status ?? 2,
-        error: `Environment doctor check blocked execution: ${detail}`,
-      };
-    }
-  }
+  return {
+    earlyReturn: null,
+    ctx: {
+      resolvedRepo,
+      hasVerifySpec,
+      featureIds,
+      effectiveDriverArg,
+      baseExtraArgs,
+      absDriver,
+      absNeg,
+      absDoctor,
+      absCleanup,
+      posInv,
+      execCwd,
+      childEnv,
+      contract,
+      featureMap,
+      outPath,
+      actor,
+      scenario,
+      timeoutMs,
+      doctorPath,
+      cleanupPath,
+      negativeControlPath,
+    },
+  };
+}
 
-  // Phase 2: Execute positive driver deterministically (shell: false)
-  const driverProc = spawnSync(posInv.command, posInv.args, {
-    cwd: execCwd,
-    env: childEnv,
-    encoding: 'utf8',
-    shell: false,
-    timeout: timeoutMs,
-  });
-  const driverOutcome = interpretChildResult(driverProc);
+function formatDoctorFailure(ctx, docProc) {
+  if (!docProc.error && docProc.status === 0) return null;
+  const detail =
+    docProc.error?.message ||
+    String(docProc.stderr || docProc.stdout || '').trim() ||
+    `Doctor exited ${docProc.status}`;
+  return {
+    ok: false,
+    verdict: 'BLOCKED',
+    exitCode: 2,
+    phase: 'doctor',
+    code: 'E10_DOCTOR_BLOCKED',
+    driver: ctx.effectiveDriverArg,
+    doctor: ctx.doctorPath,
+    doctor_exit_status: docProc.status ?? 2,
+    error: `Environment doctor check blocked execution: ${detail}`,
+  };
+}
 
-  // Phase 3: Negative control calibration (Mode A — driver must catch negative control itself)
+function evaluateNegativeControlResult(ctx, driverOutcome, negRun) {
   let overallVerdict = driverOutcome.verdict;
   let overallExitCode = driverOutcome.exitCode;
   let negativeControlCaught = null;
   let negDetails = '';
-  if (absNeg) {
-    // Data drivers open argv from cwd; module drivers use import.meta.url.
-    // Both forms must refer to the same readable file as the environment.
-    const controlArg = posInv.runtime === 'node' && /\.[cm]?js$/i.test(absNeg)
-      ? pathToFileURL(absNeg).href : absNeg;
-    const negRun = readableControl(absNeg, resolvedRepo) === absNeg
-      ? spawnSync(posInv.command, [...posInv.args, controlArg], {
-          cwd: execCwd,
-          env: { ...childEnv, SP_NEGATIVE_CONTROL_PATH: absNeg },
-          encoding: 'utf8',
-          shell: false,
-          timeout: timeoutMs,
-        })
-      : { error: new Error('Negative control became unavailable') };
+  if (ctx.absNeg) {
     const neg = interpretChildResult(negRun);
     // Preserve legacy Node value comparisons, not generic assert.ok setup checks.
-    const comparison = posInv.runtime === 'node' && !neg.parsedJson &&
+    const comparison = ctx.posInv.runtime === 'node' && !neg.parsedJson &&
       /^AssertionError \[ERR_ASSERTION\]/m.test(negRun.stderr) &&
       /^\s+operator: '(strictEqual|deepStrictEqual|notStrictEqual|notDeepStrictEqual|match|doesNotMatch)'/m.exec(negRun.stderr);
     negativeControlCaught = negRun.status === 1 && (neg.parsedJson?.verdict === 'FAIL' || Boolean(comparison));
@@ -437,6 +523,11 @@ export function runVerifier({
       overallExitCode = overallVerdict === 'FAIL' ? 1 : 2;
     }
   }
+  return { overallVerdict, overallExitCode, negativeControlCaught, negDetails };
+}
+
+function writeLogAndPrepareArtifacts(ctx, driverProc, driverOutcome, negState) {
+  let { overallVerdict, overallExitCode } = negState;
 
   // A single-purpose driver may omit properties on a conclusive run. A
   // shared driver must name the mapped features it actually checked.
@@ -444,40 +535,40 @@ export function runVerifier({
   const claims = Array.isArray(reported) && reported.every((id) => typeof id === 'string' && id.trim())
     ? reported : [];
   const conclusive = driverOutcome.verdict === 'PASS' || driverOutcome.parsedJson?.verdict === 'FAIL';
-  const covered = featureIds.length === 1 && reported === undefined && conclusive
-    ? featureIds
-    : featureIds.filter((id) => claims.includes(id));
-  const uncovered = featureIds.filter((id) => !covered.includes(id));
+  const covered = ctx.featureIds.length === 1 && reported === undefined && conclusive
+    ? ctx.featureIds
+    : ctx.featureIds.filter((id) => claims.includes(id));
+  const uncovered = ctx.featureIds.filter((id) => !covered.includes(id));
   if (overallVerdict === 'PASS' && (uncovered.length || (reported !== undefined && !claims.length))) {
     overallVerdict = 'INCONCLUSIVE';
     overallExitCode = 2;
   }
 
   // Probe git cleanliness after driver run and before writing verify.log
-  const gitState = resolvedRepo ? probeGitState(resolvedRepo) : null;
+  const gitState = ctx.resolvedRepo ? probeGitState(ctx.resolvedRepo) : null;
   const dirtyRepoFiles = gitState?.isGitRepo
-    ? gitState.dirtyFiles.filter((line) => !isIgnorableUntrackedStateLine(line, resolvedRepo))
+    ? gitState.dirtyFiles.filter((line) => !isIgnorableUntrackedStateLine(line, ctx.resolvedRepo))
     : [];
   const isDirtyGitRepo = Boolean(gitState?.isGitRepo && dirtyRepoFiles.length > 0);
 
   let logDir;
-  if (outPath) {
-    logDir = path.dirname(path.resolve(outPath));
-  } else if (resolvedRepo) {
-    logDir = path.join(resolvedRepo, '.stackpowers', 'runs', `verify-${Date.now()}-${process.pid}`);
+  if (ctx.outPath) {
+    logDir = path.dirname(path.resolve(ctx.outPath));
+  } else if (ctx.resolvedRepo) {
+    logDir = path.join(ctx.resolvedRepo, '.stackpowers', 'runs', `verify-${Date.now()}-${process.pid}`);
   } else {
     logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-verify-'));
   }
   fs.mkdirSync(logDir, { recursive: true });
   const logPath = path.join(logDir, 'verify.log');
   const logLines = [
-    `driver=${absDriver || effectiveDriverArg}`,
-    `runtime=${posInv.runtime}`,
-    `cwd=${execCwd}`,
+    `driver=${ctx.absDriver || ctx.effectiveDriverArg}`,
+    `runtime=${ctx.posInv.runtime}`,
+    `cwd=${ctx.execCwd}`,
     `driver_exit_status=${driverOutcome.status}`,
     `driver_verdict=${driverOutcome.verdict}`,
-    ...(absDoctor ? [`doctor=${absDoctor}`] : []),
-    ...(absNeg ? [`negative_control=${absNeg}`, negDetails] : []),
+    ...(ctx.absDoctor ? [`doctor=${ctx.absDoctor}`] : []),
+    ...(ctx.absNeg ? [`negative_control=${ctx.absNeg}`, negState.negDetails] : []),
     `overall_verdict=${overallVerdict}`,
     `stdout=${sanitizeSecrets(String(driverProc.stdout || '').trim())}`,
     `stderr=${sanitizeSecrets(String(driverProc.stderr || '').trim())}`,
@@ -486,7 +577,7 @@ export function runVerifier({
 
   const resolvedLogPath = path.resolve(logPath);
   const realLogPath = safeRealPath(resolvedLogPath);
-  const realRepoPath = resolvedRepo ? safeRealPath(resolvedRepo) : null;
+  const realRepoPath = ctx.resolvedRepo ? safeRealPath(ctx.resolvedRepo) : null;
   const repoKey = normalizePathKey(realRepoPath);
   const logKey = normalizePathKey(realLogPath);
   const logInsideRepo = Boolean(repoKey && (logKey === repoKey || logKey.startsWith(`${repoKey}${path.sep}`)));
@@ -498,26 +589,28 @@ export function runVerifier({
     : [];
   const allArtifacts = [...new Set([artifactRef, ...extraDriverArtifacts])];
 
-  // Phase 4: Optional Cleanup hook
-  let cleanupExitStatus = null;
-  if (absCleanup) {
-    const cleanInv = resolveRuntimeInvocation(absCleanup);
-    if (cleanInv.ok) {
-      const cleanProc = spawnSync(cleanInv.command, cleanInv.args, {
-        cwd: execCwd,
-        env: { ...childEnv, SP_VERIFY_LOG_PATH: logPath },
-        encoding: 'utf8',
-        shell: false,
-        timeout: timeoutMs,
-      });
-      cleanupExitStatus = cleanProc.status ?? 1;
-    }
-  }
+  return {
+    overallVerdict,
+    overallExitCode,
+    negativeControlCaught: negState.negativeControlCaught,
+    claims,
+    covered,
+    uncovered,
+    gitState,
+    isDirtyGitRepo,
+    logPath,
+    baseForValidation,
+    allArtifacts,
+  };
+}
+
+function finalizeVerifierExecution(ctx, driverOutcome, state, cleanupExitStatus) {
+  let { overallVerdict, overallExitCode } = state;
 
   // Phase 5: Post-Cleanup Artifact Survival Check (E31)
   const deletedByCleanup = [];
-  for (const art of allArtifacts) {
-    const absArt = path.isAbsolute(art) ? art : path.resolve(baseForValidation, art);
+  for (const art of state.allArtifacts) {
+    const absArt = path.isAbsolute(art) ? art : path.resolve(state.baseForValidation, art);
     if (!fs.existsSync(absArt)) {
       deletedByCleanup.push(art);
     }
@@ -529,58 +622,58 @@ export function runVerifier({
     survivalError = `E31_ARTIFACT_DELETED_BY_CLEANUP: Receipt artifact(s) missing after cleanup: ${deletedByCleanup.join(', ')}`;
   }
 
-  const headSha = gitState?.isGitRepo ? gitState.head : resolvedRepo ? resolveGitHead(resolvedRepo) : null;
-  const artifactKind = headSha && !isDirtyGitRepo ? 'git-commit' : 'working-tree';
-  const artifactIdentity = headSha ? (isDirtyGitRepo ? `working-tree@${headSha}` : headSha) : 'working-tree';
+  const headSha = state.gitState?.isGitRepo ? state.gitState.head : ctx.resolvedRepo ? resolveGitHead(ctx.resolvedRepo) : null;
+  const artifactKind = headSha && !state.isDirtyGitRepo ? 'git-commit' : 'working-tree';
+  const artifactIdentity = headSha ? (state.isDirtyGitRepo ? `working-tree@${headSha}` : headSha) : 'working-tree';
 
   // The receipt requires a nonempty property, even for a blocked run.
-  const observedProperties = featureIds.length ? covered : claims;
+  const observedProperties = ctx.featureIds.length ? state.covered : state.claims;
   const properties = observedProperties.length ? observedProperties : ['driver-exit-status'];
 
   // Freshness compares command strings. Keep plain tokens unchanged but
   // distinguish one argument containing spaces from multiple arguments.
-  const tokens = hasVerifySpec
-    ? [effectiveDriverArg, ...baseExtraArgs]
-    : [posInv.runtime, effectiveDriverArg, ...baseExtraArgs, ...(negativeControlPath ? ['--negative-control', negativeControlPath] : [])];
+  const tokens = ctx.hasVerifySpec
+    ? [ctx.effectiveDriverArg, ...ctx.baseExtraArgs]
+    : [ctx.posInv.runtime, ctx.effectiveDriverArg, ...ctx.baseExtraArgs, ...(ctx.negativeControlPath ? ['--negative-control', ctx.negativeControlPath] : [])];
   const commandStr = tokens.map((arg) => !arg || /[\s"']/.test(arg) ? JSON.stringify(arg) : arg).join(' ');
-  const verifierSpecDigest = hasVerifySpec
-    ? `sha256:${crypto.createHash('sha256').update(JSON.stringify({ command: effectiveDriverArg, args: baseExtraArgs })).digest('hex')}`
+  const verifierSpecDigest = ctx.hasVerifySpec
+    ? `sha256:${crypto.createHash('sha256').update(JSON.stringify({ command: ctx.effectiveDriverArg, args: ctx.baseExtraArgs })).digest('hex')}`
     : null;
-  const expectedStr = absNeg
+  const expectedStr = ctx.absNeg
     ? 'Positive driver exits 0 with PASS and rejects the negative control (FAIL or value comparison, exit 1)'
     : 'Positive driver exits 0 with PASS';
   const observedStr = survivalError
     ? survivalError
-    : absNeg
-      ? `driver=${driverOutcome.verdict} (exit ${driverOutcome.status}), negative_control_caught=${negativeControlCaught}`
+    : ctx.absNeg
+      ? `driver=${driverOutcome.verdict} (exit ${driverOutcome.status}), negative_control_caught=${state.negativeControlCaught}`
       : `driver=${driverOutcome.verdict} (exit ${driverOutcome.status})`;
 
   const receipt = createReceipt({
-    contractId: contract?.id || 'ad-hoc-verify',
-    contractRevision: contract?.revision || 1,
-    contractIntentDigest: contract?.intent_digest,
+    contractId: ctx.contract?.id || 'ad-hoc-verify',
+    contractRevision: ctx.contract?.revision || 1,
+    contractIntentDigest: ctx.contract?.intent_digest,
     artifactKind,
     artifactIdentity,
-    repoDir: resolvedRepo,
-    verifierId: hasVerifySpec ? `verify-spec:${path.basename(effectiveDriverArg)}` : path.basename(absDriver),
-    verifierPath: absDriver,
+    repoDir: ctx.resolvedRepo,
+    verifierId: ctx.hasVerifySpec ? `verify-spec:${path.basename(ctx.effectiveDriverArg)}` : path.basename(ctx.absDriver),
+    verifierPath: ctx.absDriver,
     ...(verifierSpecDigest ? { verifierRevision: verifierSpecDigest } : {}),
-    scenario: scenario || (absNeg ? 'positive-and-negative-control' : 'driver-verification'),
+    scenario: ctx.scenario || (ctx.absNeg ? 'positive-and-negative-control' : 'driver-verification'),
     properties,
-    environment: `${process.platform} ${posInv.runtime} node ${process.version}`,
+    environment: `${process.platform} ${ctx.posInv.runtime} node ${process.version}`,
     command: commandStr,
     exitStatus: overallExitCode,
     expected: expectedStr,
     observed: observedStr,
-    artifacts: allArtifacts,
+    artifacts: state.allArtifacts,
     verdict: overallVerdict,
-    actor: actor || 'verifier-runner',
+    actor: ctx.actor || 'verifier-runner',
   });
 
-  if (overallVerdict === 'BLOCKED' && typeof contract?.task_id === 'string' && contract.task_id.trim()) {
-    receipt.task_id = contract.task_id;
+  if (overallVerdict === 'BLOCKED' && typeof ctx.contract?.task_id === 'string' && ctx.contract.task_id.trim()) {
+    receipt.task_id = ctx.contract.task_id;
   }
-  const receiptValidation = validateReceipt(receipt, { baseDir: baseForValidation });
+  const receiptValidation = validateReceipt(receipt, { baseDir: state.baseForValidation });
   if (!receiptValidation.valid && overallVerdict === 'PASS') {
     overallVerdict = 'FAIL';
     overallExitCode = 1;
@@ -589,8 +682,8 @@ export function runVerifier({
   }
 
   let resolvedOutPath = null;
-  if (outPath) {
-    resolvedOutPath = path.resolve(outPath);
+  if (ctx.outPath) {
+    resolvedOutPath = path.resolve(ctx.outPath);
     fs.mkdirSync(path.dirname(resolvedOutPath), { recursive: true });
     fs.writeFileSync(resolvedOutPath, `${JSON.stringify(receipt, null, 2)}\n`, 'utf8');
   }
@@ -599,23 +692,167 @@ export function runVerifier({
     ok: overallVerdict === 'PASS',
     verdict: overallVerdict,
     exitCode: overallExitCode,
-    runtime: posInv.runtime,
-    driver: effectiveDriverArg,
+    runtime: ctx.posInv.runtime,
+    driver: ctx.effectiveDriverArg,
     driver_exit_status: driverOutcome.status,
-    ...(uncovered.length ? { uncovered_features: uncovered } : {}),
-    doctor: doctorPath || null,
-    cleanup: cleanupPath || null,
+    ...(state.uncovered.length ? { uncovered_features: state.uncovered } : {}),
+    doctor: ctx.doctorPath || null,
+    cleanup: ctx.cleanupPath || null,
     cleanup_exit_status: cleanupExitStatus,
     artifacts_survived_cleanup: deletedByCleanup.length === 0,
     ...(survivalError ? { code: 'E31_ARTIFACT_DELETED_BY_CLEANUP', error: survivalError } : {}),
-    negative_control: negativeControlPath || null,
-    negative_control_caught: negativeControlCaught,
+    negative_control: ctx.negativeControlPath || null,
+    negative_control_caught: state.negativeControlCaught,
     receipt,
     receipt_valid: receiptValidation.valid,
     receipt_path: resolvedOutPath,
-    log_path: logPath,
-    feature_map: featureMap || null,
+    log_path: state.logPath,
+    feature_map: ctx.featureMap || null,
   };
+}
+
+export function runVerifier(options = {}) {
+  const prep = prepareVerifierExecution(options);
+  if (prep.earlyReturn) return prep.earlyReturn;
+  const { ctx } = prep;
+
+  // Phase 1: Doctor preflight (environment/port/DB/service check -> BLOCKED exit 2 on failure)
+  if (ctx.absDoctor) {
+    const docInv = resolveRuntimeInvocation(ctx.absDoctor);
+    if (!docInv.ok) {
+      return {
+        ok: false,
+        verdict: 'BLOCKED',
+        exitCode: 2,
+        phase: 'doctor',
+        code: 'E10_DOCTOR_BLOCKED',
+        error: docInv.error,
+      };
+    }
+    const docProc = spawnSync(docInv.command, docInv.args, {
+      cwd: ctx.execCwd,
+      env: ctx.childEnv,
+      encoding: 'utf8',
+      shell: false,
+      timeout: ctx.timeoutMs,
+    });
+    const docFail = formatDoctorFailure(ctx, docProc);
+    if (docFail) return docFail;
+  }
+
+  // Phase 2: Execute positive driver deterministically (shell: false)
+  const driverProc = spawnSync(ctx.posInv.command, ctx.posInv.args, {
+    cwd: ctx.execCwd,
+    env: ctx.childEnv,
+    encoding: 'utf8',
+    shell: false,
+    timeout: ctx.timeoutMs,
+  });
+  const driverOutcome = interpretChildResult(driverProc);
+
+  // Phase 3: Negative control calibration (Mode A — driver must catch negative control itself)
+  let negRun = null;
+  if (ctx.absNeg) {
+    const controlArg = ctx.posInv.runtime === 'node' && /\.[cm]?js$/i.test(ctx.absNeg)
+      ? pathToFileURL(ctx.absNeg).href : ctx.absNeg;
+    negRun = readableControl(ctx.absNeg, ctx.resolvedRepo) === ctx.absNeg
+      ? spawnSync(ctx.posInv.command, [...ctx.posInv.args, controlArg], {
+          cwd: ctx.execCwd,
+          env: { ...ctx.childEnv, SP_NEGATIVE_CONTROL_PATH: ctx.absNeg },
+          encoding: 'utf8',
+          shell: false,
+          timeout: ctx.timeoutMs,
+        })
+      : { error: new Error('Negative control became unavailable') };
+  }
+  const negState = evaluateNegativeControlResult(ctx, driverOutcome, negRun);
+  const logState = writeLogAndPrepareArtifacts(ctx, driverProc, driverOutcome, negState);
+
+  // Phase 4: Optional Cleanup hook
+  let cleanupExitStatus = null;
+  if (ctx.absCleanup) {
+    const cleanInv = resolveRuntimeInvocation(ctx.absCleanup);
+    if (cleanInv.ok) {
+      const cleanProc = spawnSync(cleanInv.command, cleanInv.args, {
+        cwd: ctx.execCwd,
+        env: { ...ctx.childEnv, SP_VERIFY_LOG_PATH: logState.logPath },
+        encoding: 'utf8',
+        shell: false,
+        timeout: ctx.timeoutMs,
+      });
+      cleanupExitStatus = cleanProc.status ?? 1;
+    }
+  }
+
+  return finalizeVerifierExecution(ctx, driverOutcome, logState, cleanupExitStatus);
+}
+
+export async function runVerifierAsync(options = {}) {
+  const prep = prepareVerifierExecution(options);
+  if (prep.earlyReturn) return prep.earlyReturn;
+  const { ctx } = prep;
+
+  // Phase 1: Doctor preflight (non-blocking)
+  if (ctx.absDoctor) {
+    const docInv = resolveRuntimeInvocation(ctx.absDoctor);
+    if (!docInv.ok) {
+      return {
+        ok: false,
+        verdict: 'BLOCKED',
+        exitCode: 2,
+        phase: 'doctor',
+        code: 'E10_DOCTOR_BLOCKED',
+        error: docInv.error,
+      };
+    }
+    const docProc = await spawnAsync(docInv.command, docInv.args, {
+      cwd: ctx.execCwd,
+      env: ctx.childEnv,
+      timeout: ctx.timeoutMs,
+    });
+    const docFail = formatDoctorFailure(ctx, docProc);
+    if (docFail) return docFail;
+  }
+
+  // Phase 2: Execute positive driver deterministically without blocking the event loop
+  const driverProc = await spawnAsync(ctx.posInv.command, ctx.posInv.args, {
+    cwd: ctx.execCwd,
+    env: ctx.childEnv,
+    timeout: ctx.timeoutMs,
+  });
+  const driverOutcome = interpretChildResult(driverProc);
+
+  // Phase 3: Negative control calibration (non-blocking)
+  let negRun = null;
+  if (ctx.absNeg) {
+    const controlArg = ctx.posInv.runtime === 'node' && /\.[cm]?js$/i.test(ctx.absNeg)
+      ? pathToFileURL(ctx.absNeg).href : ctx.absNeg;
+    negRun = readableControl(ctx.absNeg, ctx.resolvedRepo) === ctx.absNeg
+      ? await spawnAsync(ctx.posInv.command, [...ctx.posInv.args, controlArg], {
+          cwd: ctx.execCwd,
+          env: { ...ctx.childEnv, SP_NEGATIVE_CONTROL_PATH: ctx.absNeg },
+          timeout: ctx.timeoutMs,
+        })
+      : { error: new Error('Negative control became unavailable') };
+  }
+  const negState = evaluateNegativeControlResult(ctx, driverOutcome, negRun);
+  const logState = writeLogAndPrepareArtifacts(ctx, driverProc, driverOutcome, negState);
+
+  // Phase 4: Optional Cleanup hook (non-blocking)
+  let cleanupExitStatus = null;
+  if (ctx.absCleanup) {
+    const cleanInv = resolveRuntimeInvocation(ctx.absCleanup);
+    if (cleanInv.ok) {
+      const cleanProc = await spawnAsync(cleanInv.command, cleanInv.args, {
+        cwd: ctx.execCwd,
+        env: { ...ctx.childEnv, SP_VERIFY_LOG_PATH: logState.logPath },
+        timeout: ctx.timeoutMs,
+      });
+      cleanupExitStatus = cleanProc.status ?? 1;
+    }
+  }
+
+  return finalizeVerifierExecution(ctx, driverOutcome, logState, cleanupExitStatus);
 }
 
 export function checkVerifierDrift({
