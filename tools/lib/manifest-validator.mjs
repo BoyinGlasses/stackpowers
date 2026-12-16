@@ -303,7 +303,7 @@ function validateCodexHooks(root, rootReal, errors) {
     }
   }
   const config = readJsonSafe(path.join(root, file), errors, file);
-  const command = "node -e \"import(require('node:url').pathToFileURL(require('node:path').join(process.env.PLUGIN_ROOT,'hooks/gate-hook.mjs'))).then(m=>m.main())\" -- --codex --event ";
+  const command = "node -e \"var f=require('node:fs'),p=require('node:path'),o=require('node:os'),u=require('node:url'),e=process.env,h='',hit=0;try{h=o.homedir()}catch(x){}for(var d of[e.PLUGIN_ROOT,e.CODEX_PLUGIN_ROOT,e.CODEX_HOME?p.join(e.CODEX_HOME,'plugins','stackpowers'):'',h?p.join(h,'.codex','plugins','stackpowers'):'']){if(d){var s=p.resolve(d,'hooks','gate-hook.mjs');if(f.existsSync(s)&&f.existsSync(p.resolve(d,'.codex-plugin','plugin.json'))){hit=1;import(u.pathToFileURL(s).href).then(function(m){return m.main()}).catch(function(r){process.stderr.write('[stackpowers] codex hook error: '+(r&&r.message||r)+'\\n');process.stdout.write('{}\\n')});break;}}}if(hit===0){process.stderr.write('[stackpowers] codex hook: PLUGIN_ROOT unset or plugin not found\\n');process.stdout.write('{}\\n')}\" -- --codex --event ";
   const handler = (event) => ({ type: 'command', command: command + event, timeout: 10 });
   const expected = {
     hooks: {
@@ -615,11 +615,12 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
   const cursorRulePath = path.join(root, '.cursor/rules/stackpowers.mdc');
   if (fs.existsSync(cursorRulePath)) {
     const mdc = fs.readFileSync(cursorRulePath, 'utf8');
-    if (!/^---\r?\n[\s\S]*?\balwaysApply:\s*true\b[\s\S]*?\r?\n---/.test(mdc)) {
+    const mdcMatch = mdc.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)([\s\S]*)$/);
+    if (!mdcMatch || !/\balwaysApply:\s*true\b/.test(mdcMatch[1]) || /^---(?:\r?\n|$)/.test(mdcMatch[2].trimStart())) {
       errors.push({
         code: 'CURSOR_MDC_FRONTMATTER',
         file: '.cursor/rules/stackpowers.mdc',
-        message: '.cursor/rules/stackpowers.mdc requires YAML frontmatter with alwaysApply: true',
+        message: '.cursor/rules/stackpowers.mdc requires a single YAML frontmatter block with alwaysApply: true',
       });
     }
     checkMdOnce(cursorRulePath);

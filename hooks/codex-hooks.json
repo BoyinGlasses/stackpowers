@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node -e \"import(require('node:url').pathToFileURL(require('node:path').join(process.env.PLUGIN_ROOT,'hooks/gate-hook.mjs'))).then(m=>m.main())\" -- --codex --event PreToolUse",
+            "command": "node -e \"var f=require('node:fs'),p=require('node:path'),o=require('node:os'),u=require('node:url'),e=process.env,h='',hit=0;try{h=o.homedir()}catch(x){}for(var d of[e.PLUGIN_ROOT,e.CODEX_PLUGIN_ROOT,e.CODEX_HOME?p.join(e.CODEX_HOME,'plugins','stackpowers'):'',h?p.join(h,'.codex','plugins','stackpowers'):'']){if(d){var s=p.resolve(d,'hooks','gate-hook.mjs');if(f.existsSync(s)&&f.existsSync(p.resolve(d,'.codex-plugin','plugin.json'))){hit=1;import(u.pathToFileURL(s).href).then(function(m){return m.main()}).catch(function(r){process.stderr.write('[stackpowers] codex hook error: '+(r&&r.message||r)+'\\n');process.stdout.write('{}\\n')});break;}}}if(hit===0){process.stderr.write('[stackpowers] codex hook: PLUGIN_ROOT unset or plugin not found\\n');process.stdout.write('{}\\n')}\" -- --codex --event PreToolUse",
             "timeout": 10
           }
         ]
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node -e \"import(require('node:url').pathToFileURL(require('node:path').join(process.env.PLUGIN_ROOT,'hooks/gate-hook.mjs'))).then(m=>m.main())\" -- --codex --event Stop",
+            "command": "node -e \"var f=require('node:fs'),p=require('node:path'),o=require('node:os'),u=require('node:url'),e=process.env,h='',hit=0;try{h=o.homedir()}catch(x){}for(var d of[e.PLUGIN_ROOT,e.CODEX_PLUGIN_ROOT,e.CODEX_HOME?p.join(e.CODEX_HOME,'plugins','stackpowers'):'',h?p.join(h,'.codex','plugins','stackpowers'):'']){if(d){var s=p.resolve(d,'hooks','gate-hook.mjs');if(f.existsSync(s)&&f.existsSync(p.resolve(d,'.codex-plugin','plugin.json'))){hit=1;import(u.pathToFileURL(s).href).then(function(m){return m.main()}).catch(function(r){process.stderr.write('[stackpowers] codex hook error: '+(r&&r.message||r)+'\\n');process.stdout.write('{}\\n')});break;}}}if(hit===0){process.stderr.write('[stackpowers] codex hook: PLUGIN_ROOT unset or plugin not found\\n');process.stdout.write('{}\\n')}\" -- --codex --event Stop",
             "timeout": 10
           }
         ]
