@@ -627,6 +627,10 @@ test('Iteration 3 hardening: commented assertions, test renames, expanded tautol
     const verifyRes = verifyVariant({ variant: 'positive', logDir: workDir });
     const contract = JSON.parse(fs.readFileSync(path.join(CSV_FIXTURE_DIR, 'contract.json'), 'utf8'));
     contract.verification.independent_required = true;
+    contract.scope = {
+      ...contract.scope,
+      allowed_paths: [...(contract.scope?.allowed_paths || []), 'tests/**'],
+    };
     const contractPath = path.join(workDir, 'contract.json');
     fs.writeFileSync(contractPath, JSON.stringify(contract, null, 2));
     const validReceiptPath = path.join(workDir, 'receipt.json');
