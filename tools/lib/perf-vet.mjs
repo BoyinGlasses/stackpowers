@@ -47,7 +47,18 @@ function parseInterleavedRounds(report) {
     }
     const pairs = Math.min(aVals.length, bVals.length);
     if (aVals.length !== bVals.length) alternating = false;
-    return { valid: true, interleaved: alternating, pairs, aVals, bVals };
+    let strictlyPaired = seq.length >= 2 && seq.length % 2 === 0 && aVals.length === bVals.length;
+    if (strictlyPaired) {
+      for (let i = 0; i < seq.length; i += 2) {
+        const arm1 = String(seq[i]?.arm || seq[i]?.variant || '').toUpperCase();
+        const arm2 = String(seq[i + 1]?.arm || seq[i + 1]?.variant || '').toUpperCase();
+        if (arm1 === arm2) {
+          strictlyPaired = false;
+          break;
+        }
+      }
+    }
+    return { valid: true, interleaved: alternating, paired: strictlyPaired, pairs, aVals, bVals };
   }
 
   // Form 2: paired rounds [{ a: number, b: number, order?: 'A-B'|'B-A' }, ...]
@@ -56,6 +67,7 @@ function parseInterleavedRounds(report) {
       return {
         valid: true,
         interleaved: false,
+        paired: false,
         pairs: report.rounds.length,
         aVals: report.rounds.map((r) => Number(r?.a)).filter((n) => Number.isFinite(n) && n > 0),
         bVals: report.rounds.map((r) => Number(r?.b)).filter((n) => Number.isFinite(n) && n > 0),
@@ -68,7 +80,7 @@ function parseInterleavedRounds(report) {
       const a = Number(r?.a ?? r?.baseline);
       const b = Number(r?.b ?? r?.candidate);
       if (!Number.isFinite(a) || a <= 0 || !Number.isFinite(b) || b <= 0) {
-        return { valid: false, interleaved: false, pairs: 0, aVals: [], bVals: [], reason: 'Paired rounds require finite positive numeric a and b values' };
+        return { valid: false, interleaved: false, paired: false, pairs: 0, aVals: [], bVals: [], reason: 'Paired rounds require finite positive numeric a and b values' };
       }
       aVals.push(a);
       bVals.push(b);
@@ -76,16 +88,17 @@ function parseInterleavedRounds(report) {
     return {
       valid: true,
       interleaved: report.interleaved !== false,
+      paired: true,
       pairs: aVals.length,
       aVals,
       bVals,
     };
   }
 
-  return { valid: false, interleaved: false, pairs: 0, aVals: [], bVals: [], reason: 'Missing samples[] or rounds[] benchmark measurements' };
+  return { valid: false, interleaved: false, paired: false, pairs: 0, aVals: [], bVals: [], reason: 'Missing samples[] or rounds[] benchmark measurements' };
 }
 
-export function vetPerfBenchmark({ report = null, reportPath = null } = {}) {
+export function vetPerfBenchmark({ report = null, reportPath = null, paired = null } = {}) {
   let data = report;
   if (!data && reportPath) {
     const abs = path.resolve(reportPath);
@@ -235,9 +248,88 @@ export function vetPerfBenchmark({ report = null, reportPath = null } = {}) {
     const medB = median(parsedRounds.bVals);
     const spreadA = iqrOrHalfRange(parsedRounds.aVals);
     const spreadB = iqrOrHalfRange(parsedRounds.bVals);
-    const combinedNoise = Math.max(spreadA, spreadB);
-    const rawDelta = higherIsBetter ? medB - medA : medA - medB;
+    const unpairedNoise = Math.max(spreadA, spreadB);
+    const unpairedDelta = higherIsBetter ? medB - medA : medA - medB;
     const speedupRatio = higherIsBetter ? medB / medA : medA / medB;
+
+    const explicitPaired =
+      typeof paired === 'boolean'
+        ? paired
+        : typeof data.paired === 'boolean'
+          ? data.paired
+          : data.evaluation_mode === 'paired'
+            ? true
+            : data.evaluation_mode === 'unpaired'
+              ? false
+              : null;
+    const canPair =
+      parsedRounds.pairs >= 1 && parsedRounds.aVals.length === parsedRounds.bVals.length;
+    const usePaired =
+      canPair && (explicitPaired === true || (explicitPaired === null && parsedRounds.paired === true));
+
+    let effectiveDelta = unpairedDelta;
+    let effectiveNoise = unpairedNoise;
+    let pairedStats = null;
+
+    if (usePaired) {
+      const rawPairedDeltas = [];
+      const improvementDeltas = [];
+      const pairedSpeedups = [];
+      for (let i = 0; i < parsedRounds.pairs; i++) {
+        const a = parsedRounds.aVals[i];
+        const b = parsedRounds.bVals[i];
+        const rawDiff = b - a;
+        rawPairedDeltas.push(rawDiff);
+        improvementDeltas.push(higherIsBetter ? rawDiff : -rawDiff);
+        pairedSpeedups.push(higherIsBetter ? b / a : a / b);
+      }
+
+      const medRawPairedDelta = median(rawPairedDeltas);
+      const medImpDelta = median(improvementDeltas);
+      const pairedSpread = iqrOrHalfRange(rawPairedDeltas);
+      const improvedCount = improvementDeltas.filter((d) => d > 0).length;
+      const regressedCount = improvementDeltas.filter((d) => d < 0).length;
+      const zeroCount = improvementDeltas.length - improvedCount - regressedCount;
+      const dominantCount = medImpDelta > 0 ? improvedCount : medImpDelta < 0 ? regressedCount : 0;
+      const signConsistency = improvementDeltas.length > 0 ? dominantCount / improvementDeltas.length : 0;
+      const minSignConsistency = 0.8;
+
+      effectiveDelta = medImpDelta;
+      effectiveNoise = pairedSpread;
+
+      if (Math.abs(effectiveDelta) <= effectiveNoise || signConsistency < minSignConsistency) {
+        noiseOverlap = true;
+      } else if (effectiveDelta < 0) {
+        violations.push({
+          gate: '5_interleaved_ab_rounds',
+          code: 'E18_PERF_REGRESSION',
+          message: `Candidate B regressed against Baseline A across paired rounds (pairedDeltaMedian=${medRawPairedDelta.toFixed(4)}, medianA=${medA}, medianB=${medB})`,
+        });
+      }
+
+      pairedStats = {
+        unpaired_noise_band: Number(unpairedNoise.toFixed(4)),
+        paired_deltas: rawPairedDeltas.map((d) => Number(d.toFixed(4))),
+        paired_delta_median: Number(medRawPairedDelta.toFixed(4)),
+        paired_delta_iqr: Number(pairedSpread.toFixed(4)),
+        paired_sign_consistency: Number(signConsistency.toFixed(4)),
+        paired_improved_count: improvedCount,
+        paired_regressed_count: regressedCount,
+        paired_zero_count: zeroCount,
+        paired_speedup_ratio: Number(median(pairedSpeedups).toFixed(4)),
+      };
+    } else {
+      // Improvement must be positive and exceed combined noise floor
+      if (Math.abs(effectiveDelta) <= effectiveNoise) {
+        noiseOverlap = true;
+      } else if (effectiveDelta < 0) {
+        violations.push({
+          gate: '5_interleaved_ab_rounds',
+          code: 'E18_PERF_REGRESSION',
+          message: `Candidate B regressed against Baseline A (medianA=${medA}, medianB=${medB})`,
+        });
+      }
+    }
 
     // Check Amdahl ceiling violation if share < 1
     if (shareValid && share < 1 && speedupRatio > 1) {
@@ -251,25 +343,16 @@ export function vetPerfBenchmark({ report = null, reportPath = null } = {}) {
       }
     }
 
-    // Improvement must be positive and exceed combined noise floor
-    if (Math.abs(rawDelta) <= combinedNoise) {
-      noiseOverlap = true;
-    } else if (rawDelta < 0) {
-      violations.push({
-        gate: '5_interleaved_ab_rounds',
-        code: 'E18_PERF_REGRESSION',
-        message: `Candidate B regressed against Baseline A (medianA=${medA}, medianB=${medB})`,
-      });
-    }
-
     stats = {
       median_a: Number(medA.toFixed(4)),
       median_b: Number(medB.toFixed(4)),
-      noise_band: Number(combinedNoise.toFixed(4)),
-      improvement_delta: Number(rawDelta.toFixed(4)),
+      noise_band: Number(effectiveNoise.toFixed(4)),
+      improvement_delta: Number(effectiveDelta.toFixed(4)),
       speedup_ratio: Number(speedupRatio.toFixed(4)),
       higher_is_better: higherIsBetter,
       within_noise: noiseOverlap,
+      evaluation_mode: usePaired ? 'paired' : 'unpaired',
+      ...(pairedStats || {}),
     };
   }
 
