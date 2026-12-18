@@ -2,6 +2,39 @@
 
 All notable changes to Stackpowers are documented in this file.
 
+## [0.3.11] - 2026-12-19
+
+Comprehensive soundness, orchestration, tooling, external-repo onboarding, multi-host parity, and thin stdio MCP hardening release on `0.3.10`.
+
+### Single-agent soundness, scope, and hook integrity
+
+- Enforced `contract.scope.allowed_paths` and `denied_paths` unconditionally in `PreToolUse` (`hooks/gate-hook.mjs`) and `evaluateGate` (`tools/lib/gate.mjs`) while exempting `.stackpowers/` state files.
+- Recorded `base_sha` in `tools/lib/contract-init.mjs` (preserved across loads and revisions) and updated `loadDefaultGitDiff` in `tools/lib/gate.mjs` to diff against `contract.base_sha` so multi-commit test deletions cannot evade `E05_TEST_WEAKENING`.
+- Hardened `hooks/gate-hook.mjs` against no-space shell redirects (`>file`, `1>file`, `&>file`, `>|file`), shell wrappers (`sh`/`bash`/`cmd`/`pwsh`/`powershell`), common mutating commands (`sed -i`, `patch`, `touch`, `mkdir`, `git apply|reset|rebase|checkout|cherry-pick|clean`, `glab mr merge`), Windows 8.3/symlink `E09` worktree checks via `fs.realpathSync.native`, and OpenCode V2 `shell` `workdir` paths; resolved external-repo CLI hints from `STACKPOWERS_CLI` or plugin root in both `hooks/gate-hook.mjs` and `tools/lib/contract-init.mjs`.
+- Fixed `tools/lib/evidence.mjs` so modified tracked `.stackpowers/` files are flagged as dirty, enabled `-c core.quotePath=false` with C-escaped octal UTF-8 path decoding in `tools/lib/checkpoint.mjs` and `evidence.mjs`, and added polyglot/monorepo `inferAllowedPaths` support (`pyproject.toml`, `go.mod`, `Cargo.toml`, `packages/`, `apps/`) in `contract-init.mjs` (`tests/m6-v0311-single-agent-soundness.test.mjs`).
+
+### Verification tooling, formal checks, and forge integration
+
+- Updated `tools/lib/fault-probe.mjs` to exclude `target/`, `.venv/`, `venv/`, `build/`, `.next/`, `.nuxt/`, `.turbo/`, and `coverage/`, junction/symlink `node_modules` into temporary probe workspaces, skip mutations inside string literals/comments/globs, classify Go/Rust/TypeScript compile errors as `E05_INVALID_RED_CRASH`, and scrub sensitive environment variables.
+- Updated `tools/lib/ketchup.mjs` to resolve the newest receipt under `.stackpowers/` and `.stackpowers/runs/` and enforce `validateReceipt()` + `checkFreshness()` (`E07`) before reporting `PASS`.
+- Forwarded scrubbed `childEnv` to `doctor` and `cleanup` phases and added non-blocking `runVerifierAsync` (`spawn`) in `tools/lib/verifier-runner.mjs`.
+- Fixed `tools/lib/statechart-check.mjs` so proof holes (`sorry`/`admit`/TLA+ omissions) and reachable invariant violations fail soundness regardless of `--mermaid`, and tightened Lean type-arrow and TLA+ parsers.
+- Eliminated self-repo false positives in `tools/lib/garden.mjs` (`contagion_total: 0`), expanded `tools/lib/prose-ablation.mjs` across all 7 knowledge directories with token/byte/line-length checks, and added paired A-B-A-B delta statistics in `tools/lib/perf-vet.mjs`.
+- Removed `cmd.exe /d /c` shim spawns in `tools/lib/integration.mjs`, added GraphQL cursor pagination with mid-pagination `headRefOid` drift checks to `reviewThreads`, and passed `verifierRef` consistently in `postMergeAudit` (`tests/m6-v0311-verify-tools-fixes.test.mjs`).
+
+### Swarm, task-graph, dispatch, and lock engine
+
+- Preserved untruncated sanitized `raw_final_message` (256 KB cap) alongside 3 KB excerpts for review parsing in `tools/lib/dispatch.mjs`, stripped code fences/blockquotes in `conflictingApproval`, allowed clean `"No blockers"` phrasing, prevented empty chunk stream poisoning in `observeReview`, enforced per-harness effort allowlists, added `PowerShell`/`MultiEdit`/`Agent` to Claude read-only `--disallowedTools` alongside `--no-session-persistence` and `--disable-slash-commands`, fixed `applyCliRoleOverrides` and `mergeSecurityCeilings`, isolated per-harness API keys, and capped stdio buffers.
+- Eliminated TOCTOU races in `tools/lib/task-graph.mjs` (`transitionTask`, `invalidateDownstream`), cleared stale `ready_into`/`ready_sha`/`reviewer_claim` fields, wired `clearInvalidation`, locked `appendDecisionLog`, scoped `detectWaitVsStall`, passed `verifierRef` consistently, and prevented silent `localDagCiOptional` bypasses when remote PR CI is configured.
+- Fixed `NEEDS_FIX` livelock, `VERIFYING` reviewer starvation, wave-scaled `maxRounds`, `try/finally` `Promise.allSettled` drain, bounded reviewer `infra_failed` retries, non-blocking `runVerifierAsync` preference, `mergeSwarm` `gitLockPath` + clean-tree precheck, worktree `base_sha`/relative-path handling, and `STACKPOWERS_CLI` command formatting in `tools/lib/swarm-runner.mjs`.
+- Closed the ABA stale-lock stealing race in `tools/lib/store-lock.mjs` and exported async `updateJsonAtomic` / `appendNdjsonAtomic` helpers (`tests/m6-v0311-swarm-graph-dispatch-fixes.test.mjs`).
+
+### External-repo onboarding, multi-host parity, eval honesty, and `sp mcp`
+
+- Added `sp init`, `sp doctor`, and `sp mcp` (0-dependency stdio JSON-RPC 2.0 server supporting NDJSON and `Content-Length` framing with 6 T0 tools: `sp_init`, `sp_doctor`, `sp_contract_status`, `sp_verify_run`, `sp_scope_review`, `sp_gate_evaluate`) in `bin/sp.mjs` and `tools/lib/mcp-server.mjs` (`capabilities: 165`, `tests/m6-v0311-mcp-server.test.mjs`).
+- Injected `STACKPOWERS_CLI` in `hooks/session-start.mjs` and `.opencode/plugins/stackpowers.js`, replaced hardcoded `node bin/sp.mjs` in `skills/`, deduplicated OpenCode V2 setup per location while surfacing `warn` advisories, added `PowerShell` to Claude `hooks/hooks.json`, added `PLUGIN_ROOT` fallback in `hooks/codex-hooks.json` and `tools/lib/manifest-validator.mjs`, added stderr diagnostics in `hooks.json`, stripped source frontmatter when staging Cursor `.mdc` rules with YAML verification in `tools/package-release.mjs`, unwrapped `.cmd`/`.bat` shims directly across `trigger-lint.mjs`, `package-release.mjs`, and `live-host-runner.mjs`, added `package.json` `"files"` whitelist (`~1.0 MB` packed tarball) and `--test-concurrency=2` on `test:unit`, and aligned stale latency/adapter docs (`tests/m6-v0311-adapters-packaging-dx.test.mjs`).
+- Replaced fabricated `C3` diff stubs in `evals/baseline-comparison.mjs` with live `git diff --no-index` against `fixtures/mini-app-csv/variants/overengineered/src`, added explicit `capability_absent` attribution on `C4`–`C6` plus `methodology_note` (`evals/records/baseline-comparison.json`), and verified honest baseline metrics (`tests/m6-v0311-eval-honesty.test.mjs`). Rollback target: `v0.3.10`.
+
 ## [0.3.10] - 2026-12-16
 
 Adversarial security and correctness hardening follow-up on `0.3.9` before opening `0.4.0`.
