@@ -514,3 +514,62 @@ test('Item 5: CHANGELOG, UPSTREAM, and adapter docs reflect accurate latency and
   assert.doesNotMatch(matrixDoc, /opencode --version` fails locally/i);
   assert.match(matrixDoc, /OpenCode.*unverified-live/i);
 });
+
+test('OpenCode V2: shell workdir enforces contract and setup deduplicates per location until disposed', async (t) => {
+  const outerDir = makeTempDir(t, 'sp-oc-v2-outer-');
+  const repoDir = makeTempDir(t, 'sp-oc-v2-repo-');
+  fs.mkdirSync(path.join(repoDir, '.stackpowers'), { recursive: true });
+  fs.writeFileSync(
+    path.join(repoDir, '.stackpowers', 'contract.json'),
+    JSON.stringify({ id: 'oc-ro-workdir', endpoint: 'review', active: true }),
+    'utf8',
+  );
+
+  let beforeHook = null;
+  let hookRegisterCount = 0;
+  const registeredSkills = [];
+  const makeCtx = () => ({
+    location: { directory: outerDir },
+    skill: {
+      transform: async (fn) =>
+        fn({
+          get: (id) => registeredSkills.find((s) => s.id === id),
+          add: (s) => registeredSkills.push(s),
+        }),
+    },
+    session: {
+      hook: async () => {
+        hookRegisterCount++;
+      },
+    },
+    tool: {
+      hook: async (name, fn) => {
+        if (name === 'execute.before') beforeHook = fn;
+      },
+    },
+  });
+
+  const cleanup1 = await openCodePlugin.setup(makeCtx());
+  const firstCount = hookRegisterCount;
+  assert.equal(firstCount, 3);
+  assert.equal(typeof beforeHook, 'function');
+
+  // Duplicate setup for the same location is a no-op until cleanup1 runs
+  const cleanup2 = await openCodePlugin.setup(makeCtx());
+  assert.equal(hookRegisterCount, firstCount);
+  assert.equal(typeof cleanup2, 'function');
+
+  // OpenCode V2 shell tool uses `workdir` to target another repo
+  await assert.rejects(
+    () => beforeHook({ tool: 'shell', input: { command: 'git commit -m test', workdir: repoDir } }),
+    /E15.*read-only/i,
+  );
+
+  // Disposing allows re-registration on hot reload without duplicating existing skills
+  cleanup1();
+  const prevSkillCount = registeredSkills.length;
+  const cleanup3 = await openCodePlugin.setup(makeCtx());
+  t.after(() => cleanup3?.());
+  assert.equal(hookRegisterCount, firstCount * 2);
+  assert.equal(registeredSkills.length, prevSkillCount);
+});
