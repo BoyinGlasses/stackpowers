@@ -37,6 +37,17 @@ export const V2_MAPPING = `**Tool Mapping for OpenCode (V2):**
 const _bootstrapCache = new Map();
 const CHILD_SESSION_CACHE_MAX = 512;
 const _childSessionCache = new Map();
+const ACTIVE_SETUP_KEY = Symbol.for('stackpowers.opencode.setup');
+const _activeSetupLocations =
+  globalThis[ACTIVE_SETUP_KEY] instanceof Set
+    ? globalThis[ACTIVE_SETUP_KEY]
+    : (globalThis[ACTIVE_SETUP_KEY] = new Set());
+
+function locationKey(ctx) {
+  const location = ctx?.location;
+  if (!location || typeof location.directory !== 'string' || !location.directory.trim()) return '';
+  return `${location.directory}\0${location.workspaceID || ''}`;
+}
 
 export const extractAndStripFrontmatter = (markdown) => {
   const match = markdown.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
@@ -221,6 +232,18 @@ async function setup(ctx) {
     return;
   }
 
+  const locKey = locationKey(ctx);
+  if (locKey && _activeSetupLocations.has(locKey)) {
+    return () => {};
+  }
+  if (locKey) _activeSetupLocations.add(locKey);
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    if (locKey) _activeSetupLocations.delete(locKey);
+  };
+
   try {
     const skills = [];
     if (fs.existsSync(stackpowersSkillsDir)) {
@@ -242,6 +265,7 @@ async function setup(ctx) {
     await ctx.skill.transform((draft) => {
       for (const skill of skills) {
         try {
+          if (typeof draft.get === 'function' && draft.get(skill.id)) continue;
           draft.add(skill);
         } catch (err) {
           console.error(`[stackpowers] skill "${skill.id}" rejected, skipping:`, err);
@@ -318,6 +342,8 @@ async function setup(ctx) {
       console.error('[stackpowers] tool.hook(execute.before) registration failed:', err);
     }
   }
+
+  return release;
 }
 
 export default {
