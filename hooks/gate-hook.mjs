@@ -1445,7 +1445,7 @@ export async function evaluateGateHook({
   try {
     const eventCwd = extractHookCwd(input, eventName);
     const tool = eventName === 'PreToolUse' ? normalizePreToolUseTool(input, host) : null;
-    const toolCwd = tool?.args.cwd ?? tool?.args.Cwd;
+    const toolCwd = tool?.args.cwd ?? tool?.args.Cwd ?? tool?.args.workdir;
     const absoluteToolCwd = typeof toolCwd === 'string' && path.isAbsolute(toolCwd.trim()) ? toolCwd.trim() : null;
     // An explicit host context is a ceiling; the CLI launch directory is only a fallback.
     const effectiveCwd = eventCwd || path.resolve(cwd || absoluteToolCwd || process.cwd());
@@ -1476,7 +1476,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
   if (eventName === 'PreToolUse') {
     const { toolName, args } = tool;
     const commandEntries = [];
-    const toolCwd = args.cwd ?? args.Cwd;
+    const toolCwd = args.cwd ?? args.Cwd ?? args.workdir;
     const entryCwd = typeof toolCwd === 'string' && toolCwd.trim() ? path.resolve(effectiveCwd, toolCwd.trim()) : effectiveCwd;
     for (const key of ['command', 'CommandLine', 'commandLine', 'cmd']) {
       if (typeof args?.[key] === 'string' && args[key].trim()) {
@@ -1496,7 +1496,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
         } else if (item && typeof item === 'object') {
           const c = item.command ?? item.cmd;
           if (typeof c === 'string' && c.trim()) {
-            const icwd = typeof item.cwd === 'string' && item.cwd.trim() ? path.resolve(entryCwd, item.cwd.trim()) : entryCwd;
+            const itemCwd = item.cwd ?? item.workdir;
+            const icwd = typeof itemCwd === 'string' && itemCwd.trim() ? path.resolve(entryCwd, itemCwd.trim()) : entryCwd;
             commandEntries.push({ command: c.trim(), cwd: icwd });
           }
         }
