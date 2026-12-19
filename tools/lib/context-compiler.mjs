@@ -603,3 +603,87 @@ export function recallGitHistory({
     truncated,
   };
 }
+
+export const DEFAULT_PACK_MAX_TOKENS = 500;
+
+export function packContextAnchor({
+  repoDir = process.cwd(),
+  contractPath = null,
+  checkpointPath = null,
+  receiptPath = null,
+  historyPath = null,
+  maxTokens = DEFAULT_PACK_MAX_TOKENS,
+} = {}) {
+  const budgetRes = resolveByteBudget(null, maxTokens);
+  if (!budgetRes.ok) {
+    return { ok: false, exitCode: 2, error: budgetRes.error };
+  }
+  const absRepo = path.resolve(repoDir);
+  const readJsonIfPresent = (p) => {
+    if (!p) return null;
+    try {
+      const st = fs.lstatSync(p, { throwIfNoEntry: false });
+      if (!st || !st.isFile() || st.isSymbolicLink()) return null;
+      return JSON.parse(fs.readFileSync(p, 'utf8'));
+    } catch {
+      return null;
+    }
+  };
+  const contract = readJsonIfPresent(contractPath ? path.resolve(contractPath) : path.join(absRepo, '.stackpowers', 'contract.json'));
+  const checkpoint = readJsonIfPresent(checkpointPath ? path.resolve(checkpointPath) : path.join(absRepo, '.stackpowers', 'checkpoint.json'));
+  const receipt = readJsonIfPresent(receiptPath ? path.resolve(receiptPath) : path.join(absRepo, '.stackpowers', 'receipt.json'));
+  const history = readJsonIfPresent(historyPath ? path.resolve(historyPath) : null);
+
+  let activePremiseLock = null;
+  if (Array.isArray(history) && history.length >= 2) {
+    const counts = new Map();
+    for (const entry of history) {
+      if (entry?.verdict === 'FAIL' && entry?.premise) {
+        const key = `${entry.gate || 'default'}:${entry.premise}`;
+        counts.set(key, (counts.get(key) || 0) + 1);
+      }
+    }
+    for (const [k, count] of counts.entries()) {
+      if (count >= 2) { activePremiseLock = k; break; }
+    }
+  }
+
+  const intent = sanitizeSecrets(String(contract?.intent || contract?.goal || checkpoint?.goal_intent?.goal || 'no-active-contract')).slice(0, 200);
+  const endpoint = contract?.endpoint || 'unspecified';
+  const auth = contract?.authority && typeof contract.authority === 'object'
+    ? `write=${Boolean(contract.authority.allow_write)},merge=${Boolean(contract.authority.allow_merge)},deploy=${Boolean(contract.authority.allow_deploy)}`
+    : String(contract?.authority ?? 'unspecified');
+  const nonGoals = dedupeStrings(Array.isArray(contract?.non_goals) ? contract.non_goals : []).slice(0, 5);
+  const allowedPaths = dedupeStrings(Array.isArray(contract?.scope?.allowed_paths) ? contract.scope.allowed_paths : []).slice(0, 8);
+  const latestReceiptSha = receipt?.artifact?.identity ? String(receipt.artifact.identity).slice(0, 12) : 'none';
+  const latestReceiptVerdict = receipt?.verdict || 'none';
+
+  const lines = [
+    '# Stackpowers Anchor',
+    `- contract: ${contract?.id || 'none'} (rev ${contract?.revision ?? 0})`,
+    `- endpoint: ${endpoint} | authority: ${auth}`,
+    `- intent: ${intent}`,
+    ...(nonGoals.length ? [`- non_goals: ${nonGoals.map((s) => sanitizeSecrets(s).slice(0, 80)).join('; ')}`] : []),
+    ...(allowedPaths.length ? [`- allowed_paths: ${allowedPaths.join(', ')}`] : []),
+    `- premise_lock: ${activePremiseLock || 'none'}`,
+    `- receipt: ${latestReceiptVerdict} @ ${latestReceiptSha}`,
+  ];
+  const rawAnchor = lines.join('\n');
+  const anchor = truncateUtf8(rawAnchor, budgetRes.effectiveMaxBytes);
+  const byteCount = Buffer.byteLength(anchor, 'utf8');
+  return {
+    ok: true,
+    exitCode: 0,
+    anchor,
+    byte_count: byteCount,
+    estimated_tokens: Math.ceil(byteCount / 4),
+    max_tokens: maxTokens,
+    truncated: byteCount < Buffer.byteLength(rawAnchor, 'utf8'),
+    contract_id: contract?.id || null,
+    contract_revision: contract?.revision ?? null,
+    endpoint,
+    authority: contract?.authority || null,
+    premise_lock: activePremiseLock,
+    latest_receipt_sha: receipt?.artifact?.identity || null,
+  };
+}
