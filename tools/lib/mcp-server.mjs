@@ -6,9 +6,8 @@ import { generateKetchupBrief } from './ketchup.mjs';
 import { runVerifierAsync } from './verifier-runner.mjs';
 import { reviewScope } from './scope-diff.mjs';
 import { evaluateGate } from './gate.mjs';
-import { findContractRepoRoot } from './contract-root.mjs';
+import { findContractRepoRoot, findLatestReceiptPath } from './contract-root.mjs';
 import { isReadOnlyContract, resolveAuthority } from './authority.mjs';
-import { findLatestReceiptPath } from './receipt-discovery.mjs';
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const DEFAULT_CLI_PATH = path.resolve(PLUGIN_ROOT, 'bin', 'sp.mjs');

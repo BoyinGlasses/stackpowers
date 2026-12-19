@@ -3,12 +3,12 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isReadOnlyContract, isMergeAuthorized, resolveAuthority } from '../tools/lib/authority.mjs';
-import { findContractRepoRoot } from '../tools/lib/contract-root.mjs';
 import {
+  findContractRepoRoot,
   resolveRepoGitHead,
   loadTaskGraphSafe,
   findLatestReceiptPath,
-} from '../tools/lib/receipt-discovery.mjs';
+} from '../tools/lib/contract-root.mjs';
 
 export { findContractRepoRoot, findLatestReceiptPath };
 
