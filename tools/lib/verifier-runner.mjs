@@ -104,6 +104,33 @@ function featureDriver(feat) {
   };
 }
 
+// Value-less node flags allowed before a script. A flag taking a separate
+// value (e.g. --import x) would hide which token is the script.
+const NODE_BOOLEAN_FLAGS = new Set([
+  '--test', '--test-only', '--experimental-test-coverage', '--enable-source-maps',
+  '--experimental-vm-modules', '--no-warnings', '--trace-warnings',
+]);
+
+// Split argv "node [flags] <script.mjs> [args]"; anything else stays as-is.
+function splitNodeCommand(tokens) {
+  if (tokens[0] !== 'node') return null;
+  const rest = tokens.slice(1);
+  const at = rest.findIndex((tok) => !tok.startsWith('-'));
+  if (at === -1 || !/\.[cm]?js$/i.test(rest[at])) return null;
+  const preArgs = rest.slice(0, at);
+  if (!preArgs.every((flag) => NODE_BOOLEAN_FLAGS.has(flag))) return null;
+  return { preArgs, script: rest[at], args: rest.slice(at + 1) };
+}
+
+// Command-form drivers ("node --test tests/x.test.mjs") arrive as a verifySpec.
+function commandFormDriver({ verifySpec }) {
+  if (verifySpec && typeof verifySpec === 'object' && typeof verifySpec.command === 'string' && verifySpec.command.trim()) {
+    const args = Array.isArray(verifySpec.args) ? verifySpec.args.map(String) : [];
+    return splitNodeCommand([verifySpec.command.trim(), ...args]);
+  }
+  return null;
+}
+
 function resolvePathAgainst(baseDir, inputPath) {
   if (!inputPath || typeof inputPath !== 'string') return null;
   const trimmed = inputPath.trim();
@@ -262,6 +289,17 @@ function prepareVerifierExecution({
   }
 
   const baseResolveDir = resolvedRepo || process.cwd();
+  let preArgs = [];
+  const commandForm = commandFormDriver({ verifySpec, driverPath, featureMap, featureMapPath, contract });
+  const commandScript = commandForm && resolvePathAgainst(baseResolveDir, commandForm.script);
+  if (commandScript && (!runtime || runtime === 'node') && fs.existsSync(commandScript) && fs.statSync(commandScript).isFile()) {
+    // Run the script as a driver so the receipt binds its file digest, not a spec digest.
+    verifySpec = null;
+    driverPath = commandForm.script;
+    runtime = 'node';
+    preArgs = commandForm.preArgs;
+    driverArgs = [...commandForm.args, ...(Array.isArray(driverArgs) ? driverArgs : [])];
+  }
   const hasVerifySpec = Boolean(verifySpec && typeof verifySpec === 'object' && typeof verifySpec.command === 'string' && verifySpec.command.trim());
   const features = Array.isArray(featureMap?.features) ? featureMap.features : [];
   const featureIds = features.map((f) => f?.id).filter((id) => typeof id === 'string' && id.trim());
@@ -415,7 +453,7 @@ function prepareVerifierExecution({
         command: effectiveDriverArg === 'node' ? process.execPath : effectiveDriverArg,
         args: baseExtraArgs,
       }
-    : resolveRuntimeInvocation(absDriver, { runtime: effectiveRuntime, extraArgs: baseExtraArgs });
+    : resolveRuntimeInvocation(absDriver, { runtime: effectiveRuntime, preArgs, extraArgs: baseExtraArgs });
   if (!posInv.ok) {
     return {
       earlyReturn: {
@@ -466,6 +504,7 @@ function prepareVerifierExecution({
       hasVerifySpec,
       featureIds,
       effectiveDriverArg,
+      preArgs,
       baseExtraArgs,
       absDriver,
       absNeg,
@@ -643,7 +682,7 @@ function finalizeVerifierExecution(ctx, driverOutcome, state, cleanupExitStatus)
   // and observed record that the control ran and was caught.
   const tokens = ctx.hasVerifySpec
     ? [ctx.effectiveDriverArg, ...ctx.baseExtraArgs]
-    : [ctx.posInv.runtime, ctx.effectiveDriverArg, ...ctx.baseExtraArgs];
+    : [ctx.posInv.runtime, ...ctx.preArgs, ctx.effectiveDriverArg, ...ctx.baseExtraArgs];
   const commandStr = tokens.map((arg) => !arg || /[\s"']/.test(arg) ? JSON.stringify(arg) : arg).join(' ');
   const verifierSpecDigest = ctx.hasVerifySpec
     ? `sha256:${crypto.createHash('sha256').update(JSON.stringify({ command: ctx.effectiveDriverArg, args: ctx.baseExtraArgs })).digest('hex')}`
