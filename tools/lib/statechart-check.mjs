@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { resolveRuntimeInvocation } from './fault-probe.mjs';
+import { buildProbeEnv, resolveRuntimeInvocation } from './fault-probe.mjs';
 
 function escapeRe(str) {
   return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -532,6 +532,14 @@ export function checkStatechartPreservation({
       message: `Model has reachable invariant violation state "${badId}"`,
     });
   }
+  // analyzeReachabilityAndCounterexamples only reports reachable non-terminal states without exits.
+  for (const stuckId of analysis.deadlocks) {
+    soundnessViolations.push({
+      code: 'REACHABLE_DEADLOCK',
+      state: stuckId,
+      message: `Model has reachable non-terminal deadlock state "${stuckId}"`,
+    });
+  }
 
   let runtimeReplayed = Boolean(parsedModel.runtime_replayed);
   if (replayDriverPath) {
@@ -560,11 +568,8 @@ export function checkStatechartPreservation({
     if (!dryRun && analysis.counterexamples.length > 0) {
       const proc = spawnSync(inv.command, inv.args, {
         cwd: baseCwd,
-        env: {
-          ...process.env,
-          PYTHONDONTWRITEBYTECODE: '1',
-          SP_COUNTEREXAMPLES_JSON: JSON.stringify(analysis.counterexamples),
-        },
+        // Replay drivers are model-supplied code; never hand them credentials.
+        env: buildProbeEnv({ SP_COUNTEREXAMPLES_JSON: JSON.stringify(analysis.counterexamples) }),
         encoding: 'utf8',
         shell: false,
         timeout: 30000,

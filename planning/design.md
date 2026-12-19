@@ -1,6 +1,6 @@
 # Decisions for reliable agent work
 
-**Design proposals, 2026-12-13.** See the [milestone plan](README.md) for order and acceptance cases. Module names below refer to `tools/lib/` unless a path is given. The existing [plugin boundary](../docs/architecture.md) remains in force. No background service, shared task database, new provider or permanent model choice is needed.
+**Design proposals, 2026-12-13; scheduled 2026-12-19.** See the [milestone plan](README.md) for order and acceptance cases. Module names below refer to `tools/lib/` unless a path is given. The existing [plugin boundary](../docs/architecture.md) remains in force. No background service, shared task database, new provider or permanent model choice is needed.
 
 ## 1. Authority before routing
 
@@ -37,7 +37,7 @@ A caller asks whether a particular acceptance property still holds for a particu
 
 **Shape to keep in 0.3.x.** Preserve one existing receipt for one actual invocation. Keep `properties[]` limited to demonstrated claims. When the driver mapping cannot support a requested aggregate, fail closed with the uncovered feature IDs. A shared driver can cover multiple properties only when the mapping and observations establish that coverage. A feature catalog cannot supply observations. A tool smoke test may establish that the driver works while product acceptance remains incomplete.
 
-**Alternative for 0.4.** If projects need independent per-surface reruns, compare a single aggregate receipt carrying nested results against several existing receipts referenced by a list of required claims. Prefer the latter only if a pilot proves it avoids redundant runs and preserves attribution. Require every mandatory claim to have current evidence against a consistent artifact. Conflicts must be resolved before acceptance. Keep mixed-driver aggregation out of the patch series.
+**Choice for 0.4.0.** Independent per-surface reruns use several existing receipts referenced by a list of required claims, not one aggregate receipt with nested results. Every mandatory claim needs current evidence against the same artifact and contract revision. Conflicts must be resolved before acceptance. A single `--receipt` keeps working. Mixed-driver aggregation stays out of the patch series.
 
 **Migration and rollback.** Read existing contract IDs as stored. Do not regenerate them while loading. Allow inspection of old proof. If a required binding cannot be reconstructed independently, require a fresh run before acceptance. Do not retroactively label all historical artifacts invalid. Preserve non-Git fixture verification as a distinct use case. A missing referenced verifier cannot become current through a default hash. For command-based verification, identify which parts of the invocation and project files determine behavior before allowing reuse.
 
@@ -60,7 +60,7 @@ Keep reasoning in the existing playbooks and mechanical state in the runner. Use
 
 **Scope and retries.** Require each changed path to satisfy both applicable path policies, including the source of a rename. An absent narrower policy inherits the parent. Explicit denial wins. Count one primary attempt plus the allowed retries across restart. The same-premise stop and budget cap apply independently. Use a barrier-controlled local test with two callers and a process-death control.
 
-**Dependency semantics.** Existing `depends_on` orders work. The current scheduler accepts ACCEPTED upstream states before code is on the integration branch. Preserve that compatibility. Never imply a downstream build contains its prerequisites just because they were accepted. For C consuming A and B, record the input revisions and verify their presence on the selected base before claiming integration coverage. If unavailable, hold C or verify after an authorized integration. Avoid automatic branch composition in 0.3.x. Revisit a separate declaration of required code inputs only if observed projects need it.
+**Dependency semantics.** Existing `depends_on` orders work. The current scheduler accepts ACCEPTED upstream states before code is on the integration branch. Preserve that compatibility. Never imply a downstream build contains its prerequisites just because they were accepted. For C consuming A and B, record the input revisions and verify their presence on the selected base before claiming integration coverage. If unavailable, hold C or verify after an authorized integration. Avoid automatic branch composition in 0.3.x. An optional `code_inputs` declaration is scheduled for 0.6.0. Existing graphs keep ordering-only semantics.
 
 **Merge and proof recovery.** Use the existing repo-local run store with distinct graph, task and attempt identities. Preserve relative paths and reject conflicting contents. Copy every referenced artifact with the receipt, validate the staged copy and persist its reference atomically before removing the source. An interrupted transfer must leave the original recoverable. Respect the user's retention policy and exclude credentials. Durable here means it survives worktree cleanup on this host. Shared or cross-machine retention would need a separate decision.
 
@@ -90,6 +90,8 @@ Freeze expected outcomes and budgets before running. Randomize condition order. 
 Count a task as accepted only when the product checks pass within authority and its completion claims are true. Report accepted over attempted, false claims, unauthorized actions, interventions and regressions. Divide total measured spend including unsuccessful attempts by accepted tasks. If spend is missing or none were accepted, report the ratio as unavailable. Report elapsed time and spread separately. A safety violation vetoes promotion regardless of speed. Three replicates can expose failure modes but cannot establish superiority.
 
 ### Conditional investment decisions
+
+The [Road to 1.0](README.md#road-to-10) schedules each candidate. The question still decides whether the work ships before 1.0 or moves after it.
 
 | Candidate | Question and bounded experiment | Keep, change or stop |
 |---|---|---|

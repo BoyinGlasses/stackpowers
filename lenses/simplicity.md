@@ -24,4 +24,4 @@ Is every added abstraction, layer, flag, and workaround strictly necessary for t
 
 ## Composition, Merging & `E12` Discipline
 - Merges cleanly over shared diff + contract with [intent-alignment.md](intent-alignment.md) and [scope-integrity.md](scope-integrity.md) (plus [architecture.md](architecture.md) when triggered), emitting a distinct `## Simplicity` section.
-- Pre-existing unrelated cleanup deferrals go to `.stackpowers/deferred-work.md` ([deferred-work.md](../templates/deferred-work.md), `E25`); enforce zero rubric drift (`E12`).
+- Pre-existing unrelated cleanup deferrals go in the reply, or to `.stackpowers/deferred-work.md` ([deferred-work.md](../templates/deferred-work.md), `E25`) only with write authority; enforce zero rubric drift (`E12`).

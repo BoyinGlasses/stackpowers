@@ -13,7 +13,7 @@ import { checkStatechartPreservation } from '../tools/lib/statechart-check.mjs';
 import { runGardenAudit } from '../tools/lib/garden.mjs';
 import { loadCheckpoint, reconcileCheckpoint, saveCheckpoint } from '../tools/lib/checkpoint.mjs';
 import { compileBrief, recallContext, recallGitHistory } from '../tools/lib/context-compiler.mjs';
-import { initContract } from '../tools/lib/contract-init.mjs';
+import { initContract, loadContract, reviseContract } from '../tools/lib/contract-init.mjs';
 import { hasValidIntentBinding } from '../tools/lib/contract-identity.mjs';
 import { vetPerfBenchmark } from '../tools/lib/perf-vet.mjs';
 import { generateBudgetReport, routeBudget } from '../tools/lib/budget.mjs';
@@ -79,6 +79,7 @@ const BOOLEAN_FLAGS = new Set([
   'board',
   'no-cancel',
   'list-tools',
+  'version',
 ]);
 
 function parseArgs(argv) {
@@ -110,6 +111,8 @@ function parseArgs(argv) {
       }
     } else if (token === '-h') {
       flags.help = true;
+    } else if (token === '-v') {
+      flags.version = true;
     } else {
       positionals.push(token);
     }
@@ -184,7 +187,7 @@ function parseBooleanFlag(value, defaultValue = false) {
   if (typeof value === 'string') {
     const norm = value.trim().toLowerCase();
     if (norm === 'true' || norm === '1' || norm === 'yes') return true;
-    if (norm === 'false' || norm === '0' || norm === 'no' || norm === '') return false;
+    if (norm === 'false' || norm === '0' || norm === 'no') return false;
     return null;
   }
   return Boolean(value);
@@ -266,6 +269,7 @@ const COMMAND_EXAMPLES = {
   contract: [
     'node bin/sp.mjs contract init --prompt "Fix CSV escaping bug" --repo . --json',
     'node bin/sp.mjs contract init --prompt "Add search endpoint" --dry-run --json',
+    'node bin/sp.mjs contract revise --repo . --allowed-paths src/,tests/ --approved-by alice --reason "Add tests dir" --dry-run --json',
   ],
   perf: [
     'node bin/sp.mjs perf vet --report .stackpowers/perf-report.json --json',
@@ -329,6 +333,7 @@ function emit(result, jsonMode, humanLines = []) {
 function usageText() {
   return [
     'Usage: node bin/sp.mjs <command> [subcommand] [--json] [options]',
+    '       node bin/sp.mjs --version | -v [--json]',
     '',
     'Implemented commands:',
     '  init [--repo <dir>] [--dry-run] [--json]',
@@ -337,26 +342,27 @@ function usageText() {
     '  validate [--root <dir>] [--strict] [--json]',
     '  route-preflight --prompt <text> [--repo <dir>] [--root <dir>] [--host <name>] [--json]',
     '  contract init --prompt <text> [--repo <dir>] [--id <id>] [--owner <name>] [--host <name>] [--out <path>] [--dry-run] [--json]',
-    '  evidence create [options] [--contract <path>] [--out <path>] [--json]',
+    '  contract revise --approved-by <actor> [--repo <dir>] [--contract <path>] [--goal <text>] [--endpoint <ep>] [--allow-write <bool>] [--allow-merge <bool>] [--allow-deploy <bool>] [--allowed-paths <csv>] [--denied-paths <csv>] [--reason <text>] [--dry-run] [--json]',
+    '  evidence create --contract-id <id> --verifier-id <id> --scenario <name> --command <cmd> --exit-status <n> --expected <text> --observed <text> --verdict <PASS|FAIL|INCONCLUSIVE|BLOCKED> --actor <name> [--contract <path>] [--contract-revision <n>] [--artifact-kind <kind>] [--artifact-identity <id>] [--verifier-revision <rev>] [--verifier-path <p>] [--properties <csv>] [--environment <text>] [--artifacts <csv>] [--repo <dir>] [--base-dir <dir>] [--out <path>] [--dry-run] [--json]',
     '  evidence validate --receipt <path> [--base-dir <dir>] [--json]',
     '  evidence check-freshness --receipt <path> [--contract <path>] [--repo <dir>] [--base-dir <dir>] [--head <sha>] [--verifier-path <p>] [--verifier-rev <rev>] [--json]',
-    '  gate evaluate --contract <path> --receipt <path> [--repo <dir>] [--head <sha>] [--diff <path>] [--diff-base <ref>] [--history <path>] [--base-dir <dir>] [--json]',
+    '  gate evaluate --contract <path> --receipt <path> [--repo <dir>] [--head <sha>] [--diff <path>] [--diff-base <ref>] [--history <path>] [--verifier-path <p>] [--verifier-rev <rev>] [--approved-by <actor>] [--base-dir <dir>] [--json]',
     '  scope review --contract <path> [--base <ref>] [--head <ref>] [--repo <dir>] [--diff <path>] [--json]',
     '  verify run [--driver <path>] [--runtime <node|python|go|cargo|pwsh|sh|exec>] [--doctor <path>] [--cleanup <path>] [--negative-control <path>] [--contract <path>] [--feature-map <path>] [--repo <dir>] [--out <path>] [--actor <name>] [--scenario <name>] [--dry-run] [--json]',
     '  verify fault-probe --driver <path> [--runtime <rt>] [--mode <auto|base-red|negative-control|hunk-revert>] [--route <route>] [--base <ref>] [--negative-control <path>] [--unauthorized-probe] [--contract <path>] [--repo <dir>] [--json]',
     '  verify check-drift --feature-map <path> [--receipt <path>] [--since <sha>] [--repo <dir>] [--json]',
     '  verify statechart-check --model <path> [--mermaid <path>] [--emit-mermaid <path>] [--replay-driver <path>] [--require-replay] [--repo <dir>] [--dry-run] [--json]',
-    '  checkpoint save [--file <path>] [--in <path>] [--contract <path>] [--repo <dir>] [--md <path>] [--owner <name>] [--branch <name>] [--stage <stage>] [--next-step <text>] [--json]',
+    '  checkpoint save [--file <path>] [--in <path>] [--contract <path>] [--repo <dir>] [--md <path>] [--owner <name>] [--branch <name>] [--stage <stage>] [--next-step <text>] [--dry-run] [--json]',
     '  checkpoint load [--file <path>] [--repo <dir>] [--json]',
     '  checkpoint reconcile [--file <path>] [--repo <dir>] [--contract <path>] [--base-dir <dir>] [--strict] [--json]',
-    '  context compile --task <id> [--checkpoint <path>] [--contract <path>] [--graph <path>] [--ledger <path>] [--repo <dir>] [--max-bytes <n>] [--max-tokens <n>] [--out <path>] [--json]',
+    '  context compile --task <id> [--checkpoint <path>] [--contract <path>] [--graph <path>] [--ledger <path>] [--repo <dir>] [--max-bytes <n>] [--max-tokens <n>] [--out <path>] [--dry-run] [--json]',
     '  context recall [--checkpoint <path>] [--contract <path>] [--repo <dir>] [--query <text>] [--section <name>] [--max-bytes <n>] [--git] [--symbol <fn>] [--path <file>] [--max-commits <n>] [--json]',
-    '  budget route --step-type <tool|semantic> [--risk <low|med|high>] [--host <name>] [--metrics <path>] [--receipt <path>] [--contract <path>] [--repo <dir>] [--head <sha>] [--verifier-path <p>] [--verifier-rev <rev>] [--escalate] [--json]',
+    '  budget route --step-type <tool|semantic> [--risk <low|med|high>] [--host <name>] [--metrics <path>] [--receipt <path>] [--contract <path>] [--repo <dir>] [--head <sha>] [--verifier-path <p>] [--verifier-rev <rev>] [--base-dir <dir>] [--escalate] [--json]',
     '  budget report [--metrics <path>] [--ledger <path>] [--repo <dir>] [--json]',
     '  task validate --graph <path> [--repo <dir>] [--json]',
     '  task ready --graph <path> [--base <ref>] [--repo <dir>] [--json]',
     '  task list [--graph <path>] [--repo <dir>] [--json]',
-    '  task transition --graph <path> --id <id> --to <state> [--owner <name>] [--branch <name>] [--worktree <path>] [--evidence <path>] [--receipt <path>] [--contract <path>] [--ci <path>] [--trunk <ref>] [--base <ref>] [--repo <dir>] [--reason <text>] [--clear-invalidation] [--json]',
+    '  task transition --graph <path> --id <id> --to <state> [--owner <name>] [--branch <name>] [--worktree <path>] [--evidence <path>] [--receipt <path>] [--contract <path>] [--ci <path>] [--trunk <ref>] [--base <ref>] [--repo <dir>] [--base-dir <dir>] [--reason <text>] [--clear-invalidation] [--dry-run] [--json]',
     '  task check-stall --graph <path> [--stale-ms <n>] [--ci <path>] [--now <iso>] [--json]',
     '  graph validate --graph <path> [--repo <dir>] [--json]',
     '  graph ready --graph <path> [--base <ref>] [--repo <dir>] [--json]',
@@ -364,8 +370,8 @@ function usageText() {
     '  graph invalidate --graph <path> --id <id> [--reason <text>] [--dry-run] [--json]',
     '  graph hold --graph <path> [--reason <text>] [--release] [--actor <name>] [--repo <dir>] [--dry-run] [--json]',
     '  graph reconcile --graph <path> [--repo <dir>] [--base-dir <dir>] [--dry-run] [--json]',
-    '  integration check --repo <dir> [--pr <num|url>] [--pr-head <sha>] [--trunk <ref>] [--smart-rebase] [--rebase-count <n>] [--endpoint <ep>] [--authority <auth>] [--ci <path>] [--contract <path>] [--receipt <path>] [--base-dir <dir>] [--json]',
-    '  integration babysit --repo <dir> [--pr <num|url>] [--pr-head <sha>] [--trunk <ref>] [--smart-rebase] [--rebase-count <n>] [--endpoint <ep>] [--authority <auth>] [--ci <path>] [--contract <path>] [--receipt <path>] [--base-dir <dir>] [--json]',
+    '  integration check --repo <dir> [--pr <num|url>] [--pr-head <sha>] [--gh-bin <path>] [--trunk <ref>] [--smart-rebase] [--rebase-count <n>] [--endpoint <ep>] [--authority <auth>] [--ci <path>] [--contract <path>] [--receipt <path>] [--verifier-path <p>] [--verifier-rev <rev>] [--base-dir <dir>] [--json]',
+    '  integration babysit --repo <dir> [--pr <num|url>] [--pr-head <sha>] [--gh-bin <path>] [--trunk <ref>] [--smart-rebase] [--rebase-count <n>] [--endpoint <ep>] [--authority <auth>] [--ci <path>] [--contract <path>] [--receipt <path>] [--verifier-path <p>] [--verifier-rev <rev>] [--base-dir <dir>] [--json]',
     '  integration ship-stack --graph <path> [--repo <dir>] [--trunk <ref>] [--endpoint <ep>] [--authority <auth>] [--ci <path>] [--base-dir <dir>] [--dry-run] [--json]',
     '  integration audit --repo <dir> [--trunk <ref>] [--merge-sha <sha>] [--contract <path>] [--receipt <path>] [--base-dir <dir>] [--json]',
     '  ketchup [--repo <dir>] [--contract <path>] [--checkpoint <path>] [--graph <path>] [--receipt <path>] [--out <path>] [--dry-run] [--json]',
@@ -385,7 +391,7 @@ function usageText() {
     '  swarm cancel --task <id> [--dispatch-id <id>] [--reason <text>] [--graph <path>] [--repo <dir>] [--dry-run] [--json]',
     '  swarm recover --task <id> [--role <auto|worker-owner|reviewer>] [--reason <text>] [--graph <path>] [--repo <dir>] [--dry-run] [--json]',
     '  swarm steer --task <id> --note <text> [--no-cancel] [--graph <path>] [--repo <dir>] [--dry-run] [--json]',
-    '  swarm merge [--graph <path>] [--target <branch>] [--authority <ep>] [--ci <path>] [--no-cleanup] [--repo <dir>] [--dry-run] [--json]',
+    '  swarm merge [--graph <path>] [--target <branch>] [--authority <ep>] [--ci <path>] [--profile <path>] [--trust-repo-profile] [--no-cleanup] [--repo <dir>] [--dry-run] [--json]',
   ].join('\n');
 }
 
@@ -427,6 +433,103 @@ function resolveGraphArgAndLoad(flags, repoDir, jsonMode, cmdLabel) {
   return { graph, graphPath: candidate };
 }
 
+const CONTRACT_ENDPOINTS = ['explain', 'plan', 'review', 'implement-and-verify', 'accepted', 'merge-ready', 'merged', 'deployed'];
+const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+
+// Explicit, approved revision of an existing contract. id, intent and base_sha never change; revision always advances.
+function reviseContractCommand(flags, jsonMode, dryRun) {
+  const name = 'contract revise';
+  const fail = (error) => {
+    emit({ ok: false, exitCode: 2, error }, jsonMode, [`Error: ${error}`]);
+    return 2;
+  };
+  const repoDir = resolveOptionalRepoDir(flags, jsonMode, name) || process.cwd();
+  const rawPath = requireNonEmptyFlag(flags, 'contract', jsonMode, name) || path.join(repoDir, '.stackpowers', 'contract.json');
+  let contractPath = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(repoDir, rawPath);
+  if (!fs.existsSync(contractPath) && !path.isAbsolute(rawPath)) {
+    const fromCwd = path.resolve(rawPath);
+    if (fs.existsSync(fromCwd)) contractPath = fromCwd;
+  }
+  const approvedBy =
+    requireNonEmptyFlag(flags, 'approved-by', jsonMode, name) || requireNonEmptyFlag(flags, 'approve-by', jsonMode, name);
+  if (!approvedBy) return fail('contract revise requires --approved-by <actor> (alias --approve-by)');
+  if (!fs.existsSync(contractPath)) return fail(`Contract not found: ${contractPath}`);
+  let existing;
+  try {
+    existing = loadContract(contractPath);
+  } catch (err) {
+    return fail(`Unreadable contract: ${err.message}`);
+  }
+
+  const updates = {};
+  const changed = [];
+  const goal = requireNonEmptyFlag(flags, 'goal', jsonMode, name);
+  if (goal !== null) {
+    updates.goal = goal;
+    changed.push('goal');
+  }
+  const endpoint = requireNonEmptyFlag(flags, 'endpoint', jsonMode, name);
+  if (endpoint !== null) {
+    if (!CONTRACT_ENDPOINTS.includes(endpoint)) return fail(`--endpoint must be one of ${CONTRACT_ENDPOINTS.join('|')}`);
+    updates.endpoint = endpoint;
+    changed.push('endpoint');
+  }
+
+  const authorityPatch = {};
+  for (const key of ['write', 'merge', 'deploy']) {
+    if (flags[`allow-${key}`] === undefined) continue;
+    const value = parseBooleanFlag(flags[`allow-${key}`]);
+    if (value === null) return fail(`--allow-${key} must be true or false`);
+    authorityPatch[`allow_${key}`] = value;
+  }
+  if (Object.keys(authorityPatch).length > 0) {
+    if (!isPlainObject(existing.authority)) return fail('A string authority cannot be revised by flag; rewrite it as an object first');
+    updates.authority = { ...existing.authority, ...authorityPatch };
+    changed.push(...Object.keys(authorityPatch).map((k) => `authority.${k}`));
+  }
+
+  const scopePatch = {};
+  for (const key of ['allowed', 'denied']) {
+    const raw = requireNonEmptyFlag(flags, `${key}-paths`, jsonMode, name);
+    if (raw !== null) scopePatch[`${key}_paths`] = raw.split(',').map((s) => s.trim()).filter(Boolean);
+  }
+  const pathKeys = Object.keys(scopePatch);
+  if (pathKeys.length > 0 && !isPlainObject(existing.scope)) return fail('A string scope cannot be revised by flag; rewrite it as an object first');
+  if ('allow_write' in authorityPatch && isPlainObject(existing.scope) && Object.hasOwn(existing.scope, 'forbidden_writes')) {
+    scopePatch.forbidden_writes = !authorityPatch.allow_write;
+  }
+  if (Object.keys(scopePatch).length > 0) {
+    updates.scope = { ...existing.scope, ...scopePatch };
+    changed.push(...Object.keys(scopePatch).map((k) => `scope.${k}`));
+  }
+
+  if (changed.length === 0) {
+    return fail('contract revise needs a change: --goal, --endpoint, --allow-write, --allow-merge, --allow-deploy, --allowed-paths or --denied-paths');
+  }
+  const reason = requireNonEmptyFlag(flags, 'reason', jsonMode, name);
+  const previousRevision = Number.isInteger(existing.revision) ? existing.revision : 1;
+  updates.revision_history = [
+    ...(Array.isArray(existing.revision_history) ? existing.revision_history : []),
+    { revision: previousRevision + 1, approved_by: approvedBy, ...(reason ? { reason } : {}), changed, revised_at: new Date().toISOString() },
+  ];
+  const revised = reviseContract({ contract: existing, contractPath, updates, save: !dryRun });
+  const res = {
+    ok: true,
+    exitCode: 0,
+    saved: !dryRun,
+    ...(dryRun ? { dry_run: true, would_write: contractPath } : { contract_file: contractPath }),
+    previous_revision: previousRevision,
+    revision: revised.revision,
+    changed,
+    approved_by: approvedBy,
+    contract: revised,
+  };
+  emit(res, jsonMode, [
+    `contract revise: id=${revised.id} revision=${previousRevision}->${revised.revision} changed=${changed.join(',')} approved_by=${approvedBy}${dryRun ? ' (dry-run)' : ` file=${contractPath}`}`,
+  ]);
+  return 0;
+}
+
 async function main() {
   const { positionals, flags } = parseArgs(process.argv.slice(2));
   const jsonMode = Boolean(flags.json);
@@ -436,6 +539,11 @@ async function main() {
 
   if (flags.help && !cmd) {
     process.stdout.write(`${usageText()}\n`);
+    return 0;
+  }
+  if (flags.version && !cmd) {
+    const { name, version } = JSON.parse(fs.readFileSync(path.join(DEFAULT_ROOT, 'package.json'), 'utf8'));
+    emit({ ok: true, name, version }, jsonMode, [`${name} ${version}`]);
     return 0;
   }
   if (flags.help && cmd && COMMAND_EXAMPLES[cmd]) {
@@ -548,12 +656,13 @@ async function main() {
 
     if (cmd === 'contract') {
       if (flags.help) return emitCommandHelp('contract', jsonMode);
+      if (sub === 'revise') return reviseContractCommand(flags, jsonMode, dryRun);
       if (!sub || sub !== 'init') {
         const hint = 'node bin/sp.mjs contract init --prompt "<task description>" --repo . --json';
         emit(
-          { ok: false, error: `contract requires subcommand "init" (got "${sub || '(none)'}")`, hint },
+          { ok: false, error: `contract requires subcommand "init" or "revise" (got "${sub || '(none)'}")`, hint },
           jsonMode,
-          ['Error: contract requires subcommand "init"', `Hint: ${hint}`],
+          ['Error: contract requires subcommand "init" or "revise"', `Hint: ${hint}`],
         );
         return 2;
       }

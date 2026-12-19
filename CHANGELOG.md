@@ -2,6 +2,68 @@
 
 All notable changes to Stackpowers are documented in this file.
 
+## [0.3.12] - 2026-12-19
+
+Zero-bypass runtime hardening, `sp mcp` security fixes, CLI completeness, and parallel CI split superseding the unreleased `0.3.11` branch before shipping on `main`.
+
+### Single authority, freshness, and diff engine
+
+- Unified authority resolution onto `tools/lib/authority.mjs` across `tools/lib/diff-core.mjs`, `tools/lib/scope-diff.mjs`, and `tools/lib/gate.mjs`, and enforced `E15_READ_ONLY_WRITE` on committed, uncommitted, explicit, and unauthorized untracked `.stackpowers/` diffs under read-only contracts.
+- Enforced clean-working-tree `E07_STALE_EVIDENCE` freshness checks for all non-working-tree artifact kinds, surfaced `E05`/`E09` diff findings alongside dirty-tree staleness, and narrowed untracked state ignores strictly to project-scoped `.stackpowers/**` paths (rejecting non-prefixed git-root files in subdirectory projects and arbitrary root/source `receipt.json`/`*.log` files).
+- Defaulted `scope-diff` to `contract.base_sha` when it is a valid ancestor commit, checked `scope.denied_paths` ahead of `.stackpowers/` exemptions, restricted `.stackpowers/runs/` exemptions to data extensions, switched untracked diff traversal to `lstatSync` to skip symlinks, and added Windows backslash normalization plus CRLF/LF digest parity for verifier matching (`tests/m-v0312-authority-freshness.test.mjs`).
+
+### Linked-worktree hooks, shell analyzer, and fail-closed bootstrappers
+
+- Fixed linked-worktree gating in `hooks/gate-hook.mjs` so writes are scoped against the target worktree root and `PreToolUse` (`git push`/`merge`), `Stop`, and DAG wave-merge checks evaluate against the target worktree `HEAD` instead of an inherited main checkout (`tests/m-v0312-worktree-hook.test.mjs`).
+- Added source and target key scope checks for `move_file`/`rename_file`/`delete_file`, and hardened the shell analyzer with option-value-aware `git` parsing, lone `&`/subshell/group/substitution splitting (guarding apostrophes inside double quotes), `env`/`sudo`/`exec`/`sh`/`bash`/`pwsh`/`cmd` wrapper unwrapping (including POSIX short clusters, `-O`, PowerShell prefixes, glued `cmd /q/c`, directory hops, single-quoted backslash redirects, and POSIX backslash subcommand escapes preserving Windows paths) backed by a paired benign/adversarial test matrix (`tests/m-v0312-shell-analyzer.test.mjs`).
+- Hardened `hooks.json` (Antigravity) and `hooks/codex-hooks.json` (with lockstep `tools/lib/manifest-validator.mjs` validation) to verify `plugin.json` `name === "stackpowers"` and fail closed when an active contract exists, prioritized explicit CLI host flags (`--claude`, `--agy`, `--codex`) over colliding environment variables in `hooks/gate-hook.mjs` and `hooks/session-start.mjs`, and passed `--claude` in `hooks/hooks.json` (`tests/m-v032-host-hooks.test.mjs`, `tests/m-codex-hooks.test.mjs`).
+
+### `sp mcp` server soundness and security
+
+- Added linked-worktree contract root lookup, command-form verification driver support with a strict runtime flag allowlist (blocking `--import`, `--require`, `--loader`, `-pe`, `python -m`, `go run -exec`, and `data:`/`file:` URIs), fail-closed `E15` guards on `sp_init` and `sp_verify_run` (including explicit `contract_path`, missing authority/endpoint, and `out_path` repo confinement), `history_path`/`approved_by`/latest-receipt wiring in `sp_gate_evaluate`, and a 4 MiB pre-buffering stdin frame cap with clean header-overflow draining and huge `Content-Length` recovery (`tools/lib/mcp-server.mjs`, `tests/m-v0312-mcp-hardening.test.mjs`).
+
+### Swarm, verifier, statechart, fault-probe, checkpoint, and ketchup fixes
+
+- Matched structural ship blockers (`E05`, `E13`, `E09`, `SCHEMA_`, `OWNER_REQUIRED`) case-sensitively with word boundaries in `tools/lib/swarm-runner.mjs` so lowercase hex SHAs containing `e05`/`e13` in trunk-drift notes stay `MERGE_RECOVERY_UNCERTAIN` (`tests/m-v037-merge-recovery.test.mjs`).
+- Normalized recorded verifier driver paths to POSIX `/`, aligned `--negative-control` receipts with gate freshness checks, added `node --test` command-form pre-arg script digest binding, included untracked product files (excluding `.stackpowers/` state) in `verify check-drift`, failed statechart soundness on reachable deadlocks, switched `buildProbeEnv` in `tools/lib/fault-probe.mjs` (used by `statechart-check.mjs` replay drivers) to a strict safe-env allowlist, filtered scope globs out of default `checkpoint` `files_to_read`, and resolved linked-worktree `HEAD`/receipts ahead of inherited contract roots in `tools/lib/ketchup.mjs` (`tests/m-v0312-verifier-tools.test.mjs`).
+
+### CLI, documentation, and CI
+
+- Added `sp --version`/`-v` (with `--json`) and `sp contract revise` (`--approved-by`, revision history, `--repo`-relative `--contract` resolution, strict boolean flag validation, `scope.forbidden_writes` tracking), documented missing `--help` flags and schemas (`bin/sp.mjs`, `docs/cli-reference.md`), aligned read-only deferred-work policy (`lenses/`, `roles/reviewer.md`, `skills/review-work/SKILL.md`), synced OpenCode compatibility docs (`docs/host-compatibility.md`, `adapters/opencode/README.md`) and pre-`v1.0.0` planning docs (`planning/`), raised default E2E spawn timeout to `30000ms` (`STACKPOWERS_E2E_TIMEOUT_MS`), and split `.github/workflows/ci.yml` into parallel `unit`, `e2e`, and `tier5-and-validate` jobs (`tests/m-v0312-cli-docs.test.mjs`). Rollback target: `v0.3.10`.
+
+## [0.3.11] - 2026-12-19
+
+Comprehensive soundness, orchestration, tooling, external-repo onboarding, multi-host parity, and thin stdio MCP hardening release on `0.3.10`.
+
+### Single-agent soundness, scope, and hook integrity
+
+- Enforced `contract.scope.allowed_paths` and `denied_paths` unconditionally in `PreToolUse` (`hooks/gate-hook.mjs`) and `evaluateGate` (`tools/lib/gate.mjs`) while exempting `.stackpowers/` state files.
+- Recorded `base_sha` in `tools/lib/contract-init.mjs` (preserved across loads and revisions) and updated `loadDefaultGitDiff` in `tools/lib/gate.mjs` to diff against `contract.base_sha` so multi-commit test deletions cannot evade `E05_TEST_WEAKENING`.
+- Hardened `hooks/gate-hook.mjs` against no-space shell redirects (`>file`, `1>file`, `&>file`, `>|file`), shell wrappers (`sh`/`bash`/`cmd`/`pwsh`/`powershell`), common mutating commands (`sed -i`, `patch`, `touch`, `mkdir`, `git apply|reset|rebase|checkout|cherry-pick|clean`, `glab mr merge`), Windows 8.3/symlink `E09` worktree checks via `fs.realpathSync.native`, and OpenCode V2 `shell` `workdir` paths; resolved external-repo CLI hints from `STACKPOWERS_CLI` or plugin root in both `hooks/gate-hook.mjs` and `tools/lib/contract-init.mjs`.
+- Fixed `tools/lib/evidence.mjs` so modified tracked `.stackpowers/` files are flagged as dirty, enabled `-c core.quotePath=false` with C-escaped octal UTF-8 path decoding in `tools/lib/checkpoint.mjs` and `evidence.mjs`, and added polyglot/monorepo `inferAllowedPaths` support (`pyproject.toml`, `go.mod`, `Cargo.toml`, `packages/`, `apps/`) in `contract-init.mjs` (`tests/m6-v0311-single-agent-soundness.test.mjs`).
+
+### Verification tooling, formal checks, and forge integration
+
+- Updated `tools/lib/fault-probe.mjs` to exclude `target/`, `.venv/`, `venv/`, `build/`, `.next/`, `.nuxt/`, `.turbo/`, and `coverage/`, junction/symlink `node_modules` into temporary probe workspaces, skip mutations inside string literals/comments/globs, classify Go/Rust/TypeScript compile errors as `E05_INVALID_RED_CRASH`, and scrub sensitive environment variables.
+- Updated `tools/lib/ketchup.mjs` to resolve the newest receipt under `.stackpowers/` and `.stackpowers/runs/` and enforce `validateReceipt()` + `checkFreshness()` (`E07`) before reporting `PASS`.
+- Forwarded scrubbed `childEnv` to `doctor` and `cleanup` phases and added non-blocking `runVerifierAsync` (`spawn`) in `tools/lib/verifier-runner.mjs`.
+- Fixed `tools/lib/statechart-check.mjs` so proof holes (`sorry`/`admit`/TLA+ omissions) and reachable invariant violations fail soundness regardless of `--mermaid`, and tightened Lean type-arrow and TLA+ parsers.
+- Eliminated self-repo false positives in `tools/lib/garden.mjs` (`contagion_total: 0`), expanded `tools/lib/prose-ablation.mjs` across all 7 knowledge directories with token/byte/line-length checks, and added paired A-B-A-B delta statistics in `tools/lib/perf-vet.mjs`.
+- Unwrapped `.cmd`/`.bat` shims to their wrapped executable in `tools/lib/integration.mjs` (keeping `cmd.exe /d /c` only as the fallback for pure batch scripts with no wrapped `.exe`), added GraphQL cursor pagination with mid-pagination `headRefOid` drift checks to `reviewThreads`, and passed `verifierRef` consistently in `postMergeAudit` (`tests/m6-v0311-verify-tools-fixes.test.mjs`).
+
+### Swarm, task-graph, dispatch, and lock engine
+
+- Preserved untruncated sanitized `raw_final_message` (256 KB cap) alongside 3 KB excerpts for review parsing in `tools/lib/dispatch.mjs`, stripped code fences/blockquotes in `conflictingApproval`, allowed clean `"No blockers"` phrasing, prevented empty chunk stream poisoning in `observeReview`, enforced per-harness effort allowlists, added `PowerShell`/`MultiEdit`/`Agent` to Claude read-only `--disallowedTools` alongside `--no-session-persistence` and `--disable-slash-commands`, fixed `applyCliRoleOverrides` and `mergeSecurityCeilings`, isolated per-harness API keys, and capped stdio buffers.
+- Eliminated TOCTOU races in `tools/lib/task-graph.mjs` (`transitionTask`, `invalidateDownstream`), cleared stale `ready_into`/`ready_sha`/`reviewer_claim` fields, wired `clearInvalidation`, locked `appendDecisionLog`, scoped `detectWaitVsStall`, passed `verifierRef` consistently, and prevented silent `localDagCiOptional` bypasses when remote PR CI is configured.
+- Fixed `NEEDS_FIX` livelock, `VERIFYING` reviewer starvation, wave-scaled `maxRounds`, `try/finally` `Promise.allSettled` drain, bounded reviewer `infra_failed` retries, non-blocking `runVerifierAsync` preference, `mergeSwarm` `gitLockPath` + clean-tree precheck, worktree `base_sha`/relative-path handling, and `STACKPOWERS_CLI` command formatting in `tools/lib/swarm-runner.mjs`.
+- Closed the ABA stale-lock stealing race in `tools/lib/store-lock.mjs` and exported async `updateJsonAtomic` / `appendNdjsonAtomic` helpers (`tests/m6-v0311-swarm-graph-dispatch-fixes.test.mjs`).
+
+### External-repo onboarding, multi-host parity, eval honesty, and `sp mcp`
+
+- Added `sp init`, `sp doctor`, and `sp mcp` (0-dependency stdio JSON-RPC 2.0 server supporting NDJSON and `Content-Length` framing with 6 T0 tools: `sp_init`, `sp_doctor`, `sp_contract_status`, `sp_verify_run`, `sp_scope_review`, `sp_gate_evaluate`) in `bin/sp.mjs` and `tools/lib/mcp-server.mjs` (`capabilities: 165`, `tests/m6-v0311-mcp-server.test.mjs`).
+- Injected `STACKPOWERS_CLI` in `hooks/session-start.mjs` and `.opencode/plugins/stackpowers.js`, replaced hardcoded `node bin/sp.mjs` in `skills/`, deduplicated OpenCode V2 setup per location while surfacing `warn` advisories, added `PowerShell` to Claude `hooks/hooks.json`, added `PLUGIN_ROOT` fallback in `hooks/codex-hooks.json` and `tools/lib/manifest-validator.mjs`, added stderr diagnostics in `hooks.json`, stripped source frontmatter when staging Cursor `.mdc` rules with YAML verification in `tools/package-release.mjs`, unwrapped `.cmd`/`.bat` shims directly across `trigger-lint.mjs`, `package-release.mjs`, and `live-host-runner.mjs`, added `package.json` `"files"` whitelist (`~1.0 MB` packed tarball) and `--test-concurrency=2` on `test:unit`, and aligned stale latency/adapter docs (`tests/m6-v0311-adapters-packaging-dx.test.mjs`).
+- Replaced fabricated `C3` diff stubs in `evals/baseline-comparison.mjs` with live `git diff --no-index` against `fixtures/mini-app-csv/variants/overengineered/src`, added explicit `capability_absent` attribution on `C4`–`C6` plus `methodology_note` (`evals/records/baseline-comparison.json`), and verified honest baseline metrics (`tests/m6-v0311-eval-honesty.test.mjs`). Rollback target: `v0.3.10`.
+
 ## [0.3.10] - 2026-12-16
 
 Adversarial security and correctness hardening follow-up on `0.3.9` before opening `0.4.0`.

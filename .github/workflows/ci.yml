@@ -9,9 +9,15 @@ on:
 permissions:
   contents: read
 
+# Hosted runners do not install proprietary `claude` or `agy` host CLI binaries.
+# Skip only the 12 tests that require live `claude`/`agy` binaries (which remain
+# strictly enforced by `npm test`, `--verify-hosts`, and `archive-release.mjs` on release hosts; E10).
+env:
+  SKIP_HOST_BIN_TESTS: '^(T1-F16-01|T1-F16-02|T2-F16-03|T2-F16-04|T4-09|T4-10|live host validators \(claude & agy\) succeed when binaries exist|P0-5: package-release stages self-contained unified evals and strict-valid single-host bundles|Strict sp validate and live host validators \(claude, agy\) pass on repository root|Strict sp validate and host validators \(claude, agy\) pass after M4\.2 additions|Positive release packaging with spaced --out path and --verify-hosts passes sp validate, strict host validators, SHA256SUMS, and manifest honesty|release archives pin an exact checkout, survive extraction and checksum all download assets)'
+
 jobs:
-  verify:
-    name: Verify (${{ matrix.os }}, Node ${{ matrix.node-version }})
+  unit:
+    name: Unit (${{ matrix.os }}, Node ${{ matrix.node-version }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     strategy:
@@ -39,14 +45,67 @@ jobs:
           git config --global user.name "Stackpowers CI"
           git config --global user.email "ci@stackpowers.local"
 
-      # Hosted runners do not install proprietary `claude` or `agy` host CLI binaries.
-      # Skip only the 12 tests that require live `claude`/`agy` binaries (which remain
-      # strictly enforced by `npm test`, `--verify-hosts`, and `archive-release.mjs` on release hosts; E10).
-      - name: Run host-binary-independent test suite
+      - name: Run unit test suite (host-binary-independent)
         shell: bash
+        run: node --test --test-concurrency=1 --test-skip-pattern="$SKIP_HOST_BIN_TESTS" tests/m*.test.mjs
+
+  e2e:
+    name: E2E (${{ matrix.os }}, Node ${{ matrix.node-version }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node-version: [22]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: Configure Git identity for fixture repositories
         run: |
-          SKIP_HOST_BIN_TESTS='^(T1-F16-01|T1-F16-02|T2-F16-03|T2-F16-04|T4-09|T4-10|live host validators \(claude & agy\) succeed when binaries exist|P0-5: package-release stages self-contained unified evals and strict-valid single-host bundles|Strict sp validate and live host validators \(claude, agy\) pass on repository root|Strict sp validate and host validators \(claude, agy\) pass after M4\.2 additions|Positive release packaging with spaced --out path and --verify-hosts passes sp validate, strict host validators, SHA256SUMS, and manifest honesty|release archives pin an exact checkout, survive extraction and checksum all download assets)'
-          node --test --test-concurrency=1 --test-skip-pattern="$SKIP_HOST_BIN_TESTS" tests/m*.test.mjs tests/e2e/*.test.mjs tests/tier5-adversarial.test.mjs
+          git config --global user.name "Stackpowers CI"
+          git config --global user.email "ci@stackpowers.local"
+
+      - name: Run E2E test suite (host-binary-independent)
+        shell: bash
+        run: node --test --test-concurrency=1 --test-skip-pattern="$SKIP_HOST_BIN_TESTS" tests/e2e/*.test.mjs
+
+  tier5-and-validate:
+    name: Tier 5 & Validate (${{ matrix.os }}, Node ${{ matrix.node-version }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node-version: [22]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: Configure Git identity for fixture repositories
+        run: |
+          git config --global user.name "Stackpowers CI"
+          git config --global user.email "ci@stackpowers.local"
+
+      - name: Run Tier 5 adversarial test suite (host-binary-independent)
+        shell: bash
+        run: node --test --test-concurrency=1 --test-skip-pattern="$SKIP_HOST_BIN_TESTS" tests/tier5-adversarial.test.mjs
 
       - name: Validate plugin manifests strictly
         run: node bin/sp.mjs validate --strict --json

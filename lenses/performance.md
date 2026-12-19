@@ -23,4 +23,4 @@ Does the change meet a measured workload target—or preserve performance—with
 
 ## Composition, Merging & `E12` Discipline
 - Shares artifact context with [correctness.md](correctness.md) and [verification-gap.md](verification-gap.md) while keeping a separate `## Performance` section.
-- Benchmark runs stay deterministic (`T0`, `E21`); speculative micro-optimizations outside contract defer to `.stackpowers/deferred-work.md` (`E12`, `E25`).
+- Benchmark runs stay deterministic (`T0`, `E21`); speculative micro-optimizations outside contract defer in the reply, or to `.stackpowers/deferred-work.md` only with write authority (`E12`, `E25`).

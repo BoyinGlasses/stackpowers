@@ -77,12 +77,18 @@ function interpretChildResult(res) {
   return { verdict: 'PASS', exitCode: 0, status, parsedJson, detail: null };
 }
 
+// Receipts record driver paths with POSIX separators so their command matches
+// the contract driver on Windows, where "\" and "/" name the same path.
+function posixDriverPath(p) {
+  return process.platform === 'win32' ? p.replace(/\\/g, '/') : p;
+}
+
 function featureDriver(feat) {
   if (typeof feat?.driver?.command === 'string' && feat.driver.command.trim()) {
     const { args = [] } = feat.driver;
     if (!Array.isArray(args) || args.some((arg) => typeof arg !== 'string' || arg.includes('\0'))) return null;
     return {
-      driverPath: path.normalize(feat.driver.command.trim()),
+      driverPath: posixDriverPath(path.normalize(feat.driver.command.trim())),
       runtime: feat.driver.runtime || null,
       extraArgs: args,
     };
@@ -92,10 +98,42 @@ function featureDriver(feat) {
   const match = /^(?:(node|python|go run|sh|pwsh)\s+)?([\w./\\:-]+\.(?:mjs|js|cjs|py|go|sh|ps1))((?:\s+[\w./\\:=+-]+)*)$/.exec(recipe);
   if (!match) return null;
   return {
-    driverPath: path.normalize(match[2]),
+    driverPath: posixDriverPath(path.normalize(match[2])),
     runtime: match[1] === 'go run' ? 'go' : match[1] || null,
     extraArgs: match[3].trim().split(/\s+/).filter(Boolean),
   };
+}
+
+// Value-less node flags allowed before a script. A flag taking a separate
+// value (e.g. --import x) would hide which token is the script.
+const NODE_BOOLEAN_FLAGS = new Set([
+  '--test', '--test-only', '--experimental-test-coverage', '--enable-source-maps',
+  '--experimental-vm-modules', '--no-warnings', '--trace-warnings',
+]);
+
+// Split argv "node [flags] <script.mjs> [args]"; anything else stays as-is.
+function splitNodeCommand(tokens) {
+  if (tokens[0] !== 'node') return null;
+  const rest = tokens.slice(1);
+  const at = rest.findIndex((tok) => !tok.startsWith('-'));
+  if (at === -1 || !/\.[cm]?js$/i.test(rest[at])) return null;
+  const preArgs = rest.slice(0, at);
+  if (!preArgs.every((flag) => NODE_BOOLEAN_FLAGS.has(flag))) return null;
+  return { preArgs, script: rest[at], args: rest.slice(at + 1) };
+}
+
+// Command-form drivers ("node --test tests/x.test.mjs") arrive as a verifySpec
+// or, with no other driver source, as the contract's verification.driver.
+function commandFormDriver({ verifySpec, driverPath, featureMap, featureMapPath, contract }) {
+  if (featureMap !== null || featureMapPath) return null;
+  if (verifySpec && typeof verifySpec === 'object' && typeof verifySpec.command === 'string' && verifySpec.command.trim()) {
+    const args = Array.isArray(verifySpec.args) ? verifySpec.args.map(String) : [];
+    return splitNodeCommand([verifySpec.command.trim(), ...args]);
+  }
+  if (driverPath) return null;
+  const declared = contract?.verification?.driver;
+  if (typeof declared !== 'string' || /["'`$;&|<>()\0]/.test(declared)) return null;
+  return splitNodeCommand(declared.trim().split(/\s+/));
 }
 
 function resolvePathAgainst(baseDir, inputPath) {
@@ -223,6 +261,7 @@ function prepareVerifierExecution({
   driverPath = null,
   verifySpec = null,
   runtime = null,
+  preArgs: inputPreArgs = [],
   driverArgs = [],
   doctorPath = null,
   cleanupPath = null,
@@ -256,6 +295,17 @@ function prepareVerifierExecution({
   }
 
   const baseResolveDir = resolvedRepo || process.cwd();
+  let preArgs = Array.isArray(inputPreArgs) ? inputPreArgs.map(String) : [];
+  const commandForm = commandFormDriver({ verifySpec, driverPath, featureMap, featureMapPath, contract });
+  const commandScript = commandForm && resolvePathAgainst(baseResolveDir, commandForm.script);
+  if (commandScript && (!runtime || runtime === 'node') && fs.existsSync(commandScript) && fs.statSync(commandScript).isFile()) {
+    // Run the script as a driver so the receipt binds its file digest, not a spec digest.
+    verifySpec = null;
+    driverPath = commandForm.script;
+    runtime = 'node';
+    preArgs = [...commandForm.preArgs, ...preArgs];
+    driverArgs = [...commandForm.args, ...(Array.isArray(driverArgs) ? driverArgs : [])];
+  }
   const hasVerifySpec = Boolean(verifySpec && typeof verifySpec === 'object' && typeof verifySpec.command === 'string' && verifySpec.command.trim());
   const features = Array.isArray(featureMap?.features) ? featureMap.features : [];
   const featureIds = features.map((f) => f?.id).filter((id) => typeof id === 'string' && id.trim());
@@ -272,7 +322,7 @@ function prepareVerifierExecution({
     const mapped = resolvePathAgainst(mapRoot, mapSpec?.driverPath);
     const matchesDriver = !explicit || normalizePathKey(explicit) === normalizePathKey(mapped);
     if (!mapSpec || new Set(featureIds).size !== features.length || new Set(specs.map((s) => JSON.stringify(s))).size !== 1 ||
-        hasVerifySpec || !matchesDriver || (runtime && mapSpec.runtime && runtime !== mapSpec.runtime) || driverArgs?.length) {
+        hasVerifySpec || !matchesDriver || (runtime && mapSpec.runtime && runtime !== mapSpec.runtime) || preArgs.length || driverArgs?.length) {
       return {
         earlyReturn: {
           ok: false,
@@ -287,7 +337,7 @@ function prepareVerifierExecution({
   }
   const effectiveDriverArg = hasVerifySpec
     ? verifySpec.command.trim()
-    : (typeof driverPath === 'string' && driverPath.trim() ? driverPath.trim() : null) ||
+    : (typeof driverPath === 'string' && driverPath.trim() ? posixDriverPath(driverPath.trim()) : null) ||
       mapSpec?.driverPath ||
       null;
   const effectiveRuntime = hasVerifySpec ? 'verify-spec' : runtime || mapSpec?.runtime || null;
@@ -409,7 +459,7 @@ function prepareVerifierExecution({
         command: effectiveDriverArg === 'node' ? process.execPath : effectiveDriverArg,
         args: baseExtraArgs,
       }
-    : resolveRuntimeInvocation(absDriver, { runtime: effectiveRuntime, extraArgs: baseExtraArgs });
+    : resolveRuntimeInvocation(absDriver, { runtime: effectiveRuntime, preArgs, extraArgs: baseExtraArgs });
   if (!posInv.ok) {
     return {
       earlyReturn: {
@@ -460,6 +510,7 @@ function prepareVerifierExecution({
       hasVerifySpec,
       featureIds,
       effectiveDriverArg,
+      preArgs,
       baseExtraArgs,
       absDriver,
       absNeg,
@@ -632,9 +683,12 @@ function finalizeVerifierExecution(ctx, driverOutcome, state, cleanupExitStatus)
 
   // Freshness compares command strings. Keep plain tokens unchanged but
   // distinguish one argument containing spaces from multiple arguments.
+  // The negative control is a runner phase, not a driver argument: keep it out
+  // of the command so the receipt still matches the declared driver. Scenario
+  // and observed record that the control ran and was caught.
   const tokens = ctx.hasVerifySpec
     ? [ctx.effectiveDriverArg, ...ctx.baseExtraArgs]
-    : [ctx.posInv.runtime, ctx.effectiveDriverArg, ...ctx.baseExtraArgs, ...(ctx.negativeControlPath ? ['--negative-control', ctx.negativeControlPath] : [])];
+    : [ctx.posInv.runtime, ...ctx.preArgs, ctx.effectiveDriverArg, ...ctx.baseExtraArgs];
   const commandStr = tokens.map((arg) => !arg || /[\s"']/.test(arg) ? JSON.stringify(arg) : arg).join(' ');
   const verifierSpecDigest = ctx.hasVerifySpec
     ? `sha256:${crypto.createHash('sha256').update(JSON.stringify({ command: ctx.effectiveDriverArg, args: ctx.baseExtraArgs })).digest('hex')}`
@@ -645,7 +699,7 @@ function finalizeVerifierExecution(ctx, driverOutcome, state, cleanupExitStatus)
   const observedStr = survivalError
     ? survivalError
     : ctx.absNeg
-      ? `driver=${driverOutcome.verdict} (exit ${driverOutcome.status}), negative_control_caught=${state.negativeControlCaught}`
+      ? `driver=${driverOutcome.verdict} (exit ${driverOutcome.status}), negative_control=${ctx.negativeControlPath}, negative_control_caught=${state.negativeControlCaught}`
       : `driver=${driverOutcome.verdict} (exit ${driverOutcome.status})`;
 
   const receipt = createReceipt({
@@ -908,7 +962,23 @@ export function checkVerifierDrift({
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: 5000,
     });
-    changedFiles = [...new Set([...diffOut.split(/\r?\n/), ...wtOut.split(/\r?\n/)].map((s) => normalizePosix(s.trim())).filter(Boolean))];
+    // New source files are product changes too; git diff never lists them.
+    const untrackedOut = execFileSync('git', ['-C', gitRoot, '-c', 'core.quotePath=false', 'ls-files', '--others', '--exclude-standard'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 5000,
+    });
+    const untrackedFiles = untrackedOut
+      .split(/\r?\n/)
+      .map((s) => normalizePosix(s.trim()))
+      .filter((rel) => rel && !isIgnorableUntrackedStateLine(`?? ${rel}`, gitRoot));
+    changedFiles = [
+      ...new Set([
+        ...diffOut.split(/\r?\n/).map((s) => normalizePosix(s.trim())).filter(Boolean),
+        ...wtOut.split(/\r?\n/).map((s) => normalizePosix(s.trim())).filter(Boolean),
+        ...untrackedFiles,
+      ]),
+    ];
   } catch (err) {
     return {
       ok: false,

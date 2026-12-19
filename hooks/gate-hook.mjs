@@ -3,9 +3,14 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isReadOnlyContract, isMergeAuthorized, resolveAuthority } from '../tools/lib/authority.mjs';
-import { findContractRepoRoot } from '../tools/lib/contract-root.mjs';
+import {
+  findContractRepoRoot,
+  resolveRepoGitHead,
+  loadTaskGraphSafe,
+  findLatestReceiptPath,
+} from '../tools/lib/contract-root.mjs';
 
-export { findContractRepoRoot };
+export { findContractRepoRoot, findLatestReceiptPath };
 
 const __filename = fileURLToPath(import.meta.url);
 const PLUGIN_SP_BIN = path.resolve(path.dirname(__filename), '..', 'bin', 'sp.mjs');
@@ -37,6 +42,25 @@ function canonicalizePath(targetPath) {
 function normPathKey(p) {
   const canonical = canonicalizePath(p);
   return process.platform === 'win32' ? canonical.toLowerCase() : canonical;
+}
+
+function findGitWorktreeRoot(startDir) {
+  let dir = path.resolve(startDir);
+  while (true) {
+    if (fs.statSync(path.join(dir, '.git'), { throwIfNoEntry: false })) return dir;
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+// A linked worktree that inherits the main checkout's contract is gated
+// against its own root and HEAD, never the inherited main checkout.
+function resolveTargetWorktreeRoot(dir, repoRoot) {
+  const wtRoot = dir ? findGitWorktreeRoot(dir) : null;
+  if (!wtRoot || normPathKey(wtRoot) === normPathKey(repoRoot)) return repoRoot;
+  const inherited = findContractRepoRoot(wtRoot);
+  return inherited && normPathKey(inherited) === normPathKey(repoRoot) ? wtRoot : repoRoot;
 }
 
 function formatNodeCliCommand(cliPath) {
@@ -105,13 +129,12 @@ function writeAndExit(payloadObj) {
 }
 
 export function detectHost(argv = process.argv, env = process.env) {
+  if (argv.includes('--claude')) return 'claude';
   if (argv.includes('--codex')) return 'codex';
-  if (argv.includes('--opencode') || env.OPENCODE_PLUGIN_ROOT) {
-    return 'opencode';
-  }
-  if (argv.includes('--agy') || env.AGY_PLUGIN_ROOT || globalThis.__STACKPOWERS_AGY_HOOK__) {
-    return 'agy';
-  }
+  if (argv.includes('--opencode')) return 'opencode';
+  if (argv.includes('--agy')) return 'agy';
+  if (env.OPENCODE_PLUGIN_ROOT) return 'opencode';
+  if (env.AGY_PLUGIN_ROOT || globalThis.__STACKPOWERS_AGY_HOOK__) return 'agy';
   return 'claude';
 }
 
@@ -381,9 +404,17 @@ function isFileWriteToolName(toolName) {
   );
 }
 
-function extractTargetWritePaths(args, baseDir) {
+const WRITE_PATH_KEYS = ['file_path', 'filePath', 'path', 'Path', 'TargetFile', 'target_file', 'notebook_path', 'notebookPath'];
+// move/rename/delete tools name both ends; every end must be scope-checked.
+// Edit tools reuse names like Target for replacement text, so scope these keys.
+const MOVE_PATH_KEYS = ['source', 'Source', 'old_path', 'oldPath', 'destination', 'Destination', 'new_path', 'newPath', 'target'];
+
+function extractTargetWritePaths(args, baseDir, toolName = '') {
   const paths = [];
-  for (const key of ['file_path', 'filePath', 'path', 'Path', 'TargetFile', 'target_file', 'notebook_path', 'notebookPath']) {
+  const keys = /^(?:move_file|rename_file|delete_file|remove_file)$/i.test(toolName)
+    ? [...WRITE_PATH_KEYS, ...MOVE_PATH_KEYS]
+    : WRITE_PATH_KEYS;
+  for (const key of keys) {
     if (typeof args?.[key] === 'string' && args[key].trim()) {
       paths.push(path.resolve(baseDir, args[key].trim()));
     }
@@ -434,7 +465,14 @@ function splitShellSegments(cmdText) {
       i++;
       continue;
     }
-    if (ch === ';' || ch === '|' || ch === '\n' || ch === '\r') {
+    // A lone & backgrounds the left side (or is the PowerShell call operator);
+    // 2>&1, >&2 and &>file stay redirections.
+    if (ch === '&' && !/[<>]$/.test(cur) && next !== '>') {
+      if (cur.trim()) segments.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    if (ch === ';' || ch === '|' || ch === '\n' || ch === '\r' || ch === '(' || ch === ')') {
       if (cur.trim()) segments.push(cur.trim());
       cur = '';
       continue;
@@ -490,6 +528,37 @@ function tokenizeShellWords(segment) {
   return words;
 }
 
+const WINDOWS_PATH_PREFIX_RE = /^(?:[A-Za-z]:\\|\\\\|\.\.?\\)/;
+const WINDOWS_EXE_PATH_RE = /\\[^\\]+\.(?:exe|cmd|bat|ps1|mjs|js|cjs|py|sh)$/i;
+
+// Unescape POSIX single-character backslash escapes on command/subcommand/flag
+// tokens while preserving Windows drive, UNC, and relative file paths.
+function unescapePosixToken(tok) {
+  if (!tok || !tok.includes('\\')) return tok;
+  if (WINDOWS_PATH_PREFIX_RE.test(tok)) return tok;
+  return tok.replace(/\\(.)/g, '$1');
+}
+
+function resolveCommandName(tok) {
+  if (!tok) return '';
+  const norm = WINDOWS_PATH_PREFIX_RE.test(tok) || WINDOWS_EXE_PATH_RE.test(tok) ? tok : unescapePosixToken(tok);
+  return path.basename(norm).toLowerCase().replace(/\.exe$/, '');
+}
+
+function normalizeFlagToken(tok) {
+  if (!tok || !tok.includes('\\')) return tok;
+  if (WINDOWS_PATH_PREFIX_RE.test(tok)) return tok;
+  const eq = tok.indexOf('=');
+  if (eq > 0) {
+    const lhs = tok.slice(0, eq);
+    if (/^(?:\\[-+]|[-+])/.test(lhs)) return `${lhs.replace(/\\(.)/g, '$1')}${tok.slice(eq)}`;
+    return tok;
+  }
+  if (/^-[CD](?:[A-Za-z]:|\.\.?\\|[^\\]+\\)/.test(tok)) return tok;
+  if (/^(?:\\[-+]|[-+])/.test(tok)) return tok.replace(/\\(.)/g, '$1');
+  return tok;
+}
+
 const GIT_VALUE_GLOBAL_FLAGS = new Set([
   '-C',
   '-c',
@@ -516,7 +585,7 @@ const GIT_MERGE_VALUE_FLAGS = new Set([
 function extractGitMergeRefs(subArgs) {
   const refs = [];
   for (let j = 0; j < subArgs.length; j++) {
-    const t = subArgs[j];
+    const t = normalizeFlagToken(subArgs[j]);
     if (t === '--') {
       for (let k = j + 1; k < subArgs.length; k++) {
         if (subArgs[k]) refs.push(subArgs[k]);
@@ -533,6 +602,54 @@ function extractGitMergeRefs(subArgs) {
     refs.push(t);
   }
   return refs;
+}
+
+const GIT_SUB_VALUE_FLAGS = {
+  commit: new Set(['-m', '--message', '-F', '--file', '-C', '--reuse-message', '-c', '--reedit-message', '--fixup',
+    '--squash', '--author', '--date', '-t', '--template', '--cleanup', '--trailer', '--pathspec-from-file']),
+  push: new Set(['-o', '--push-option', '--repo', '--receive-pack', '--exec']),
+  merge: GIT_MERGE_VALUE_FLAGS,
+  stash: new Set(['-m', '--message', '--pathspec-from-file']),
+  clean: new Set(['-e', '--exclude']),
+  apply: new Set(['--exclude', '--include', '--directory', '--whitespace']),
+};
+
+// Split git subcommand argv into flags and operands. Short clusters (-am)
+// end at the first value flag; git's unique long-option prefixes (--mess)
+// of value flags also consume a value, so they cannot smuggle a flag in.
+function parseGitSubArgs(subArgs, valueFlags) {
+  const flags = new Set();
+  const positionals = [];
+  for (let j = 0; j < subArgs.length; j++) {
+    const t = normalizeFlagToken(subArgs[j]);
+    if (t === '--') {
+      positionals.push(...subArgs.slice(j + 1));
+      break;
+    }
+    if (t.startsWith('--')) {
+      const eq = t.indexOf('=');
+      const name = eq === -1 ? t : t.slice(0, eq);
+      flags.add(name);
+      if (eq === -1 && (valueFlags.has(name) ||
+          (name.length >= 4 && [...valueFlags].some((f) => f.startsWith('--') && f.startsWith(name))))) {
+        j++;
+      }
+      continue;
+    }
+    if (t.startsWith('-') && t.length > 1) {
+      for (let k = 1; k < t.length; k++) {
+        const f = `-${t[k]}`;
+        flags.add(f);
+        if (valueFlags.has(f)) {
+          if (k === t.length - 1) j++;
+          break;
+        }
+      }
+      continue;
+    }
+    positionals.push(t);
+  }
+  return { flags, positionals };
 }
 
 const MUTATING_SHELL_EXE_RE =
@@ -556,10 +673,12 @@ const GIT_MUTATING_SUBCOMMANDS = new Set([
 ]);
 
 const POSIX_WRAPPER_SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ash', 'ksh']);
+// Group braces and control keywords precede the command they run.
+const SHELL_PREFIX_WORDS = new Set(['{', '}', '!', 'if', 'then', 'elif', 'else', 'do', 'while', 'until']);
 const MAX_WRAPPER_DEPTH = 4;
 
 function hasOutputFileRedirect(seg) {
-  const unquoted = seg.replace(/(["'])(?:\\.|(?!\1).)*\1/g, '""');
+  const unquoted = seg.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, '""');
   const re = /(?<![<>=!-])(?:[0-9]+|&)?(?:>>|>\||>(?!=)(?!&[0-9-]))\s*([^\s;&|]+)/g;
   let m;
   while ((m = re.exec(unquoted)) !== null) {
@@ -571,7 +690,8 @@ function hasOutputFileRedirect(seg) {
 }
 
 function hasInPlaceEditFlag(rest, allowLongInPlace = false) {
-  for (const t of rest) {
+  for (const raw of rest) {
+    const t = normalizeFlagToken(raw);
     if (t === '--') break;
     if (allowLongInPlace && /^--in-place(?:=|$)/.test(t)) return true;
     if (/^-[a-zA-Z]*i/.test(t) && !t.startsWith('--')) return true;
@@ -579,31 +699,197 @@ function hasInPlaceEditFlag(rest, allowLongInPlace = false) {
   return false;
 }
 
+// Launchers that run their trailing argv as the real command, with the
+// options that consume a separate value word.
+const COMMAND_WRAPPER_VALUE_FLAGS = new Map([
+  ['env', new Set(['-u', '--unset', '-C', '--chdir'])],
+  ['command', new Set()],
+  ['builtin', new Set()],
+  ['exec', new Set(['-a'])],
+  ['nohup', new Set()],
+  ['nice', new Set(['-n', '--adjustment'])],
+  ['time', new Set(['-f', '--format', '-o', '--output'])],
+  ['timeout', new Set(['-s', '--signal', '-k', '--kill-after'])],
+  ['doas', new Set(['-u', '-C'])],
+  ['sudo', new Set(['-u', '--user', '-g', '--group', '-h', '--host', '-p', '--prompt', '-C', '--close-from',
+    '-D', '--chdir', '-r', '--role', '-t', '--type', '-U', '--other-user', '-T', '--command-timeout'])],
+  ['xargs', new Set(['-I', '-n', '--max-args', '-P', '--max-procs', '-d', '--delimiter', '-E', '-L',
+    '--max-lines', '-s', '--max-chars', '-a', '--arg-file'])],
+]);
+
+// Returns the index of the real command word, any wrapper chdir targets, and
+// splitString when `env -S` packs the command into one word.
+const SUDO_SHORT_VALUE_FLAGS = new Set(['u', 'g', 'h', 'p', 'C', 'r', 't', 'U', 'T']);
+
+function skipCommandPrefixes(tokens) {
+  let idx = 0;
+  const chdirs = [];
+  while (idx < tokens.length) {
+    const tok = tokens[idx];
+    const unescTok = unescapePosixToken(tok);
+    if (tok === '&' || SHELL_PREFIX_WORDS.has(unescTok) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
+      idx++;
+      continue;
+    }
+    const name = resolveCommandName(tok);
+    const valueFlags = COMMAND_WRAPPER_VALUE_FLAGS.get(name);
+    if (!valueFlags) break;
+    idx++;
+    while (idx < tokens.length) {
+      const t = normalizeFlagToken(tokens[idx]);
+      if (t === '--') {
+        idx++;
+        break;
+      }
+      if (name === 'env' && t === '-') {
+        idx++;
+        continue;
+      }
+      if (!t.startsWith('-') || t === '-') break;
+      // `command -v/-V` only looks the name up.
+      if (name === 'command' && /^-[a-zA-Z]*[vV]/.test(t)) return { idx: tokens.length, splitString: null, chdirs };
+      if (name === 'env') {
+        if (t === '--chdir' && tokens[idx + 1]) {
+          chdirs.push(tokens[idx + 1]);
+          idx += 2;
+          continue;
+        }
+        if (t.startsWith('--chdir=')) {
+          const val = t.slice('--chdir='.length);
+          if (val) chdirs.push(val);
+          idx++;
+          continue;
+        }
+        if (t === '--split-string' || t.startsWith('--split-string=')) {
+          const attached = t.startsWith('--split-string=') ? t.slice('--split-string='.length) : '';
+          return { idx: tokens.length, splitString: [attached, ...tokens.slice(idx + 1)].filter(Boolean).join(' '), chdirs };
+        }
+        if (!t.startsWith('--') && t.length > 1) {
+          let consumed = false;
+          for (let k = 1; k < t.length; k++) {
+            const ch = t[k];
+            if (ch === 'S') {
+              const attached = t.slice(k + 1);
+              return { idx: tokens.length, splitString: [attached, ...tokens.slice(idx + 1)].filter(Boolean).join(' '), chdirs };
+            }
+            if (ch === 'C') {
+              const attached = t.slice(k + 1);
+              if (attached) {
+                chdirs.push(attached);
+                idx++;
+              } else {
+                if (tokens[idx + 1]) chdirs.push(tokens[idx + 1]);
+                idx += 2;
+              }
+              consumed = true;
+              break;
+            }
+            if (ch === 'u') {
+              idx += k === t.length - 1 ? 2 : 1;
+              consumed = true;
+              break;
+            }
+          }
+          if (consumed) continue;
+          idx++;
+          continue;
+        }
+      }
+      if (name === 'sudo') {
+        if (t === '--chdir' && tokens[idx + 1]) {
+          chdirs.push(tokens[idx + 1]);
+          idx += 2;
+          continue;
+        }
+        if (t.startsWith('--chdir=')) {
+          const val = t.slice('--chdir='.length);
+          if (val) chdirs.push(val);
+          idx++;
+          continue;
+        }
+        if (!t.startsWith('--') && t.length > 1) {
+          let consumed = false;
+          for (let k = 1; k < t.length; k++) {
+            const ch = t[k];
+            if (ch === 'D') {
+              const attached = t.slice(k + 1);
+              if (attached) {
+                chdirs.push(attached);
+                idx++;
+              } else {
+                if (tokens[idx + 1]) chdirs.push(tokens[idx + 1]);
+                idx += 2;
+              }
+              consumed = true;
+              break;
+            }
+            if (SUDO_SHORT_VALUE_FLAGS.has(ch)) {
+              idx += k === t.length - 1 ? 2 : 1;
+              consumed = true;
+              break;
+            }
+          }
+          if (consumed) continue;
+          idx++;
+          continue;
+        }
+      }
+      idx++;
+      if (valueFlags.has(t)) idx++;
+    }
+    if (name === 'timeout' && idx < tokens.length) idx++;
+  }
+  return { idx, splitString: null, chdirs };
+}
+
+function scanPosixShortCluster(tok) {
+  if (!/^[-+][a-zA-Z]+$/.test(tok)) return null;
+  let hasC = false;
+  let takesValue = false;
+  for (let i = 1; i < tok.length; i++) {
+    const ch = tok[i];
+    if (ch === 'o' || ch === 'O') {
+      takesValue = i === tok.length - 1;
+      break;
+    }
+    if (ch === 'c' && tok[0] === '-') hasC = true;
+  }
+  return { hasC, takesValue };
+}
+
 function extractWrappedShellCommand(exe, rest) {
   if (POSIX_WRAPPER_SHELLS.has(exe)) {
     for (let j = 0; j < rest.length; j++) {
-      const t = rest[j];
+      const t = normalizeFlagToken(rest[j]);
       if (t === '--') break;
-      if (t === '-o' || t === '+o') {
-        j++;
-        continue;
+      const cluster = scanPosixShortCluster(t);
+      if (!cluster) continue;
+      if (cluster.hasC) {
+        // Options may follow -c; the command string is the first operand.
+        let k = j + (cluster.takesValue ? 2 : 1);
+        while (k < rest.length) {
+          const o = normalizeFlagToken(rest[k]);
+          if (o === '--') {
+            k++;
+            break;
+          }
+          const post = scanPosixShortCluster(o);
+          if (!post) break;
+          k += post.takesValue ? 2 : 1;
+        }
+        return { inner: rest[k] ?? '', opaque: false };
       }
-      if (/^-[a-zA-Z]*c$/.test(t)) {
-        return { inner: rest[j + 1] ?? '', opaque: false };
-      }
+      if (cluster.takesValue) j++;
     }
     return null;
   }
   if (exe === 'cmd') {
     for (let j = 0; j < rest.length; j++) {
       const t = rest[j];
-      if (/^\/[ck]$/i.test(t)) {
-        const tail = rest.slice(j + 1);
-        return { inner: tail.length === 1 ? tail[0] : tail.join(' '), opaque: false };
-      }
-      const glued = /^\/[ck](.+)$/i.exec(t);
+      if (!t.startsWith('/')) continue;
+      const glued = /\/[ck](.*)$/i.exec(t);
       if (glued) {
-        const tail = [glued[1], ...rest.slice(j + 1)];
+        const tail = [glued[1], ...rest.slice(j + 1)].filter((s) => s.length > 0);
         return { inner: tail.length === 1 ? tail[0] : tail.join(' '), opaque: false };
       }
     }
@@ -611,11 +897,13 @@ function extractWrappedShellCommand(exe, rest) {
   }
   if (exe === 'pwsh' || exe === 'powershell') {
     for (let j = 0; j < rest.length; j++) {
-      const t = rest[j];
-      if (/^-(?:encodedcommand|enc|ec|e)$/i.test(t)) {
+      const t = normalizeFlagToken(rest[j]);
+      if (!t.startsWith('-') || t.length < 2) continue;
+      const opt = t.slice(1).toLowerCase();
+      if (opt === 'ec' || 'encodedcommand'.startsWith(opt)) {
         return { inner: null, opaque: true };
       }
-      if (/^-(?:c|cmd|command)$/i.test(t)) {
+      if (opt === 'cmd' || opt === 'cwa' || 'commandwithargs'.startsWith(opt)) {
         const tail = rest.slice(j + 1);
         return { inner: tail.length === 1 ? tail[0] : tail.join(' '), opaque: false };
       }
@@ -623,6 +911,72 @@ function extractWrappedShellCommand(exe, rest) {
     return null;
   }
   return null;
+}
+
+// $(...), backticks and <(...)/>(...) run their contents even inside double
+// quotes. Lift them out as nested commands and leave a placeholder word.
+function extractCommandSubstitutions(cmdText) {
+  const inner = [];
+  let text = '';
+  let quote = null;
+  for (let i = 0; i < cmdText.length; i++) {
+    const ch = cmdText[i];
+    if (quote === "'") {
+      text += ch;
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < cmdText.length) {
+      text += ch + cmdText[++i];
+      continue;
+    }
+    if (ch === '"') {
+      quote = quote ? null : '"';
+      text += ch;
+      continue;
+    }
+    if (!quote && ch === "'") {
+      quote = "'";
+      text += ch;
+      continue;
+    }
+    if (cmdText[i + 1] === '(' && (ch === '$' || (!quote && (ch === '<' || ch === '>')))) {
+      let depth = 0;
+      let q = null;
+      let j = i + 1;
+      for (; j < cmdText.length; j++) {
+        const c = cmdText[j];
+        if (q) {
+          if (c === '\\' && q === '"') j++;
+          else if (c === q) q = null;
+          continue;
+        }
+        if (c === '\\') {
+          j++;
+        } else if (c === '"' || c === "'") {
+          q = c;
+        } else if (c === '(') {
+          depth++;
+        } else if (c === ')' && --depth === 0) {
+          break;
+        }
+      }
+      inner.push(cmdText.slice(i + 2, j));
+      text += '_';
+      i = j;
+      continue;
+    }
+    if (ch === '`') {
+      let j = i + 1;
+      while (j < cmdText.length && cmdText[j] !== '`') j += cmdText[j] === '\\' ? 2 : 1;
+      inner.push(cmdText.slice(i + 1, j));
+      text += '_';
+      i = j;
+      continue;
+    }
+    text += ch;
+  }
+  return { text, inner: inner.filter((c) => c.trim()) };
 }
 
 export function analyzeShellCommands(commandEntries, depth = 0) {
@@ -634,31 +988,41 @@ export function analyzeShellCommands(commandEntries, depth = 0) {
     let curDir = path.resolve(entry.cwd);
     candidateDirs.add(curDir);
 
-    for (const seg of splitShellSegments(entry.command)) {
+    const substituted = extractCommandSubstitutions(entry.command);
+    if (substituted.inner.length > 0) {
+      if (depth >= MAX_WRAPPER_DEPTH) {
+        hasShellMutation = true;
+      } else {
+        const nested = analyzeShellCommands(substituted.inner.map((command) => ({ command, cwd: curDir })), depth + 1);
+        actions.push(...nested.actions);
+        for (const d of nested.candidateDirs) candidateDirs.add(d);
+        if (nested.hasShellMutation) hasShellMutation = true;
+      }
+    }
+
+    for (const seg of splitShellSegments(substituted.text)) {
       if (hasOutputFileRedirect(seg)) {
         hasShellMutation = true;
       }
       const rawTokens = tokenizeShellWords(seg);
-      let idx = 0;
-      while (idx < rawTokens.length) {
-        const tok = rawTokens[idx];
-        if (tok === '&' || tok === 'env' || tok === 'command' || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
-          idx++;
-          continue;
-        }
-        break;
+      const prefix = skipCommandPrefixes(rawTokens);
+      let segDir = curDir;
+      for (const hop of prefix.chdirs) {
+        segDir = path.resolve(segDir, hop);
+        candidateDirs.add(segDir);
       }
-      if (idx >= rawTokens.length) continue;
+      const idx = prefix.idx;
+      if (prefix.splitString === null && idx >= rawTokens.length) continue;
 
-      const exe = path.basename(rawTokens[idx]).toLowerCase().replace(/\.exe$/, '');
+      const exe = prefix.splitString !== null ? 'env' : resolveCommandName(rawTokens[idx]);
       const rest = rawTokens.slice(idx + 1);
 
-      const wrapped = extractWrappedShellCommand(exe, rest);
+      const wrapped = prefix.splitString !== null ? { inner: prefix.splitString, opaque: false } : extractWrappedShellCommand(exe, rest);
       if (wrapped) {
         if (wrapped.opaque || depth >= MAX_WRAPPER_DEPTH) {
           hasShellMutation = true;
         } else if (wrapped.inner && wrapped.inner.trim()) {
-          const nested = analyzeShellCommands([{ command: wrapped.inner, cwd: curDir }], depth + 1);
+          const nested = analyzeShellCommands([{ command: wrapped.inner, cwd: segDir }], depth + 1);
           actions.push(...nested.actions);
           for (const d of nested.candidateDirs) candidateDirs.add(d);
           if (nested.hasShellMutation) hasShellMutation = true;
@@ -681,7 +1045,7 @@ export function analyzeShellCommands(commandEntries, depth = 0) {
           }
         }
         if (dirArg) {
-          curDir = path.resolve(curDir, dirArg);
+          curDir = path.resolve(segDir, dirArg);
           candidateDirs.add(curDir);
         }
         continue;
@@ -696,60 +1060,82 @@ export function analyzeShellCommands(commandEntries, depth = 0) {
       }
 
       if (exe === 'git') {
-        let gitDir = curDir;
+        let gitCwd = segDir;
+        let gitDir = segDir;
         let sub = null;
         let subIdx = -1;
+        const recordGitDir = (val) => {
+          const resolved = path.resolve(gitCwd, val);
+          const target = path.basename(resolved) === '.git' ? path.dirname(resolved) : resolved;
+          candidateDirs.add(resolved);
+          candidateDirs.add(target);
+          gitDir = target;
+        };
         for (let j = 0; j < rest.length; j++) {
-          const t = rest[j];
+          const t = normalizeFlagToken(rest[j]);
           if (GIT_VALUE_GLOBAL_FLAGS.has(t)) {
             const val = rest[++j];
-            if ((t === '-C' || t === '--work-tree') && val) {
-              gitDir = path.resolve(gitDir, val);
+            if (t === '-C' && val) {
+              gitCwd = path.resolve(gitCwd, val);
+              gitDir = gitCwd;
               candidateDirs.add(gitDir);
+            } else if (t === '--work-tree' && val) {
+              gitDir = path.resolve(gitCwd, val);
+              candidateDirs.add(gitDir);
+            } else if (t === '--git-dir' && val) {
+              recordGitDir(val);
             }
             continue;
           }
           if (t.startsWith('-C') && t.length > 2) {
-            gitDir = path.resolve(gitDir, t.slice(2));
+            gitCwd = path.resolve(gitCwd, t.slice(2));
+            gitDir = gitCwd;
             candidateDirs.add(gitDir);
             continue;
           }
           if (t.startsWith('--work-tree=')) {
-            gitDir = path.resolve(gitDir, t.slice('--work-tree='.length));
+            gitDir = path.resolve(gitCwd, t.slice('--work-tree='.length));
             candidateDirs.add(gitDir);
             continue;
           }
+          if (t.startsWith('--git-dir=')) {
+            const val = t.slice('--git-dir='.length);
+            if (val) recordGitDir(val);
+            continue;
+          }
           if (t.startsWith('-')) continue;
-          sub = t.toLowerCase();
+          sub = unescapePosixToken(t).toLowerCase();
           subIdx = j;
           break;
         }
         const subArgs = subIdx >= 0 ? rest.slice(subIdx + 1) : [];
-        if (subArgs.includes('--help') || subArgs.includes('-h')) continue;
-        if (sub === 'commit' && !subArgs.includes('--dry-run')) {
+        // Option values (-m "--abort", -o --dry-run) are never flags.
+        const { flags, positionals } = parseGitSubArgs(subArgs, GIT_SUB_VALUE_FLAGS[sub] || new Set());
+        if (flags.has('--help') || flags.has('-h')) continue;
+        if (sub === 'commit' && !flags.has('--dry-run')) {
           actions.push({ kind: 'commit', dir: gitDir });
           hasShellMutation = true;
-        } else if (sub === 'push' && !subArgs.includes('--dry-run') && !subArgs.includes('-n')) {
+        } else if (sub === 'push' && !flags.has('--dry-run') && !flags.has('-n')) {
           actions.push({ kind: 'push', dir: gitDir });
           hasShellMutation = true;
         } else if (
           sub === 'merge' &&
-          !subArgs.includes('--abort') &&
-          !subArgs.includes('--quit') &&
-          !subArgs.includes('--continue')
+          !flags.has('--abort') &&
+          !flags.has('--quit') &&
+          !flags.has('--continue')
         ) {
           actions.push({ kind: 'merge', source: 'git', dir: gitDir, refs: extractGitMergeRefs(subArgs) });
           hasShellMutation = true;
         } else if (sub === 'stash') {
-          const firstNonFlag = subArgs.find((a) => !a.startsWith('-'))?.toLowerCase() || '';
+          const firstNonFlag = positionals[0]?.toLowerCase() || '';
           if (firstNonFlag !== 'list' && firstNonFlag !== 'show') {
             hasShellMutation = true;
           }
         } else if (sub && GIT_MUTATING_SUBCOMMANDS.has(sub)) {
-          if (sub === 'clean' && (subArgs.includes('-n') || subArgs.includes('--dry-run'))) {
+          if (sub === 'clean' && (flags.has('-n') || flags.has('--dry-run'))) {
             continue;
           }
-          if (sub === 'apply' && subArgs.includes('--check')) {
+          if (sub === 'apply' && flags.has('--check')) {
             continue;
           }
           hasShellMutation = true;
@@ -760,18 +1146,18 @@ export function analyzeShellCommands(commandEntries, depth = 0) {
       if (exe === 'gh' || exe === 'glab') {
         const nonFlags = [];
         for (let j = 0; j < rest.length; j++) {
-          const t = rest[j];
+          const t = normalizeFlagToken(rest[j]);
           if ((t === '-R' || t === '--repo' || t === '--hostname') && rest[j + 1]) {
             j++;
             continue;
           }
           if (t.startsWith('-')) continue;
-          nonFlags.push(t.toLowerCase());
+          nonFlags.push(unescapePosixToken(t).toLowerCase());
           if (nonFlags.length >= 2) break;
         }
         if ((exe === 'gh' && nonFlags[0] === 'pr' && nonFlags[1] === 'merge') ||
             (exe === 'glab' && nonFlags[0] === 'mr' && nonFlags[1] === 'merge')) {
-          actions.push({ kind: 'merge', source: exe, dir: curDir, refs: [] });
+          actions.push({ kind: 'merge', source: exe, dir: segDir, refs: [] });
           hasShellMutation = true;
         }
       }
@@ -787,77 +1173,6 @@ function parseEventFlag(argv) {
     if (argv[i].startsWith('--event=')) return argv[i].slice('--event='.length);
   }
   return null;
-}
-
-const RECEIPT_FILE_RE = /(?:receipt|evidence).*\.json$/i;
-
-function resolveRepoGitHead(repoDir) {
-  if (!repoDir) return null;
-  const absRepo = path.resolve(repoDir);
-  try {
-    const dotGit = path.join(absRepo, '.git');
-    if (fs.existsSync(dotGit)) {
-      const st = fs.statSync(dotGit);
-      let gitDir = null;
-      let commonDir = null;
-      if (st.isDirectory()) {
-        gitDir = dotGit;
-        commonDir = dotGit;
-      } else if (st.isFile()) {
-        const raw = fs.readFileSync(dotGit, 'utf8');
-        const match = raw.match(/^\s*gitdir:\s*(.+?)\s*$/im);
-        if (match) {
-          gitDir = path.resolve(absRepo, match[1].trim());
-          commonDir = gitDir;
-          const commonFile = path.join(gitDir, 'commondir');
-          if (fs.existsSync(commonFile)) {
-            const rel = fs.readFileSync(commonFile, 'utf8').trim();
-            if (rel) commonDir = path.resolve(gitDir, rel);
-          }
-        }
-      }
-      if (gitDir) {
-        const headRaw = fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf8').trim();
-        if (/^[0-9a-f]{40,64}$/i.test(headRaw)) return headRaw;
-        if (headRaw.startsWith('ref:')) {
-          const refRel = headRaw.slice(4).trim();
-          for (const base of [gitDir, commonDir]) {
-            if (!base) continue;
-            const refPath = path.join(base, refRel);
-            if (fs.existsSync(refPath)) {
-              const sha = fs.readFileSync(refPath, 'utf8').trim();
-              if (/^[0-9a-f]{40,64}$/i.test(sha)) return sha;
-            }
-          }
-        }
-      }
-    }
-  } catch {
-    // fall through to git rev-parse
-  }
-  try {
-    const out = execFileSync('git', ['-C', absRepo, 'rev-parse', '--verify', '--quiet', 'HEAD'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 3000,
-      shell: false,
-    }).trim();
-    return out || null;
-  } catch {
-    return null;
-  }
-}
-
-function loadTaskGraphSafe(repoDir) {
-  if (!repoDir) return null;
-  const graphPath = path.join(repoDir, '.stackpowers', 'task-graph.json');
-  if (!fs.existsSync(graphPath)) return null;
-  try {
-    const parsed = JSON.parse(fs.readFileSync(graphPath, 'utf8'));
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
 }
 
 function resolveReceiptBaseDir(receiptPath, fallbackRepoDir) {
@@ -1168,11 +1483,13 @@ function resolveDagNodeContext(node, repoRoot, fallbackContract) {
   return { wtDir, receiptPath, receipt, receiptBaseDir, nodeContract };
 }
 
-function evaluateDagWaveMerge({ act, repoRoot, contract, evaluateGate }) {
+function evaluateDagWaveMerge({ act, repoRoot, controlRoot = repoRoot, contract, evaluateGate }) {
   if (act.source !== 'git' || !Array.isArray(act.refs) || act.refs.length === 0) {
     return { handled: false };
   }
-  const graph = loadTaskGraphSafe(repoRoot);
+  const localGraph = loadTaskGraphSafe(repoRoot);
+  const graphRoot = localGraph ? repoRoot : controlRoot && controlRoot !== repoRoot ? controlRoot : repoRoot;
+  const graph = localGraph || (graphRoot !== repoRoot ? loadTaskGraphSafe(graphRoot) : null);
   if (!graph || !Array.isArray(graph.nodes) || graph.nodes.length === 0) {
     return { handled: false };
   }
@@ -1191,7 +1508,7 @@ function evaluateDagWaveMerge({ act, repoRoot, contract, evaluateGate }) {
     const matchingNodes = [];
     for (const node of graph.nodes) {
       if (!node || typeof node !== 'object') continue;
-      const ctx = resolveDagNodeContext(node, repoRoot, contract);
+      const ctx = resolveDagNodeContext(node, graphRoot, contract);
       const branch = typeof node.branch === 'string' ? node.branch.trim() : '';
       const branchNameMatch = branch && (branch === ref || `refs/heads/${branch}` === ref);
       const branchSha = branch ? resolveGitCommitSha(ctx.wtDir || repoRoot, `refs/heads/${branch}`) : null;
@@ -1254,107 +1571,6 @@ function evaluateDagWaveMerge({ act, repoRoot, contract, evaluateGate }) {
   }
 
   return { handled: true, ok: true };
-}
-
-export function findLatestReceiptPath(repoDir) {
-  if (!repoDir) return null;
-  const absRepo = path.resolve(repoDir);
-  const spDir = path.join(absRepo, '.stackpowers');
-  const candidateMap = new Map();
-
-  const addCandidate = (filePath, orderHint = 0) => {
-    if (!filePath || typeof filePath !== 'string') return;
-    const resolved = path.resolve(filePath);
-    if (candidateMap.has(resolved)) return;
-    try {
-      const st = fs.statSync(resolved);
-      if (st.isFile()) {
-        candidateMap.set(resolved, { filePath: resolved, mtimeMs: st.mtimeMs, orderHint });
-      }
-    } catch {
-      // ignore missing or inaccessible path
-    }
-  };
-
-  let seq = 0;
-  if (fs.existsSync(spDir)) {
-    try {
-      for (const entry of fs.readdirSync(spDir, { withFileTypes: true })) {
-        if (entry.isFile() && RECEIPT_FILE_RE.test(entry.name) && !/\.schema\.json$/i.test(entry.name)) {
-          addCandidate(path.join(spDir, entry.name), ++seq);
-        }
-      }
-    } catch {
-      // ignore unreadable .stackpowers dir
-    }
-  }
-
-  const runsDir = path.join(spDir, 'runs');
-  if (fs.existsSync(runsDir)) {
-    const walk = (dir, depth = 0) => {
-      if (depth > 3) return;
-      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) {
-          walk(full, depth + 1);
-        } else if (entry.isFile() && RECEIPT_FILE_RE.test(entry.name) && !/\.schema\.json$/i.test(entry.name)) {
-          addCandidate(full, ++seq);
-        }
-      }
-    };
-    try {
-      walk(runsDir);
-    } catch {
-      // ignore partial runs directory scan
-    }
-  }
-
-  const graph = loadTaskGraphSafe(absRepo);
-  if (Array.isArray(graph?.nodes)) {
-    for (const node of graph.nodes) {
-      if (typeof node?.evidence_ref !== 'string' || !node.evidence_ref.trim()) continue;
-      const evRef = node.evidence_ref.trim();
-      const primary = path.isAbsolute(evRef) ? path.resolve(evRef) : path.resolve(absRepo, evRef);
-      addCandidate(primary, ++seq);
-      if (!candidateMap.has(primary) && typeof node?.worktree === 'string' && node.worktree.trim()) {
-        const wtDir = path.isAbsolute(node.worktree.trim())
-          ? path.resolve(node.worktree.trim())
-          : path.resolve(absRepo, node.worktree.trim());
-        addCandidate(path.resolve(wtDir, evRef), ++seq);
-      }
-    }
-  }
-
-  if (candidateMap.size === 0) return null;
-
-  const currentHead = resolveRepoGitHead(absRepo);
-  const scored = [];
-  for (const item of candidateMap.values()) {
-    let readable = false;
-    let headMatch = false;
-    try {
-      const parsed = JSON.parse(fs.readFileSync(item.filePath, 'utf8'));
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        readable = true;
-        const id = parsed?.artifact?.identity;
-        headMatch = Boolean(
-          currentHead && (id === currentHead || id === `working-tree@${currentHead}`),
-        );
-      }
-    } catch {
-      readable = false;
-    }
-    scored.push({ ...item, readable, headMatch });
-  }
-
-  scored.sort((a, b) => {
-    if (a.readable !== b.readable) return a.readable ? -1 : 1;
-    if (a.headMatch !== b.headMatch) return a.headMatch ? -1 : 1;
-    if (b.mtimeMs !== a.mtimeMs) return b.mtimeMs - a.mtimeMs;
-    return b.orderHint - a.orderHint;
-  });
-
-  return scored[0]?.filePath ?? null;
 }
 
 export function formatAllowVerdict(host, eventName) {
@@ -1505,7 +1721,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
     }
 
     const isWriteTool = isFileWriteToolName(toolName);
-    const writeTargets = isWriteTool ? extractTargetWritePaths(args, entryCwd) : [];
+    const writeTargets = isWriteTool ? extractTargetWritePaths(args, entryCwd, toolName) : [];
     // MultiEdit may share one outer file. Per-file lists must identify every target.
     const hasOuterWriteTarget = ['file_path', 'filePath', 'path', 'Path', 'TargetFile', 'target_file'].some(
       (k) => typeof args?.[k] === 'string' && args[k].trim().length > 0,
@@ -1524,7 +1740,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
     }
 
     const mayHopDirectory = commandEntries.some((e) =>
-      e.cwd !== effectiveCwd || /\b(?:cd|chdir|set-location|push-location|sl)\b|-C\b|--work-tree/i.test(e.command),
+      e.cwd !== effectiveCwd ||
+      /\b(?:cd|chdir|set-location|push-location|sl)\b|(?:^|[\s"'])-[a-zA-Z0-9]*[CD]|--(?:work-tree|chdir|git-dir)/i.test(e.command),
     );
     if (!baseContractHit && !mayHopDirectory && !isWriteTool && !ambiguous) return allowPayload;
 
@@ -1611,9 +1828,11 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
           for (const targetPath of writeTargets) {
             const canonTarget = canonicalizePath(targetPath);
             const tKey = process.platform === 'win32' ? canonTarget.toLowerCase() : canonTarget;
-            if (!insideRoot(tKey, repoKey)) continue;
+            const canonScopeRoot = canonicalizePath(resolveTargetWorktreeRoot(path.dirname(targetPath), repoRoot));
+            const scopeKey = process.platform === 'win32' ? canonScopeRoot.toLowerCase() : canonScopeRoot;
+            if (!insideRoot(tKey, scopeKey)) continue;
             if (wtKeys.some((wk) => insideRoot(tKey, wk))) continue;
-            const rel = path.relative(canonRepoRoot, canonTarget).replace(/\\/g, '/');
+            const rel = path.relative(canonScopeRoot, canonTarget).replace(/\\/g, '/');
             if (!rel || rel === '.stackpowers' || isExemptStatePath(rel, contract)) continue;
             if (normalizedDenied.length > 0 && pathMatchesAllowed(rel, normalizedDenied)) {
               return formatHookVerdict({
@@ -1655,8 +1874,10 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
         if (!requiresGatePass) continue;
         const { evaluateGate } = await import('../tools/lib/gate.mjs');
 
+        const gateRepoDir = resolveTargetWorktreeRoot(act.dir, repoRoot);
+
         if (isMergeCmd) {
-          const dagMerge = evaluateDagWaveMerge({ act, repoRoot, contract, evaluateGate });
+          const dagMerge = evaluateDagWaveMerge({ act, repoRoot: gateRepoDir, controlRoot: repoRoot, contract, evaluateGate });
           if (dagMerge.handled) {
             if (dagMerge.ok) continue;
             return formatHookVerdict({
@@ -1668,7 +1889,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
           }
         }
 
-        const receiptPath = findLatestReceiptPath(repoRoot);
+        const receiptPath = findLatestReceiptPath(gateRepoDir) || (gateRepoDir !== repoRoot ? findLatestReceiptPath(repoRoot) : null);
         if (!receiptPath) {
           const spCli = resolveSpCliCommand(repoRoot, env);
           return formatHookVerdict({
@@ -1694,8 +1915,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
         const gateRes = evaluateGate({
           contract,
           receipt,
-          repoDir: repoRoot,
-          baseDir: resolveReceiptBaseDir(receiptPath, repoRoot),
+          repoDir: gateRepoDir,
+          baseDir: resolveReceiptBaseDir(receiptPath, gateRepoDir),
         });
         if (gateRes.verdict !== 'PASS') {
           const codes = (gateRes.violations || []).map((v) => v.code).join(', ') || gateRes.verdict;
@@ -1704,7 +1925,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
             host,
             eventName,
             mode,
-            reason: `Gate evaluation ${gateRes.verdict} (${codes}) on active contract "${contract.id}". Re-verify current HEAD via "${spCli} gate evaluate --contract .stackpowers/contract.json --receipt ${path.relative(repoRoot, receiptPath).replace(/\\/g, '/')} --repo . --json".`,
+            reason: `Gate evaluation ${gateRes.verdict} (${codes}) on active contract "${contract.id}". Re-verify current HEAD via "${spCli} gate evaluate --contract .stackpowers/contract.json --receipt ${path.relative(gateRepoDir, receiptPath).replace(/\\/g, '/')} --repo . --json".`,
           });
         }
       }
@@ -1740,7 +1961,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
       return allowPayload;
     }
 
-    const receiptPath = findLatestReceiptPath(repoRoot);
+    const gateRepoDir = resolveTargetWorktreeRoot(effectiveCwd, repoRoot);
+    const receiptPath = findLatestReceiptPath(gateRepoDir) || (gateRepoDir !== repoRoot ? findLatestReceiptPath(repoRoot) : null);
     if (!receiptPath) {
       const spCli = resolveSpCliCommand(repoRoot, env);
       return formatHookVerdict({
@@ -1768,7 +1990,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
     if (receipt?.verdict === 'BLOCKED') {
       const { validateReceipt } = await import('../tools/lib/evidence.mjs');
       if (matchesReceiptTask(receipt, contract) &&
-          validateReceipt(receipt, { baseDir: resolveReceiptBaseDir(receiptPath, repoRoot) }).valid) {
+          validateReceipt(receipt, { baseDir: resolveReceiptBaseDir(receiptPath, gateRepoDir) }).valid) {
         return allowPayload;
       }
       return formatHookVerdict({
@@ -1781,8 +2003,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
     const gateRes = evaluateGate({
       contract,
       receipt,
-      repoDir: repoRoot,
-      baseDir: resolveReceiptBaseDir(receiptPath, repoRoot),
+      repoDir: gateRepoDir,
+      baseDir: resolveReceiptBaseDir(receiptPath, gateRepoDir),
     });
     if (gateRes.verdict !== 'PASS') {
       const codes = (gateRes.violations || []).map((v) => v.code).join(', ') || gateRes.verdict;

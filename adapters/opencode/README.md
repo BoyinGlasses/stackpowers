@@ -1,12 +1,12 @@
 # OpenCode (`opencode`) Host Adapter
 
-- **Support Status:** `unverified-live` (static ESM package + Node unit tests only; `opencode-cli.exe` is missing in this environment)
-- **Observed Local CLI Probe:** `opencode --version` fails locally (`available: false`, `status: "unverified-live"`)
+- **Support Status:** `unverified-live` (static ESM package + Node unit tests only; no live OpenCode session has been recorded)
+- **Local CLI Probe:** `sp doctor --json` reports `hosts.opencode` with `binary_available` and `version` when an `opencode` binary is on `PATH`; `available` and `adapter_verified` stay `false` until a live session is certified.
 - **Cross-Host Overview:** [Cross-Host Adapter Capability Matrix](../MATRIX.md)
 
 ## Packaging & Hook Artifacts
-- [`package.json`](../../package.json) — Exports ESM entrypoint `./index.js` and plugin subpath `./.opencode/plugins/stackpowers.js`.
-- [`index.js`](../../index.js) — Re-exports `StackpowersPlugin`, `default`, and `setup` cleanly as Node ESM.
+- [`package.json`](../../package.json) — `"type": "module"` with `main` pointing at `.opencode/plugins/stackpowers.js`; there is no `exports` map.
+- [`index.js`](../../index.js) — Directory-form entrypoint that re-exports `default` (the V2 plugin object with `setup`) and `StackpowersPlugin` (V1). There is no named `setup` export.
 - [`.opencode/plugins/stackpowers.js`](../../.opencode/plugins/stackpowers.js) — Dual V1 (`StackpowersPlugin` with `experimental.chat.messages.transform`) + V2 (`setup` with `skill.transform` and `session.hook` on `['context', 'compaction', 'generate']`) plugin, with child-session deduplication (`parentID`) and `BOOTSTRAP_MARKER` (adapting frontmatter/bootstrap/child-session patterns from `obra/superpowers`, MIT `Copyright (c) 2025 Jesse Vincent`).
 - [`skills/using-stackpowers/SKILL.md`](../../skills/using-stackpowers/SKILL.md) — Referenced dynamically via `getBootstrapContent` during unit tests.
 
@@ -24,6 +24,6 @@
 | **8. Events / Wakeups (`wakeup`)** | `background_wake_daemon: false`. | Live OpenCode event/long-running execution is `unverified-live`; refuse unattended loop promises (`E10`). |
 
 ## Windows & `E10` Fallback Notes
-- `opencode.cmd` fails locally because `opencode-cli.exe` is not installed (`opencode` remains `unverified-live`).
+- Without a recorded live session, `opencode` stays `unverified-live` even when `sp doctor` finds the binary (`binary_available: true`).
 - `sp route-preflight --prompt "fix bug" --host opencode --json` returns exit `0` with `host_capabilities.opencode.available === false`, `status: "unverified-live"`, `adapter_verified: false`, truthful live `binary_available` probing, and an explicit `E10` `unverified-live` note.
 - `sp budget route --step-type semantic --risk med --host opencode --json` returns exit `2` (`status: "BLOCKED"`, `tier: null`, `host_status: "unverified-live"`), whereas `--step-type tool` runs locally at `T0`.

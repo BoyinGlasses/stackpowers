@@ -24,4 +24,4 @@ Does the change preserve authorization boundaries, input sanitization, secret hy
 
 ## Composition, Merging & `E12` Discipline
 - Shares diff + caller context with [correctness.md](correctness.md) and [regression-blast-radius.md](regression-blast-radius.md); emits a dedicated `## Security` section (`E12`).
-- Unrelated legacy hardening findings defer to `.stackpowers/deferred-work.md` ([deferred-work.md](../templates/deferred-work.md), `E25`); never invent new security requirements outside risk/contract.
+- Unrelated legacy hardening findings defer in the reply, or to `.stackpowers/deferred-work.md` ([deferred-work.md](../templates/deferred-work.md), `E25`) only with write authority; never invent new security requirements outside risk/contract.

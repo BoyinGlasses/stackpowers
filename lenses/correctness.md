@@ -24,4 +24,4 @@ Does the artifact behave correctly on the **real product path**, preserve `contr
 
 ## Composition, Merging & `E12` Discipline
 - Shares diff + receipts with [regression-blast-radius.md](regression-blast-radius.md) (and risk-triggered [security.md](security.md) / [performance.md](performance.md)); emits its own `## Correctness` section without diluting [scope-integrity.md](scope-integrity.md).
-- Defer unrelated bugs discovered during review to `.stackpowers/deferred-work.md` ([deferred-work.md](../templates/deferred-work.md), `E25`).
+- Defer unrelated bugs discovered during review in the reply, or to `.stackpowers/deferred-work.md` ([deferred-work.md](../templates/deferred-work.md), `E25`) only with write authority.

@@ -169,24 +169,54 @@ test('v0.3.11-1: fault-probe excludes heavy dirs, symlinks node_modules safely, 
     assert.equal(res.fault_caught, false);
   }
 
-  // 4. buildProbeEnv scrubs sensitive keys directly
+  // 4. buildProbeEnv enforces a strict safe-env allowlist and strips secrets + arbitrary vars
   const scrubbed = buildProbeEnv(
     { SP_EXTRA: 'kept' },
     {
       PATH: '/usr/bin',
+      NODE_ENV: 'test',
+      TZ: 'UTC',
+      LC_ALL: 'C.UTF-8',
       SAFE_SETTING: '1',
+      NODE_OPTIONS: '--require=./evil.cjs',
       OPENAI_API_KEY: 'sk-1',
       CUSTOM_SECRET: 'sec-2',
       SERVICE_TOKEN: 'tok-3',
       DB_PASSWORD: 'pw-4',
       AWS_ACCESS_KEY_ID: 'akia-5',
       DATABASE_URL: 'postgres://x',
+      POSTGRES_URL: 'postgres://u:p@host/db',
+      PGPASSWORD: 'pg-pw',
+      REDIS_URL: 'redis://:pw@host:6379',
+      SECRET: 'bare-secret',
+      TOKEN: 'bare-token',
+      SSH_AUTH_SOCK: '/tmp/ssh.sock',
+      KUBECONFIG: '/tmp/kubeconfig',
     },
   );
-  assert.equal(scrubbed.SAFE_SETTING, '1');
+  assert.equal(scrubbed.PATH, '/usr/bin');
+  assert.equal(scrubbed.NODE_ENV, 'test');
+  assert.equal(scrubbed.TZ, 'UTC');
+  assert.equal(scrubbed.LC_ALL, 'C.UTF-8');
   assert.equal(scrubbed.SP_EXTRA, 'kept');
-  for (const k of ['OPENAI_API_KEY', 'CUSTOM_SECRET', 'SERVICE_TOKEN', 'DB_PASSWORD', 'AWS_ACCESS_KEY_ID', 'DATABASE_URL']) {
-    assert.equal(scrubbed[k], undefined, `Expected ${k} to be scrubbed`);
+  for (const k of [
+    'SAFE_SETTING',
+    'NODE_OPTIONS',
+    'OPENAI_API_KEY',
+    'CUSTOM_SECRET',
+    'SERVICE_TOKEN',
+    'DB_PASSWORD',
+    'AWS_ACCESS_KEY_ID',
+    'DATABASE_URL',
+    'POSTGRES_URL',
+    'PGPASSWORD',
+    'REDIS_URL',
+    'SECRET',
+    'TOKEN',
+    'SSH_AUTH_SOCK',
+    'KUBECONFIG',
+  ]) {
+    assert.equal(scrubbed[k], undefined, `Expected ${k} to be stripped by allowlist`);
   }
 });
 

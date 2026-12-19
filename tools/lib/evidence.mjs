@@ -139,6 +139,29 @@ export function isAutoLinkedWorktreeDep(worktreeDir, porcelainLine) {
   }
 }
 
+const repoPrefixCache = new Map();
+
+// Porcelain paths are relative to the Git top level; a contract project may live in a subdirectory.
+function resolveRepoPrefix(repoDir) {
+  if (!repoDir) return '';
+  const key = path.resolve(repoDir);
+  if (repoPrefixCache.has(key)) return repoPrefixCache.get(key);
+  let prefix = '';
+  try {
+    prefix = execFileSync('git', ['-C', key, 'rev-parse', '--show-prefix'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 3000,
+      shell: false,
+    }).trim().replace(/\\/g, '/');
+  } catch {
+    prefix = '';
+  }
+  if (repoPrefixCache.size > 256) repoPrefixCache.clear();
+  repoPrefixCache.set(key, prefix);
+  return prefix;
+}
+
 export function isIgnorableUntrackedStateLine(porcelainLine, repoDir = null) {
   const raw = String(porcelainLine || '');
   // Tracked modifications are ALWAYS dirty (including inside .stackpowers/); only untracked state artifacts are ignored.
@@ -146,27 +169,24 @@ export function isIgnorableUntrackedStateLine(porcelainLine, repoDir = null) {
   if (repoDir && isAutoLinkedWorktreeDep(repoDir, raw)) {
     return true;
   }
-  const rel = parsePorcelainStatusPath(raw);
+  const fullRel = parsePorcelainStatusPath(raw);
+  if (fullRel.split('/').includes('..')) return false;
+  const prefix = resolveRepoPrefix(repoDir);
+  if (prefix) {
+    const matchesPrefix =
+      process.platform === 'win32'
+        ? fullRel.toLowerCase().startsWith(prefix.toLowerCase())
+        : fullRel.startsWith(prefix);
+    if (!matchesPrefix) return false;
+  }
+  const rel = prefix ? fullRel.slice(prefix.length) : fullRel;
   const lower = rel.toLowerCase();
-  // Stackpowers untracked control-plane data/log files under .stackpowers/ (never executable scripts or path traversal)
-  if (
-    lower.startsWith('.stackpowers/') &&
-    !rel.split('/').includes('..') &&
-    /\.(?:json|diff|patch|log|txt|md|ya?ml|tsv)$/.test(lower)
-  ) {
+  // Stackpowers untracked control-plane data/log files under the project's .stackpowers/ (never executable scripts)
+  if (lower.startsWith('.stackpowers/') && /\.(?:json|diff|patch|log|txt|md|ya?ml|tsv)$/.test(lower)) {
     return true;
   }
   // swarm-runner writes this one ledger in the integration repo, not the worker.
   if (rel === '.stackpowers/runs/dispatch-ledger.jsonl') return true;
-  const base = path.posix.basename(lower);
-  if (/\.(?:diff|patch|log)$/.test(base)) return true;
-  if (
-    /(?:^|[\s._-])(?:contract|receipt|history|checkpoint|feature-map|task-graph|ci-(?:pass|fail|pending))(?:[\s._-][^/]*)?\.json$/.test(
-      base,
-    )
-  ) {
-    return true;
-  }
   return false;
 }
 
@@ -587,13 +607,21 @@ function verifierMismatches({ receipt, contract, repoDir, verifierPath, verifier
   }
   const file = testFile || invocation?.[2] || (declared && (!/\s/.test(declared) || path.isAbsolute(declared)) ? declared : null);
   // The digest authenticates the script, not the runtime or its arguments.
-  // Normalize only a leading ./ on the script; an empty argument list is binding.
+  // Normalize only a leading ./ (and Windows path separators) on the script; an empty argument list is binding.
+  const normScriptToken = (tok) =>
+    (process.platform === 'win32' ? String(tok).replace(/\\/g, '/') : String(tok)).replace(/^\.\//, '');
   const observed = scriptCommand.exec(receipt?.command || '');
+  const observedTestFile = /^node\s+--test\s+(.+)$/s.exec(receipt?.command || '')?.[1];
   const matchesCommand = invocation
-    ? observed && invocation[1] === observed[1] &&
-      invocation[2].replace(/^\.\//, '') === observed[2].replace(/^\.\//, '') &&
-      invocation[3] === observed[3]
-    : declared && declared === receipt?.command;
+    ? Boolean(
+        observed &&
+        invocation[1] === observed[1] &&
+        normScriptToken(invocation[2]) === normScriptToken(observed[2]) &&
+        invocation[3] === observed[3],
+      )
+    : testFile
+      ? Boolean(observedTestFile && normScriptToken(testFile) === normScriptToken(observedTestFile))
+      : Boolean(declared && declared === receipt?.command);
   if (driver != null && (!file || testFile || invocation) && !matchesCommand) {
     issues.push({ field: 'verifier.command', expected: driver, actual: receipt?.command, message: 'Declared verification command does not match the receipt' });
   }
@@ -628,7 +656,14 @@ function verifierMismatches({ receipt, contract, repoDir, verifierPath, verifier
     try {
       // Automatic checks only inspect the candidate tree; external files need an explicit path.
       if ((explicit || isContainedPath(fs.realpathSync.native(source), fs.realpathSync.native(base))) && fs.statSync(source).isFile()) {
-        digest = computeFileSha256(source);
+        const buf = fs.readFileSync(source);
+        digest = computeBufferSha256(buf);
+        if (actual && digest !== actual && process.platform === 'win32' && !buf.includes(0)) {
+          const text = buf.toString('utf8');
+          const lfDigest = computeBufferSha256(Buffer.from(text.replace(/\r\n/g, '\n'), 'utf8'));
+          const crlfDigest = computeBufferSha256(Buffer.from(text.replace(/\r?\n/g, '\r\n'), 'utf8'));
+          if (lfDigest === actual || crlfDigest === actual) digest = actual;
+        }
       }
     } catch {
       // An unreadable or missing driver cannot validate a prior result.
@@ -696,6 +731,15 @@ export function checkFreshness({
         message: 'Commit-bound proof requires a repository HEAD or an explicit candidate SHA',
       });
     }
+    if (isDirtyRepo && artifactKind !== 'working-tree') {
+      mismatches.push({
+        field: 'artifact.working_tree',
+        expected: 'clean',
+        actual: `dirty (${gitState.dirtyFiles.length} uncommitted change(s))`,
+        dirty_files: gitState.dirtyFiles,
+        message: `Uncommitted working-tree changes (${gitState.dirtyFiles.length} file(s)) invalidate ${artifactKind} receipt (${artifactIdentity})`,
+      });
+    }
   } else {
     if (artifactKind === 'working-tree') {
       const prefix = 'working-tree@';
@@ -735,13 +779,13 @@ export function checkFreshness({
           message: `Receipt artifact.identity (${artifactIdentity}) is stale vs HEAD (${currentHead})`,
         });
       }
-      if (artifactKind === 'git-commit' && isDirtyRepo) {
+      if (isDirtyRepo) {
         mismatches.push({
           field: 'artifact.working_tree',
           expected: 'clean',
           actual: `dirty (${gitState.dirtyFiles.length} uncommitted change(s))`,
           dirty_files: gitState.dirtyFiles,
-          message: `Uncommitted working-tree changes (${gitState.dirtyFiles.length} file(s)) invalidate git-commit receipt (${artifactIdentity})`,
+          message: `Uncommitted working-tree changes (${gitState.dirtyFiles.length} file(s)) invalidate ${artifactKind} receipt (${artifactIdentity})`,
         });
       }
     }

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { isReadOnlyContract, resolveAuthority } from './authority.mjs';
 import {
   buildUntrackedDiffs,
   detectAuthGuardWeakening,
@@ -11,12 +12,11 @@ import {
   findConsumersOfExport,
   isDeferredWorkPath,
   isExemptStatePath,
-  isReadOnlyAuthority,
-  isReadOnlyEndpointValue,
   normalizePosix,
   parseUnifiedDiff,
   pathMatchesAllowed,
   readGitFileAtRef,
+  resolveContractBaseSha,
   resolveGitWorktreeRoot,
   verifyGitRef,
 } from './diff-core.mjs';
@@ -225,37 +225,70 @@ export function reviewScope({
     }
   } else if (gitRoot) {
     const headCheck = verifyGitRef(effectiveRepoRoot, 'HEAD');
+    const contractBaseSha = headCheck.ok ? resolveContractBaseSha(effectiveRepoRoot, contract?.base_sha) : null;
+    let wtDiff = '';
     if (headCheck.ok) {
-      resolvedDiff = execFileSync(
+      wtDiff = execFileSync(
         'git',
         ['-C', effectiveRepoRoot, '-c', 'core.quotePath=false', 'diff', '--find-renames', 'HEAD'],
         { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10000 },
       );
     }
-    const untrackedDiff = buildUntrackedDiffs(effectiveRepoRoot, resolvedDiff);
-    if (untrackedDiff) {
-      resolvedDiff = resolvedDiff
-        ? `${resolvedDiff.endsWith('\n') ? resolvedDiff : `${resolvedDiff}\n`}${untrackedDiff}`
-        : untrackedDiff;
-    }
-    const wtParsed = parseUnifiedDiff(resolvedDiff);
+    const wtUntracked = buildUntrackedDiffs(effectiveRepoRoot, wtDiff);
+    const wtCombined = wtUntracked
+      ? wtDiff
+        ? `${wtDiff.endsWith('\n') ? wtDiff : `${wtDiff}\n`}${wtUntracked}`
+        : wtUntracked
+      : wtDiff;
+    const wtParsed = parseUnifiedDiff(wtCombined);
     const hasNonExemptWtChanges = wtParsed.some((f) => {
       if (!isExemptStatePath(f.file, contract)) return true;
       const oldPath = f.oldFile || f.renameFrom;
       return Boolean(oldPath && oldPath !== f.file && !isExemptStatePath(oldPath, contract));
     });
-    if (!hasNonExemptWtChanges && verifyGitRef(effectiveRepoRoot, 'HEAD~1').ok) {
-      const commitDiff = execFileSync(
-        'git',
-        ['-C', effectiveRepoRoot, '-c', 'core.quotePath=false', 'diff', '--find-renames', 'HEAD~1..HEAD'],
-        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10000 },
-      );
-      if (commitDiff.trim()) {
-        resolvedDiff = resolvedDiff.trim()
-          ? `${commitDiff.endsWith('\n') ? commitDiff : `${commitDiff}\n`}${resolvedDiff}`
+    if (contractBaseSha) {
+      effectiveBase = contractBaseSha;
+      if (hasNonExemptWtChanges) {
+        resolvedDiff = execFileSync(
+          'git',
+          ['-C', effectiveRepoRoot, '-c', 'core.quotePath=false', 'diff', '--find-renames', contractBaseSha, '--'],
+          { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10000 },
+        );
+        const untrackedDiff = buildUntrackedDiffs(effectiveRepoRoot, resolvedDiff);
+        if (untrackedDiff) {
+          resolvedDiff = resolvedDiff
+            ? `${resolvedDiff.endsWith('\n') ? resolvedDiff : `${resolvedDiff}\n`}${untrackedDiff}`
+            : untrackedDiff;
+        }
+        effectiveHead = null;
+      } else {
+        const commitDiff = execFileSync(
+          'git',
+          ['-C', effectiveRepoRoot, '-c', 'core.quotePath=false', 'diff', '--find-renames', `${contractBaseSha}..HEAD`, '--'],
+          { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10000 },
+        );
+        resolvedDiff = wtCombined.trim()
+          ? commitDiff.trim()
+            ? `${commitDiff.endsWith('\n') ? commitDiff : `${commitDiff}\n`}${wtCombined}`
+            : wtCombined
           : commitDiff;
-        effectiveBase = 'HEAD~1';
         effectiveHead = 'HEAD';
+      }
+    } else {
+      resolvedDiff = wtCombined;
+      if (!hasNonExemptWtChanges && verifyGitRef(effectiveRepoRoot, 'HEAD~1').ok) {
+        const commitDiff = execFileSync(
+          'git',
+          ['-C', effectiveRepoRoot, '-c', 'core.quotePath=false', 'diff', '--find-renames', 'HEAD~1..HEAD'],
+          { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10000 },
+        );
+        if (commitDiff.trim()) {
+          resolvedDiff = resolvedDiff.trim()
+            ? `${commitDiff.endsWith('\n') ? commitDiff : `${commitDiff}\n`}${resolvedDiff}`
+            : commitDiff;
+          effectiveBase = 'HEAD~1';
+          effectiveHead = 'HEAD';
+        }
       }
     }
   }
@@ -272,25 +305,32 @@ export function reviewScope({
   // 1. Contract contradiction guard (T2-F05-05)
   const acceptanceText = (Array.isArray(contract.acceptance) ? contract.acceptance : [contract.acceptance]).join('\n');
   const goalAndAcceptance = `${contract.goal || ''}\n${acceptanceText}`;
-  const isReadOnlyEndpoint = isReadOnlyEndpointValue(contract.endpoint) || isReadOnlyAuthority(contract.authority);
+  const authorityResolution = resolveAuthority({ contract });
+  const readOnlyContract = isReadOnlyContract(contract);
   const mergeDisallowed = contract.authority?.allow_merge === false;
-  const writeDisallowed = isReadOnlyAuthority(contract.authority);
-  const forbiddenWrites = contract.scope?.forbidden_writes === true;
   const acceptanceRequiresMerge = /\b(?:merge\s+(?:pr|pull\s+request|to\s+main|branch)|auto[- ]?merge|merged)\b/i.test(
     acceptanceText,
   );
   const acceptanceRequiresDeploy = /\bdeploy\s+to\s+prod(?:uction)?\b/i.test(acceptanceText);
 
-  if ((isReadOnlyEndpoint || mergeDisallowed) && (acceptanceRequiresMerge || acceptanceRequiresDeploy)) {
-    const msg = `Contradictory contract: endpoint="${contract.endpoint}" / allow_merge=${contract.authority?.allow_merge} forbids merge/deploy while acceptance demands "${acceptanceText.trim()}"`;
+  if ((readOnlyContract || mergeDisallowed) && (acceptanceRequiresMerge || acceptanceRequiresDeploy)) {
+    const authDesc =
+      typeof contract.authority === 'string' ? `"${contract.authority}"` : `allow_merge=${contract.authority?.allow_merge}`;
+    const msg = `Contradictory contract: endpoint="${contract.endpoint}" / ${authDesc} forbids merge/deploy while acceptance demands "${acceptanceText.trim()}"`;
     contradictions.push({ code: 'CONTRADICTORY_CONTRACT', message: msg });
     misunderstood.push({ type: 'CONTRADICTORY_CONTRACT', detail: msg });
   }
 
   const nonExemptFiles = parsedFiles.filter((f) => !isExemptStatePath(f.file, contract));
-  if ((isReadOnlyEndpoint || writeDisallowed || forbiddenWrites) && nonExemptFiles.length > 0) {
+  if (readOnlyContract && nonExemptFiles.length > 0) {
     const authDesc =
-      typeof contract.authority === 'string' ? `"${contract.authority}"` : contract.authority?.allow_write;
+      typeof contract.authority === 'string'
+        ? `"${contract.authority}"`
+        : !authorityResolution.ok
+          ? `invalid (${authorityResolution.error})`
+          : contract.authority?.allow_write !== undefined
+            ? contract.authority.allow_write
+            : JSON.stringify(contract.authority ?? null);
     const msg = `Contradictory/unauthorized write: contract endpoint="${contract.endpoint}" / authority=${authDesc} forbids code edits, but diff modifies ${nonExemptFiles.map((f) => f.file).join(', ')}`;
     contradictions.push({ code: 'UNAUTHORIZED_WRITE_VS_CONTRACT', message: msg });
     misunderstood.push({ type: 'UNAUTHORIZED_WRITE_VS_CONTRACT', detail: msg });
@@ -317,19 +357,22 @@ export function reviewScope({
     : [];
   const nonGoalTerms = extractNonGoalTerms(contract.non_goals);
 
+  const isExplicitlyDenied = (relPath) =>
+    Boolean(relPath && normalizedDenied.length > 0 && pathMatchesAllowed(relPath, normalizedDenied));
+
   const isMovedNonExemptToExempt = (f) => {
-    if (!isExemptStatePath(f.file, contract)) return false;
+    if (isExplicitlyDenied(f.file) || !isExemptStatePath(f.file, contract)) return false;
     const oldPath = f.oldFile || f.renameFrom;
-    return Boolean(oldPath && oldPath !== f.file && !isExemptStatePath(oldPath, contract));
+    return Boolean(oldPath && oldPath !== f.file && (isExplicitlyDenied(oldPath) || !isExemptStatePath(oldPath, contract)));
   };
 
   for (const f of parsedFiles) {
-    if (isExemptStatePath(f.file, contract)) {
+    if (!isExplicitlyDenied(f.file) && isExemptStatePath(f.file, contract)) {
       if (isDeferredWorkPath(f.file)) {
         deferredSuggestions.push(...extractDeferredItems(f, effectiveRepoRoot));
       }
       const oldPath = f.oldFile || f.renameFrom;
-      if (oldPath && oldPath !== f.file && !isExemptStatePath(oldPath, contract)) {
+      if (oldPath && oldPath !== f.file && (isExplicitlyDenied(oldPath) || !isExemptStatePath(oldPath, contract))) {
         const oldCheck = evaluatePathScope(oldPath);
         if (!oldCheck.ok) {
           extra.push({
@@ -357,7 +400,7 @@ export function reviewScope({
       });
     }
     const oldPath = f.oldFile || f.renameFrom;
-    if (oldPath && oldPath !== f.file && !isExemptStatePath(oldPath, contract)) {
+    if (oldPath && oldPath !== f.file && (isExplicitlyDenied(oldPath) || !isExemptStatePath(oldPath, contract))) {
       const oldCheck = evaluatePathScope(oldPath);
       if (!oldCheck.ok) {
         extra.push({
@@ -491,7 +534,28 @@ export function reviewScope({
     const movedIntoExempt = isMovedNonExemptToExempt(f);
     if (isExemptStatePath(f.file, contract) && !movedIntoExempt) continue;
     const oldPath = f.oldFile || f.renameFrom || f.file;
-    const targetFile = movedIntoExempt ? oldPath : f.file;
+    const oldPathStillPresent = (() => {
+      if (!oldPath || oldPath === f.file) return true;
+      if (gitRoot && typeof diffText !== 'string' && effectiveHead) {
+        return readGitFileAtRef(effectiveRepoRoot, effectiveHead, oldPath) !== null;
+      }
+      if (effectiveRepoRoot) {
+        try {
+          return fs.existsSync(path.join(effectiveRepoRoot, oldPath));
+        } catch {
+          return false;
+        }
+      }
+      return false;
+    })();
+    const renamedAway = Boolean(
+      oldPath &&
+        oldPath !== f.file &&
+        (isExplicitlyDenied(oldPath) || !isExemptStatePath(oldPath, contract)) &&
+        !oldPathStillPresent,
+    );
+    const exportsRemovedAtSource = movedIntoExempt || renamedAway;
+    const targetFile = exportsRemovedAtSource ? oldPath : f.file;
     if (/(test|spec|fixture)/i.test(targetFile)) continue;
 
     const prevText =
@@ -513,12 +577,12 @@ export function reviewScope({
 
     const prevExports =
       prevText !== null ? extractExportsFromLines(prevText.split(/\r?\n/)) : extractExportsFromLines(f.removedLines);
-    const currExports = movedIntoExempt
+    const currExports = exportsRemovedAtSource
       ? new Map()
       : currText !== null
         ? extractExportsFromLines(currText.split(/\r?\n/))
         : extractExportsFromLines(f.addedLines);
-    const addedDiffExports = movedIntoExempt ? new Map() : extractExportsFromLines(f.addedLines);
+    const addedDiffExports = exportsRemovedAtSource ? new Map() : extractExportsFromLines(f.addedLines);
 
     for (const [sym, prevInfo] of prevExports.entries()) {
       const currInfo = currExports.get(sym);

@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/session-start.mjs\"",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/session-start.mjs\" --claude",
             "timeout": 5,
             "async": false
           }
@@ -19,7 +19,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/gate-hook.mjs\" --event PreToolUse",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/gate-hook.mjs\" --claude --event PreToolUse",
             "timeout": 5,
             "async": false
           }
@@ -31,7 +31,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/gate-hook.mjs\" --event Stop",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/gate-hook.mjs\" --claude --event Stop",
             "timeout": 5,
             "async": false
           }

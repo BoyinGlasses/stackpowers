@@ -738,9 +738,10 @@ test('Tier5 F6: detectTestWeakening flags truthy node:test skip, only: true, and
       forbidden_writes: false,
     },
   });
-  const contractPath = path.join(workDir, 'contract.json');
+  const contractPath = path.join(workDir, '.stackpowers', 'contract.json');
   fs.writeFileSync(contractPath, JSON.stringify(contract, null, 2), 'utf8');
-  fs.writeFileSync(path.join(workDir, 'verify.log'), 'PASS\n', 'utf8');
+  const verifyLogPath = path.join(workDir, '.stackpowers', 'verify.log');
+  fs.writeFileSync(verifyLogPath, 'PASS\n', 'utf8');
   const receipt = createReceipt({
     contractId: contract.id,
     contractRevision: 1,
@@ -753,11 +754,11 @@ test('Tier5 F6: detectTestWeakening flags truthy node:test skip, only: true, and
     exitStatus: 0,
     expected: 'pass',
     observed: 'pass',
-    artifacts: [path.join(workDir, 'verify.log')],
+    artifacts: [verifyLogPath],
     verdict: 'PASS',
     actor: 'verifier-ind',
   });
-  const receiptPath = path.join(workDir, 'receipt.json');
+  const receiptPath = path.join(workDir, '.stackpowers', 'receipt.json');
   fs.writeFileSync(receiptPath, JSON.stringify(receipt, null, 2), 'utf8');
 
   const badDiffs = [
@@ -789,7 +790,7 @@ test('Tier5 F6: detectTestWeakening flags truthy node:test skip, only: true, and
   }
 
   // CLI gate evaluate check for { skip: 'temporarily disabled' }
-  const skipDiffPath = path.join(workDir, 'skip-string.diff');
+  const skipDiffPath = path.join(workDir, '.stackpowers', 'skip-string.diff');
   fs.writeFileSync(
     skipDiffPath,
     [
@@ -821,7 +822,7 @@ test('Tier5 F6: detectTestWeakening flags truthy node:test skip, only: true, and
   }
 
   // CLI gate evaluate positive control with { skip: false }
-  const okDiffPath = path.join(workDir, 'skip-false.diff');
+  const okDiffPath = path.join(workDir, '.stackpowers', 'skip-false.diff');
   fs.writeFileSync(
     okDiffPath,
     [
@@ -1027,9 +1028,10 @@ test('Tier5 R2-F3: detectTestWeakening catches t.skip/todo, suite.skip/only/todo
       forbidden_writes: false,
     },
   });
-  const contractPath = path.join(workDir, 'contract.json');
+  const contractPath = path.join(workDir, '.stackpowers', 'contract.json');
   fs.writeFileSync(contractPath, JSON.stringify(contract, null, 2), 'utf8');
-  fs.writeFileSync(path.join(workDir, 'verify.log'), 'PASS\n', 'utf8');
+  const verifyLogPath = path.join(workDir, '.stackpowers', 'verify.log');
+  fs.writeFileSync(verifyLogPath, 'PASS\n', 'utf8');
   const receipt = createReceipt({
     contractId: contract.id,
     contractRevision: 1,
@@ -1042,11 +1044,11 @@ test('Tier5 R2-F3: detectTestWeakening catches t.skip/todo, suite.skip/only/todo
     exitStatus: 0,
     expected: 'pass',
     observed: 'pass',
-    artifacts: [path.join(workDir, 'verify.log')],
+    artifacts: [verifyLogPath],
     verdict: 'PASS',
     actor: 'verifier-ind',
   });
-  const receiptPath = path.join(workDir, 'receipt.json');
+  const receiptPath = path.join(workDir, '.stackpowers', 'receipt.json');
   fs.writeFileSync(receiptPath, JSON.stringify(receipt, null, 2), 'utf8');
 
   const badLines = [
@@ -1092,7 +1094,7 @@ test('Tier5 R2-F3: detectTestWeakening catches t.skip/todo, suite.skip/only/todo
     ['skip-shorthand.diff', "it('checks', { skip }, () => {"],
   ];
   for (const [name, line] of cliBadCases) {
-    const diffPath = path.join(workDir, name);
+    const diffPath = path.join(workDir, '.stackpowers', name);
     fs.writeFileSync(
       diffPath,
       [
@@ -1124,7 +1126,7 @@ test('Tier5 R2-F3: detectTestWeakening catches t.skip/todo, suite.skip/only/todo
     assert.equal(okRes.weakened, false, `Unexpected SKIPPED_TEST for falsy only: ${falsyOnly}`);
   }
 
-  const cliOkPath = path.join(workDir, 'skip-only-false.diff');
+  const cliOkPath = path.join(workDir, '.stackpowers', 'skip-only-false.diff');
   fs.writeFileSync(
     cliOkPath,
     [

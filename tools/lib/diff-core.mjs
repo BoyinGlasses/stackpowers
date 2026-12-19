@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { isReadOnlyContract, resolveAuthority } from './authority.mjs';
 
-const READ_ONLY_AUTHORITY_VALUES = new Set(['explain', 'plan', 'review']);
+export { isReadOnlyContract, resolveAuthority };
 
 export function escapeRegex(str) {
   return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -247,32 +248,14 @@ export function isDeferredWorkPath(filePath) {
   );
 }
 
-export function isReadOnlyAuthority(authority) {
-  if (typeof authority === 'string') {
-    return READ_ONLY_AUTHORITY_VALUES.has(authority.trim());
-  }
-  return authority?.allow_write === false;
-}
-
-export function isReadOnlyEndpointValue(endpoint) {
-  return typeof endpoint === 'string' && READ_ONLY_AUTHORITY_VALUES.has(endpoint.trim());
-}
-
-export function isReadOnlyContract(contract) {
-  return (
-    isReadOnlyEndpointValue(contract?.endpoint) ||
-    isReadOnlyAuthority(contract?.authority) ||
-    contract?.scope?.forbidden_writes === true
-  );
-}
-
 const EXEMPT_STATE_DATA_RE = /^\.stackpowers\/.+\.(?:json|diff|patch|log|txt|md|ya?ml|tsv)$/i;
+const EXEMPT_RUNS_DATA_RE = /^\.stackpowers\/runs\/.+\.(?:jsonl?|diff|patch|log|txt|md|ya?ml|tsv)$/i;
 
 export function isExemptStatePath(filePath, contract) {
   if (isReadOnlyContract(contract)) return false;
   if (isDeferredWorkPath(filePath)) return true;
   const norm = normalizePosix(filePath);
-  return norm.startsWith('.stackpowers/runs/') || EXEMPT_STATE_DATA_RE.test(norm);
+  return EXEMPT_RUNS_DATA_RE.test(norm) || EXEMPT_STATE_DATA_RE.test(norm);
 }
 
 export function globToRegex(pattern) {
@@ -346,6 +329,22 @@ export function verifyGitRef(repoRoot, ref) {
   }
 }
 
+export function resolveContractBaseSha(repoRoot, rawBaseSha) {
+  if (!repoRoot || typeof rawBaseSha !== 'string') return null;
+  const clean = rawBaseSha.trim();
+  if (!clean || clean.startsWith('-')) return null;
+  try {
+    const sha = execFileSync('git', ['-C', repoRoot, 'rev-parse', '--verify', '--quiet', `${clean}^{commit}`], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000,
+    }).trim();
+    if (!/^[0-9a-f]{40,64}$/i.test(sha)) return null;
+    execFileSync('git', ['-C', repoRoot, 'merge-base', '--is-ancestor', sha, 'HEAD'], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000,
+    });
+    return sha;
+  } catch { return null; }
+}
+
 export function readGitFileAtRef(repoRoot, ref, relFile) {
   if (!repoRoot || !ref || !relFile) return null;
   const norm = normalizePosix(relFile);
@@ -380,7 +379,8 @@ export function buildUntrackedDiffs(repoRoot, existingDiff = '') {
     const norm = normalizePosix(relPath);
     if (!norm || existingFiles.has(norm)) continue;
     const absFile = path.join(repoRoot, norm);
-    if (!fs.existsSync(absFile) || !fs.statSync(absFile).isFile()) continue;
+    const st = fs.lstatSync(absFile, { throwIfNoEntry: false });
+    if (!st || !st.isFile()) continue;
     const buf = fs.readFileSync(absFile);
     const hdr = [`diff --git a/${norm} b/${norm}`, 'new file mode 100644', '--- /dev/null', `+++ b/${norm}`];
     if (buf.includes(0)) {

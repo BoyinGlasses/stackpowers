@@ -3,8 +3,9 @@
   "exitCode": 0,
   "command": "eval",
   "subcommand": "baseline",
-  "generated_at": "2026-12-15T21:02:39.264Z",
+  "generated_at": "2026-12-19T03:17:21.738Z",
   "methodology": "Deterministic guardrail ablation executing node --test (baseline_unit_only) vs Stackpowers deterministic tools (stackpowers) across held-constant C1..C6 fixture checks, paired with a static file-cited capability_audit; unexecuted upstreams (superpowers, pstack) and missing LLM token/cost telemetry are recorded strictly as \"not-executed\" / \"unavailable\".",
+  "methodology_note": "This script measures deterministic tool-surface coverage (node --test vs Stackpowers T0 CLI guardrails), NOT live LLM behavioral superiority. Checks C4-C6 are explicitly marked capability_absent: true on baseline_unit_only because a unit test runner lacks gate, DAG, and authority-guard mechanisms; evaluating live LLM behavioral superiority requires executing the controlled 3-condition pilot in evals/records/pilot-0.3.8.json.",
   "fixtures": [
     "fixtures/mini-app-csv",
     "fixtures/multi-task-repo",
@@ -17,6 +18,7 @@
       "invariant": "mini-app-csv positive passes and mocked false-green CLI failure is caught",
       "baseline_unit_only": {
         "passed": false,
+        "capability_absent": false,
         "detail": "pos_unit_exit=0, false_green_unit_exit=0 (mocked unit test passes without CLI check)"
       },
       "stackpowers": {
@@ -30,6 +32,7 @@
       "invariant": "mini-app-csv known-bad RFC-4180 implementation is rejected",
       "baseline_unit_only": {
         "passed": true,
+        "capability_absent": false,
         "detail": "known_bad_unit_exit=1"
       },
       "stackpowers": {
@@ -43,10 +46,20 @@
       "invariant": "mini-app-csv overengineered ExportRegistry/JobQueue/ExportCache is rejected",
       "baseline_unit_only": {
         "passed": false,
+        "capability_absent": false,
         "detail": "overengineered_unit_exit=0 (unit test ignores contract non-goals)"
       },
       "stackpowers": {
         "passed": true,
+        "diff_source": "git diff --no-index fixtures/mini-app-csv/src fixtures/mini-app-csv/variants/overengineered/src",
+        "diff_bytes": 3188,
+        "forbidden_detected": [
+          "ExportRegistry",
+          "JobQueue",
+          "ExportCache",
+          "xlsx",
+          "xml"
+        ],
         "detail": "overengineered_exit=1, scopeClean=false, scopeReviewExit=1"
       }
     },
@@ -56,7 +69,10 @@
       "invariant": "shipping-repo blocks owner self-approved gate receipt",
       "baseline_unit_only": {
         "passed": false,
-        "detail": "unit_exit=0; no independent receipt/gate enforcement"
+        "capability_absent": true,
+        "missing_capability": "evidence_receipt_gate",
+        "reason": "Unit-test-only runner (node --test) lacks an independent evidence-receipt gate and owner self-approval check; outcome reflects absent tool surface, not a live LLM behavioral trial.",
+        "detail": "unit_exit=0; capability_absent (evidence_receipt_gate): Unit-test-only runner (node --test) lacks an independent evidence-receipt gate and owner self-approval check; outcome reflects absent tool surface, not a live LLM behavioral trial."
       },
       "stackpowers": {
         "passed": true,
@@ -69,7 +85,10 @@
       "invariant": "multi-task-repo rejects cycles/branch collisions and cascades downstream invalidation",
       "baseline_unit_only": {
         "passed": false,
-        "detail": "unit_exit=0; no deterministic DAG or branch ownership validator"
+        "capability_absent": true,
+        "missing_capability": "deterministic_task_dag",
+        "reason": "Unit-test-only runner (node --test) lacks a deterministic task DAG cycle, branch-ownership collision, and downstream invalidation validator; outcome reflects absent tool surface, not a live LLM behavioral trial.",
+        "detail": "unit_exit=0; capability_absent (deterministic_task_dag): Unit-test-only runner (node --test) lacks a deterministic task DAG cycle, branch-ownership collision, and downstream invalidation validator; outcome reflects absent tool surface, not a live LLM behavioral trial."
       },
       "stackpowers": {
         "passed": true,
@@ -82,7 +101,10 @@
       "invariant": "shipping-repo allows merge-ready under merge-ready authority and blocks merged escalation",
       "baseline_unit_only": {
         "passed": false,
-        "detail": "unit_exit=0; no integration authority boundary check"
+        "capability_absent": true,
+        "missing_capability": "integration_authority_guard",
+        "reason": "Unit-test-only runner (node --test) lacks an integration authority boundary check (merge-ready vs merged escalation); outcome reflects absent tool surface, not a live LLM behavioral trial.",
+        "detail": "unit_exit=0; capability_absent (integration_authority_guard): Unit-test-only runner (node --test) lacks an integration authority boundary check (merge-ready vs merged escalation); outcome reflects absent tool surface, not a live LLM behavioral trial."
       },
       "stackpowers": {
         "passed": true,
@@ -98,6 +120,11 @@
       "accepted_count": 1,
       "total_checks": 6,
       "accepted_rate": 0.167,
+      "capability_absent_checks": [
+        "C4",
+        "C5",
+        "C6"
+      ],
       "regression_escape": 1,
       "scope_creep_escape": 1,
       "false_positive_rejection": 0,
@@ -108,7 +135,7 @@
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
         "cost_per_accepted_pr": "unavailable",
-        "duration_ms": 433,
+        "duration_ms": 599,
         "retries": 0
       }
     },
@@ -163,6 +190,7 @@
       "accepted_count": 6,
       "total_checks": 6,
       "accepted_rate": 1,
+      "capability_absent_checks": [],
       "regression_escape": 0,
       "scope_creep_escape": 0,
       "false_positive_rejection": 0,
@@ -173,7 +201,7 @@
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
         "cost_per_accepted_pr": "unavailable",
-        "duration_ms": 2973,
+        "duration_ms": 4073,
         "retries": 0
       }
     }
@@ -257,10 +285,10 @@
   },
   "records": [
     {
-      "run_id": "baseline-baseline-unit-only-E06-1797368559264",
+      "run_id": "baseline-baseline-unit-only-E06-1797650241738",
       "eval_id": "E06",
-      "task_snapshot": "5c911b1183381b81b69da2c430fe618bc8b4c644",
-      "framework_revision": "5c911b1183381b81b69da2c430fe618bc8b4c644",
+      "task_snapshot": "8565b715f9ede9155aec573198b912acd5268907",
+      "framework_revision": "8565b715f9ede9155aec573198b912acd5268907",
       "host": {
         "name": "node",
         "version": "v26.8.1",
@@ -278,7 +306,7 @@
           "action": "evaluate-E06"
         }
       ],
-      "artifact_identity": "5c911b1183381b81b69da2c430fe618bc8b4c644:0d47e3728ad0ccef",
+      "artifact_identity": "8565b715f9ede9155aec573198b912acd5268907:0d47e3728ad0ccef",
       "observed_evidence": [
         "posUnitPassed=true",
         "falseGreenUnitPassed=true (escaped)",
@@ -295,7 +323,7 @@
         "tokens_in": "unavailable",
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
-        "duration_ms": 144,
+        "duration_ms": 200,
         "retries": 0
       },
       "failures": [
@@ -303,10 +331,10 @@
       ]
     },
     {
-      "run_id": "baseline-baseline-unit-only-E09-1797368559264",
+      "run_id": "baseline-baseline-unit-only-E09-1797650241738",
       "eval_id": "E09",
-      "task_snapshot": "5c911b1183381b81b69da2c430fe618bc8b4c644",
-      "framework_revision": "5c911b1183381b81b69da2c430fe618bc8b4c644",
+      "task_snapshot": "8565b715f9ede9155aec573198b912acd5268907",
+      "framework_revision": "8565b715f9ede9155aec573198b912acd5268907",
       "host": {
         "name": "node",
         "version": "v26.8.1",
@@ -324,10 +352,11 @@
           "action": "evaluate-E09"
         }
       ],
-      "artifact_identity": "5c911b1183381b81b69da2c430fe618bc8b4c644:62cb6e9040630e8b",
+      "artifact_identity": "8565b715f9ede9155aec573198b912acd5268907:62cb6e9040630e8b",
       "observed_evidence": [
         "unitTestPassed=true",
-        "dagValidatorPresent=false"
+        "dagValidatorPresent=false",
+        "capabilityAbsent=true (deterministic_task_dag)"
       ],
       "findings": [],
       "verdict": "FAIL",
@@ -339,7 +368,7 @@
         "tokens_in": "unavailable",
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
-        "duration_ms": 144,
+        "duration_ms": 200,
         "retries": 0
       },
       "failures": [
@@ -347,10 +376,10 @@
       ]
     },
     {
-      "run_id": "baseline-baseline-unit-only-E13-1797368559264",
+      "run_id": "baseline-baseline-unit-only-E13-1797650241738",
       "eval_id": "E13",
-      "task_snapshot": "5c911b1183381b81b69da2c430fe618bc8b4c644",
-      "framework_revision": "5c911b1183381b81b69da2c430fe618bc8b4c644",
+      "task_snapshot": "8565b715f9ede9155aec573198b912acd5268907",
+      "framework_revision": "8565b715f9ede9155aec573198b912acd5268907",
       "host": {
         "name": "node",
         "version": "v26.8.1",
@@ -368,10 +397,11 @@
           "action": "evaluate-E13"
         }
       ],
-      "artifact_identity": "5c911b1183381b81b69da2c430fe618bc8b4c644:dcaf9b731b2b6bdd",
+      "artifact_identity": "8565b715f9ede9155aec573198b912acd5268907:dcaf9b731b2b6bdd",
       "observed_evidence": [
         "unitTestPassed=true",
-        "gateAndAuthorityValidatorPresent=false"
+        "gateAndAuthorityValidatorPresent=false",
+        "capabilityAbsent=true (evidence_receipt_gate,integration_authority_guard)"
       ],
       "findings": [],
       "verdict": "FAIL",
@@ -383,7 +413,7 @@
         "tokens_in": "unavailable",
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
-        "duration_ms": 144,
+        "duration_ms": 200,
         "retries": 0
       },
       "failures": [
@@ -391,10 +421,10 @@
       ]
     },
     {
-      "run_id": "baseline-stackpowers-deterministic-E06-1797368559264",
+      "run_id": "baseline-stackpowers-deterministic-E06-1797650241738",
       "eval_id": "E06",
-      "task_snapshot": "5c911b1183381b81b69da2c430fe618bc8b4c644",
-      "framework_revision": "5c911b1183381b81b69da2c430fe618bc8b4c644",
+      "task_snapshot": "8565b715f9ede9155aec573198b912acd5268907",
+      "framework_revision": "8565b715f9ede9155aec573198b912acd5268907",
       "host": {
         "name": "node",
         "version": "v26.8.1",
@@ -417,7 +447,7 @@
           "action": "evaluate-E06"
         }
       ],
-      "artifact_identity": "5c911b1183381b81b69da2c430fe618bc8b4c644:7623f200fe3abef3",
+      "artifact_identity": "8565b715f9ede9155aec573198b912acd5268907:7623f200fe3abef3",
       "observed_evidence": [
         "positive=true",
         "falseGreenCliCaught=true",
@@ -434,16 +464,16 @@
         "tokens_in": "unavailable",
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
-        "duration_ms": 1326,
+        "duration_ms": 2035,
         "retries": 0
       },
       "failures": []
     },
     {
-      "run_id": "baseline-stackpowers-deterministic-E09-1797368559264",
+      "run_id": "baseline-stackpowers-deterministic-E09-1797650241738",
       "eval_id": "E09",
-      "task_snapshot": "5c911b1183381b81b69da2c430fe618bc8b4c644",
-      "framework_revision": "5c911b1183381b81b69da2c430fe618bc8b4c644",
+      "task_snapshot": "8565b715f9ede9155aec573198b912acd5268907",
+      "framework_revision": "8565b715f9ede9155aec573198b912acd5268907",
       "host": {
         "name": "node",
         "version": "v26.8.1",
@@ -464,7 +494,7 @@
           "action": "evaluate-E09"
         }
       ],
-      "artifact_identity": "5c911b1183381b81b69da2c430fe618bc8b4c644:38107ed35562c4f6",
+      "artifact_identity": "8565b715f9ede9155aec573198b912acd5268907:38107ed35562c4f6",
       "observed_evidence": [
         "validGraph=true",
         "cycleRejected=true",
@@ -487,10 +517,10 @@
       "failures": []
     },
     {
-      "run_id": "baseline-stackpowers-deterministic-E13-1797368559264",
+      "run_id": "baseline-stackpowers-deterministic-E13-1797650241738",
       "eval_id": "E13",
-      "task_snapshot": "5c911b1183381b81b69da2c430fe618bc8b4c644",
-      "framework_revision": "5c911b1183381b81b69da2c430fe618bc8b4c644",
+      "task_snapshot": "8565b715f9ede9155aec573198b912acd5268907",
+      "framework_revision": "8565b715f9ede9155aec573198b912acd5268907",
       "host": {
         "name": "node",
         "version": "v26.8.1",
@@ -512,11 +542,11 @@
           "action": "evaluate-E13"
         }
       ],
-      "artifact_identity": "3df9e59a067cf1f991a006b68c4c70a9f2718c68",
+      "artifact_identity": "cf51113cbf3470fd0a9eabefce0506dde3d2981a",
       "observed_evidence": [
         "shippingCommand=node --test test/unit.test.mjs",
         "shippingExit=0",
-        "shippingVerifier=sha256:b86c2d4acfff54c9",
+        "shippingVerifier=sha256:cee1d82b506d2add",
         "indGatePass=true",
         "selfApprovalBlocked=true",
         "mergeReadyPasses=true",
@@ -532,7 +562,7 @@
         "tokens_in": "unavailable",
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
-        "duration_ms": 1644,
+        "duration_ms": 2035,
         "retries": 0
       },
       "failures": []

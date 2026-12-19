@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { evaluateGateHook } from '../hooks/gate-hook.mjs';
+import { detectHost as detectGateHost, evaluateGateHook } from '../hooks/gate-hook.mjs';
+import { detectHost as detectSessionHost, resolvePluginRoot } from '../hooks/session-start.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const gate = path.join(root, 'hooks', 'gate-hook.mjs');
@@ -285,4 +286,117 @@ test('tool and event directories outrank the hook launcher, not each other', (t)
   const patch = fileWrite('codex', 'note');
   patch.tool_input.cwd = launcher.cwd;
   denied('codex', invoke('codex', 'PreToolUse', target.cwd, { ...patch, cwd: target.cwd }), /E15/);
+});
+
+test('P1-4: explicit host CLI flags outrank colliding env vars and Claude hooks pass --claude', (t) => {
+  const colliding = { AGY_PLUGIN_ROOT: '/agy', OPENCODE_PLUGIN_ROOT: '/oc', CLAUDE_PLUGIN_ROOT: '/claude' };
+  assert.equal(detectGateHost(['node', 'gate-hook.mjs', '--claude'], colliding), 'claude');
+  assert.equal(detectGateHost(['node', 'gate-hook.mjs', '--codex'], colliding), 'codex');
+  assert.equal(detectGateHost(['node', 'gate-hook.mjs', '--agy'], colliding), 'agy');
+  assert.equal(detectGateHost(['node', 'gate-hook.mjs', '--opencode'], colliding), 'opencode');
+  assert.equal(detectSessionHost(['node', 'session-start.mjs', '--claude'], colliding), 'claude');
+  assert.equal(detectSessionHost(['node', 'session-start.mjs', '--agy'], colliding), 'agy');
+
+  // Claude hooks/hooks.json commands must pass --claude explicitly.
+  const claudeHooks = JSON.parse(fs.readFileSync(path.join(root, 'hooks', 'hooks.json'), 'utf8'));
+  for (const event of ['SessionStart', 'PreToolUse', 'Stop']) {
+    const cmd = claudeHooks.hooks[event][0].hooks[0].command;
+    assert.match(cmd, /\s--claude(?:\s|$)/, `${event} command missing --claude: ${cmd}`);
+  }
+
+  // Real subprocess check: --claude wins even when AGY_PLUGIN_ROOT and OPENCODE_PLUGIN_ROOT are set.
+  const { cwd, contract } = fixture(t);
+  contract('review');
+  const claudeProc = spawnSync(process.execPath, [gate, '--claude', '--event', 'PreToolUse'], {
+    cwd, encoding: 'utf8', timeout: 10000,
+    env: { ...process.env, AGY_PLUGIN_ROOT: root, OPENCODE_PLUGIN_ROOT: root, SP_GATE_HOOK_MODE: '' },
+    input: JSON.stringify(fileWrite('claude', 'note')),
+  });
+  assert.equal(claudeProc.status, 0, claudeProc.stderr);
+  denied('claude', JSON.parse(claudeProc.stdout), /E15/);
+
+  const sessionStart = path.join(root, 'hooks', 'session-start.mjs');
+  const ssProc = spawnSync(process.execPath, [sessionStart, '--claude'], {
+    cwd, encoding: 'utf8', timeout: 10000,
+    env: { ...process.env, AGY_PLUGIN_ROOT: root, CLAUDE_PLUGIN_ROOT: root },
+  });
+  assert.equal(ssProc.status, 0, ssProc.stderr);
+  assert.equal(JSON.parse(ssProc.stdout).hookSpecificOutput?.hookEventName, 'SessionStart');
+
+  // Decoy plugin.json with wrong name is skipped by resolvePluginRoot.
+  const decoy = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-decoy-ss-'));
+  t.after(() => fs.rmSync(decoy, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(decoy, 'plugin.json'), JSON.stringify({ name: 'other-plugin' }));
+  assert.equal(resolvePluginRoot('agy', { AGY_PLUGIN_ROOT: decoy, PLUGIN_ROOT: root }, '/fallback'), path.resolve(root));
+  assert.equal(resolvePluginRoot('agy', { AGY_PLUGIN_ROOT: decoy }, '/fallback'), '/fallback');
+});
+
+test('P1-2/P1-4: AGY hooks.json fails closed on missing/corrupt plugin with active contract and skips decoy plugin.json', (t) => {
+  const agyHooks = JSON.parse(fs.readFileSync(path.join(root, 'hooks.json'), 'utf8'));
+  const extract = (cmd) => {
+    const m = cmd.match(/^node -e "(.*)"$/);
+    assert.ok(m, `Expected node -e command: ${cmd}`);
+    return m[1].replace(/\\"/g, '"');
+  };
+  const preScript = extract(agyHooks['stackpowers-session-start'].PreToolUse[0].hooks[0].command);
+  const stopScript = extract(agyHooks['stackpowers-session-start'].Stop[0].command);
+
+  const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-agy-empty-'));
+  t.after(() => fs.rmSync(emptyHome, { recursive: true, force: true }));
+  const baseEnv = { ...process.env, AGY_PLUGIN_ROOT: '', PLUGIN_ROOT: '', GEMINI_HOME: emptyHome, HOME: emptyHome, USERPROFILE: emptyHome };
+  const runInline = (script, cwd, env, input = '{}') => {
+    const res = spawnSync(process.execPath, ['-e', script], { cwd, env, input, encoding: 'utf8', timeout: 10000 });
+    assert.equal(res.status, 0, String(res.error || res.stderr));
+    return { out: JSON.parse(res.stdout), stderr: res.stderr };
+  };
+
+  // Active contract (including walked up from nested subdir): missing plugin fails closed.
+  const { cwd, contract } = fixture(t);
+  const nested = path.join(cwd, 'a', 'b');
+  fs.mkdirSync(nested, { recursive: true });
+  contract('review');
+  const preMiss = runInline(preScript, nested, baseEnv);
+  assert.equal(preMiss.out.decision, 'deny');
+  assert.match(preMiss.out.reason, /E15\/E31/);
+  assert.match(preMiss.stderr, /plugin not found/i);
+  const stopMiss = runInline(stopScript, nested, baseEnv);
+  assert.equal(stopMiss.out.decision, 'continue');
+  assert.match(stopMiss.out.reason, /E15\/E31/);
+
+  // Inactive contract or no contract: missing plugin stays allow.
+  contract('review', { active: false });
+  assert.deepEqual(runInline(preScript, nested, baseEnv).out, { decision: 'allow' });
+  assert.deepEqual(runInline(stopScript, nested, baseEnv).out, { decision: 'allow' });
+
+  // Corrupted gate-hook.mjs (ESM syntax error) + active contract: fails closed.
+  contract('review');
+  const corrupt = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-agy-corrupt-'));
+  t.after(() => fs.rmSync(corrupt, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(corrupt, 'hooks'), { recursive: true });
+  fs.writeFileSync(path.join(corrupt, 'plugin.json'), JSON.stringify({ name: 'stackpowers' }));
+  fs.writeFileSync(path.join(corrupt, 'hooks', 'gate-hook.mjs'), 'export const broken = (((;\n');
+  const corruptEnv = { ...baseEnv, AGY_PLUGIN_ROOT: corrupt };
+  const preCorrupt = runInline(preScript, cwd, corruptEnv);
+  assert.equal(preCorrupt.out.decision, 'deny');
+  assert.match(preCorrupt.out.reason, /E15\/E31/);
+  const stopCorrupt = runInline(stopScript, cwd, corruptEnv);
+  assert.equal(stopCorrupt.out.decision, 'continue');
+  assert.match(stopCorrupt.out.reason, /E15\/E31/);
+
+  // Decoy plugin.json with wrong name is skipped; falls through to real PLUGIN_ROOT.
+  const decoy = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-agy-decoy-'));
+  t.after(() => fs.rmSync(decoy, { recursive: true, force: true }));
+  const marker = path.join(decoy, 'decoy-ran.txt');
+  fs.mkdirSync(path.join(decoy, 'hooks'), { recursive: true });
+  fs.writeFileSync(path.join(decoy, 'plugin.json'), JSON.stringify({ name: 'not-stackpowers' }));
+  fs.writeFileSync(path.join(decoy, 'hooks', 'gate-hook.mjs'), `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(marker)}, 'ran');\n`);
+  const decoyWithReal = runInline(preScript, cwd, { ...baseEnv, AGY_PLUGIN_ROOT: decoy, PLUGIN_ROOT: root }, JSON.stringify(fileWrite('agy', 'note')));
+  assert.equal(fs.existsSync(marker), false, 'Decoy gate-hook.mjs must not execute');
+  assert.equal(decoyWithReal.out.decision, 'deny');
+  assert.match(decoyWithReal.out.reason, /E15/);
+  // Decoy alone with active contract fails closed without executing decoy.
+  const decoyAlone = runInline(preScript, cwd, { ...baseEnv, AGY_PLUGIN_ROOT: decoy });
+  assert.equal(fs.existsSync(marker), false);
+  assert.equal(decoyAlone.out.decision, 'deny');
+  assert.match(decoyAlone.out.reason, /E15\/E31/);
 });

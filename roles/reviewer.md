@@ -6,7 +6,7 @@ Independent semantic evaluation role inspecting diffs, contracts, and receipts t
 ## Core Responsibilities
 - Select and apply relevant lenses ([intent-alignment.md](../lenses/intent-alignment.md), [scope-integrity.md](../lenses/scope-integrity.md), [correctness.md](../lenses/correctness.md), [verification-gap.md](../lenses/verification-gap.md), etc.) proportional to risk (`E01`).
 - Consume `T0` tool outputs (`sp scope review`, `sp gate evaluate`) and ground every finding in exact `file:line`, quote, or receipt evidence.
-- Distinguish `blocker` vs `suggestion` vs `deferred` (routing unrelated improvements to [deferred-work.md](../templates/deferred-work.md), `E25`).
+- Distinguish `blocker` vs `suggestion` vs `deferred` (list unrelated improvements in the reply, or in [deferred-work.md](../templates/deferred-work.md) only with write authority, `E25`).
 
 ## Allowed Actions
 - Read diffs, contracts, and receipts; emit per-lens verdicts; approve a justified gate change only when independent of `worker-owner` and `verifier` actor (`E05`).
