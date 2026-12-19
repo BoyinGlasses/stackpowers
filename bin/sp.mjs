@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -1978,6 +1979,14 @@ async function main() {
       }
       const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'garden audit');
       const sinceRef = requireNonEmptyFlag(flags, 'since', jsonMode, 'garden audit');
+      // Fail closed: an unresolvable --since would silently audit nothing and report PASS.
+      if (sinceRef !== null && !sinceRef.startsWith('-') && spawnSync('git', ['rev-parse', '--verify', '--quiet', `${sinceRef}^{commit}`], {
+        cwd: repoDir || process.cwd(), stdio: 'ignore',
+      }).status !== 0) {
+        const error = `garden audit --since ref does not resolve to a commit: ${sinceRef}`;
+        emit({ ok: false, verdict: 'BLOCKED', exitCode: 2, error }, jsonMode, [`Error: ${error}`]);
+        return 2;
+      }
       const outPath = requireNonEmptyFlag(flags, 'out', jsonMode, 'garden audit');
       const res = runGardenAudit({
         repoDir,
