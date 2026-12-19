@@ -115,4 +115,20 @@ test('sp_checkpoint_save denies writes under active read-only contracts (E15) an
   const esc = await callTool('sp_checkpoint_save', { repo_dir: writable, file_path: '../escape.json' });
   assert.equal(esc.isError, true);
   assert.equal(esc.payload.code, 'E15');
+
+  // sp_gate_evaluate confines receipts/receipt_path/contract_path/history_path and hides parse snippets.
+  const extDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-v040-ext-'));
+  t.after(() => fs.rmSync(extDir, { recursive: true, force: true }));
+  const extBad = path.join(extDir, 'bad.json');
+  fs.writeFileSync(extBad, 'SECRET_TOKEN=abc123', 'utf8');
+  const trav = await callTool('sp_gate_evaluate', { repo_dir: writable, receipts: extBad });
+  assert.equal(trav.isError, true);
+  assert.equal(trav.payload.code, 'E15');
+  assert.equal(JSON.stringify(trav.payload).includes('SECRET_TOKEN'), false);
+  const inRepoBad = path.join(writable, '.stackpowers', 'bad.json');
+  fs.mkdirSync(path.dirname(inRepoBad), { recursive: true });
+  fs.writeFileSync(inRepoBad, 'SECRET_TOKEN=abc123', 'utf8');
+  const leak = await callTool('sp_gate_evaluate', { repo_dir: writable, contract_path: inRepoBad });
+  assert.equal(leak.isError, true);
+  assert.equal(JSON.stringify(leak.payload).includes('SECRET_TOKEN'), false);
 });
