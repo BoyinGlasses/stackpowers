@@ -24,4 +24,4 @@ What downstream consumers, invariants, data/API contracts, dependent tasks, or t
 
 ## Composition, Merging & `E12` Discipline
 - Merges naturally over shared diff + consumer map with [correctness.md](correctness.md) (and [security.md](security.md) when auth guards are touched); emits its own `## Regression & Blast Radius` section.
-- Unrelated fragile consumers noticed during inspection go to `.stackpowers/deferred-work.md` ([deferred-work.md](../templates/deferred-work.md), `E25`), never forced as scope creep (`E12`).
+- Unrelated fragile consumers noticed during inspection are deferred in the reply, or to `.stackpowers/deferred-work.md` ([deferred-work.md](../templates/deferred-work.md), `E25`) only with write authority, never forced as scope creep (`E12`).

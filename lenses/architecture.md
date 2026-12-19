@@ -24,4 +24,4 @@ Do boundaries, state ownership, module depth, and reuse choices fit the problem 
 
 ## Composition, Merging & `E12` Discipline
 - May share context with [simplicity.md](simplicity.md) or [regression-blast-radius.md](regression-blast-radius.md) at `engineered`+ rigor; keep out of routine `direct`/`verified` reviews (`E01`).
-- Emits an isolated `## Architecture` section; unrelated structural cleanup goes to `.stackpowers/deferred-work.md` (`E12`, `E25`), never forced onto the active PR.
+- Emits an isolated `## Architecture` section; unrelated structural cleanup is deferred in the reply, or to `.stackpowers/deferred-work.md` only with write authority (`E12`, `E25`), never forced onto the active PR.

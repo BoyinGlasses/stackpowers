@@ -24,4 +24,4 @@ Does the contract, plan, and resulting diff faithfully preserve the user's immut
 
 ## Composition, Merging & `E12` Discipline
 - Shares `contract` + `git diff` context cleanly with [scope-integrity.md](scope-integrity.md) and [simplicity.md](simplicity.md); merged reviews MUST emit a separate `## Intent Alignment` section and never merge away independent intent checks (`E16`).
-- Out-of-scope observations defer to `.stackpowers/deferred-work.md` ([deferred-work.md](../templates/deferred-work.md)); never introduce new requirements mid-review (`E12`).
+- Out-of-scope observations defer in the reply, or to `.stackpowers/deferred-work.md` ([deferred-work.md](../templates/deferred-work.md)) only with write authority; never introduce new requirements mid-review (`E12`).
