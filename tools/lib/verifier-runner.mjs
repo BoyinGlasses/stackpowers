@@ -917,7 +917,13 @@ export function checkVerifierDrift({
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: 5000,
     });
-    changedFiles = [...new Set([...diffOut.split(/\r?\n/), ...wtOut.split(/\r?\n/)].map((s) => normalizePosix(s.trim())).filter(Boolean))];
+    // New source files are product changes too; git diff never lists them.
+    const untrackedOut = execFileSync('git', ['-C', gitRoot, '-c', 'core.quotePath=false', 'ls-files', '--others', '--exclude-standard'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 5000,
+    });
+    changedFiles = [...new Set([...diffOut.split(/\r?\n/), ...wtOut.split(/\r?\n/), ...untrackedOut.split(/\r?\n/)].map((s) => normalizePosix(s.trim())).filter(Boolean))];
   } catch (err) {
     return {
       ok: false,
