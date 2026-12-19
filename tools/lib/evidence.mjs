@@ -607,13 +607,21 @@ function verifierMismatches({ receipt, contract, repoDir, verifierPath, verifier
   }
   const file = testFile || invocation?.[2] || (declared && (!/\s/.test(declared) || path.isAbsolute(declared)) ? declared : null);
   // The digest authenticates the script, not the runtime or its arguments.
-  // Normalize only a leading ./ on the script; an empty argument list is binding.
+  // Normalize only a leading ./ (and Windows path separators) on the script; an empty argument list is binding.
+  const normScriptToken = (tok) =>
+    (process.platform === 'win32' ? String(tok).replace(/\\/g, '/') : String(tok)).replace(/^\.\//, '');
   const observed = scriptCommand.exec(receipt?.command || '');
+  const observedTestFile = /^node\s+--test\s+(.+)$/s.exec(receipt?.command || '')?.[1];
   const matchesCommand = invocation
-    ? observed && invocation[1] === observed[1] &&
-      invocation[2].replace(/^\.\//, '') === observed[2].replace(/^\.\//, '') &&
-      invocation[3] === observed[3]
-    : declared && declared === receipt?.command;
+    ? Boolean(
+        observed &&
+        invocation[1] === observed[1] &&
+        normScriptToken(invocation[2]) === normScriptToken(observed[2]) &&
+        invocation[3] === observed[3],
+      )
+    : testFile
+      ? Boolean(observedTestFile && normScriptToken(testFile) === normScriptToken(observedTestFile))
+      : Boolean(declared && declared === receipt?.command);
   if (driver != null && (!file || testFile || invocation) && !matchesCommand) {
     issues.push({ field: 'verifier.command', expected: driver, actual: receipt?.command, message: 'Declared verification command does not match the receipt' });
   }
