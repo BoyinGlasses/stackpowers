@@ -95,7 +95,12 @@
             "denied_paths": { "type": "array", "items": { "type": "string", "minLength": 1 } },
             "forbidden_abstractions": { "type": "array", "items": { "type": "string", "minLength": 1 } },
             "required_paths": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-            "forbidden_writes": { "type": "boolean" }
+            "forbidden_writes": { "type": "boolean" },
+            "allow_sensitive_paths": {
+              "description": "Explicit exceptions to the built-in secret-path deny baseline (.env, .env.*, *.pem, *.key, .ssh/**, .aws/**, id_rsa*).",
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            }
           }
         }
       ]
@@ -165,7 +170,23 @@
       "type": "array",
       "items": { "type": "string", "minLength": 1 }
     },
-    "created_at": { "type": "string" }
+    "created_at": { "type": "string" },
+    "revision_history": {
+      "description": "Audit trail written only by `sp contract revise --approved-by <actor>`; direct edits are denied by the gate hook (E33).",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["revision", "approved_by", "changed", "revised_at"],
+        "properties": {
+          "revision": { "type": "integer", "minimum": 2 },
+          "approved_by": { "type": "string", "minLength": 1 },
+          "reason": { "type": "string", "minLength": 1 },
+          "changed": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+          "revised_at": { "type": "string", "minLength": 1 },
+          "prior_hash": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" }
+        }
+      }
+    }
   },
   "additionalProperties": true
 }
