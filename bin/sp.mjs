@@ -13,7 +13,7 @@ import { checkStatechartPreservation } from '../tools/lib/statechart-check.mjs';
 import { runGardenAudit } from '../tools/lib/garden.mjs';
 import { loadCheckpoint, reconcileCheckpoint, saveCheckpoint } from '../tools/lib/checkpoint.mjs';
 import { compileBrief, recallContext, recallGitHistory } from '../tools/lib/context-compiler.mjs';
-import { initContract } from '../tools/lib/contract-init.mjs';
+import { initContract, loadContract, reviseContract } from '../tools/lib/contract-init.mjs';
 import { hasValidIntentBinding } from '../tools/lib/contract-identity.mjs';
 import { vetPerfBenchmark } from '../tools/lib/perf-vet.mjs';
 import { generateBudgetReport, routeBudget } from '../tools/lib/budget.mjs';
@@ -269,6 +269,7 @@ const COMMAND_EXAMPLES = {
   contract: [
     'node bin/sp.mjs contract init --prompt "Fix CSV escaping bug" --repo . --json',
     'node bin/sp.mjs contract init --prompt "Add search endpoint" --dry-run --json',
+    'node bin/sp.mjs contract revise --repo . --allowed-paths src/,tests/ --approved-by alice --reason "Add tests dir" --dry-run --json',
   ],
   perf: [
     'node bin/sp.mjs perf vet --report .stackpowers/perf-report.json --json',
@@ -341,6 +342,7 @@ function usageText() {
     '  validate [--root <dir>] [--strict] [--json]',
     '  route-preflight --prompt <text> [--repo <dir>] [--root <dir>] [--host <name>] [--json]',
     '  contract init --prompt <text> [--repo <dir>] [--id <id>] [--owner <name>] [--host <name>] [--out <path>] [--dry-run] [--json]',
+    '  contract revise --approved-by <actor> [--repo <dir>] [--contract <path>] [--goal <text>] [--endpoint <ep>] [--allow-write <bool>] [--allow-merge <bool>] [--allow-deploy <bool>] [--allowed-paths <csv>] [--denied-paths <csv>] [--reason <text>] [--dry-run] [--json]',
     '  evidence create [options] [--contract <path>] [--out <path>] [--json]',
     '  evidence validate --receipt <path> [--base-dir <dir>] [--json]',
     '  evidence check-freshness --receipt <path> [--contract <path>] [--repo <dir>] [--base-dir <dir>] [--head <sha>] [--verifier-path <p>] [--verifier-rev <rev>] [--json]',
@@ -429,6 +431,100 @@ function resolveGraphArgAndLoad(flags, repoDir, jsonMode, cmdLabel) {
   }
   const graph = readJsonFile(candidate, repoDir);
   return { graph, graphPath: candidate };
+}
+
+const CONTRACT_ENDPOINTS = ['explain', 'plan', 'review', 'implement-and-verify', 'accepted', 'merge-ready', 'merged', 'deployed'];
+const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+
+// Explicit, approved revision of an existing contract. id, intent and base_sha never change; revision always advances.
+function reviseContractCommand(flags, jsonMode, dryRun) {
+  const name = 'contract revise';
+  const fail = (error) => {
+    emit({ ok: false, exitCode: 2, error }, jsonMode, [`Error: ${error}`]);
+    return 2;
+  };
+  const repoDir = resolveOptionalRepoDir(flags, jsonMode, name) || process.cwd();
+  const rawPath = requireNonEmptyFlag(flags, 'contract', jsonMode, name) || path.join(repoDir, '.stackpowers', 'contract.json');
+  let contractPath = path.resolve(rawPath);
+  if (!fs.existsSync(contractPath) && !path.isAbsolute(rawPath)) contractPath = path.resolve(repoDir, rawPath);
+  const approvedBy =
+    requireNonEmptyFlag(flags, 'approved-by', jsonMode, name) || requireNonEmptyFlag(flags, 'approve-by', jsonMode, name);
+  if (!approvedBy) return fail('contract revise requires --approved-by <actor> (alias --approve-by)');
+  if (!fs.existsSync(contractPath)) return fail(`Contract not found: ${contractPath}`);
+  let existing;
+  try {
+    existing = loadContract(contractPath);
+  } catch (err) {
+    return fail(`Unreadable contract: ${err.message}`);
+  }
+
+  const updates = {};
+  const changed = [];
+  const goal = requireNonEmptyFlag(flags, 'goal', jsonMode, name);
+  if (goal !== null) {
+    updates.goal = goal;
+    changed.push('goal');
+  }
+  const endpoint = requireNonEmptyFlag(flags, 'endpoint', jsonMode, name);
+  if (endpoint !== null) {
+    if (!CONTRACT_ENDPOINTS.includes(endpoint)) return fail(`--endpoint must be one of ${CONTRACT_ENDPOINTS.join('|')}`);
+    updates.endpoint = endpoint;
+    changed.push('endpoint');
+  }
+
+  const authorityPatch = {};
+  for (const key of ['write', 'merge', 'deploy']) {
+    if (flags[`allow-${key}`] === undefined) continue;
+    const value = parseBooleanFlag(flags[`allow-${key}`]);
+    if (value === null) return fail(`--allow-${key} must be true or false`);
+    authorityPatch[`allow_${key}`] = value;
+  }
+  if (Object.keys(authorityPatch).length > 0) {
+    if (!isPlainObject(existing.authority)) return fail('A string authority cannot be revised by flag; rewrite it as an object first');
+    updates.authority = { ...existing.authority, ...authorityPatch };
+    changed.push(...Object.keys(authorityPatch).map((k) => `authority.${k}`));
+  }
+
+  const scopePatch = {};
+  for (const key of ['allowed', 'denied']) {
+    const raw = requireNonEmptyFlag(flags, `${key}-paths`, jsonMode, name);
+    if (raw !== null) scopePatch[`${key}_paths`] = raw.split(',').map((s) => s.trim()).filter(Boolean);
+  }
+  const pathKeys = Object.keys(scopePatch);
+  if (pathKeys.length > 0 && !isPlainObject(existing.scope)) return fail('A string scope cannot be revised by flag; rewrite it as an object first');
+  if ('allow_write' in authorityPatch && isPlainObject(existing.scope) && Object.hasOwn(existing.scope, 'forbidden_writes')) {
+    scopePatch.forbidden_writes = !authorityPatch.allow_write;
+  }
+  if (Object.keys(scopePatch).length > 0) {
+    updates.scope = { ...existing.scope, ...scopePatch };
+    changed.push(...pathKeys.map((k) => `scope.${k}`));
+  }
+
+  if (changed.length === 0) {
+    return fail('contract revise needs a change: --goal, --endpoint, --allow-write, --allow-merge, --allow-deploy, --allowed-paths or --denied-paths');
+  }
+  const reason = requireNonEmptyFlag(flags, 'reason', jsonMode, name);
+  const previousRevision = Number.isInteger(existing.revision) ? existing.revision : 1;
+  updates.revision_history = [
+    ...(Array.isArray(existing.revision_history) ? existing.revision_history : []),
+    { revision: previousRevision + 1, approved_by: approvedBy, ...(reason ? { reason } : {}), changed, revised_at: new Date().toISOString() },
+  ];
+  const revised = reviseContract({ contract: existing, contractPath, updates, save: !dryRun });
+  const res = {
+    ok: true,
+    exitCode: 0,
+    saved: !dryRun,
+    ...(dryRun ? { dry_run: true, would_write: contractPath } : { contract_file: contractPath }),
+    previous_revision: previousRevision,
+    revision: revised.revision,
+    changed,
+    approved_by: approvedBy,
+    contract: revised,
+  };
+  emit(res, jsonMode, [
+    `contract revise: id=${revised.id} revision=${previousRevision}->${revised.revision} changed=${changed.join(',')} approved_by=${approvedBy}${dryRun ? ' (dry-run)' : ` file=${contractPath}`}`,
+  ]);
+  return 0;
 }
 
 async function main() {
@@ -557,12 +653,13 @@ async function main() {
 
     if (cmd === 'contract') {
       if (flags.help) return emitCommandHelp('contract', jsonMode);
+      if (sub === 'revise') return reviseContractCommand(flags, jsonMode, dryRun);
       if (!sub || sub !== 'init') {
         const hint = 'node bin/sp.mjs contract init --prompt "<task description>" --repo . --json';
         emit(
-          { ok: false, error: `contract requires subcommand "init" (got "${sub || '(none)'}")`, hint },
+          { ok: false, error: `contract requires subcommand "init" or "revise" (got "${sub || '(none)'}")`, hint },
           jsonMode,
-          ['Error: contract requires subcommand "init"', `Hint: ${hint}`],
+          ['Error: contract requires subcommand "init" or "revise"', `Hint: ${hint}`],
         );
         return 2;
       }
