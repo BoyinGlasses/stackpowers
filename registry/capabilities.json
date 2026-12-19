@@ -1805,6 +1805,39 @@
       "activation_cues": ["verifier log offloading", "bounded failure excerpt", "content-addressed blob"]
     },
     {
+      "id": "git-hooks",
+      "kind": "tool",
+      "path": "tools/lib/git-hooks.mjs",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["sp init --git-hooks", "pre-push hook", "non-hook host enforcement"]
+    },
+    {
+      "id": "init-detect",
+      "kind": "tool",
+      "path": "tools/lib/init-detect.mjs",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["sp init --detect", "polyglot starter verifier", "onboarding"]
+    },
+    {
+      "id": "migrate",
+      "kind": "tool",
+      "path": "tools/lib/migrate.mjs",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["sp migrate --check", "schema forward-compat", "upgrade check"]
+    },
+    {
       "id": "perf-vet",
       "kind": "tool",
       "path": "tools/lib/perf-vet.mjs",

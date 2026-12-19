@@ -51,6 +51,9 @@ import {
 } from '../tools/lib/swarm-runner.mjs';
 import { configureSwarmProfile } from '../tools/lib/dispatch.mjs';
 import { MCP_TOOLS, runDoctor, runInitRepo, startMcpServer } from '../tools/lib/mcp-server.mjs';
+import { installGitHooks } from '../tools/lib/git-hooks.mjs';
+import { scaffoldStarterDrivers } from '../tools/lib/init-detect.mjs';
+import { checkStackpowersMigration } from '../tools/lib/migrate.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -81,6 +84,10 @@ const BOOLEAN_FLAGS = new Set([
   'no-cancel',
   'list-tools',
   'version',
+  'git-hooks',
+  'force',
+  'detect',
+  'check',
 ]);
 
 function parseArgs(argv) {
@@ -228,80 +235,83 @@ const COMMAND_EXAMPLES = {
     'node bin/sp.mjs route-preflight --prompt "Explain how gate.mjs works" --json',
   ],
   evidence: [
-    'node bin/sp.mjs evidence validate --receipt .stackpowers/receipt.json --json',
-    'node bin/sp.mjs evidence check-freshness --receipt .stackpowers/receipt.json --contract .stackpowers/contract.json --repo . --json',
+    'sp evidence validate --receipt .stackpowers/receipt.json --json',
+    'sp evidence check-freshness --receipt .stackpowers/receipt.json --contract .stackpowers/contract.json --repo . --json',
   ],
   gate: [
-    'node bin/sp.mjs gate evaluate --contract .stackpowers/contract.json --receipt .stackpowers/receipt.json --repo . --json',
-    'node bin/sp.mjs gate evaluate --contract .stackpowers/contract.json --receipt .stackpowers/receipt.json --diff-base HEAD~1 --json',
+    'sp gate evaluate --contract .stackpowers/contract.json --receipt .stackpowers/receipt.json --repo . --json',
+    'sp gate evaluate --contract .stackpowers/contract.json --receipt .stackpowers/receipt.json --diff-base HEAD~1 --json',
   ],
   scope: [
-    'node bin/sp.mjs scope review --contract .stackpowers/contract.json --repo . --json',
-    'node bin/sp.mjs scope review --contract .stackpowers/contract.json --base HEAD~1 --head HEAD --repo . --json',
+    'sp scope review --contract .stackpowers/contract.json --repo . --json',
+    'sp scope review --contract .stackpowers/contract.json --base HEAD~1 --head HEAD --repo . --json',
   ],
   verify: [
-    'node bin/sp.mjs verify run --driver verify/run.mjs --negative-control verify/bad.mjs --out .stackpowers/receipt.json --json',
-    'node bin/sp.mjs verify fault-probe --driver verify/test_app.py --runtime python --mode base-red --repo . --json',
-    'node bin/sp.mjs verify check-drift --feature-map .stackpowers/feature-map.json --repo . --json',
-    'node bin/sp.mjs verify statechart-check --model verify/model.json --mermaid docs/state.mmd --json',
+    'sp verify run --driver verify/run.mjs --negative-control verify/bad.mjs --out .stackpowers/receipt.json --json',
+    'sp verify fault-probe --driver verify/test_app.py --runtime python --mode base-red --repo . --json',
+    'sp verify check-drift --feature-map .stackpowers/feature-map.json --repo . --json',
+    'sp verify statechart-check --model verify/model.json --mermaid docs/state.mmd --json',
   ],
   checkpoint: [
-    'node bin/sp.mjs checkpoint save --contract .stackpowers/contract.json --repo . --json',
-    'node bin/sp.mjs checkpoint save --contract .stackpowers/contract.json --dry-run --json',
-    'node bin/sp.mjs checkpoint reconcile --repo . --strict --json',
+    'sp checkpoint save --contract .stackpowers/contract.json --repo . --json',
+    'sp checkpoint save --contract .stackpowers/contract.json --dry-run --json',
+    'sp checkpoint reconcile --repo . --strict --json',
   ],
   context: [
-    'node bin/sp.mjs context compile --task task-1 --repo . --json',
-    'node bin/sp.mjs context recall --git --symbol evaluateGate --repo . --json',
+    'sp context compile --task task-1 --repo . --json',
+    'sp context recall --git --symbol evaluateGate --repo . --json',
   ],
   budget: [
-    'node bin/sp.mjs budget route --step-type tool --risk low --json',
-    'node bin/sp.mjs budget report --metrics .stackpowers/metrics.json --json',
+    'sp budget route --step-type tool --risk low --json',
+    'sp budget report --metrics .stackpowers/metrics.json --json',
   ],
   task: [
-    'node bin/sp.mjs task ready --graph .stackpowers/task-graph.json --json',
-    'node bin/sp.mjs task transition --graph .stackpowers/task-graph.json --id t1 --to RUNNING --owner w1 --dry-run --json',
+    'sp task ready --graph .stackpowers/task-graph.json --json',
+    'sp task transition --graph .stackpowers/task-graph.json --id t1 --to RUNNING --owner w1 --dry-run --json',
   ],
   graph: [
-    'node bin/sp.mjs graph status --graph .stackpowers/task-graph.json --json',
-    'node bin/sp.mjs graph hold --graph .stackpowers/task-graph.json --reason "Andon freeze" --json',
+    'sp graph status --graph .stackpowers/task-graph.json --json',
+    'sp graph hold --graph .stackpowers/task-graph.json --reason "Andon freeze" --json',
   ],
   integration: [
-    'node bin/sp.mjs integration check --repo . --trunk main --endpoint merge-ready --json',
-    'node bin/sp.mjs integration check --repo . --pr 42 --trunk main --json',
+    'sp integration check --repo . --trunk main --endpoint merge-ready --json',
+    'sp integration check --repo . --pr 42 --trunk main --json',
   ],
   eval: [
-    'node bin/sp.mjs eval run --tier all --json',
-    'node bin/sp.mjs eval baseline --json',
-    'node bin/sp.mjs eval ablate-prose --json',
+    'sp eval run --tier all --json',
+    'sp eval baseline --json',
+    'sp eval ablate-prose --json',
   ],
   garden: [
-    'node bin/sp.mjs garden audit --repo . --json',
-    'node bin/sp.mjs garden audit --repo . --diff-only --json',
+    'sp garden audit --repo . --json',
+    'sp garden audit --repo . --diff-only --json',
   ],
   contract: [
-    'node bin/sp.mjs contract init --prompt "Fix CSV escaping bug" --repo . --json',
-    'node bin/sp.mjs contract init --prompt "Add search endpoint" --dry-run --json',
-    'node bin/sp.mjs contract revise --repo . --allowed-paths src/,tests/ --approved-by alice --reason "Add tests dir" --dry-run --json',
+    'sp contract init --prompt "Fix CSV escaping bug" --repo . --json',
+    'sp contract init --prompt "Add search endpoint" --dry-run --json',
+    'sp contract revise --repo . --allowed-paths src/,tests/ --approved-by alice --reason "Add tests dir" --dry-run --json',
   ],
   perf: [
-    'node bin/sp.mjs perf vet --report .stackpowers/perf-report.json --json',
+    'sp perf vet --report .stackpowers/perf-report.json --json',
   ],
   ketchup: [
-    'node bin/sp.mjs ketchup --repo . --json',
+    'sp ketchup --repo . --json',
+  ],
+  migrate: [
+    'sp migrate --check --repo . --json',
   ],
   swarm: [
-    'node bin/sp.mjs swarm doctor --repo . --json',
-    'node bin/sp.mjs swarm configure --worker opencode:xingchiapi/gpt-6.1-sol#high --explorer opencode:xingchiapi/gpt-6.1-sol#medium --reviewer codex:gpt-5.4#max --scope user --json',
-    'node bin/sp.mjs swarm explore --prompt "Map auth flow and existing tests" --paths src/,tests/ --explorer opencode:xingchiapi/gpt-6.1-sol#medium --repo . --json',
-    'node bin/sp.mjs swarm prepare --graph .stackpowers/task-graph.json --worker claude:sonnet#medium --repo . --json',
-    'node bin/sp.mjs swarm exec --graph .stackpowers/task-graph.json --task slice-1 --role worker-owner --worker claude:sonnet --repo . --json',
-    'node bin/sp.mjs swarm run --graph .stackpowers/task-graph.json --worker opencode:deepseek/r1#high --reviewer codex:gpt-5.4#max --max-concurrency 3 --stagger-ms 1000 --repo . --json',
-    'node bin/sp.mjs swarm status --graph .stackpowers/task-graph.json --board --repo .',
-    'node bin/sp.mjs swarm steer --task slice-1 --note "Export createStore instead of Store class" --repo . --json',
-    'node bin/sp.mjs swarm cancel --task slice-1 --reason "Stalled worker" --repo . --json',
-    'node bin/sp.mjs swarm recover --task slice-1 --repo . --dry-run --json',
-    'node bin/sp.mjs swarm merge --graph .stackpowers/task-graph.json --repo . --dry-run --json',
+    'sp swarm doctor --repo . --json',
+    'sp swarm configure --worker opencode:provider/model#high --explorer opencode:provider/model#medium --reviewer codex:gpt-5.4#max --scope user --json',
+    'sp swarm explore --prompt "Map auth flow and existing tests" --paths src/,tests/ --explorer opencode:provider/model#medium --repo . --json',
+    'sp swarm prepare --graph .stackpowers/task-graph.json --worker claude:sonnet#medium --repo . --json',
+    'sp swarm exec --graph .stackpowers/task-graph.json --task slice-1 --role worker-owner --worker claude:sonnet --repo . --json',
+    'sp swarm run --graph .stackpowers/task-graph.json --worker opencode:deepseek/r1#high --reviewer codex:gpt-5.4#max --max-concurrency 3 --stagger-ms 1000 --repo . --json',
+    'sp swarm status --graph .stackpowers/task-graph.json --board --repo .',
+    'sp swarm steer --task slice-1 --note "Export createStore instead of Store class" --repo . --json',
+    'sp swarm cancel --task slice-1 --reason "Stalled worker" --repo . --json',
+    'sp swarm recover --task slice-1 --repo . --dry-run --json',
+    'sp swarm merge --graph .stackpowers/task-graph.json --repo . --dry-run --json',
   ],
 };
 
@@ -349,7 +359,8 @@ function usageText() {
     '       node bin/sp.mjs --version | -v [--json]',
     '',
     'Implemented commands:',
-    '  init [--repo <dir>] [--dry-run] [--json]',
+    '  init [--repo <dir>] [--detect] [--git-hooks] [--force] [--dry-run] [--json]',
+    '  migrate --check [--repo <dir>] [--json]',
     '  doctor [--repo <dir>] [--json]',
     '  mcp [--repo <dir>] [--list-tools] [--json]',
     '  validate [--root <dir>] [--strict] [--json]',
@@ -587,15 +598,43 @@ async function main() {
         emit(res, jsonMode, [`Error: ${res.error}`]);
         return 2;
       }
+      const starterDrivers = flags.detect ? scaffoldStarterDrivers({ repoDir, dryRun }) : [];
+      const gitHooks = flags['git-hooks']
+        ? installGitHooks({ repoDir, force: Boolean(flags.force), dryRun, cliPath: path.resolve(__filename) })
+        : null;
+      const payload = {
+        ...res,
+        ...(flags.detect ? { starter_drivers: starterDrivers } : {}),
+        ...(gitHooks ? { git_hooks: gitHooks } : {}),
+        ...(gitHooks && !gitHooks.ok ? { ok: false, error: gitHooks.error } : {}),
+      };
       const spState = res.stackpowers_created ? 'created' : dryRun && !fs.existsSync(res.stackpowers_dir) ? 'would-create' : 'exists';
-      emit(res, jsonMode, [
-        `init: ready=true repo=${res.repo}${dryRun ? ' (dry-run)' : ''}`,
+      emit(payload, jsonMode, [
+        `init: ready=${payload.ok} repo=${res.repo}${dryRun ? ' (dry-run)' : ''}`,
         `  stackpowers_dir: ${res.stackpowers_dir} (${spState})`,
         `  gitignore: ${res.gitignore_status} (${res.gitignore_path})`,
         `  detected_stacks: ${res.detected_stacks.length > 0 ? res.detected_stacks.join(', ') : 'none'}${res.is_monorepo ? ' (monorepo)' : ''}`,
+        ...(starterDrivers.length > 0 ? [`  starter_drivers: ${starterDrivers.map((d) => `${d.path}(${d.status})`).join(', ')}`] : []),
+        ...(gitHooks ? [`  git_hooks: ${gitHooks.ok ? `${gitHooks.status} (${gitHooks.hook_path})` : gitHooks.error}`] : []),
         `  STACKPOWERS_CLI=${res.cli_path}`,
       ]);
-      return 0;
+      return gitHooks && !gitHooks.ok ? (gitHooks.exitCode ?? 1) : 0;
+    }
+
+    if (cmd === 'migrate') {
+      if (!flags.check) {
+        const err = { ok: false, exitCode: 2, error: 'Usage: sp migrate --check [--repo <dir>] [--json]' };
+        emit(err, jsonMode, [err.error]);
+        return 2;
+      }
+      const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'migrate') || path.resolve(process.cwd());
+      const res = checkStackpowersMigration({ repoDir });
+      emit(res, jsonMode, [
+        `migrate --check: ${res.ok ? 'CLEAN' : 'ISSUES'} (checked=${res.checked?.length ?? 0}, issues=${res.issues?.length ?? 0})`,
+        ...(res.issues || []).map((i) => `  [${i.severity}] ${i.code} ${i.file}: ${i.message}`),
+        ...(res.error ? [`Error: ${res.error}`] : []),
+      ]);
+      return res.exitCode;
     }
 
     if (cmd === 'doctor') {
