@@ -182,7 +182,8 @@ test('E06: an out-of-tree driver with the same suffix cannot replace the mapped 
 test('E06: a joined CSV argument cannot satisfy the split variant command at the gate', (t) => {
   const dir = makeTempDir('sp-csv-argv-', { t });
   copyRepoSubset(dir, ['fixtures/mini-app-csv', 'tools']);
-  const command = path.join('fixtures', 'mini-app-csv', 'verify', 'run-verify.mjs');
+  // Contracts and receipts spell driver paths with POSIX separators on every platform.
+  const command = 'fixtures/mini-app-csv/verify/run-verify.mjs';
   const spec = readJson(path.join(dir, 'fixtures/mini-app-csv/contract.json'));
   const contract = path.join(dir, 'contract.json');
   const map = path.join(dir, 'map.json');

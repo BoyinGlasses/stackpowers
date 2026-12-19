@@ -77,12 +77,18 @@ function interpretChildResult(res) {
   return { verdict: 'PASS', exitCode: 0, status, parsedJson, detail: null };
 }
 
+// Receipts record driver paths with POSIX separators so their command matches
+// the contract driver on Windows, where "\" and "/" name the same path.
+function posixDriverPath(p) {
+  return process.platform === 'win32' ? p.replace(/\\/g, '/') : p;
+}
+
 function featureDriver(feat) {
   if (typeof feat?.driver?.command === 'string' && feat.driver.command.trim()) {
     const { args = [] } = feat.driver;
     if (!Array.isArray(args) || args.some((arg) => typeof arg !== 'string' || arg.includes('\0'))) return null;
     return {
-      driverPath: path.normalize(feat.driver.command.trim()),
+      driverPath: posixDriverPath(path.normalize(feat.driver.command.trim())),
       runtime: feat.driver.runtime || null,
       extraArgs: args,
     };
@@ -92,7 +98,7 @@ function featureDriver(feat) {
   const match = /^(?:(node|python|go run|sh|pwsh)\s+)?([\w./\\:-]+\.(?:mjs|js|cjs|py|go|sh|ps1))((?:\s+[\w./\\:=+-]+)*)$/.exec(recipe);
   if (!match) return null;
   return {
-    driverPath: path.normalize(match[2]),
+    driverPath: posixDriverPath(path.normalize(match[2])),
     runtime: match[1] === 'go run' ? 'go' : match[1] || null,
     extraArgs: match[3].trim().split(/\s+/).filter(Boolean),
   };
@@ -287,7 +293,7 @@ function prepareVerifierExecution({
   }
   const effectiveDriverArg = hasVerifySpec
     ? verifySpec.command.trim()
-    : (typeof driverPath === 'string' && driverPath.trim() ? driverPath.trim() : null) ||
+    : (typeof driverPath === 'string' && driverPath.trim() ? posixDriverPath(driverPath.trim()) : null) ||
       mapSpec?.driverPath ||
       null;
   const effectiveRuntime = hasVerifySpec ? 'verify-spec' : runtime || mapSpec?.runtime || null;
