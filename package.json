@@ -4,6 +4,12 @@
   "description": "Adaptive, verification-first agentic engineering plugin framework",
   "type": "module",
   "main": ".opencode/plugins/stackpowers.js",
+  "exports": {
+    ".": "./index.js",
+    "./opencode": "./.opencode/plugins/stackpowers.js",
+    "./schemas/*": "./schemas/*",
+    "./package.json": "./package.json"
+  },
   "bin": {
     "sp": "./bin/sp.mjs"
   },

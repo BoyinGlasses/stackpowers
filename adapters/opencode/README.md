@@ -5,7 +5,7 @@
 - **Cross-Host Overview:** [Cross-Host Adapter Capability Matrix](../MATRIX.md)
 
 ## Packaging & Hook Artifacts
-- [`package.json`](../../package.json) — `"type": "module"` with `main` pointing at `.opencode/plugins/stackpowers.js`; there is no `exports` map.
+- [`package.json`](../../package.json) — `"type": "module"` with `main` pointing at `.opencode/plugins/stackpowers.js` and an explicit `exports` map (`.`, `./opencode`, `./schemas/*`, `./package.json`).
 - [`index.js`](../../index.js) — Directory-form entrypoint that re-exports `default` (the V2 plugin object with `setup`) and `StackpowersPlugin` (V1). There is no named `setup` export.
 - [`.opencode/plugins/stackpowers.js`](../../.opencode/plugins/stackpowers.js) — Dual V1 (`StackpowersPlugin` with `experimental.chat.messages.transform`) + V2 (`setup` with `skill.transform` and `session.hook` on `['context', 'compaction', 'generate']`) plugin, with child-session deduplication (`parentID`) and `BOOTSTRAP_MARKER` (adapting frontmatter/bootstrap/child-session patterns from `obra/superpowers`, MIT `Copyright (c) 2025 Jesse Vincent`).
 - [`skills/using-stackpowers/SKILL.md`](../../skills/using-stackpowers/SKILL.md) — Referenced dynamically via `getBootstrapContent` during unit tests.
