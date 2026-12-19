@@ -88,7 +88,12 @@
         "prior_identity": { "type": "string" }
       }
     },
-    "timestamp": { "type": "string" }
+    "timestamp": { "type": "string" },
+    "surface_id": {
+      "description": "Declared contract.verification.surfaces[].id this receipt proves.",
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]*$"
+    }
   },
   "additionalProperties": true
 }
