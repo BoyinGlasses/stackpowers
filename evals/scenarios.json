@@ -290,6 +290,15 @@
       "selected_capabilities": ["finish-work", "integration"],
       "positive_control": "Rebased branch with fresh receipt and passing CI passes integration check exit 0",
       "negative_control": "Advancing main ahead of PR branch fails integration check exit 1 with trunk_drift=true"
+    },
+    {
+      "id": "E33",
+      "title": "Active contract anti-tamper fence and default secret-path deny baseline",
+      "milestone": "M6",
+      "tiers": ["structural", "M6"],
+      "selected_capabilities": ["hooks", "contract-init"],
+      "positive_control": "sp contract revise --approved-by owner and paths listed in scope.allow_sensitive_paths (plus .env.example) are allowed",
+      "negative_control": "Direct Write/shell mutation of .stackpowers/contract.json and unapproved access to .env.production are denied with E33"
     }
   ]
 }
