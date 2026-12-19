@@ -9,6 +9,7 @@ import {
   loadTaskGraphSafe,
   findLatestReceiptPath,
 } from '../tools/lib/contract-root.mjs';
+import { appendTraceEvent } from '../tools/lib/trace-ledger.mjs';
 
 export { findContractRepoRoot, findLatestReceiptPath };
 
@@ -1747,8 +1748,19 @@ export function formatAllowVerdict(host, eventName) {
   return {};
 }
 
-function formatHookVerdict({ host, eventName, mode, reason }) {
+function formatHookVerdict({ host, eventName, mode, reason, repoRoot = null, contract = null }) {
   if (!reason) return formatAllowVerdict(host, eventName);
+  if (repoRoot) {
+    const codeMatch = String(reason).match(/\b(E\d{2}(?:_[A-Z_]+)?)\b/);
+    appendTraceEvent(repoRoot, {
+      host: host || 'hook',
+      event_type: `hook_${eventName || 'event'}`,
+      decision: mode === 'warn' ? 'warn' : 'deny',
+      reason_code: codeMatch ? codeMatch[1] : null,
+      contract_id: contract?.id || null,
+      contract_rev: Number.isInteger(contract?.revision) ? contract.revision : null,
+    });
+  }
   if (mode === 'warn') {
     const warnMsg = `[Stackpowers Gate Warning] ${reason}`;
     if (host === 'opencode') {

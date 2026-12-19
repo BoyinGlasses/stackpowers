@@ -9,6 +9,7 @@ import { evaluateGate, evaluateGateReceipts, loadReceiptSet } from './gate.mjs';
 import { reconcileCheckpoint, saveCheckpoint } from './checkpoint.mjs';
 import { findContractRepoRoot, findLatestReceiptPath } from './contract-root.mjs';
 import { isReadOnlyContract, resolveAuthority } from './authority.mjs';
+import { appendTraceEvent } from './trace-ledger.mjs';
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const DEFAULT_CLI_PATH = path.resolve(PLUGIN_ROOT, 'bin', 'sp.mjs');
@@ -759,7 +760,18 @@ export async function handleMcpRequest(msg, ctx = {}) {
     const argErr = validateToolArgs(tool, args);
     if (argErr) return rpcError(id, -32602, `Invalid params: ${argErr}`);
     try {
+      const started = Date.now();
       const { payload, isError } = await TOOL_HANDLERS[params.name](args, ctx);
+      const targetRepo = args.repo || ctx.defaultRepo || null;
+      if (targetRepo) {
+        appendTraceEvent(targetRepo, {
+          host: 'mcp',
+          event_type: 'mcp_tool',
+          decision: isError ? 'FAIL' : 'PASS',
+          reason_code: params.name,
+          duration_ms: Date.now() - started,
+        });
+      }
       return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }], isError: Boolean(isError) } };
     } catch (err) {
       return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: err?.message || String(err) }, null, 2) }], isError: true } };

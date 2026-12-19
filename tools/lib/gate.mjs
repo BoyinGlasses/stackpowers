@@ -21,6 +21,7 @@ import {
   resolveGitWorktreeRoot,
 } from './diff-core.mjs';
 import { declaredSurfaces, surfaceContract } from './verifier-runner.mjs';
+import { appendTraceEvent } from './trace-ledger.mjs';
 
 export function detectTestWeakening(diffText = '', { repoDir = null, headRef = null } = {}) {
   return detectSurfaceWeakening(diffText, { repoDir, headRef });
@@ -709,6 +710,15 @@ export function evaluateGate({
   }
 
   if (scopeViolations.length > 0) {
+    if (repoDir) {
+      appendTraceEvent(repoDir, {
+        event_type: 'gate_evaluate',
+        decision: 'deny',
+        reason_code: scopeViolations[0]?.code || 'E09',
+        contract_id: contract.id || null,
+        contract_rev: Number.isInteger(contract.revision) ? contract.revision : null,
+      });
+    }
     return {
       verdict: 'FAIL',
       exitCode: 1,
@@ -718,9 +728,27 @@ export function evaluateGate({
   }
 
   if (lock) {
+    if (repoDir) {
+      appendTraceEvent(repoDir, {
+        event_type: 'gate_evaluate',
+        decision: 'block',
+        reason_code: lock.code || 'E03',
+        contract_id: contract.id || null,
+        contract_rev: Number.isInteger(contract.revision) ? contract.revision : null,
+      });
+    }
     return { verdict: 'BLOCKED', exitCode: 2, action_required: premise.action_required, violations: [lock] };
   }
 
+  if (repoDir) {
+    appendTraceEvent(repoDir, {
+      event_type: 'gate_evaluate',
+      decision: 'PASS',
+      contract_id: contract.id || null,
+      contract_rev: Number.isInteger(contract.revision) ? contract.revision : null,
+      head_sha: receipt.artifact?.kind === 'git-commit' ? receipt.artifact.identity : null,
+    });
+  }
   return {
     verdict: 'PASS',
     exitCode: 0,
