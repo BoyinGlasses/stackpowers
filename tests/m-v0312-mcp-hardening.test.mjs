@@ -164,6 +164,40 @@ test('sp_verify_run: command-form contract drivers run and bind the declared com
   assert.ok(fs.existsSync(path.join(repoDir, 'src', 'app.mjs')));
 });
 
+test('sp_verify_run: driver flag allowlist rejects inline eval, loader, require, and URI specifiers', async (t) => {
+  const { repoDir, contractPath } = initRepo(t);
+  const baseContract = JSON.parse(fs.readFileSync(contractPath, 'utf8'));
+  const server = startServer(t);
+  const marker = path.join(repoDir, 'pwned.txt');
+
+  const evilDrivers = [
+    'node --import=data:text/javascript,console.log%281%29 dummy.mjs',
+    'node --import ./evil.mjs d.mjs',
+    'node -pe 0',
+    'node -r ./evil.cjs dummy.mjs',
+    'node --require ./evil.cjs dummy.mjs',
+    'node --loader ./evil.mjs dummy.mjs',
+    'node --experimental-loader ./evil.mjs dummy.mjs',
+    'node --env-file .env dummy.mjs',
+    'node --input-type=module dummy.mjs',
+    'node data:text/javascript,0',
+    'node file:///etc/passwd',
+    'python3 -mhttp.server',
+    'python3 -m http.server',
+    'python -c print',
+    'go run -exec=sh foo.go',
+    'go run -exec sh foo.go',
+  ];
+
+  for (const driver of evilDrivers) {
+    writeJson(contractPath, { ...baseContract, verification: { strategy: 'real-driver', driver } });
+    const res = await server.call('sp_verify_run', { repo_dir: repoDir });
+    assert.equal(res.isError, true, `${driver}: ${JSON.stringify(res.payload)}`);
+    assert.equal(res.payload.code, 'E06_UNRESOLVED_DRIVER', `${driver}: ${JSON.stringify(res.payload)}`);
+  }
+  assert.equal(fs.existsSync(marker), false);
+});
+
 test('E15: read-only active contract denies sp_init and sp_verify_run writes', async (t) => {
   const { repoDir } = initRepo(t, { contract: { endpoint: 'review', authority: 'read-only' } });
   const gitignoreBefore = fs.readFileSync(path.join(repoDir, '.gitignore'), 'utf8');
