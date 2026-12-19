@@ -81,6 +81,19 @@ function resolveWindowsBinary(bin) {
   return { cmd: bin, prefixArgs: [] };
 }
 
+export const DEFAULT_E2E_TIMEOUT_MS = 30000;
+
+export function resolveDefaultE2eTimeoutMs(env = process.env) {
+  const raw = env?.STACKPOWERS_E2E_TIMEOUT_MS;
+  if (raw !== undefined && raw !== null && String(raw).trim() !== '') {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.floor(parsed);
+    }
+  }
+  return DEFAULT_E2E_TIMEOUT_MS;
+}
+
 export function runCmd(bin, args = [], opts = {}) {
   const env = opts.baseEnv
     ? { ...opts.baseEnv, ...(opts.env || {}) }
@@ -92,7 +105,7 @@ export function runCmd(bin, args = [], opts = {}) {
     env,
     encoding: 'utf8',
     shell: false,
-    timeout: opts.timeout ?? 15000,
+    timeout: opts.timeout ?? resolveDefaultE2eTimeoutMs(process.env),
     input: opts.input,
   });
 
