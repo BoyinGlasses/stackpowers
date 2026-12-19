@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { buildTestArgs, INCLUDE_WITHOUT_HOST_BIN_PATTERN, SKIP_HOST_BIN_PATTERN } from '../tools/run-ci-tests.mjs';
+import { buildTestArgs, buildTestEnv, SKIP_HOST_BIN_PATTERN } from '../tools/run-ci-tests.mjs';
 
 const SP_BIN = path.resolve('bin/sp.mjs');
 
@@ -115,10 +115,11 @@ test('ci.yml covers Node 20 & 22 across Ubuntu/Windows/macOS plus pack-smoke and
   assert.match(ci, /tools\/run-ci-tests\.mjs --suite e2e/);
   assert.match(ci, /tools\/run-ci-tests\.mjs --suite tier5/);
 
-  const args20Old = buildTestArgs('tier5', { nodeVersion: '20.11.0' });
-  assert.ok(args20Old.some((a) => a === `--test-name-pattern=${INCLUDE_WITHOUT_HOST_BIN_PATTERN}`));
-  const args20 = buildTestArgs('tier5', { nodeVersion: '20.18.0' });
-  assert.ok(args20.some((a) => a === `--test-skip-pattern=${SKIP_HOST_BIN_PATTERN}`));
+  const args20 = buildTestArgs('tier5', { nodeVersion: '20.20.2' });
+  assert.equal(args20.some((a) => a.startsWith('--test-skip-pattern')), false);
+  assert.equal(args20.some((a) => a.startsWith('--test-name-pattern')), false);
+  assert.equal(buildTestEnv(true).SP_CI_SKIP_HOST_BIN, '1');
+  assert.equal(buildTestEnv(false).SP_CI_SKIP_HOST_BIN, undefined);
   const args22 = buildTestArgs('tier5', { nodeVersion: '22.12.0' });
   assert.ok(args22.some((a) => a === `--test-skip-pattern=${SKIP_HOST_BIN_PATTERN}`));
   assert.equal(fs.existsSync('SECURITY.md'), true);
