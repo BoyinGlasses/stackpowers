@@ -2380,7 +2380,7 @@ async function main() {
     return 2;
   } catch (err) {
     if (err instanceof ReportedUsageError) return 2;
-    emit({ ok: false, error: err.message }, jsonMode, [`Error: ${err.message}`]);
+    emit({ ok: false, exitCode: 2, error: err.message }, jsonMode, [`Error: ${err.message}`]);
     return 2;
   }
 }
