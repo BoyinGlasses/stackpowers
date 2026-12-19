@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { isMergeAuthorized } from './authority.mjs';
+import { findContractRepoRoot } from './contract-root.mjs';
 import { checkFreshness, resolveGitHead, validateReceipt } from './evidence.mjs';
 
 // Keep receipt discovery identical to hooks/gate-hook.mjs.
@@ -103,14 +104,22 @@ export function generateKetchupBrief({
   outPath = null,
   dryRun = false,
 } = {}) {
-  const absRepo = path.resolve(repoDir || process.cwd());
-  if (!fs.existsSync(absRepo) || !fs.statSync(absRepo).isDirectory()) {
+  const startDir = path.resolve(repoDir || process.cwd());
+  if (!fs.existsSync(startDir) || !fs.statSync(startDir).isDirectory()) {
     return {
       ok: false,
       exitCode: 2,
-      error: `Repository directory does not exist: ${repoDir || absRepo}`,
+      error: `Repository directory does not exist: ${repoDir || startDir}`,
     };
   }
+  // Find the contract from a subdirectory or a linked worktree, like the gate hook.
+  let contractRoot = null;
+  try {
+    contractRoot = findContractRepoRoot(startDir);
+  } catch {
+    // malformed .git metadata: fall back to the given directory
+  }
+  const absRepo = contractRoot || startDir;
 
   const spDir = path.join(absRepo, '.stackpowers');
   const resolvedContractPath = contractPath ? path.resolve(absRepo, contractPath) : path.join(spDir, 'contract.json');
