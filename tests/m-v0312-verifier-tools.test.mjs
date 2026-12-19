@@ -8,7 +8,7 @@ import { evaluateGate } from '../tools/lib/gate.mjs';
 import { checkStatechartPreservation } from '../tools/lib/statechart-check.mjs';
 import { generateKetchupBrief } from '../tools/lib/ketchup.mjs';
 import { computeFileSha256, createReceipt } from '../tools/lib/evidence.mjs';
-import { buildContractFixture, makeTempDir, makeTempGitRepo, runSp, writeJson } from './e2e/_helpers.mjs';
+import { buildContractFixture, makeTempDir, makeTempGitRepo, runSp, seedGateVerifier, writeJson } from './e2e/_helpers.mjs';
 
 function git(dir, args) {
   return execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -231,22 +231,25 @@ test('v0.3.12-F7: ketchup discovers evidence receipts from a subdirectory and a 
     fs.mkdirSync(path.join(dir, 'src', 'nested'), { recursive: true });
     fs.writeFileSync(path.join(dir, 'src', 'nested', 'a.mjs'), 'export {};\n', 'utf8');
     fs.writeFileSync(path.join(dir, '.gitignore'), '.stackpowers/\n', 'utf8');
+    seedGateVerifier(dir);
   }, { t });
   const contract = buildContractFixture();
   writeJson(path.join(repo, '.stackpowers', 'contract.json'), contract);
+  fs.writeFileSync(path.join(repo, '.stackpowers', 'verify.log'), 'PASS\n', 'utf8');
   const receipt = createReceipt({
     contractId: contract.id,
     contractRevision: contract.revision,
     artifactKind: 'git-commit',
     repoDir: repo,
     verifierId: 'run-verify.mjs',
+    verifierPath: 'verify/run-verify.mjs',
     scenario: 'driver-verification',
     properties: ['driver-exit-status'],
     command: 'node verify/run-verify.mjs',
     exitStatus: 0,
     expected: 'PASS',
     observed: 'PASS',
-    artifacts: [],
+    artifacts: ['.stackpowers/verify.log'],
     verdict: 'PASS',
     actor: 'verifier-runner',
   });
@@ -257,6 +260,8 @@ test('v0.3.12-F7: ketchup discovers evidence receipts from a subdirectory and a 
   const fromSub = generateKetchupBrief({ repoDir: path.join(repo, 'src', 'nested') });
   assert.equal(fromSub.ok, true, JSON.stringify(fromSub));
   assert.equal(fromSub.receipt_path, '.stackpowers/evidence.json');
+  assert.equal(fromSub.verdict, 'PASS', JSON.stringify(fromSub.receipt_issues));
+  assert.equal(fromSub.receipt_fresh, true);
 
   const wt = path.join(makeTempDir('sp-v0312-wt-', { t }), 'wt');
   git(repo, ['worktree', 'add', '-q', '-b', 'feature-wt', wt]);
@@ -266,6 +271,8 @@ test('v0.3.12-F7: ketchup discovers evidence receipts from a subdirectory and a 
   const fromWorktree = generateKetchupBrief({ repoDir: path.join(wt, 'src', 'nested') });
   assert.equal(fromWorktree.ok, true, JSON.stringify(fromWorktree));
   assert.equal(fromWorktree.receipt_path, '.stackpowers/evidence.json');
+  assert.equal(fromWorktree.verdict, 'PASS', JSON.stringify(fromWorktree.receipt_issues));
+  assert.equal(fromWorktree.receipt_fresh, true);
 
   // Negative control: an unrelated directory without a contract finds no receipt.
   const stray = makeTempDir('sp-v0312-stray-', { t });
@@ -305,6 +312,12 @@ test('v0.3.12-F8: command-form "node --test" drivers bind the script digest and 
   assert.equal(cliReceipt.command, driver);
   const cliGate = gate(contract, cliReceipt, repo);
   assert.equal(cliGate.verdict, 'PASS', JSON.stringify(cliGate.violations));
+
+  // Direct programmatic preArgs path also binds the script digest and passes the gate.
+  const viaPreArgs = runVerifier({ repoDir: repo, contract, driverPath: 'tests/unit.test.mjs', runtime: 'node', preArgs: ['--test'] });
+  assert.equal(viaPreArgs.verdict, 'PASS', JSON.stringify(viaPreArgs));
+  assert.equal(viaPreArgs.receipt.command, driver);
+  assert.equal(gate(contract, viaPreArgs.receipt, repo).verdict, 'PASS');
 
   // Negative control: editing the test script after the run makes the receipt stale (E07).
   fs.appendFileSync(path.join(repo, 'tests', 'unit.test.mjs'), "test('more', () => {});\n", 'utf8');
