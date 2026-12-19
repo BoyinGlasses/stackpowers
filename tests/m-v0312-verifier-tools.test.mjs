@@ -274,6 +274,49 @@ test('v0.3.12-F7: ketchup discovers evidence receipts from a subdirectory and a 
   assert.equal(fromWorktree.verdict, 'PASS', JSON.stringify(fromWorktree.receipt_issues));
   assert.equal(fromWorktree.receipt_fresh, true);
 
+  // Linked worktree with a NEW commit must use the worktree's own HEAD and receipt, not the main checkout's.
+  const mainHead = git(repo, ['rev-parse', 'HEAD']);
+  fs.writeFileSync(path.join(wt, 'src', 'nested', 'a.mjs'), 'export const wt = 2;\n', 'utf8');
+  git(wt, ['add', 'src/nested/a.mjs']);
+  git(wt, ['commit', '-q', '-m', 'feat: worktree commit']);
+  const wtHead = git(wt, ['rev-parse', 'HEAD']);
+  assert.notEqual(wtHead, mainHead);
+
+  // Before creating a worktree receipt, main's inherited receipt is STALE against the worktree's new HEAD.
+  const wtStale = generateKetchupBrief({ repoDir: path.join(wt, 'src', 'nested') });
+  assert.equal(wtStale.ok, true, JSON.stringify(wtStale));
+  assert.equal(wtStale.head_sha, wtHead);
+  assert.equal(wtStale.verdict, 'STALE', JSON.stringify(wtStale));
+  assert.equal(wtStale.receipt_fresh, false);
+
+  // Once the worktree writes its own receipt for wtHead, ketchup prefers the worktree receipt over main's.
+  fs.mkdirSync(path.join(wt, '.stackpowers'), { recursive: true });
+  fs.writeFileSync(path.join(wt, '.stackpowers', 'verify.log'), 'PASS\n', 'utf8');
+  const wtReceipt = createReceipt({
+    contractId: contract.id,
+    contractRevision: contract.revision,
+    artifactKind: 'git-commit',
+    repoDir: wt,
+    verifierId: 'run-verify.mjs',
+    verifierPath: 'verify/run-verify.mjs',
+    scenario: 'driver-verification',
+    properties: ['driver-exit-status'],
+    command: 'node verify/run-verify.mjs',
+    exitStatus: 0,
+    expected: 'PASS',
+    observed: 'PASS',
+    artifacts: ['.stackpowers/verify.log'],
+    verdict: 'PASS',
+    actor: 'verifier-runner',
+  });
+  writeJson(path.join(wt, '.stackpowers', 'receipt.json'), wtReceipt);
+  const wtFresh = generateKetchupBrief({ repoDir: path.join(wt, 'src', 'nested') });
+  assert.equal(wtFresh.ok, true, JSON.stringify(wtFresh));
+  assert.equal(wtFresh.head_sha, wtHead);
+  assert.equal(wtFresh.receipt_path, '.stackpowers/receipt.json');
+  assert.equal(wtFresh.verdict, 'PASS', JSON.stringify(wtFresh.receipt_issues));
+  assert.equal(wtFresh.receipt_fresh, true);
+
   // Negative control: an unrelated directory without a contract finds no receipt.
   const stray = makeTempDir('sp-v0312-stray-', { t });
   const none = generateKetchupBrief({ repoDir: stray });
