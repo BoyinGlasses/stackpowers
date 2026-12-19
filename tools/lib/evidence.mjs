@@ -187,6 +187,8 @@ export function isIgnorableUntrackedStateLine(porcelainLine, repoDir = null) {
   }
   // swarm-runner writes this one ledger in the integration repo, not the worker.
   if (rel === '.stackpowers/runs/dispatch-ledger.jsonl') return true;
+  // trace-ledger appends to per-run trace.jsonl under .stackpowers/runs/<run>/.
+  if (/^\.stackpowers\/runs\/[A-Za-z0-9._-]+\/trace\.jsonl$/.test(rel)) return true;
   return false;
 }
 
