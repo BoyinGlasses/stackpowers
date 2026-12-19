@@ -125,11 +125,12 @@ function splitNodeCommand(tokens) {
 // Command-form drivers ("node --test tests/x.test.mjs") arrive as a verifySpec
 // or, with no other driver source, as the contract's verification.driver.
 function commandFormDriver({ verifySpec, driverPath, featureMap, featureMapPath, contract }) {
+  if (featureMap !== null || featureMapPath) return null;
   if (verifySpec && typeof verifySpec === 'object' && typeof verifySpec.command === 'string' && verifySpec.command.trim()) {
     const args = Array.isArray(verifySpec.args) ? verifySpec.args.map(String) : [];
     return splitNodeCommand([verifySpec.command.trim(), ...args]);
   }
-  if (driverPath || featureMap !== null || featureMapPath) return null;
+  if (driverPath) return null;
   const declared = contract?.verification?.driver;
   if (typeof declared !== 'string' || /["'`$;&|<>()\0]/.test(declared)) return null;
   return splitNodeCommand(declared.trim().split(/\s+/));
@@ -260,6 +261,7 @@ function prepareVerifierExecution({
   driverPath = null,
   verifySpec = null,
   runtime = null,
+  preArgs: inputPreArgs = [],
   driverArgs = [],
   doctorPath = null,
   cleanupPath = null,
@@ -293,7 +295,7 @@ function prepareVerifierExecution({
   }
 
   const baseResolveDir = resolvedRepo || process.cwd();
-  let preArgs = [];
+  let preArgs = Array.isArray(inputPreArgs) ? inputPreArgs.map(String) : [];
   const commandForm = commandFormDriver({ verifySpec, driverPath, featureMap, featureMapPath, contract });
   const commandScript = commandForm && resolvePathAgainst(baseResolveDir, commandForm.script);
   if (commandScript && (!runtime || runtime === 'node') && fs.existsSync(commandScript) && fs.statSync(commandScript).isFile()) {
@@ -301,7 +303,7 @@ function prepareVerifierExecution({
     verifySpec = null;
     driverPath = commandForm.script;
     runtime = 'node';
-    preArgs = commandForm.preArgs;
+    preArgs = [...commandForm.preArgs, ...preArgs];
     driverArgs = [...commandForm.args, ...(Array.isArray(driverArgs) ? driverArgs : [])];
   }
   const hasVerifySpec = Boolean(verifySpec && typeof verifySpec === 'object' && typeof verifySpec.command === 'string' && verifySpec.command.trim());
@@ -320,7 +322,7 @@ function prepareVerifierExecution({
     const mapped = resolvePathAgainst(mapRoot, mapSpec?.driverPath);
     const matchesDriver = !explicit || normalizePathKey(explicit) === normalizePathKey(mapped);
     if (!mapSpec || new Set(featureIds).size !== features.length || new Set(specs.map((s) => JSON.stringify(s))).size !== 1 ||
-        hasVerifySpec || !matchesDriver || (runtime && mapSpec.runtime && runtime !== mapSpec.runtime) || driverArgs?.length) {
+        hasVerifySpec || !matchesDriver || (runtime && mapSpec.runtime && runtime !== mapSpec.runtime) || preArgs.length || driverArgs?.length) {
       return {
         earlyReturn: {
           ok: false,
