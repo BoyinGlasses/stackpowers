@@ -14,7 +14,11 @@ const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 const DEFAULT_CLI_PATH = path.resolve(PLUGIN_ROOT, 'bin', 'sp.mjs');
 const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(['2024-11-05', '2025-03-26', '2025-06-18']);
-const MAX_CONTENT_LENGTH = 10 * 1024 * 1024;
+// One JSON-RPC message may not exceed 4 MiB; pending input stays bounded so a
+// peer that never terminates a frame cannot grow the buffer until OOM.
+const MAX_FRAME_BYTES = 4 * 1024 * 1024;
+const MAX_HEADER_BYTES = 8 * 1024;
+const FRAME_TOO_LARGE = { code: -32600, message: `Invalid Request: frame exceeds ${MAX_FRAME_BYTES}-byte limit` };
 const SERVER_VERSION = (() => {
   try {
     const v = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, 'package.json'), 'utf8')).version;
@@ -518,22 +522,36 @@ function extractFrames(inputBuf) {
 
       const match = buf.subarray(0, headerEnd).toString('utf8').match(/^content-length\s*:\s*(\d+)\s*$/im);
       const len = match ? Number.parseInt(match[1], 10) : -1;
-      if (!match || !Number.isFinite(len) || len < 0 || len > MAX_CONTENT_LENGTH) {
+      if (!match || !Number.isFinite(len) || len < 0) {
         buf = buf.subarray(headerEnd + sepLen);
         frames.push({ raw: null, framing: 'content-length', parseError: 'Invalid Content-Length header' });
         continue;
       }
       const bodyStart = headerEnd + sepLen;
+      if (len > MAX_FRAME_BYTES) {
+        // Reject without buffering: discard the declared body as it streams in.
+        frames.push({ raw: null, framing: 'content-length', error: FRAME_TOO_LARGE });
+        const available = buf.length - bodyStart;
+        if (available >= len) {
+          buf = buf.subarray(bodyStart + len);
+          continue;
+        }
+        return { frames, remaining: Buffer.alloc(0), skipBytes: len - available };
+      }
       if (buf.length < bodyStart + len) break;
       frames.push({ raw: buf.subarray(bodyStart, bodyStart + len).toString('utf8'), framing: 'content-length' });
       buf = buf.subarray(bodyStart + len);
       continue;
     }
     buf = buf.subarray(nlIdx + 1);
+    if (nlIdx > MAX_FRAME_BYTES) {
+      frames.push({ raw: null, framing: 'ndjson', error: FRAME_TOO_LARGE });
+      continue;
+    }
     const trimmed = firstLine.trim();
     if (trimmed) frames.push({ raw: trimmed, framing: 'ndjson' });
   }
-  return { frames, remaining: buf };
+  return { frames, remaining: buf, skipBytes: 0 };
 }
 
 function formatFrame(payload, framing) {
@@ -552,6 +570,7 @@ export function startMcpServer({ defaultRepoDir = process.cwd(), stdin = process
   };
   const enqueue = (frame) => {
     queue = queue.then(async () => {
+      if (frame.error) return writeSafe(rpcError(null, frame.error.code, frame.error.message), frame.framing);
       if (frame.parseError) return writeSafe(rpcError(null, -32700, `Parse error: ${frame.parseError}`), frame.framing);
       let msg;
       try { msg = JSON.parse(frame.raw); } catch (err) {
@@ -568,11 +587,38 @@ export function startMcpServer({ defaultRepoDir = process.cwd(), stdin = process
     const onOutErr = () => {};
     stdout.on?.('error', onOutErr);
 
+    let skipBytes = 0; // body bytes of a rejected Content-Length frame still to discard
+    let skipLine = false; // rest of a rejected NDJSON line still to discard
     stdin.on('data', (chunk) => {
-      buffer = Buffer.concat([buffer, Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8')]);
-      const { frames, remaining } = extractFrames(buffer);
-      buffer = remaining;
-      for (const frame of frames) enqueue(frame);
+      let piece = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+      while (piece.length > 0) {
+        if (skipBytes > 0) {
+          const n = Math.min(skipBytes, piece.length);
+          skipBytes -= n;
+          piece = piece.subarray(n);
+          continue;
+        }
+        if (skipLine) {
+          const nl = piece.indexOf(0x0a);
+          if (nl === -1) return;
+          skipLine = false;
+          piece = piece.subarray(nl + 1);
+          continue;
+        }
+        // Append at most one frame's worth, so concat never exceeds the cap.
+        const take = piece.subarray(0, MAX_FRAME_BYTES + MAX_HEADER_BYTES - buffer.length);
+        piece = piece.subarray(take.length);
+        const extracted = extractFrames(Buffer.concat([buffer, take]));
+        buffer = extracted.remaining;
+        skipBytes = extracted.skipBytes;
+        for (const frame of extracted.frames) enqueue(frame);
+        const headed = /^content-(?:length|type)\s*:/i.test(buffer.subarray(0, 32).toString('utf8'));
+        if (buffer.length > (headed ? MAX_FRAME_BYTES + MAX_HEADER_BYTES - 1 : MAX_FRAME_BYTES)) {
+          enqueue({ raw: null, framing: headed ? 'content-length' : 'ndjson', error: FRAME_TOO_LARGE });
+          buffer = Buffer.alloc(0);
+          skipLine = !headed;
+        }
+      }
     });
     stdin.on('end', () => {
       const tail = buffer.toString('utf8').trim();
