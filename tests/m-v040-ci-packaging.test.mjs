@@ -9,8 +9,10 @@ import { buildTestArgs, INCLUDE_WITHOUT_HOST_BIN_PATTERN, SKIP_HOST_BIN_PATTERN 
 const SP_BIN = path.resolve('bin/sp.mjs');
 
 test('npm pack tarball stays under 550 KB and excludes assets/banner.png while keeping assets/icon.png', () => {
-  const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const raw = execFileSync(npmCmd, ['pack', '--dry-run', '--json'], { encoding: 'utf8', shell: process.platform === 'win32' });
+  const npmCli = path.join(path.dirname(process.execPath), process.platform === 'win32' ? 'node_modules/npm/bin/npm-cli.js' : '../lib/node_modules/npm/bin/npm-cli.js');
+  const raw = fs.existsSync(npmCli)
+    ? execFileSync(process.execPath, [npmCli, 'pack', '--dry-run', '--json'], { encoding: 'utf8' })
+    : execFileSync('npm', ['pack', '--dry-run', '--json'], { encoding: 'utf8' });
   const parsed = JSON.parse(raw);
   const info = Array.isArray(parsed) ? parsed[0] : Object.values(parsed)[0];
   assert.ok(info && typeof info.size === 'number', raw);
@@ -79,6 +81,27 @@ test('sp migrate --check reports clean on current state and flags legacy/unknown
 
   const badUsage = spawnSync(process.execPath, [SP_BIN, 'migrate', '--json'], { encoding: 'utf8' });
   assert.equal(badUsage.status, 2);
+
+  // Real checkpoint from `sp checkpoint save` + valid task-graph.json pass migrate --check cleanly!
+  const realRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-v040-mig-real-'));
+  t.after(() => fs.rmSync(realRepo, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(realRepo, '.stackpowers'), { recursive: true });
+  execFileSync('git', ['init', '-b', 'main'], { cwd: realRepo, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: realRepo, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: realRepo, stdio: 'pipe' });
+  fs.writeFileSync(path.join(realRepo, 'a.txt'), 'hi\n', 'utf8');
+  execFileSync('git', ['add', '.'], { cwd: realRepo, stdio: 'pipe' });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: realRepo, stdio: 'pipe' });
+  const baseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: realRepo, encoding: 'utf8' }).trim();
+  fs.writeFileSync(path.join(realRepo, '.stackpowers', 'contract.json'), JSON.stringify({
+    id: 'real-mig', revision: 1, base_sha: baseSha, intent: 'x', goal: 'x',
+    non_goals: ['n'], invariants: ['i'], acceptance: ['a'], verification: { strategy: 'driver', driver: 'a.txt' },
+    budget: { max_retries: 1 }, endpoint: 'implement-and-verify', authority: { allow_write: true },
+  }), 'utf8');
+  const ck = spawnSync(process.execPath, [SP_BIN, 'checkpoint', 'save', '--repo', realRepo, '--contract', path.join(realRepo, '.stackpowers', 'contract.json'), '--json'], { encoding: 'utf8' });
+  assert.equal(ck.status, 0, ck.stdout + ck.stderr);
+  const realCheck = spawnSync(process.execPath, [SP_BIN, 'migrate', '--check', '--repo', realRepo, '--json'], { encoding: 'utf8' });
+  assert.equal(realCheck.status, 0, realCheck.stdout + realCheck.stderr);
 });
 
 test('ci.yml covers Node 20 & 22 across Ubuntu/Windows/macOS plus pack-smoke and Node 20 runner flags', () => {
