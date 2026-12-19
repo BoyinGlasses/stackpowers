@@ -1750,7 +1750,7 @@ export function formatAllowVerdict(host, eventName) {
 
 function formatHookVerdict({ host, eventName, mode, reason, repoRoot = null, contract = null }) {
   if (!reason) return formatAllowVerdict(host, eventName);
-  if (repoRoot) {
+  if (repoRoot && !(contract && isReadOnlyContract(contract))) {
     const codeMatch = String(reason).match(/\b(E\d{2}(?:_[A-Z_]+)?)\b/);
     appendTraceEvent(repoRoot, {
       host: host || 'hook',

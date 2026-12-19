@@ -710,7 +710,7 @@ export function evaluateGate({
   }
 
   if (scopeViolations.length > 0) {
-    if (repoDir) {
+    if (repoDir && !isReadOnlyContract(contract)) {
       appendTraceEvent(repoDir, {
         event_type: 'gate_evaluate',
         decision: 'deny',
@@ -728,7 +728,7 @@ export function evaluateGate({
   }
 
   if (lock) {
-    if (repoDir) {
+    if (repoDir && !isReadOnlyContract(contract)) {
       appendTraceEvent(repoDir, {
         event_type: 'gate_evaluate',
         decision: 'block',
@@ -740,7 +740,7 @@ export function evaluateGate({
     return { verdict: 'BLOCKED', exitCode: 2, action_required: premise.action_required, violations: [lock] };
   }
 
-  if (repoDir) {
+  if (repoDir && !isReadOnlyContract(contract)) {
     appendTraceEvent(repoDir, {
       event_type: 'gate_evaluate',
       decision: 'PASS',
