@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 const SKIP_HOST_BIN_NAMES = [
   'T1-F16-01',
@@ -64,7 +65,7 @@ export function buildTestArgs(suite, { skipHostBin = true, nodeVersion = process
   return args;
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const suiteArgIdx = process.argv.indexOf('--suite');
   const suite = suiteArgIdx >= 0 ? process.argv[suiteArgIdx + 1] : '';
