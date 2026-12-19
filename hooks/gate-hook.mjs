@@ -1689,7 +1689,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
           }
         }
 
-        const receiptPath = findLatestReceiptPath(repoRoot);
+        const gateRepoDir = resolveTargetWorktreeRoot(act.dir, repoRoot);
+        const receiptPath = findLatestReceiptPath(gateRepoDir) || (gateRepoDir !== repoRoot ? findLatestReceiptPath(repoRoot) : null);
         if (!receiptPath) {
           const spCli = resolveSpCliCommand(repoRoot, env);
           return formatHookVerdict({
@@ -1715,8 +1716,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
         const gateRes = evaluateGate({
           contract,
           receipt,
-          repoDir: repoRoot,
-          baseDir: resolveReceiptBaseDir(receiptPath, repoRoot),
+          repoDir: gateRepoDir,
+          baseDir: resolveReceiptBaseDir(receiptPath, gateRepoDir),
         });
         if (gateRes.verdict !== 'PASS') {
           const codes = (gateRes.violations || []).map((v) => v.code).join(', ') || gateRes.verdict;
@@ -1725,7 +1726,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
             host,
             eventName,
             mode,
-            reason: `Gate evaluation ${gateRes.verdict} (${codes}) on active contract "${contract.id}". Re-verify current HEAD via "${spCli} gate evaluate --contract .stackpowers/contract.json --receipt ${path.relative(repoRoot, receiptPath).replace(/\\/g, '/')} --repo . --json".`,
+            reason: `Gate evaluation ${gateRes.verdict} (${codes}) on active contract "${contract.id}". Re-verify current HEAD via "${spCli} gate evaluate --contract .stackpowers/contract.json --receipt ${path.relative(gateRepoDir, receiptPath).replace(/\\/g, '/')} --repo . --json".`,
           });
         }
       }
