@@ -968,7 +968,17 @@ export function checkVerifierDrift({
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: 5000,
     });
-    changedFiles = [...new Set([...diffOut.split(/\r?\n/), ...wtOut.split(/\r?\n/), ...untrackedOut.split(/\r?\n/)].map((s) => normalizePosix(s.trim())).filter(Boolean))];
+    const untrackedFiles = untrackedOut
+      .split(/\r?\n/)
+      .map((s) => normalizePosix(s.trim()))
+      .filter((rel) => rel && !isIgnorableUntrackedStateLine(`?? ${rel}`, gitRoot));
+    changedFiles = [
+      ...new Set([
+        ...diffOut.split(/\r?\n/).map((s) => normalizePosix(s.trim())).filter(Boolean),
+        ...wtOut.split(/\r?\n/).map((s) => normalizePosix(s.trim())).filter(Boolean),
+        ...untrackedFiles,
+      ]),
+    ];
   } catch (err) {
     return {
       ok: false,
