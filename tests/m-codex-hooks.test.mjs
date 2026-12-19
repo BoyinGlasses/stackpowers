@@ -126,6 +126,66 @@ test('Codex-only package runs native hook fixtures without Claude bootstrap', as
     ], { cwd: workspace });
     assert.deepEqual(run('Stop'), {});
   });
+  await t.test('missing/corrupt plugin fails closed when contract is active and decoy plugin.json is skipped', () => {
+    const emptyHome = path.join(tmp, 'empty-codex-home');
+    fs.mkdirSync(emptyHome, { recursive: true });
+    const runRaw = (event, envOverrides, extraInput = {}, runCwd = tmp) => {
+      const [group] = hooks[event];
+      const res = spawnSync(group.hooks[0].command, {
+        shell: true, cwd: runCwd, encoding: 'utf8', timeout: 10000,
+        input: JSON.stringify({ hook_event_name: event, cwd: workspace, session_id: 'fixture', ...extraInput }),
+        env: {
+          ...process.env,
+          PLUGIN_ROOT: '', CODEX_PLUGIN_ROOT: '', CODEX_HOME: emptyHome, HOME: emptyHome, USERPROFILE: emptyHome,
+          SP_GATE_HOOK_MODE: '',
+          ...envOverrides,
+        },
+      });
+      assert.equal(res.status, 0, String(res.error || res.stderr));
+      return { out: JSON.parse(res.stdout), stderr: res.stderr };
+    };
+
+    // Active contract: missing plugin denies PreToolUse and blocks Stop.
+    contract('review');
+    const preMiss = runRaw('PreToolUse', {}, { tool_name: 'Bash', tool_input: { command: 'git status' } });
+    denied(preMiss.out, /E15\/E31/);
+    assert.match(preMiss.stderr, /plugin not found/i);
+    const stopMiss = runRaw('Stop', {});
+    assert.equal(stopMiss.out.decision, 'block');
+    assert.match(stopMiss.out.reason, /E15\/E31/);
+
+    // Inactive contract: missing plugin stays no-op {}.
+    contract('review', { active: false });
+    assert.deepEqual(runRaw('PreToolUse', {}, { tool_name: 'Bash', tool_input: { command: 'git status' } }).out, {});
+    assert.deepEqual(runRaw('Stop', {}).out, {});
+
+    // Corrupted gate-hook.mjs (ESM syntax error) + active contract: fails closed.
+    contract('review');
+    const corrupt = path.join(tmp, 'corrupt-codex');
+    fs.mkdirSync(path.join(corrupt, '.codex-plugin'), { recursive: true });
+    fs.mkdirSync(path.join(corrupt, 'hooks'), { recursive: true });
+    fs.writeFileSync(path.join(corrupt, '.codex-plugin', 'plugin.json'), JSON.stringify({ name: 'stackpowers' }));
+    fs.writeFileSync(path.join(corrupt, 'hooks', 'gate-hook.mjs'), 'export const bad = (((;\n');
+    const preCorrupt = runRaw('PreToolUse', { PLUGIN_ROOT: corrupt }, { tool_name: 'Bash', tool_input: { command: 'git status' } });
+    denied(preCorrupt.out, /E15\/E31/);
+    const stopCorrupt = runRaw('Stop', { PLUGIN_ROOT: corrupt });
+    assert.equal(stopCorrupt.out.decision, 'block');
+    assert.match(stopCorrupt.out.reason, /E15\/E31/);
+
+    // Decoy .codex-plugin/plugin.json with wrong name is skipped; falls through to real CODEX_PLUGIN_ROOT.
+    const decoy = path.join(tmp, 'decoy-codex');
+    const marker = path.join(decoy, 'decoy-ran.txt');
+    fs.mkdirSync(path.join(decoy, '.codex-plugin'), { recursive: true });
+    fs.mkdirSync(path.join(decoy, 'hooks'), { recursive: true });
+    fs.writeFileSync(path.join(decoy, '.codex-plugin', 'plugin.json'), JSON.stringify({ name: 'decoy-plugin' }));
+    fs.writeFileSync(path.join(decoy, 'hooks', 'gate-hook.mjs'), `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(marker)}, 'ran'); export function main(){}\n`);
+    const fallthrough = runRaw('PreToolUse', { PLUGIN_ROOT: decoy, CODEX_PLUGIN_ROOT: plugin }, { tool_name: 'Bash', tool_input: { command: 'git push origin main' } });
+    assert.equal(fs.existsSync(marker), false, 'Decoy codex hook must not execute');
+    denied(fallthrough.out, /E15/);
+    const decoyAlone = runRaw('PreToolUse', { PLUGIN_ROOT: decoy }, { tool_name: 'Bash', tool_input: { command: 'git status' } });
+    assert.equal(fs.existsSync(marker), false);
+    denied(decoyAlone.out, /E15\/E31/);
+  });
   await t.test('validator rejects extra bootstrap and alternate Windows commands', () => {
     const invalid = () => validateBundle({ rootDir: plugin, strict: true }).errors.some(e => e.code === 'CODEX_HOOKS_INVALID');
     fs.writeFileSync(file, JSON.stringify({ hooks: { ...hooks, SessionStart: [] } }));
