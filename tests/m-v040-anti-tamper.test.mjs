@@ -95,10 +95,29 @@ test('E33: direct tool and shell mutations of active .stackpowers/contract.json 
     'git restore .stackpowers/contract.json',
     'sp contract revise --goal "sneaky"',
     'sp contract revise --approved-by "" --goal "sneaky"',
+    'sp contract revise --approved-by self --allow-merge true',
+    'bun bin/sp.mjs contract revise --repo . --goal "sneaky"',
+    'rm -rf .stackpowers',
+    'git clean -f .stackpowers/contract.json',
+    'git reset --hard',
+    'find .stackpowers -name contract.json -delete',
+    'echo {} > .stackpowers/c\\ontract.json',
+    'node -e "require(\'fs\').writeFileSync(\'.stack\'+\'powers/contract.json\',\'{}\')"',
+    'node -e "require(\'fs\').cpSync(\'x\',\'.stackpowers/contract.json\')"',
+    'python3 -c "import shutil; shutil.rmtree(\'.stackpowers\')"',
   ]) {
     const res = await callBash(dir, cmd);
     assert.ok(isE33Denied(res), `${cmd}: ${JSON.stringify(res)}`);
     assert.match(res.hookSpecificOutput.permissionDecisionReason, /CONTRACT_TAMPER/, `${cmd}: ${JSON.stringify(res)}`);
+  }
+
+  for (const [tool, input] of [
+    ['move_file', { source: '.stackpowers', destination: '.sp-bak' }],
+    ['delete_file', { path: '.stackpowers' }],
+  ]) {
+    const res = await callFileTool(dir, tool, input, 'agy');
+    assert.equal(res.decision, 'deny', `${tool} .stackpowers: ${JSON.stringify(res)}`);
+    assert.match(res.reason, /E33 \(CONTRACT_TAMPER\)/);
   }
 });
 
@@ -126,7 +145,7 @@ test('E33: sp contract revise --approved-by is allowed, bumps revision, and reco
 test('E33: default secret-path deny blocks writes and reads, allows examples, overrides, and no-contract repos', async (t) => {
   const dir = makeRepo(t, activeContract());
 
-  for (const rel of ['.env', '.env.production', 'certs/server.pem', 'certs/private.key', '.ssh/id_rsa', '.aws/credentials']) {
+  for (const rel of ['.env', '.env.production', '.env.example.prod', 'certs/server.pem', 'certs/private.key', '.ssh/id_rsa', 'id_ed25519', '.aws/credentials', '.npmrc']) {
     const resW = await callFileTool(dir, 'Write', { file_path: path.join(dir, rel), content: 'x' });
     assert.ok(isE33Denied(resW), `Write ${rel}: ${JSON.stringify(resW)}`);
     assert.match(resW.hookSpecificOutput.permissionDecisionReason, /SECRET_PATH/);
@@ -137,17 +156,35 @@ test('E33: default secret-path deny blocks writes and reads, allows examples, ov
     const resCat = await callBash(dir, `cat ${rel}`);
     assert.ok(isE33Denied(resCat), `cat ${rel}: ${JSON.stringify(resCat)}`);
   }
+  assert.ok(isE33Denied(await callBash(dir, 'cat .e\\nv')));
+  assert.ok(isE33Denied(await callBash(dir, 'git show HEAD:.env.production')));
+
+  // Cross-cwd access into a contracted repo must still enforce E33.
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-v040-ext-cwd-'));
+  t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
+  const extCat = await evaluateGateHook({
+    cwd: outside,
+    eventName: 'PreToolUse',
+    host: 'claude',
+    env: {},
+    input: { tool_name: 'Bash', tool_input: { command: `cat "${path.join(dir, '.env')}"` }, cwd: outside },
+  });
+  assert.ok(isE33Denied(extCat), `cross-cwd cat .env: ${JSON.stringify(extCat)}`);
+
+  // Benign grep mentioning .env as search pattern must stay allowed.
+  assert.ok(isAllowed(await callBash(dir, 'grep .env README.md')));
 
   for (const safeRel of ['.env.example', '.env.sample', '.env.template', 'src/keyboard.mjs']) {
     assert.ok(isAllowed(await callFileTool(dir, 'Write', { file_path: path.join(dir, safeRel), content: 'x' })), safeRel);
     assert.ok(isAllowed(await callFileTool(dir, 'Read', { file_path: path.join(dir, safeRel) })), safeRel);
   }
 
-  // allow_sensitive_paths override works
-  const overrideDir = makeRepo(t, activeContract({ scope: { allow_sensitive_paths: ['.env.production'] } }));
+  // allow_sensitive_paths override applies inside repo only (never to outside /other-app/.env)
+  const overrideDir = makeRepo(t, activeContract({ scope: { allow_sensitive_paths: ['.env.production', '.env'] } }));
   assert.ok(isAllowed(await callFileTool(overrideDir, 'Write', { file_path: path.join(overrideDir, '.env.production'), content: 'OK=1' })));
   assert.ok(isAllowed(await callBash(overrideDir, 'cat .env.production')));
   assert.ok(isE33Denied(await callFileTool(overrideDir, 'Write', { file_path: path.join(overrideDir, '.env.local'), content: 'X=1' })));
+  assert.ok(isE33Denied(await callFileTool(overrideDir, 'Read', { file_path: path.join(outside, '.env') })));
 
   // No active contract -> zero denies
   const noContractDir = makeRepo(t, null);
