@@ -48,7 +48,7 @@ function listSuiteFiles(suite, rootDir = process.cwd()) {
 
 function supportsSkipPattern(nodeVersion = process.versions.node) {
   const [major, minor] = nodeVersion.split('.').map(Number);
-  return major > 22 || (major === 22 && minor >= 1);
+  return major > 22 || (major === 22 && minor >= 1) || (major === 20 && minor >= 17);
 }
 
 export function buildTestArgs(suite, { skipHostBin = true, nodeVersion = process.versions.node, rootDir = process.cwd() } = {}) {
@@ -65,7 +65,10 @@ export function buildTestArgs(suite, { skipHostBin = true, nodeVersion = process
   return args;
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+function realOrResolve(p) {
+  try { return fs.realpathSync(p); } catch { return path.resolve(p); }
+}
+const isMain = Boolean(process.argv[1]) && realOrResolve(process.argv[1]) === realOrResolve(fileURLToPath(import.meta.url));
 if (isMain) {
   const suiteArgIdx = process.argv.indexOf('--suite');
   const suite = suiteArgIdx >= 0 ? process.argv[suiteArgIdx + 1] : '';
