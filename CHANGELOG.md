@@ -20,7 +20,7 @@ Comprehensive soundness, orchestration, tooling, external-repo onboarding, multi
 - Forwarded scrubbed `childEnv` to `doctor` and `cleanup` phases and added non-blocking `runVerifierAsync` (`spawn`) in `tools/lib/verifier-runner.mjs`.
 - Fixed `tools/lib/statechart-check.mjs` so proof holes (`sorry`/`admit`/TLA+ omissions) and reachable invariant violations fail soundness regardless of `--mermaid`, and tightened Lean type-arrow and TLA+ parsers.
 - Eliminated self-repo false positives in `tools/lib/garden.mjs` (`contagion_total: 0`), expanded `tools/lib/prose-ablation.mjs` across all 7 knowledge directories with token/byte/line-length checks, and added paired A-B-A-B delta statistics in `tools/lib/perf-vet.mjs`.
-- Removed `cmd.exe /d /c` shim spawns in `tools/lib/integration.mjs`, added GraphQL cursor pagination with mid-pagination `headRefOid` drift checks to `reviewThreads`, and passed `verifierRef` consistently in `postMergeAudit` (`tests/m6-v0311-verify-tools-fixes.test.mjs`).
+- Unwrapped `.cmd`/`.bat` shims to their wrapped executable in `tools/lib/integration.mjs` (keeping `cmd.exe /d /c` only as the fallback for pure batch scripts with no wrapped `.exe`), added GraphQL cursor pagination with mid-pagination `headRefOid` drift checks to `reviewThreads`, and passed `verifierRef` consistently in `postMergeAudit` (`tests/m6-v0311-verify-tools-fixes.test.mjs`).
 
 ### Swarm, task-graph, dispatch, and lock engine
 
