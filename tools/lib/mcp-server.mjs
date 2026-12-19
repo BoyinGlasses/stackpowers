@@ -277,11 +277,30 @@ function resolveRepoDir(args, ctx) {
 const resolveInRepo = (repoDir, p, fallbackRel) => (!p ? path.join(repoDir, fallbackRel) : path.isAbsolute(p) ? path.resolve(p) : path.resolve(repoDir, p));
 
 const COMMAND_RUNTIMES = { node: 'node', python: 'python', python3: 'python', sh: 'sh', pwsh: 'pwsh' };
+// Strict allowlist of value-less pre-script flags per runtime.
+// Node flags match NODE_BOOLEAN_FLAGS in tools/lib/verifier-runner.mjs.
+const ALLOWED_DRIVER_PRE_FLAGS = {
+  node: new Set([
+    '--test',
+    '--test-only',
+    '--experimental-test-coverage',
+    '--enable-source-maps',
+    '--experimental-vm-modules',
+    '--no-warnings',
+    '--trace-warnings',
+  ]),
+  python: new Set(['-B', '-E', '-I', '-O', '-OO', '-s', '-S', '-u', '-v']),
+  go: new Set(['-race', '-v', '-x']),
+  sh: new Set(),
+  pwsh: new Set(),
+};
+const URI_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]+:/;
 
 // contract.verification.driver may be a path or an argv command such as
 // "node --test test/unit.test.mjs". Map it onto runVerifier inputs; never run shell text.
 function contractDriverOptions(raw) {
   if (!raw) return {};
+  if (URI_SCHEME_RE.test(raw)) return { error: `verification.driver must reference a local file, not a URI: ${raw}` };
   if (!/\s/.test(raw) || path.isAbsolute(raw)) return { driverPath: raw };
   const tokens = raw.split(/\s+/);
   if (/[\0;&|<>`$"'()]/.test(raw)) return { error: `Unsupported verification.driver command: ${raw}` };
@@ -291,10 +310,20 @@ function contractDriverOptions(raw) {
   const rest = tokens.slice(goRun ? 2 : 1);
   const firstArg = rest.findIndex((tok) => !tok.startsWith('-'));
   if (firstArg === -1) return { error: `verification.driver names no script: ${raw}` };
-  if (rest.slice(0, firstArg).some((flag) => /^(?:-e|--eval|-p|--print|-c|-m|-command|-encodedcommand|-enc)(?:=|$)/i.test(flag))) {
-    return { error: `verification.driver must not evaluate inline code: ${raw}` };
+  const allowedPre = ALLOWED_DRIVER_PRE_FLAGS[runtime];
+  const preFlags = rest.slice(0, firstArg);
+  const badPre = preFlags.find((flag) => !allowedPre.has(flag));
+  if (badPre) return { error: `Unsupported verification.driver flag "${badPre}": ${raw}` };
+  const scriptTok = rest[firstArg];
+  if (URI_SCHEME_RE.test(scriptTok)) {
+    return { error: `verification.driver must reference a local script, not a URI: ${raw}` };
   }
-  if (firstArg === 0) return { driverPath: rest[0], runtime, driverArgs: rest.slice(1) };
+  const trailingArgs = rest.slice(firstArg + 1);
+  if (runtime === 'node' && preFlags.length > 0) {
+    const badTrailing = trailingArgs.find((arg) => URI_SCHEME_RE.test(arg) || (arg.startsWith('-') && !allowedPre.has(arg)));
+    if (badTrailing) return { error: `Unsupported verification.driver option "${badTrailing}": ${raw}` };
+  }
+  if (firstArg === 0) return { driverPath: scriptTok, runtime, driverArgs: trailingArgs };
   // Runtime flags (e.g. node --test) need the exact argv, so the receipt command equals the declared driver.
   return { verifySpec: { command: tokens[0], args: tokens.slice(1) } };
 }
