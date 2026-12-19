@@ -116,3 +116,38 @@ test('contract lookup: linked worktree inherits the main checkout contract', asy
   assert.doesNotMatch(String(scope.payload.error || ''), /not found/i);
   assert.ok(scope.payload.verdict, JSON.stringify(scope.payload));
 });
+
+test('sp_verify_run: command-form contract drivers run and bind the declared command', async (t) => {
+  const shipDir = makeTempDir(t, 'sp-mcp-ship-');
+  fs.cpSync(path.join(REPO_ROOT, 'fixtures', 'shipping-repo'), shipDir, { recursive: true });
+  git(shipDir, ['init', '-b', 'main']);
+  git(shipDir, ['config', 'user.email', 'mcp-hard@example.com']);
+  git(shipDir, ['config', 'user.name', 'MCP Hard']);
+  git(shipDir, ['add', '.']);
+  git(shipDir, ['commit', '-m', 'chore: shipping fixture']);
+  const declared = JSON.parse(fs.readFileSync(path.join(shipDir, 'contract.json'), 'utf8')).verification.driver;
+  assert.equal(declared, 'node --test test/unit.test.mjs');
+
+  const server = startServer(t);
+  const ship = await server.call('sp_verify_run', { repo_dir: shipDir, contract_path: 'contract.json' });
+  assert.equal(ship.isError, false, JSON.stringify(ship.payload));
+  assert.equal(ship.payload.verdict, 'PASS', JSON.stringify(ship.payload));
+  assert.equal(ship.payload.receipt.command, declared);
+
+  // Plain "node <script> <args>" keeps the script as the verifier path.
+  const { repoDir } = initRepo(t, { contract: { verification: { strategy: 'real-driver', driver: 'node verify/run.mjs' } } });
+  const plain = await server.call('sp_verify_run', { repo_dir: repoDir });
+  assert.equal(plain.payload.verdict, 'PASS', JSON.stringify(plain.payload));
+  assert.equal(plain.payload.receipt.command, 'node verify/run.mjs');
+  assert.equal(plain.payload.receipt.verifier.id, 'run.mjs');
+
+  // Shell text is never executed.
+  writeJson(path.join(repoDir, '.stackpowers', 'contract.json'), {
+    ...JSON.parse(fs.readFileSync(path.join(repoDir, '.stackpowers', 'contract.json'), 'utf8')),
+    verification: { driver: 'node verify/run.mjs; rm -rf src' },
+  });
+  const shell = await server.call('sp_verify_run', { repo_dir: repoDir });
+  assert.equal(shell.isError, true);
+  assert.equal(shell.payload.code, 'E06_UNRESOLVED_DRIVER');
+  assert.ok(fs.existsSync(path.join(repoDir, 'src', 'app.mjs')));
+});
