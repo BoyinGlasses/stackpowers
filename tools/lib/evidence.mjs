@@ -641,7 +641,14 @@ function verifierMismatches({ receipt, contract, repoDir, verifierPath, verifier
     try {
       // Automatic checks only inspect the candidate tree; external files need an explicit path.
       if ((explicit || isContainedPath(fs.realpathSync.native(source), fs.realpathSync.native(base))) && fs.statSync(source).isFile()) {
-        digest = computeFileSha256(source);
+        const buf = fs.readFileSync(source);
+        digest = computeBufferSha256(buf);
+        if (actual && digest !== actual && process.platform === 'win32' && !buf.includes(0)) {
+          const text = buf.toString('utf8');
+          const lfDigest = computeBufferSha256(Buffer.from(text.replace(/\r\n/g, '\n'), 'utf8'));
+          const crlfDigest = computeBufferSha256(Buffer.from(text.replace(/\r?\n/g, '\r\n'), 'utf8'));
+          if (lfDigest === actual || crlfDigest === actual) digest = actual;
+        }
       }
     } catch {
       // An unreadable or missing driver cannot validate a prior result.
