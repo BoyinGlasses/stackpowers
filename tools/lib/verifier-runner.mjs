@@ -638,9 +638,12 @@ function finalizeVerifierExecution(ctx, driverOutcome, state, cleanupExitStatus)
 
   // Freshness compares command strings. Keep plain tokens unchanged but
   // distinguish one argument containing spaces from multiple arguments.
+  // The negative control is a runner phase, not a driver argument: keep it out
+  // of the command so the receipt still matches the declared driver. Scenario
+  // and observed record that the control ran and was caught.
   const tokens = ctx.hasVerifySpec
     ? [ctx.effectiveDriverArg, ...ctx.baseExtraArgs]
-    : [ctx.posInv.runtime, ctx.effectiveDriverArg, ...ctx.baseExtraArgs, ...(ctx.negativeControlPath ? ['--negative-control', ctx.negativeControlPath] : [])];
+    : [ctx.posInv.runtime, ctx.effectiveDriverArg, ...ctx.baseExtraArgs];
   const commandStr = tokens.map((arg) => !arg || /[\s"']/.test(arg) ? JSON.stringify(arg) : arg).join(' ');
   const verifierSpecDigest = ctx.hasVerifySpec
     ? `sha256:${crypto.createHash('sha256').update(JSON.stringify({ command: ctx.effectiveDriverArg, args: ctx.baseExtraArgs })).digest('hex')}`
@@ -651,7 +654,7 @@ function finalizeVerifierExecution(ctx, driverOutcome, state, cleanupExitStatus)
   const observedStr = survivalError
     ? survivalError
     : ctx.absNeg
-      ? `driver=${driverOutcome.verdict} (exit ${driverOutcome.status}), negative_control_caught=${state.negativeControlCaught}`
+      ? `driver=${driverOutcome.verdict} (exit ${driverOutcome.status}), negative_control=${ctx.negativeControlPath}, negative_control_caught=${state.negativeControlCaught}`
       : `driver=${driverOutcome.verdict} (exit ${driverOutcome.status})`;
 
   const receipt = createReceipt({
