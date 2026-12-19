@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { EXCERPT_MAX_BYTES, storeBlob, tailExcerpt } from '../tools/lib/blob-store.mjs';
+import { containsRawCredentials } from '../tools/lib/store-lock.mjs';
 
 const GH_TOKEN = `ghp_${'A1b2C3d4'.repeat(4)}`;
 
@@ -146,4 +147,13 @@ test('storeBlob handles 256 KB single-line dashed output in linear time and stil
   const stored = fs.readFileSync(path.join(repo, res.blob_path), 'utf8');
   assert.equal(stored.includes('alice:s3cr3t'), false);
   assert.match(stored, /https:\/\/<REDACTED_USER>:<REDACTED_PASS>@example\.com\/path/);
+
+  // containsRawCredentials must also stay linear-time on 50k chars and catch empty-user URIs.
+  const credStart = Date.now();
+  assert.equal(containsRawCredentials('a'.repeat(50000)), false);
+  assert.ok(Date.now() - credStart < 500, 'containsRawCredentials must be linear-time');
+  assert.equal(containsRawCredentials('redis://:s3cr3t@localhost:6379'), true);
+  const redisRes = storeBlob(repo, 'redis://:s3cr3t@localhost:6379\n');
+  assert.equal(redisRes.excerpt.includes('s3cr3t'), false);
+  assert.match(redisRes.excerpt, /redis:\/\/<REDACTED_USER>:<REDACTED_PASS>@localhost:6379/);
 });
