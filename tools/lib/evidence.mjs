@@ -180,14 +180,7 @@ export function isIgnorableUntrackedStateLine(porcelainLine, repoDir = null) {
   }
   // swarm-runner writes this one ledger in the integration repo, not the worker.
   if (rel === '.stackpowers/runs/dispatch-ledger.jsonl') return true;
-  // Legacy control-plane files (`receipt.json`, `verify.log`) written next to the project root by
-  // older CLIs. Never basename-match nested paths: `src/payment-receipt.json` and `src/app.log`
-  // are product files and must keep the tree dirty.
-  if (rel.includes('/')) return false;
-  if (/\.(?:diff|patch|log)$/.test(lower)) return true;
-  return /(?:^|[\s._-])(?:contract|receipt|history|checkpoint|feature-map|task-graph|ci-(?:pass|fail|pending))(?:[\s._-][^/]*)?\.json$/.test(
-    lower,
-  );
+  return false;
 }
 
 export function probeRepoCleanliness(repoDir) {
