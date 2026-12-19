@@ -941,7 +941,8 @@ export function buildCheckpointFromContext({
   const defaultFiles = [];
   if (Array.isArray(contract?.scope?.allowed_paths)) {
     for (const p of contract.scope.allowed_paths) {
-      if (isNonEmptyString(p) && !defaultFiles.includes(p)) defaultFiles.push(p);
+      // Glob scopes such as "**" name no file a resumed worker can read.
+      if (isNonEmptyString(p) && !/[*?[]/.test(p) && !defaultFiles.includes(p)) defaultFiles.push(p);
     }
   }
   if (repoDir && fs.existsSync(path.join(path.resolve(repoDir), '.stackpowers', 'contract.json'))) {
