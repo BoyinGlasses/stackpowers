@@ -461,6 +461,13 @@ function splitShellSegments(cmdText) {
       i++;
       continue;
     }
+    // A lone & backgrounds the left side (or is the PowerShell call operator);
+    // 2>&1, >&2 and &>file stay redirections.
+    if (ch === '&' && !/[<>]$/.test(cur) && next !== '>') {
+      if (cur.trim()) segments.push(cur.trim());
+      cur = '';
+      continue;
+    }
     if (ch === ';' || ch === '|' || ch === '\n' || ch === '\r') {
       if (cur.trim()) segments.push(cur.trim());
       cur = '';
