@@ -137,6 +137,14 @@ function readJsonFile(filePath, baseDir = null) {
   return JSON.parse(fs.readFileSync(abs, 'utf8'));
 }
 
+// Relative state paths prefer --repo (then cwd) so `--repo X --receipt .stackpowers/r.json` reads X's receipt.
+function resolveRepoRelativePath(rawPath, repoDir) {
+  const fromCwd = path.resolve(rawPath);
+  if (path.isAbsolute(rawPath) || !repoDir) return fromCwd;
+  const fromRepo = path.resolve(repoDir, rawPath);
+  return fs.existsSync(fromRepo) || !fs.existsSync(fromCwd) ? fromRepo : fromCwd;
+}
+
 // Nested argument helpers already emitted the command-specific error before unwinding.
 class ReportedUsageError extends Error {}
 
@@ -849,9 +857,12 @@ async function main() {
         return 2;
       }
       const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'gate evaluate');
-      const contract = readJsonFile(flags.contract);
-      const receiptSet = typeof flags.receipts === 'string' ? loadReceiptSet(flags.receipts) : null;
-      const receipt = receiptSet ? null : readJsonFile(flags.receipt);
+      const contract = readJsonFile(resolveRepoRelativePath(flags.contract, repoDir));
+      const receiptSet = typeof flags.receipts === 'string'
+        ? loadReceiptSet(flags.receipts.split(',').map((p) => resolveRepoRelativePath(p.trim(), repoDir)).filter(Boolean).join(','))
+        : null;
+      const receiptPath = receiptSet ? null : resolveRepoRelativePath(flags.receipt, repoDir);
+      const receipt = receiptSet ? null : readJsonFile(receiptPath);
       const diffText = typeof flags.diff === 'string' ? fs.readFileSync(path.resolve(flags.diff), 'utf8') : null;
       const history = typeof flags.history === 'string' ? readJsonFile(flags.history) : null;
       if (flags.history !== undefined && !Array.isArray(history)) {
@@ -879,7 +890,7 @@ async function main() {
       const baseDir =
         typeof flags['base-dir'] === 'string'
           ? path.resolve(flags['base-dir'])
-          : repoDir || (receiptSet ? null : path.dirname(path.resolve(flags.receipt)));
+          : repoDir || (receiptSet ? null : path.dirname(receiptPath));
 
       const res = (receiptSet ? evaluateGateReceipts : evaluateGate)({
         contract,
