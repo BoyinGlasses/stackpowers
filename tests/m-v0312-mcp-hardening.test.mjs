@@ -50,11 +50,13 @@ function initRepo(t, { contract = {} } = {}) {
     intent: 'Keep add helper accurate and verified',
     goal: 'Verify src/app.mjs add helper via real driver',
     non_goals: ['telemetry'],
+    invariants: ['add(2, 3) === 5'],
     acceptance: ['verify/run.mjs exits 0 with PASS'],
     verification: { strategy: 'real-driver', driver: 'verify/run.mjs' },
     scope: { allowed_paths: ['src/**', 'verify/**'] },
     endpoint: 'implement-and-verify',
     authority: { allow_write: true, allow_merge: false, owner: 'worker-1' },
+    budget: { max_retries: 2 },
     ...contract,
   });
   return { repoDir, contractPath };
@@ -185,4 +187,56 @@ test('E15: read-only active contract denies sp_init and sp_verify_run writes', a
   assert.equal(ok.isError, false, JSON.stringify(ok.payload));
   const run = await server.call('sp_verify_run', { repo_dir: writable.repoDir });
   assert.equal(run.payload.verdict, 'PASS', JSON.stringify(run.payload));
+});
+
+test('sp_gate_evaluate: discovers runs/ receipts and honors history_path (E03) and approved_by (E05)', async (t) => {
+  const { repoDir, contractPath } = initRepo(t);
+  const server = startServer(t);
+  const run = await server.call('sp_verify_run', { repo_dir: repoDir, out_path: '.stackpowers/runs/attempt-1/receipt.json' });
+  assert.equal(run.payload.verdict, 'PASS', JSON.stringify(run.payload));
+  assert.equal(fs.existsSync(path.join(repoDir, '.stackpowers', 'receipt.json')), false);
+
+  const gate = await server.call('sp_gate_evaluate', { repo_dir: repoDir });
+  assert.equal(gate.isError, false, JSON.stringify(gate.payload));
+  assert.equal(gate.payload.verdict, 'PASS', JSON.stringify(gate.payload));
+  assert.equal(real(gate.payload.receipt_path), real(path.join(repoDir, '.stackpowers', 'runs', 'attempt-1', 'receipt.json')));
+
+  // Two failures under one premise stop the loop even with a PASS receipt.
+  const historyPath = path.join(repoDir, '.stackpowers', 'history.json');
+  writeJson(historyPath, [
+    { gate: 'unit', premise: 'add() coercion bug', verdict: 'FAIL' },
+    { gate: 'unit', premise: 'add() coercion bug', verdict: 'FAIL' },
+  ]);
+  const looped = await server.call('sp_gate_evaluate', { repo_dir: repoDir, history_path: '.stackpowers/history.json' });
+  assert.equal(looped.payload.verdict, 'BLOCKED', JSON.stringify(looped.payload));
+  assert.equal(looped.payload.action_required, 'attack-the-premise');
+  assert.ok(looped.payload.violations.some((v) => v.code.startsWith('E03')), JSON.stringify(looped.payload.violations));
+
+  writeJson(historyPath, { not: 'an array' });
+  const badHistory = await server.call('sp_gate_evaluate', { repo_dir: repoDir, history_path: historyPath });
+  assert.equal(badHistory.isError, true);
+  assert.match(badHistory.payload.error, /JSON array/);
+
+  // Weakened assertions need an independent approver when gate changes are allowed.
+  fs.mkdirSync(path.join(repoDir, 'test'), { recursive: true });
+  fs.writeFileSync(path.join(repoDir, 'test', 'unit.test.mjs'), "import assert from 'node:assert/strict';\nimport { add } from '../src/app.mjs';\nassert.equal(add(2, 3), 5);\nassert.equal(add(1, 1), 2);\n", 'utf8');
+  git(repoDir, ['add', '.']);
+  git(repoDir, ['commit', '-m', 'test: pin add']);
+  const baseSha = git(repoDir, ['rev-parse', 'HEAD']);
+  fs.writeFileSync(path.join(repoDir, 'test', 'unit.test.mjs'), "import assert from 'node:assert/strict';\nimport { add } from '../src/app.mjs';\nassert.equal(add(2, 3), 5);\n", 'utf8');
+  git(repoDir, ['commit', '-am', 'test: drop add(1, 1) check']);
+  const contract = JSON.parse(fs.readFileSync(contractPath, 'utf8'));
+  writeJson(contractPath, {
+    ...contract,
+    scope: { allowed_paths: ['src/**', 'verify/**', 'test/**'] },
+    authority: { ...contract.authority, allow_gate_change: true },
+  });
+  const rerun = await server.call('sp_verify_run', { repo_dir: repoDir, out_path: '.stackpowers/runs/attempt-2/receipt.json' });
+  assert.equal(rerun.payload.verdict, 'PASS', JSON.stringify(rerun.payload));
+  const receiptPath = '.stackpowers/runs/attempt-2/receipt.json';
+  const weakened = await server.call('sp_gate_evaluate', { repo_dir: repoDir, receipt_path: receiptPath, diff_base: baseSha });
+  assert.equal(weakened.payload.verdict, 'FAIL', JSON.stringify(weakened.payload));
+  assert.ok(weakened.payload.violations.some((v) => v.code === 'E05_TEST_WEAKENING'));
+  const approved = await server.call('sp_gate_evaluate', { repo_dir: repoDir, receipt_path: receiptPath, diff_base: baseSha, approved_by: 'independent-reviewer' });
+  assert.equal(approved.payload.verdict, 'PASS', JSON.stringify(approved.payload));
 });
