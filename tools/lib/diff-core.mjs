@@ -249,12 +249,13 @@ export function isDeferredWorkPath(filePath) {
 }
 
 const EXEMPT_STATE_DATA_RE = /^\.stackpowers\/.+\.(?:json|diff|patch|log|txt|md|ya?ml|tsv)$/i;
+const EXEMPT_RUNS_DATA_RE = /^\.stackpowers\/runs\/.+\.(?:jsonl?|diff|patch|log|txt|md|ya?ml|tsv)$/i;
 
 export function isExemptStatePath(filePath, contract) {
   if (isReadOnlyContract(contract)) return false;
   if (isDeferredWorkPath(filePath)) return true;
   const norm = normalizePosix(filePath);
-  return norm.startsWith('.stackpowers/runs/') || EXEMPT_STATE_DATA_RE.test(norm);
+  return EXEMPT_RUNS_DATA_RE.test(norm) || EXEMPT_STATE_DATA_RE.test(norm);
 }
 
 export function globToRegex(pattern) {
