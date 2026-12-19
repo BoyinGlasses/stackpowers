@@ -401,6 +401,102 @@ test('P1-4b: buildUntrackedDiffs uses lstatSync and does not follow symlinks', (
   assert.doesNotMatch(fnSlice.slice(0, 1200), /\bstatSync\s*\(/, 'buildUntrackedDiffs must not call statSync');
 });
 
+test('P1-4c/d: explicit scope.denied_paths overrides .stackpowers state exemptions in scope-diff and gate', (t) => {
+  const { dir, base } = makeRepo(t);
+  const contract = makeContract({
+    base_sha: base,
+    scope: {
+      rule: 'src only and deny deferred-work',
+      allowed_paths: ['src/**', 'tests/**'],
+      denied_paths: ['.stackpowers/deferred-work.md', '.stackpowers/runs/secret.json'],
+      forbidden_writes: false,
+    },
+  });
+  const receipt = receiptFor(dir, contract);
+  // Positive control: normal repo without denied files passes both scope review and gate.
+  assert.equal(reviewScope({ contract, repoDir: dir }).verdict, 'PASS');
+  assert.equal(gate(dir, contract, receipt).verdict, 'PASS');
+
+  // Explicit diffText modifying denied .stackpowers file must FAIL both scope-diff and gate.
+  const deniedDeferredDiff = [
+    'diff --git a/.stackpowers/deferred-work.md b/.stackpowers/deferred-work.md',
+    'new file mode 100644',
+    '--- /dev/null',
+    '+++ b/.stackpowers/deferred-work.md',
+    '@@ -0,0 +1 @@',
+    '+| DW-1 | sneaked |',
+    '',
+  ].join('\n');
+  const scopeDiffRes = reviewScope({ contract, diffText: deniedDeferredDiff });
+  assert.equal(scopeDiffRes.verdict, 'FAIL', JSON.stringify(scopeDiffRes));
+  assert.ok(
+    scopeDiffRes.extra.some((e) => e.type === 'OUT_OF_SCOPE_PATH' && e.file === '.stackpowers/deferred-work.md' && /denied_paths/.test(e.detail)),
+    JSON.stringify(scopeDiffRes.extra),
+  );
+  const gateDiffRes = gate(dir, contract, receipt, { diffText: deniedDeferredDiff });
+  assert.equal(gateDiffRes.verdict, 'FAIL', JSON.stringify(gateDiffRes));
+  assert.ok(
+    gateDiffRes.violations.some((v) => v.code === 'E09_OUT_OF_SCOPE_PATH' && v.type === 'DENIED_PATH' && v.file === '.stackpowers/deferred-work.md'),
+    JSON.stringify(gateDiffRes.violations),
+  );
+
+  // Untracked denied .stackpowers file on disk must ALSO FAIL both scope-diff and gate.
+  write(dir, '.stackpowers/deferred-work.md', '| DW-1 | untracked |\n');
+  const scopeDiskRes = reviewScope({ contract, repoDir: dir });
+  assert.equal(scopeDiskRes.verdict, 'FAIL', JSON.stringify(scopeDiskRes));
+  assert.ok(scopeDiskRes.extra.some((e) => e.file === '.stackpowers/deferred-work.md' && /denied_paths/.test(e.detail)));
+  const gateDiskRes = gate(dir, contract, receipt);
+  assert.equal(gateDiskRes.verdict, 'FAIL', JSON.stringify(gateDiskRes));
+  assert.ok(
+    gateDiskRes.violations.some((v) => v.code === 'E09_OUT_OF_SCOPE_PATH' && v.type === 'DENIED_PATH' && v.file === '.stackpowers/deferred-work.md'),
+    JSON.stringify(gateDiskRes.violations),
+  );
+});
+
+test('P1-4e: read-only gate catches untracked .stackpowers/deferred-work.md and notes.json with E15 while allowing contract and receipt', (t) => {
+  const { dir, base } = makeRepo(t);
+  const contract = makeContract({ ...READ_ONLY_REVIEW, base_sha: base });
+  write(dir, '.stackpowers/contract.json', JSON.stringify(contract, null, 2));
+  const receipt = receiptFor(dir, contract);
+
+  // Positive control: contract.json + matching receipt + receipt artifact passes read-only gate.
+  const ok = gate(dir, contract, receipt);
+  assert.equal(ok.verdict, 'PASS', JSON.stringify(ok));
+
+  // Negative control 1: untracked .stackpowers/deferred-work.md triggers E15_READ_ONLY_WRITE.
+  write(dir, '.stackpowers/deferred-work.md', '| DW-1 | unauthorized write |\n');
+  const deferredRes = gate(dir, contract, receipt);
+  assert.equal(deferredRes.verdict, 'FAIL', JSON.stringify(deferredRes));
+  assert.ok(
+    deferredRes.violations.some((v) => v.code === 'E15_READ_ONLY_WRITE' && v.file === '.stackpowers/deferred-work.md'),
+    JSON.stringify(deferredRes.violations),
+  );
+  assert.equal(deferredRes.action_required, 'revert-unauthorized-writes-under-read-only-contract');
+  fs.rmSync(path.join(dir, '.stackpowers/deferred-work.md'), { force: true });
+
+  // Negative control 2: untracked .stackpowers/notes.json triggers E15_READ_ONLY_WRITE (both alone and alongside a dirty edit).
+  write(dir, '.stackpowers/notes.json', '{"note":"sneaked"}\n');
+  const notesRes = gate(dir, contract, receipt);
+  assert.equal(notesRes.verdict, 'FAIL', JSON.stringify(notesRes));
+  assert.ok(
+    notesRes.violations.some((v) => v.code === 'E15_READ_ONLY_WRITE' && v.file === '.stackpowers/notes.json'),
+    JSON.stringify(notesRes.violations),
+  );
+
+  // Even when another file makes the working tree dirty, notes.json must still be reported as E15 (not hidden by ignorableUntracked).
+  write(dir, 'src/app.mjs', 'export const v = 9;\n');
+  const dirtyNotesRes = gate(dir, contract, receipt);
+  assert.equal(dirtyNotesRes.verdict, 'FAIL', JSON.stringify(dirtyNotesRes));
+  assert.ok(
+    dirtyNotesRes.violations.some((v) => v.code === 'E15_READ_ONLY_WRITE' && v.file === '.stackpowers/notes.json'),
+    JSON.stringify(dirtyNotesRes.violations),
+  );
+  assert.ok(
+    dirtyNotesRes.violations.some((v) => v.code === 'E15_READ_ONLY_WRITE' && v.file === 'src/app.mjs'),
+    JSON.stringify(dirtyNotesRes.violations),
+  );
+});
+
 // ---------------------------------------------------------------------------
 // P0-7: scope review defaults its diff base to contract.base_sha
 // ---------------------------------------------------------------------------
