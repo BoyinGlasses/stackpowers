@@ -799,7 +799,7 @@ function extractCommandSubstitutions(cmdText) {
       text += ch;
       continue;
     }
-    if (ch === "'") {
+    if (!quote && ch === "'") {
       quote = "'";
       text += ch;
       continue;
