@@ -445,8 +445,11 @@ function reviseContractCommand(flags, jsonMode, dryRun) {
   };
   const repoDir = resolveOptionalRepoDir(flags, jsonMode, name) || process.cwd();
   const rawPath = requireNonEmptyFlag(flags, 'contract', jsonMode, name) || path.join(repoDir, '.stackpowers', 'contract.json');
-  let contractPath = path.resolve(rawPath);
-  if (!fs.existsSync(contractPath) && !path.isAbsolute(rawPath)) contractPath = path.resolve(repoDir, rawPath);
+  let contractPath = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(repoDir, rawPath);
+  if (!fs.existsSync(contractPath) && !path.isAbsolute(rawPath)) {
+    const fromCwd = path.resolve(rawPath);
+    if (fs.existsSync(fromCwd)) contractPath = fromCwd;
+  }
   const approvedBy =
     requireNonEmptyFlag(flags, 'approved-by', jsonMode, name) || requireNonEmptyFlag(flags, 'approve-by', jsonMode, name);
   if (!approvedBy) return fail('contract revise requires --approved-by <actor> (alias --approve-by)');
@@ -497,7 +500,7 @@ function reviseContractCommand(flags, jsonMode, dryRun) {
   }
   if (Object.keys(scopePatch).length > 0) {
     updates.scope = { ...existing.scope, ...scopePatch };
-    changed.push(...pathKeys.map((k) => `scope.${k}`));
+    changed.push(...Object.keys(scopePatch).map((k) => `scope.${k}`));
   }
 
   if (changed.length === 0) {
