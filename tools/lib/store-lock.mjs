@@ -60,7 +60,7 @@ export function isCredentialArtifactPath(relPath) {
 }
 
 export function sanitizeSecrets(text) {
-  return String(text ?? '')
+  let out = String(text ?? '')
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, '<REDACTED_PRIVATE_KEY>')
     .replace(/(?:[A-Za-z]):\\+Users\\+[^\\\s"'`<>]+/gi, '<USER_HOME>')
     .replace(/\/(?:home|Users)\/[^/\s"'`<>]+/g, '<USER_HOME>')
@@ -71,8 +71,12 @@ export function sanitizeSecrets(text) {
     .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, '<REDACTED_JWT>')
     .replace(/\bAKIA[0-9A-Z]{16}\b/g, '<REDACTED_AWS_KEY>')
     .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, '<REDACTED_GOOGLE_KEY>')
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{16,}\b/gi, 'Bearer <REDACTED_TOKEN>')
-    .replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1<REDACTED_USER>:<REDACTED_PASS>@');
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{16,}\b/gi, 'Bearer <REDACTED_TOKEN>');
+  // Guard with includes('://') and bound scheme length to avoid O(n^2) backtracking on long dashed tokens.
+  if (out.includes('://')) {
+    out = out.replace(/\b([a-z][a-z0-9+.-]{1,20}:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1<REDACTED_USER>:<REDACTED_PASS>@');
+  }
+  return out;
 }
 
 export function sanitizeObjectSecrets(value) {
