@@ -1838,6 +1838,17 @@
       "activation_cues": ["sp migrate --check", "schema forward-compat", "upgrade check"]
     },
     {
+      "id": "run-ci-tests",
+      "kind": "tool",
+      "path": "tools/run-ci-tests.mjs",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["CI test runner", "Node 20 compatibility", "matrix test"]
+    },
+    {
       "id": "perf-vet",
       "kind": "tool",
       "path": "tools/lib/perf-vet.mjs",
