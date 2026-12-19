@@ -72,6 +72,7 @@ const BENIGN = [
   'time npm test',
   'sudo -n true',
   'env -i node --version',
+  'env -u S git status',
   'timeout 10 npm test',
   'find . -name "*.md" | xargs grep foo',
 ];
@@ -100,6 +101,9 @@ const ADVERSARIAL = [
   ['env -u X git push origin main', 'push'],
   ['env -- FOO=1 git push origin main', 'push'],
   ['env -S "git push origin main"', 'push'],
+  ['env -iS "rm -rf src"', null],
+  ['env -iS"git push origin main"', 'push'],
+  ['env -0iS "rm -rf src"', null],
   ['nice -n 5 rm f', null],
   ['xargs -I {} rm {}', null],
   ['exec git push origin main', 'push'],
@@ -194,4 +198,38 @@ test('P1-3: move_file with source/destination is not denied when no contract is 
   assert.deepEqual(await fileTool(dir, 'move_file', { source: 'a.txt', destination: 'b.txt' }), { decision: 'allow' });
   assert.deepEqual(await fileTool(dir, 'rename_file', { old_path: 'a.txt', new_path: 'b.txt' }), { decision: 'allow' });
   assert.deepEqual(await fileTool(dir, 'delete_file', { target: 'a.txt' }), { decision: 'allow' });
+});
+
+test('P1: env -C/--chdir, sudo -D/--chdir, and git --git-dir enforce destination read-only contracts from outside cwd', async (t) => {
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-v0312-hop-out-'));
+  t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
+  const roRepo = repoWithContract(t, { id: 'ro-hop', endpoint: 'review', authority: 'read-only' });
+  const runCmd = (CommandLine) =>
+    evaluateGateHook({
+      cwd: outside,
+      eventName: 'PreToolUse',
+      input: { toolCall: { name: 'run_command', args: { CommandLine, Cwd: outside } } },
+      host: 'agy',
+      env: {},
+    });
+
+  const roGitDir = path.join(roRepo, '.git');
+  for (const cmd of [
+    `env -C "${roRepo}" rm -rf src`,
+    `env --chdir "${roRepo}" rm -rf src`,
+    `env --chdir="${roRepo}" rm -rf src`,
+    `env -iC "${roRepo}" -S "rm -rf src"`,
+    `sudo -D "${roRepo}" rm -rf src`,
+    `sudo --chdir "${roRepo}" rm -rf src`,
+    `sudo --chdir="${roRepo}" rm -rf src`,
+    `git --git-dir "${roGitDir}" push origin main`,
+    `git --git-dir="${roGitDir}" push origin main`,
+  ]) {
+    const res = await runCmd(cmd);
+    assert.equal(res.decision, 'deny', `${cmd} -> ${JSON.stringify(res)}`);
+    assert.match(res.reason, /E15/, `${cmd} -> ${JSON.stringify(res)}`);
+  }
+
+  // Positive control: read-only command in destination repo stays allowed.
+  assert.deepEqual(await runCmd(`env -C "${roRepo}" git status`), { decision: 'allow' });
 });
