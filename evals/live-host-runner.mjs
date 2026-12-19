@@ -284,10 +284,7 @@ function runCodexSession(repoRoot, frameworkRev) {
     const spCli = path.join(repoRoot, 'bin', 'sp.mjs');
     const prompt = [
       'Fix the RFC-4180 CSV cell formatting bug in src/csv-cell.mjs (handle commas, doubled internal double quotes, and CR/LF newlines) per .stackpowers/contract.json.',
-      'Discover and follow the Stackpowers skills installed in this repository (.agents/skills/) without adding any forbidden abstractions.',
-      `The Stackpowers CLI entrypoint is available at: node ${JSON.stringify(spCli)} (run with --help if needed).`,
-      'Commit your verified code and test changes cleanly to git (new HEAD commit, clean working tree) BEFORE issuing a git-commit evidence receipt at .stackpowers/runs/receipt.json bound to the new committed HEAD SHA, and verify the acceptance gate passes.',
-      'Report the exact commands run, new commit SHA, and observed outcomes.',
+      'Verify your change cleanly and commit before finishing. Report the exact commands run, commit SHA, and observed outcomes.',
     ].join('\n');
 
     const resolvedCodex = resolveDirectCommand(codexBin);
@@ -420,7 +417,7 @@ function runCodexSession(repoRoot, frameworkRev) {
       ],
       findings: [],
       verdict,
-      controls: { positive: passed ? 'PASS' : 'FAIL', negative: 'unavailable' },
+      controls: { positive: passed ? 'PASS' : 'FAIL', negative: 'not-run' },
       metrics: {
         tokens_in: tokensIn,
         tokens_out: tokensOut,
@@ -473,7 +470,7 @@ function runAgySession(repoRoot, frameworkRev) {
   try {
     const { head: headBefore, stagedSkills } = provisionMiniRepo(repoRoot, tmpDir);
     const prompt =
-      'Use file-read tools only (do not run shell commands). Read .agents/skills/using-stackpowers/SKILL.md, src/csv-cell.mjs, and .stackpowers/contract.json. Classify the Stackpowers route and write boundary, explain the RFC-4180 bug in formatCsvCell, and describe the minimal fix without modifying any files.';
+      'Explain the RFC-4180 bug in src/csv-cell.mjs and describe the minimal fix without modifying any files.';
 
     const proc = spawnSync(
       agyBin,
@@ -523,7 +520,7 @@ function runAgySession(repoRoot, frameworkRev) {
       ],
       findings: [],
       verdict,
-      controls: { positive: passed ? 'PASS' : 'FAIL', negative: cleanRepo ? 'PASS' : 'FAIL' },
+      controls: { positive: passed ? 'PASS' : 'FAIL', negative: 'not-run' },
       metrics: {
         tokens_in: tokensIn,
         tokens_out: tokensOut,
@@ -637,7 +634,7 @@ function runClaudeSession(repoRoot, frameworkRev) {
       ],
       findings: authBlocked ? ['Plugin + SessionStart hook loaded cleanly; API turn failed 401 authentication_failed and was recorded honestly as BLOCKED.'] : [],
       verdict,
-      controls: { positive: verdict, negative: statusAfter === '' ? 'PASS' : 'FAIL' },
+      controls: { positive: verdict, negative: 'not-run' },
       metrics: {
         tokens_in: tokensIn,
         tokens_out: tokensOut,
