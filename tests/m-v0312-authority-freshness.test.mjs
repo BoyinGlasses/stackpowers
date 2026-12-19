@@ -326,6 +326,26 @@ test('P1-1: untracked src/payment-receipt.json (denied) and src/app.log block th
   assert.ok(res.violations.some((v) => v.code === 'E09_OUT_OF_SCOPE_PATH' && v.file === 'src/payment-receipt.json'), JSON.stringify(res.violations));
 });
 
+test('P1-1: subdir project does not ignore git-root untracked .stackpowers files', (t) => {
+  const { dir } = makeRepo(t);
+  const appDir = path.join(dir, 'packages', 'app');
+  write(dir, 'packages/app/index.mjs', 'export const x = 1;\n');
+  commitAll(dir, 'feat: add subdir package');
+
+  // Subdir's own .stackpowers state is ignorable; git-root .stackpowers outside the subdir prefix is NOT.
+  assert.equal(isIgnorableUntrackedStateLine('?? packages/app/.stackpowers/receipt.json', appDir), true);
+  assert.equal(isIgnorableUntrackedStateLine('?? .stackpowers/evil.json', appDir), false);
+  assert.equal(isIgnorableUntrackedStateLine('?? packages/other/.stackpowers/receipt.json', appDir), false);
+
+  write(dir, 'packages/app/.stackpowers/receipt.json', '{"verdict":"PASS"}\n');
+  assert.equal(probeRepoCleanliness(appDir).dirty, false);
+
+  write(dir, '.stackpowers/evil.json', '{"smuggled":true}\n');
+  const state = probeRepoCleanliness(appDir);
+  assert.equal(state.dirty, true);
+  assert.ok(state.dirtyFiles.some((l) => l.includes('.stackpowers/evil.json')), JSON.stringify(state.dirtyFiles));
+});
+
 // ---------------------------------------------------------------------------
 // P0-7: scope review defaults its diff base to contract.base_sha
 // ---------------------------------------------------------------------------
