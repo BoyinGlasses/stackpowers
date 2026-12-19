@@ -4,7 +4,7 @@ export { linkWorktreeDependencies, evaluateWorkerScopeFence, resolveExternalWork
 export { recoverSwarmTask, prepareWorktreeLocked } from './swarm/recovery.mjs';
 export { prepareSwarm } from './swarm/briefs.mjs';
 export { execSwarmTask } from './swarm/worker-exec.mjs';
-export { runSwarm, getSwarmStatus } from './swarm/scheduler.mjs';
+export { runSwarm, getSwarmStatus, DEFAULT_SHARED_CONFIG_GLOBS, getSharedConfigPathsForNode, findSharedConfigOverlap } from './swarm/scheduler.mjs';
 export { cancelSwarmTask, steerSwarmTask } from './swarm/control.mjs';
 export { retainWorkerEvidence, isStructuralOrDepShipBlocker, resolveShipStackFailure, mergeSwarm } from './swarm/merge-recovery.mjs';
 export { exploreSwarm } from './swarm/explore.mjs';

@@ -4,6 +4,8 @@ import { generateBudgetReport } from '../budget.mjs';
 import { loadLayeredProfiles, recordDispatchEvent } from '../dispatch.mjs';
 import { isProcessAlive, readNdjsonSafe } from '../store-lock.mjs';
 import { computeReadyQueue, inspectBaseInputs, normalizeWorktreeKey } from '../task-graph.mjs';
+import { getNodeRequiredCodeInputs } from '../graph/helpers.mjs';
+import { pathMatchesAllowed } from '../diff-core.mjs';
 import { SATISFIED_STATES, ACTIVE_BRANCH_STATES, isNonEmptyString, sleepMs } from './helpers.mjs';
 import {
   resolveGraphAndLedgerPaths, loadControlPlaneContract, resolveMaxProductAttempts,
@@ -12,6 +14,46 @@ import {
 import { recoverSwarmTask } from './recovery.mjs';
 import { prepareSwarm } from './briefs.mjs';
 import { execSwarmTask } from './worker-exec.mjs';
+
+export const DEFAULT_SHARED_CONFIG_GLOBS = [
+  'package.json',
+  '*-lock.*',
+  'package-lock.json',
+  'pnpm-lock.yaml',
+  'yarn.lock',
+  'Cargo.lock',
+  'go.sum',
+  'tsconfig*.json',
+  'migrations/**',
+];
+
+function getDeclaredNodePaths(node) {
+  const out = [];
+  for (const field of ['allowed_paths', 'touch_paths']) {
+    if (!Array.isArray(node?.[field])) continue;
+    for (const p of node[field]) {
+      if (isNonEmptyString(p)) out.push(p.trim());
+    }
+  }
+  return out;
+}
+
+export function getSharedConfigPathsForNode(node, globs = DEFAULT_SHARED_CONFIG_GLOBS) {
+  const patterns = Array.isArray(globs) && globs.length > 0 ? globs : DEFAULT_SHARED_CONFIG_GLOBS;
+  const matched = new Set();
+  for (const p of getDeclaredNodePaths(node)) {
+    if (p.startsWith('!')) continue;
+    if (pathMatchesAllowed(p, patterns)) matched.add(p);
+  }
+  return [...matched];
+}
+
+export function findSharedConfigOverlap(nodeA, nodeB, globs = DEFAULT_SHARED_CONFIG_GLOBS) {
+  const aPaths = getSharedConfigPathsForNode(nodeA, globs);
+  if (aPaths.length === 0) return [];
+  const bSet = new Set(getSharedConfigPathsForNode(nodeB, globs));
+  return aPaths.filter((p) => bSet.has(p));
+}
 
 export async function runSwarm({
   repoDir,
@@ -32,6 +74,7 @@ export async function runSwarm({
   mockHandler = null,
   capabilities = null,
   allowUnverifiedReadOnly = false,
+  sharedConfigGlobs = null,
 } = {}) {
   const { absRepo, absGraph, ledgerPath } = resolveGraphAndLedgerPaths(repoDir, graphPath);
   if (!fs.existsSync(absGraph)) {
@@ -227,7 +270,7 @@ export async function runSwarm({
           });
           if (unmetDeps.length > 0) return false;
           if (hasActiveOwnershipConflict(n, new Set(), new Set())) return false;
-          if (Array.isArray(n.input_dependencies) && n.input_dependencies.length > 0) {
+          if (getNodeRequiredCodeInputs(n).length > 0) {
             return inspectBaseInputs(graph, n, { repoDir: absRepo, baseRef }).ok;
           }
           return true;
@@ -265,11 +308,33 @@ export async function runSwarm({
 
       const waveBranches = new Set();
       const waveWorktrees = new Set();
+      const effectiveSharedGlobs =
+        Array.isArray(sharedConfigGlobs) && sharedConfigGlobs.length > 0
+          ? sharedConfigGlobs
+          : Array.isArray(graph.shared_config_globs) && graph.shared_config_globs.length > 0
+            ? graph.shared_config_globs
+            : Array.isArray(profRes.profiles.defaults?.shared_config_globs) && profRes.profiles.defaults.shared_config_globs.length > 0
+              ? profRes.profiles.defaults.shared_config_globs
+              : DEFAULT_SHARED_CONFIG_GLOBS;
+      const heldSharedConfigs = new Set();
+      for (const activeId of inFlight.keys()) {
+        const activeNode = nodeById.get(activeId);
+        for (const p of getSharedConfigPathsForNode(activeNode, effectiveSharedGlobs)) {
+          heldSharedConfigs.add(p);
+        }
+      }
       let launchedInWave = 0;
       while (inFlight.size < cap && runnable.length > 0) {
         const next = runnable.shift();
         const nextNode = nodeById.get(next.id);
         if (next.role === 'worker-owner' && nextNode && hasActiveOwnershipConflict(nextNode, waveBranches, waveWorktrees)) {
+          continue;
+        }
+        const nextSharedPaths =
+          next.role === 'worker-owner' && nextNode
+            ? getSharedConfigPathsForNode(nextNode, effectiveSharedGlobs)
+            : [];
+        if (nextSharedPaths.some((p) => heldSharedConfigs.has(p))) {
           continue;
         }
         if (launchedInWave > 0 && configuredStaggerMs > 0) {
@@ -279,6 +344,7 @@ export async function runSwarm({
           if (isNonEmptyString(nextNode.branch)) waveBranches.add(nextNode.branch.trim());
           const wtKey = isNonEmptyString(nextNode.worktree) ? normalizeWorktreeKey(nextNode.worktree, absRepo) : null;
           if (wtKey) waveWorktrees.add(wtKey);
+          for (const p of nextSharedPaths) heldSharedConfigs.add(p);
         }
         launchSlot(next.id, next.role);
         launchedInWave++;
