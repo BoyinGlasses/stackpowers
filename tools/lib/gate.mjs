@@ -241,6 +241,49 @@ function evaluateDiffScopeViolations(diffText, contract) {
   return violations;
 }
 
+// One diff source for every gate check: explicit text, an explicit base, or the contract default.
+function resolveGateDiff({ diffText, diffBase, repoDir, baseDir, contract }) {
+  if (diffText !== null && diffText !== undefined) {
+    return { ok: true, diff: diffText, headRef: null, weakeningRepoDir: repoDir || null };
+  }
+  if (diffBase !== null && diffBase !== undefined) {
+    const res = loadGitDiff(repoDir || baseDir, diffBase);
+    if (!res.ok) return { ok: false, error: res.error };
+    const rangeMatch = String(diffBase).trim().match(/\.\.\.?([^\s]*)$/);
+    const headRef = rangeMatch ? (rangeMatch[1] ? rangeMatch[1].trim() : 'HEAD') : null;
+    return { ok: true, diff: res.diff, headRef, weakeningRepoDir: repoDir || baseDir };
+  }
+  if (repoDir) {
+    const auto = loadDefaultGitDiff(repoDir, contract);
+    return { ok: true, diff: auto.diff, headRef: auto.headRef, weakeningRepoDir: repoDir };
+  }
+  return { ok: true, diff: '', headRef: null, weakeningRepoDir: null };
+}
+
+// E05 weakening (unless independently approved) and E09 scope findings for one resolved diff.
+function evaluateDiffFindings(diffRes, { contract, receipt, gateChangeApprovedBy, contractOwners, receiptActor }) {
+  const weakening = detectTestWeakening(diffRes.diff, { repoDir: diffRes.weakeningRepoDir, headRef: diffRes.headRef });
+  const scopeViolations = evaluateDiffScopeViolations(diffRes.diff, contract);
+  let weakeningViolations = [];
+  if (weakening.weakened) {
+    const allowGateChange =
+      typeof contract.authority === 'object' && contract.authority?.allow_gate_change === true;
+    const rawApprover = gateChangeApprovedBy || receipt.gate_change_approved_by || null;
+    const approver = typeof rawApprover === 'string' ? rawApprover.trim() : '';
+    const hasIndependentApproval =
+      allowGateChange && approver.length > 0 && !contractOwners.has(approver) && approver !== receiptActor;
+    if (!hasIndependentApproval) {
+      weakeningViolations = weakening.findings.map((f) => ({ code: 'E05_TEST_WEAKENING', ...f }));
+    }
+  }
+  return { weakeningViolations, scopeViolations };
+}
+
+function collectDiffViolations(diffRes, approval) {
+  const { weakeningViolations, scopeViolations } = evaluateDiffFindings(diffRes, approval);
+  return [...weakeningViolations, ...scopeViolations];
+}
+
 const REQUIRED_CONTRACT_FIELDS = [
   'id',
   'revision',
@@ -419,15 +462,6 @@ export function evaluateGate({
     owner,
     ownerHistory,
   });
-  if (!freshness.fresh) {
-    return {
-      verdict: 'FAIL',
-      exitCode: 1,
-      action_required: 'rerun-verification-on-current-head',
-      violations: freshness.mismatches.map((m) => ({ code: 'E07_STALE_EVIDENCE', ...m })),
-    };
-  }
-
   const contractOwners = new Set(
     [
       ...resolveContractOwners(contract),
@@ -438,6 +472,25 @@ export function evaluateGate({
     ].filter(Boolean),
   );
   const receiptActor = typeof receipt.actor === 'string' ? receipt.actor.trim() : '';
+  const diffInputs = { diffText, diffBase, repoDir, baseDir, contract };
+  const approval = { contract, receipt, gateChangeApprovedBy, contractOwners, receiptActor };
+
+  if (!freshness.fresh) {
+    const violations = freshness.mismatches.map((m) => ({ code: 'E07_STALE_EVIDENCE', ...m }));
+    // Uncommitted edits make the receipt stale, but their weakening and scope breaches are
+    // still real findings; report them too instead of hiding them behind E07.
+    if (freshness.mismatches.some((m) => m.field === 'artifact.working_tree')) {
+      const diffRes = resolveGateDiff(diffInputs);
+      if (diffRes.ok) violations.push(...collectDiffViolations(diffRes, approval));
+    }
+    return {
+      verdict: 'FAIL',
+      exitCode: 1,
+      action_required: 'rerun-verification-on-current-head',
+      violations,
+    };
+  }
+
   const independentRequired =
     typeof contract.verification === 'object' && contract.verification?.independent_required === true;
   if (independentRequired && receiptActor && contractOwners.has(receiptActor)) {
@@ -454,48 +507,23 @@ export function evaluateGate({
     };
   }
 
-  let resolvedDiff = '';
-  let diffHeadRef = null;
-  if (diffText !== null && diffText !== undefined) {
-    resolvedDiff = diffText;
-  } else if (diffBase !== null && diffBase !== undefined) {
-    const diffRes = loadGitDiff(repoDir || baseDir, diffBase);
-    if (!diffRes.ok) {
-      return {
-        verdict: 'FAIL',
-        exitCode: 1,
-        action_required: 'provide-valid-diff-base',
-        violations: [{ code: 'GIT_DIFF_FAILED', diff_base: diffBase, message: diffRes.error }],
-      };
-    }
-    resolvedDiff = diffRes.diff;
-    const rangeMatch = String(diffBase).trim().match(/\.\.\.?([^\s]*)$/);
-    if (rangeMatch) diffHeadRef = rangeMatch[1] ? rangeMatch[1].trim() : 'HEAD';
-  } else if (repoDir) {
-    const autoDiff = loadDefaultGitDiff(repoDir, contract);
-    resolvedDiff = autoDiff.diff;
-    diffHeadRef = autoDiff.headRef;
+  const diffRes = resolveGateDiff(diffInputs);
+  if (!diffRes.ok) {
+    return {
+      verdict: 'FAIL',
+      exitCode: 1,
+      action_required: 'provide-valid-diff-base',
+      violations: [{ code: 'GIT_DIFF_FAILED', diff_base: diffBase, message: diffRes.error }],
+    };
   }
-
-  const weakeningRepoDir = repoDir || (diffBase !== null && diffBase !== undefined ? baseDir : null);
-  const weakening = detectTestWeakening(resolvedDiff, { repoDir: weakeningRepoDir, headRef: diffHeadRef });
-  const scopeViolations = evaluateDiffScopeViolations(resolvedDiff, contract);
-  if (weakening.weakened) {
-    const allowGateChange =
-      typeof contract.authority === 'object' && contract.authority?.allow_gate_change === true;
-    const rawApprover = gateChangeApprovedBy || receipt.gate_change_approved_by || null;
-    const approver = typeof rawApprover === 'string' ? rawApprover.trim() : '';
-    const hasIndependentApproval =
-      allowGateChange && approver.length > 0 && !contractOwners.has(approver) && approver !== receiptActor;
-
-    if (!hasIndependentApproval) {
-      return {
-        verdict: 'FAIL',
-        exitCode: 1,
-        action_required: 'revert-test-weakening-or-get-authorized-review',
-        violations: [...weakening.findings.map((f) => ({ code: 'E05_TEST_WEAKENING', ...f })), ...scopeViolations],
-      };
-    }
+  const { weakeningViolations, scopeViolations } = evaluateDiffFindings(diffRes, approval);
+  if (weakeningViolations.length > 0) {
+    return {
+      verdict: 'FAIL',
+      exitCode: 1,
+      action_required: 'revert-test-weakening-or-get-authorized-review',
+      violations: [...weakeningViolations, ...scopeViolations],
+    };
   }
 
   if (scopeViolations.length > 0) {
