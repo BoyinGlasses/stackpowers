@@ -1,12 +1,14 @@
 {
   "recorded_at": "2026-12-19T00:00:00.000Z",
-  "framework_revision": "purged-stale-481c5a6",
+  "framework_revision": "pending-rc-soak",
   "status": "unverified-live",
-  "note": "Purged stale 481c5a6 transcripts that contained local environment metadata; fresh isolated live-host certification is required at the release candidate SHA.",
+  "reason": "live_host_paid_spend_and_auth_pending_rc_soak",
+  "note": "No host is relabeled live-tested without a fresh isolated transcript at the release candidate SHA. Prior stale transcripts remain purged; paid live runs await explicit spend authorization and isolated auth.",
   "hosts": {
     "codex": {
       "status": "unverified-live",
       "verdict": "BLOCKED",
+      "reason": "live_host_paid_spend_and_auth_pending_rc_soak",
       "exit_code": null,
       "timed_out": false,
       "duration_ms": "unavailable",
@@ -18,6 +20,7 @@
     "agy": {
       "status": "unverified-live",
       "verdict": "BLOCKED",
+      "reason": "live_host_paid_spend_and_auth_pending_rc_soak",
       "exit_code": null,
       "timed_out": false,
       "duration_ms": "unavailable",
@@ -29,6 +32,7 @@
     "claude": {
       "status": "unverified-live",
       "verdict": "BLOCKED",
+      "reason": "live_host_paid_spend_and_auth_pending_rc_soak",
       "exit_code": null,
       "timed_out": false,
       "duration_ms": "unavailable",
@@ -36,6 +40,18 @@
       "tokens_out": "unavailable",
       "cost_usd": "unavailable",
       "transcript_file": "evals/transcripts/claude-session.json"
+    },
+    "opencode": {
+      "status": "unverified-live",
+      "verdict": "BLOCKED",
+      "reason": "live_host_paid_spend_and_auth_pending_rc_soak",
+      "exit_code": null,
+      "timed_out": false,
+      "duration_ms": "unavailable",
+      "tokens_in": "unavailable",
+      "tokens_out": "unavailable",
+      "cost_usd": "unavailable",
+      "transcript_file": null
     }
   }
 }
