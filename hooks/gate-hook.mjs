@@ -659,6 +659,72 @@ function extractWrappedShellCommand(exe, rest) {
   return null;
 }
 
+// $(...), backticks and <(...)/>(...) run their contents even inside double
+// quotes. Lift them out as nested commands and leave a placeholder word.
+function extractCommandSubstitutions(cmdText) {
+  const inner = [];
+  let text = '';
+  let quote = null;
+  for (let i = 0; i < cmdText.length; i++) {
+    const ch = cmdText[i];
+    if (quote === "'") {
+      text += ch;
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < cmdText.length) {
+      text += ch + cmdText[++i];
+      continue;
+    }
+    if (ch === '"') {
+      quote = quote ? null : '"';
+      text += ch;
+      continue;
+    }
+    if (ch === "'") {
+      quote = "'";
+      text += ch;
+      continue;
+    }
+    if (cmdText[i + 1] === '(' && (ch === '$' || (!quote && (ch === '<' || ch === '>')))) {
+      let depth = 0;
+      let q = null;
+      let j = i + 1;
+      for (; j < cmdText.length; j++) {
+        const c = cmdText[j];
+        if (q) {
+          if (c === '\\' && q === '"') j++;
+          else if (c === q) q = null;
+          continue;
+        }
+        if (c === '\\') {
+          j++;
+        } else if (c === '"' || c === "'") {
+          q = c;
+        } else if (c === '(') {
+          depth++;
+        } else if (c === ')' && --depth === 0) {
+          break;
+        }
+      }
+      inner.push(cmdText.slice(i + 2, j));
+      text += '_';
+      i = j;
+      continue;
+    }
+    if (ch === '`') {
+      let j = i + 1;
+      while (j < cmdText.length && cmdText[j] !== '`') j += cmdText[j] === '\\' ? 2 : 1;
+      inner.push(cmdText.slice(i + 1, j));
+      text += '_';
+      i = j;
+      continue;
+    }
+    text += ch;
+  }
+  return { text, inner: inner.filter((c) => c.trim()) };
+}
+
 export function analyzeShellCommands(commandEntries, depth = 0) {
   const actions = [];
   const candidateDirs = new Set();
@@ -668,7 +734,19 @@ export function analyzeShellCommands(commandEntries, depth = 0) {
     let curDir = path.resolve(entry.cwd);
     candidateDirs.add(curDir);
 
-    for (const seg of splitShellSegments(entry.command)) {
+    const substituted = extractCommandSubstitutions(entry.command);
+    if (substituted.inner.length > 0) {
+      if (depth >= MAX_WRAPPER_DEPTH) {
+        hasShellMutation = true;
+      } else {
+        const nested = analyzeShellCommands(substituted.inner.map((command) => ({ command, cwd: curDir })), depth + 1);
+        actions.push(...nested.actions);
+        for (const d of nested.candidateDirs) candidateDirs.add(d);
+        if (nested.hasShellMutation) hasShellMutation = true;
+      }
+    }
+
+    for (const seg of splitShellSegments(substituted.text)) {
       if (hasOutputFileRedirect(seg)) {
         hasShellMutation = true;
       }
