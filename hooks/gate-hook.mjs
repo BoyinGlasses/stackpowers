@@ -1762,7 +1762,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
       return allowPayload;
     }
 
-    const receiptPath = findLatestReceiptPath(repoRoot);
+    const gateRepoDir = resolveTargetWorktreeRoot(effectiveCwd, repoRoot);
+    const receiptPath = findLatestReceiptPath(gateRepoDir) || (gateRepoDir !== repoRoot ? findLatestReceiptPath(repoRoot) : null);
     if (!receiptPath) {
       const spCli = resolveSpCliCommand(repoRoot, env);
       return formatHookVerdict({
@@ -1790,7 +1791,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
     if (receipt?.verdict === 'BLOCKED') {
       const { validateReceipt } = await import('../tools/lib/evidence.mjs');
       if (matchesReceiptTask(receipt, contract) &&
-          validateReceipt(receipt, { baseDir: resolveReceiptBaseDir(receiptPath, repoRoot) }).valid) {
+          validateReceipt(receipt, { baseDir: resolveReceiptBaseDir(receiptPath, gateRepoDir) }).valid) {
         return allowPayload;
       }
       return formatHookVerdict({
@@ -1803,8 +1804,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
     const gateRes = evaluateGate({
       contract,
       receipt,
-      repoDir: repoRoot,
-      baseDir: resolveReceiptBaseDir(receiptPath, repoRoot),
+      repoDir: gateRepoDir,
+      baseDir: resolveReceiptBaseDir(receiptPath, gateRepoDir),
     });
     if (gateRes.verdict !== 'PASS') {
       const codes = (gateRes.violations || []).map((v) => v.code).join(', ') || gateRes.verdict;
