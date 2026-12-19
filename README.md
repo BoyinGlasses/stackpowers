@@ -1,4 +1,4 @@
-![Stackpowers: Verification-first engineering for coding agents](assets/banner.png)
+![Stackpowers: Verification-first engineering for coding agents](https://raw.githubusercontent.com/BoyinGlasses/stackpowers/main/assets/banner.png)
 
 # Stackpowers
 

@@ -20,7 +20,7 @@
     ".agents/plugins/",
     ".opencode/",
     "adapters/",
-    "assets/",
+    "assets/icon.png",
     "bin/",
     "docs/",
     "hooks/",
@@ -47,6 +47,11 @@
     "node": ">=20.0.0"
   },
   "license": "MIT",
+  "homepage": "https://github.com/BoyinGlasses/stackpowers#readme",
+  "bugs": {
+    "url": "https://github.com/BoyinGlasses/stackpowers/issues"
+  },
+  "author": "BoyinGlasses",
   "repository": {
     "type": "git",
     "url": "https://github.com/BoyinGlasses/stackpowers.git"
