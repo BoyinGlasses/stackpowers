@@ -331,7 +331,7 @@ describe('Tier 2 — F14: Logical Roles negative & boundary controls', () => {
     const head = gitHeadSha(repo);
     const contractPath = path.join(repo, '.stackpowers', 'contract.json');
     const receiptPath = path.join(repo, '.stackpowers', 'receipt.json');
-    const diffPath = path.join(repo, 'weak.diff');
+    const diffPath = path.join(repo, '.stackpowers', 'weak.diff');
 
     writeJson(
       contractPath,
@@ -561,7 +561,7 @@ describe('Tier 2 — F15: Deterministic Tools & sp CLI negative & boundary contr
     assert.equal(runCmd('git', ['commit', '-m', 'chore: spaced repo'], { cwd: spacedRepo }).status, 0);
 
     const head = gitHeadSha(spacedRepo);
-    const contractPath = path.join(spacedRepo, 'my contract.json');
+    const contractPath = path.join(spacedRepo, '.stackpowers', 'my contract.json');
     // Untracked receipts are control-plane state only under .stackpowers/ (P1-1); keep the spaces.
     const receiptPath = path.join(spacedRepo, '.stackpowers', 'logs dir', 'my receipt.json');
     writeJson(contractPath, buildContractFixture());

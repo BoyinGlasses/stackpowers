@@ -28,8 +28,8 @@ test('E07: same-prefix CSV tasks cannot share a receipt on the same commit and v
   const { sp, verify } = csvTask(t);
   const prefix = 'Fix the CSV export behavior for quoted rows, preserving ';
   const init = (goal, out) => sp(['contract', 'init', '--prompt', prefix + goal, '--out', out]);
-  const first = init('header order', 'header-contract.json');
-  const other = init('embedded newlines', 'newline-contract.json');
+  const first = init('header order', '.stackpowers/header-contract.json');
+  const other = init('embedded newlines', '.stackpowers/newline-contract.json');
   const receipt = '.stackpowers/runs/r1/receipt.json';
   verify(first.contract_file, receipt);
   const mismatch = sp(['gate', 'evaluate', '--contract', other.contract_file, '--receipt', receipt], 1);
@@ -73,8 +73,8 @@ test('E07: a literal ID keeps its spelling but cannot share proof across intents
   const { cwd, sp, verify } = csvTask(t);
   const init = (goal, out) => sp(['contract', 'init', '--id', 'csv-100', '--out', out,
     '--prompt', 'Fix the CSV export behavior for quoted rows, preserving ' + goal]);
-  const a = init('header order', 'header-contract.json');
-  const b = init('embedded newlines', 'newline-contract.json');
+  const a = init('header order', '.stackpowers/header-contract.json');
+  const b = init('embedded newlines', '.stackpowers/newline-contract.json');
   assert.equal(a.contract.id, 'csv-100');
   assert.equal(b.contract.id, a.contract.id);
 

@@ -140,8 +140,8 @@ function committedProof(t) {
 test('E07: gate and freshness check the declared verifier bytes, with no optional flags', (t) => {
   const proof = committedProof(t);
   const { repoDir, receipt, contract } = proof;
-  const receiptPath = path.join(repoDir, 'receipt.json');
-  const contractPath = path.join(repoDir, 'contract.json');
+  const receiptPath = path.join(repoDir, '.stackpowers', 'receipt.json');
+  const contractPath = path.join(repoDir, '.stackpowers', 'contract.json');
   writeJson(receiptPath, receipt);
   writeJson(contractPath, contract);
   const gate = () => runSp(['gate', 'evaluate', '--contract', contractPath, '--repo', repoDir, '--receipt', receiptPath, '--json']);
@@ -192,8 +192,8 @@ test('E07: file command arguments must match in both directions, including no ar
   assert.equal(checkFreshness({ repoDir, contract: list, receipt: result.receipt }).fresh, true);
   assert.equal(checkFreshness({ repoDir, contract: list, receipt }).fresh, false, 'missing argument');
 
-  const contractPath = path.join(repoDir, 'contract.json');
-  const receiptPath = path.join(repoDir, 'receipt.json');
+  const contractPath = path.join(repoDir, '.stackpowers', 'contract.json');
+  const receiptPath = path.join(repoDir, '.stackpowers', 'receipt.json');
   writeJson(contractPath, plain);
   writeJson(receiptPath, result.receipt);
   const gate = runSp(['gate', 'evaluate', '--contract', contractPath, '--repo', repoDir, '--receipt', receiptPath, '--json']);

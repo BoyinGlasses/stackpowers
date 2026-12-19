@@ -151,7 +151,7 @@ test('computeReadyQueue and transitionTask enforce dependency gating, jumps, and
   const receiptPath = path.join(repoDir, '.stackpowers', 'runs', 'receipt.json');
   fs.writeFileSync(receiptPath, JSON.stringify(receipt, null, 2), 'utf8');
   const ciPath = path.join(repoDir, 'ci-pass.json');
-  const graphPath = path.join(repoDir, 'task-graph.json');
+  const graphPath = path.join(repoDir, '.stackpowers', 'task-graph.json');
   fs.copyFileSync(path.join(MULTI_TASK_FIXTURE, 'task-graph.json'), graphPath);
 
   const q0 = computeReadyQueue(readJson(graphPath));

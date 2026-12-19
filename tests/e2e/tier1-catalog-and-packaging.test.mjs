@@ -646,8 +646,8 @@ describe('Tier 1 — F15: Deterministic Tools & sp CLI (bin/sp.mjs)', () => {
     );
     const head = gitHeadSha(repo);
     assert.equal(runCmd(process.execPath, ['verify/run-verify.mjs'], { cwd: repo }).status, 0);
-    const contractPath = path.join(repo, 'contract.json');
-    const receiptPath = path.join(repo, 'receipt.json');
+    const contractPath = path.join(repo, '.stackpowers', 'contract.json');
+    const receiptPath = path.join(repo, '.stackpowers', 'receipt.json');
     writeJson(contractPath, buildContractFixture());
 
     const createRes = runSp([
