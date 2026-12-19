@@ -12,6 +12,7 @@ import {
 import {
   buildUntrackedDiffs,
   detectSurfaceWeakening,
+  isDeferredWorkPath,
   isExemptStatePath,
   normalizePosix,
   parseUnifiedDiff,
@@ -127,11 +128,56 @@ function resolveValidCommitSha(repoDir, ref) {
   }
 }
 
-function appendUntrackedStateDiff(resolved, gitRoot, inSubdir, existingDiff) {
+const READ_ONLY_RECEIPT_RE = /^\.stackpowers\/(?:.+\/)?(?:receipt|evidence)[^/]*\.json$/i;
+const READ_ONLY_ARTIFACT_DATA_RE = /^\.stackpowers\/.+\.(?:jsonl?|diff|patch|log|txt|md|ya?ml|tsv)$/i;
+const READ_ONLY_DISALLOWED_ARTIFACT_RE = /^\.stackpowers\/(?:deferred-work\.md|checkpoint\.[^/]+|task-graph\.json)$/i;
+
+function matchesSuppliedReceipt(filePath, receipt) {
+  if (!receipt || typeof receipt !== 'object') return false;
+  try {
+    const st = fs.lstatSync(filePath, { throwIfNoEntry: false });
+    if (!st || !st.isFile()) return false;
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return Boolean(
+      parsed &&
+      typeof parsed === 'object' &&
+      parsed.contract_id === receipt.contract_id &&
+      parsed.contract_revision === receipt.contract_revision &&
+      parsed.verdict === receipt.verdict &&
+      parsed.command === receipt.command &&
+      parsed.actor === receipt.actor &&
+      parsed.artifact?.identity === receipt.artifact?.identity,
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isAllowedReadOnlyUntrackedFile(norm, resolvedRepo, receipt) {
+  const lower = norm.toLowerCase();
+  if (lower === '.stackpowers/contract.json') return true;
+  if (isDeferredWorkPath(norm) || READ_ONLY_DISALLOWED_ARTIFACT_RE.test(lower)) return false;
+  if (READ_ONLY_RECEIPT_RE.test(lower) && matchesSuppliedReceipt(path.join(resolvedRepo, norm), receipt)) {
+    return true;
+  }
+  if (Array.isArray(receipt?.artifacts) && READ_ONLY_ARTIFACT_DATA_RE.test(lower)) {
+    for (const art of receipt.artifacts) {
+      if (typeof art !== 'string' || !art.trim()) continue;
+      const normArt = normalizePosix(art.trim());
+      if (process.platform === 'win32' ? normArt.toLowerCase() === lower : normArt === norm) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function appendUntrackedStateDiff(resolved, gitRoot, inSubdir, existingDiff, { readOnly = false, receipt = null } = {}) {
   const untrackedDiff = buildUntrackedDiffs(resolved, existingDiff);
   const ignorableUntracked = new Set();
+  const readOnlyAllowedUntracked = new Set();
   if (!untrackedDiff) {
-    return { diff: existingDiff, ignorableUntracked };
+    return { diff: existingDiff, ignorableUntracked, readOnlyAllowedUntracked };
   }
   for (const f of parseUnifiedDiff(untrackedDiff)) {
     const norm = normalizePosix(f.file);
@@ -141,23 +187,28 @@ function appendUntrackedStateDiff(resolved, gitRoot, inSubdir, existingDiff) {
     if (isIgnorableUntrackedStateLine(`?? ${relForGit}`, resolved)) {
       ignorableUntracked.add(norm);
     }
+    if (readOnly && isAllowedReadOnlyUntrackedFile(norm, resolved, receipt)) {
+      readOnlyAllowedUntracked.add(norm);
+    }
   }
   const diff = existingDiff
     ? `${existingDiff.endsWith('\n') ? existingDiff : `${existingDiff}\n`}${untrackedDiff}`
     : untrackedDiff;
-  return { diff, ignorableUntracked };
+  return { diff, ignorableUntracked, readOnlyAllowedUntracked };
 }
 
-function loadDefaultGitDiff(repoDir, contract = null) {
-  if (!repoDir) return { diff: '', headRef: null, ignorableUntracked: new Set() };
+function loadDefaultGitDiff(repoDir, contract = null, receipt = null) {
+  const empty = { diff: '', headRef: null, ignorableUntracked: new Set(), readOnlyAllowedUntracked: new Set() };
+  if (!repoDir) return empty;
   const gitState = probeRepoCleanliness(repoDir);
-  if (!gitState.isGitRepo) return { diff: '', headRef: null, ignorableUntracked: new Set() };
+  if (!gitState.isGitRepo) return empty;
   const resolved = path.resolve(repoDir);
   const gitRoot = resolveGitWorktreeRoot(resolved);
   const inSubdir = isRepoSubdir(resolved, gitRoot);
   const relArgs = inSubdir ? ['--relative'] : [];
   const pathspecArgs = inSubdir ? ['--', '.'] : ['--'];
   const contractBaseSha = resolveContractBaseSha(resolved, contract?.base_sha);
+  const readOnly = isReadOnlyContract(contract);
   const hasDeniedPaths =
     Array.isArray(contract?.scope?.denied_paths) &&
     contract.scope.denied_paths.some((p) => typeof p === 'string' && p.trim());
@@ -170,10 +221,16 @@ function loadDefaultGitDiff(repoDir, contract = null) {
         ['-C', resolved, '-c', 'core.quotePath=false', 'diff', '--find-renames', ...relArgs, diffTarget, ...pathspecArgs],
         { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000 },
       );
-      const { diff, ignorableUntracked } = appendUntrackedStateDiff(resolved, gitRoot, inSubdir, trackedDiff);
-      return { diff, headRef: null, ignorableUntracked };
+      const { diff, ignorableUntracked, readOnlyAllowedUntracked } = appendUntrackedStateDiff(
+        resolved,
+        gitRoot,
+        inSubdir,
+        trackedDiff,
+        { readOnly, receipt },
+      );
+      return { diff, headRef: null, ignorableUntracked, readOnlyAllowedUntracked };
     } catch {
-      return { diff: '', headRef: null, ignorableUntracked: new Set() };
+      return empty;
     }
   }
 
@@ -219,11 +276,17 @@ function loadDefaultGitDiff(repoDir, contract = null) {
     }
   }
 
-  if (hasDeniedPaths) {
-    const { diff, ignorableUntracked } = appendUntrackedStateDiff(resolved, gitRoot, inSubdir, commitDiff);
-    return { diff, headRef, ignorableUntracked };
+  if (readOnly || hasDeniedPaths) {
+    const { diff, ignorableUntracked, readOnlyAllowedUntracked } = appendUntrackedStateDiff(
+      resolved,
+      gitRoot,
+      inSubdir,
+      commitDiff,
+      { readOnly, receipt },
+    );
+    return { diff, headRef, ignorableUntracked, readOnlyAllowedUntracked };
   }
-  return { diff: commitDiff, headRef, ignorableUntracked: new Set() };
+  return { diff: commitDiff, headRef, ignorableUntracked: new Set(), readOnlyAllowedUntracked: new Set() };
 }
 
 function evaluateDiffScopeViolations(diffText, contract, ignorableUntracked = null) {
@@ -279,7 +342,7 @@ function evaluateDiffScopeViolations(diffText, contract, ignorableUntracked = nu
   return violations;
 }
 
-function evaluateReadOnlyViolations(diffText, contract, ignorableUntracked = null) {
+function evaluateReadOnlyViolations(diffText, contract, readOnlyAllowedUntracked = null) {
   if (!isReadOnlyContract(contract)) return [];
   if (!diffText || !diffText.trim()) return [];
   const authRes = resolveAuthority({ contract });
@@ -300,7 +363,7 @@ function evaluateReadOnlyViolations(diffText, contract, ignorableUntracked = nul
       if (norm && norm !== '/dev/null') candidates.add(norm);
     }
     for (const rel of candidates) {
-      if (ignorableUntracked?.has(rel)) continue;
+      if (readOnlyAllowedUntracked?.has(rel)) continue;
       if (isExemptStatePath(rel, contract)) continue;
       if (seen.has(rel)) continue;
       seen.add(rel);
@@ -316,33 +379,55 @@ function evaluateReadOnlyViolations(diffText, contract, ignorableUntracked = nul
 }
 
 // One diff source for every gate check: explicit text, an explicit base, or the contract default.
-function resolveGateDiff({ diffText, diffBase, repoDir, baseDir, contract }) {
+function resolveGateDiff({ diffText, diffBase, repoDir, baseDir, contract, receipt }) {
   if (diffText !== null && diffText !== undefined) {
-    return { ok: true, diff: diffText, headRef: null, weakeningRepoDir: repoDir || null, ignorableUntracked: null };
+    return {
+      ok: true,
+      diff: diffText,
+      headRef: null,
+      weakeningRepoDir: repoDir || null,
+      ignorableUntracked: null,
+      readOnlyAllowedUntracked: null,
+    };
   }
   if (diffBase !== null && diffBase !== undefined) {
     const res = loadGitDiff(repoDir || baseDir, diffBase);
     if (!res.ok) return { ok: false, error: res.error };
     const rangeMatch = String(diffBase).trim().match(/\.\.\.?([^\s]*)$/);
     const headRef = rangeMatch ? (rangeMatch[1] ? rangeMatch[1].trim() : 'HEAD') : null;
-    return { ok: true, diff: res.diff, headRef, weakeningRepoDir: repoDir || baseDir, ignorableUntracked: null };
+    return {
+      ok: true,
+      diff: res.diff,
+      headRef,
+      weakeningRepoDir: repoDir || baseDir,
+      ignorableUntracked: null,
+      readOnlyAllowedUntracked: null,
+    };
   }
   if (repoDir) {
-    const auto = loadDefaultGitDiff(repoDir, contract);
+    const auto = loadDefaultGitDiff(repoDir, contract, receipt);
     return {
       ok: true,
       diff: auto.diff,
       headRef: auto.headRef,
       weakeningRepoDir: repoDir,
       ignorableUntracked: auto.ignorableUntracked,
+      readOnlyAllowedUntracked: auto.readOnlyAllowedUntracked,
     };
   }
-  return { ok: true, diff: '', headRef: null, weakeningRepoDir: null, ignorableUntracked: null };
+  return {
+    ok: true,
+    diff: '',
+    headRef: null,
+    weakeningRepoDir: null,
+    ignorableUntracked: null,
+    readOnlyAllowedUntracked: null,
+  };
 }
 
 // E15 read-only, E05 weakening (unless independently approved) and E09 scope findings for one resolved diff.
 function evaluateDiffFindings(diffRes, { contract, receipt, gateChangeApprovedBy, contractOwners, receiptActor }) {
-  const readOnlyViolations = evaluateReadOnlyViolations(diffRes.diff, contract, diffRes.ignorableUntracked);
+  const readOnlyViolations = evaluateReadOnlyViolations(diffRes.diff, contract, diffRes.readOnlyAllowedUntracked);
   const weakening = detectTestWeakening(diffRes.diff, { repoDir: diffRes.weakeningRepoDir, headRef: diffRes.headRef });
   const scopeViolations = evaluateDiffScopeViolations(diffRes.diff, contract, diffRes.ignorableUntracked);
   let weakeningViolations = [];
@@ -553,7 +638,7 @@ export function evaluateGate({
     ].filter(Boolean),
   );
   const receiptActor = typeof receipt.actor === 'string' ? receipt.actor.trim() : '';
-  const diffInputs = { diffText, diffBase, repoDir, baseDir, contract };
+  const diffInputs = { diffText, diffBase, repoDir, baseDir, contract, receipt };
   const approval = { contract, receipt, gateChangeApprovedBy, contractOwners, receiptActor };
 
   if (!freshness.fresh) {
