@@ -127,6 +127,27 @@ function resolveValidCommitSha(repoDir, ref) {
   }
 }
 
+function appendUntrackedStateDiff(resolved, gitRoot, inSubdir, existingDiff) {
+  const untrackedDiff = buildUntrackedDiffs(resolved, existingDiff);
+  const ignorableUntracked = new Set();
+  if (!untrackedDiff) {
+    return { diff: existingDiff, ignorableUntracked };
+  }
+  for (const f of parseUnifiedDiff(untrackedDiff)) {
+    const norm = normalizePosix(f.file);
+    if (!norm) continue;
+    const relForGit =
+      inSubdir && gitRoot ? normalizePosix(path.relative(gitRoot, path.join(resolved, norm))) : norm;
+    if (isIgnorableUntrackedStateLine(`?? ${relForGit}`, resolved)) {
+      ignorableUntracked.add(norm);
+    }
+  }
+  const diff = existingDiff
+    ? `${existingDiff.endsWith('\n') ? existingDiff : `${existingDiff}\n`}${untrackedDiff}`
+    : untrackedDiff;
+  return { diff, ignorableUntracked };
+}
+
 function loadDefaultGitDiff(repoDir, contract = null) {
   if (!repoDir) return { diff: '', headRef: null, ignorableUntracked: new Set() };
   const gitState = probeRepoCleanliness(repoDir);
@@ -137,6 +158,9 @@ function loadDefaultGitDiff(repoDir, contract = null) {
   const relArgs = inSubdir ? ['--relative'] : [];
   const pathspecArgs = inSubdir ? ['--', '.'] : ['--'];
   const contractBaseSha = resolveContractBaseSha(resolved, contract?.base_sha);
+  const hasDeniedPaths =
+    Array.isArray(contract?.scope?.denied_paths) &&
+    contract.scope.denied_paths.some((p) => typeof p === 'string' && p.trim());
 
   if (gitState.dirty) {
     const diffTarget = contractBaseSha || 'HEAD';
@@ -146,63 +170,60 @@ function loadDefaultGitDiff(repoDir, contract = null) {
         ['-C', resolved, '-c', 'core.quotePath=false', 'diff', '--find-renames', ...relArgs, diffTarget, ...pathspecArgs],
         { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000 },
       );
-      let diff = trackedDiff;
-      const untrackedDiff = buildUntrackedDiffs(resolved, trackedDiff);
-      const ignorableUntracked = new Set();
-      if (untrackedDiff) {
-        for (const f of parseUnifiedDiff(untrackedDiff)) {
-          const norm = normalizePosix(f.file);
-          if (norm && isIgnorableUntrackedStateLine(`?? ${norm}`, resolved)) {
-            ignorableUntracked.add(norm);
-          }
-        }
-        diff = diff ? `${diff.endsWith('\n') ? diff : `${diff}\n`}${untrackedDiff}` : untrackedDiff;
-      }
+      const { diff, ignorableUntracked } = appendUntrackedStateDiff(resolved, gitRoot, inSubdir, trackedDiff);
       return { diff, headRef: null, ignorableUntracked };
     } catch {
       return { diff: '', headRef: null, ignorableUntracked: new Set() };
     }
   }
 
+  let commitDiff = '';
+  let headRef = null;
   if (contractBaseSha) {
     if (gitState.head && contractBaseSha.toLowerCase() === gitState.head.toLowerCase()) {
-      return { diff: '', headRef: 'HEAD', ignorableUntracked: new Set() };
+      headRef = 'HEAD';
+    } else {
+      try {
+        commitDiff = execFileSync(
+          'git',
+          [
+            '-C',
+            resolved,
+            '-c',
+            'core.quotePath=false',
+            'diff',
+            '--find-renames',
+            ...relArgs,
+            `${contractBaseSha}..HEAD`,
+            ...pathspecArgs,
+          ],
+          { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000 },
+        );
+        headRef = 'HEAD';
+      } catch {
+        commitDiff = '';
+        headRef = null;
+      }
     }
+  } else if (resolveValidCommitSha(resolved, 'HEAD~1')) {
     try {
-      const diff = execFileSync(
+      commitDiff = execFileSync(
         'git',
-        [
-          '-C',
-          resolved,
-          '-c',
-          'core.quotePath=false',
-          'diff',
-          '--find-renames',
-          ...relArgs,
-          `${contractBaseSha}..HEAD`,
-          ...pathspecArgs,
-        ],
+        ['-C', resolved, '-c', 'core.quotePath=false', 'diff', '--find-renames', ...relArgs, 'HEAD~1..HEAD', ...pathspecArgs],
         { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000 },
       );
-      return { diff, headRef: 'HEAD', ignorableUntracked: new Set() };
+      headRef = 'HEAD';
     } catch {
-      return { diff: '', headRef: null, ignorableUntracked: new Set() };
+      commitDiff = '';
+      headRef = null;
     }
   }
 
-  if (!resolveValidCommitSha(resolved, 'HEAD~1')) {
-    return { diff: '', headRef: null, ignorableUntracked: new Set() };
+  if (hasDeniedPaths) {
+    const { diff, ignorableUntracked } = appendUntrackedStateDiff(resolved, gitRoot, inSubdir, commitDiff);
+    return { diff, headRef, ignorableUntracked };
   }
-  try {
-    const diff = execFileSync(
-      'git',
-      ['-C', resolved, '-c', 'core.quotePath=false', 'diff', '--find-renames', ...relArgs, 'HEAD~1..HEAD', ...pathspecArgs],
-      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000 },
-    );
-    return { diff, headRef: 'HEAD', ignorableUntracked: new Set() };
-  } catch {
-    return { diff: '', headRef: null, ignorableUntracked: new Set() };
-  }
+  return { diff: commitDiff, headRef, ignorableUntracked: new Set() };
 }
 
 function evaluateDiffScopeViolations(diffText, contract, ignorableUntracked = null) {
@@ -226,8 +247,6 @@ function evaluateDiffScopeViolations(diffText, contract, ignorableUntracked = nu
       if (norm && norm !== '/dev/null') candidates.add(norm);
     }
     for (const rel of candidates) {
-      if (ignorableUntracked?.has(rel)) continue;
-      if (isExemptStatePath(rel, contract)) continue;
       if (normalizedDenied.length > 0 && pathMatchesAllowed(rel, normalizedDenied)) {
         const key = `DENIED_PATH:${rel}`;
         if (!seen.has(key)) {
@@ -241,6 +260,8 @@ function evaluateDiffScopeViolations(diffText, contract, ignorableUntracked = nu
         }
         continue;
       }
+      if (ignorableUntracked?.has(rel)) continue;
+      if (isExemptStatePath(rel, contract)) continue;
       if (hasAllowedPaths && !pathMatchesAllowed(rel, allowedPaths, { deniedPatterns: deniedPaths })) {
         const key = `OUT_OF_SCOPE_PATH:${rel}`;
         if (!seen.has(key)) {
