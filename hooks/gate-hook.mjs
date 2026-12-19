@@ -696,8 +696,18 @@ const COPY_SHELL_EXE_RE = /^(?:cp|copy|copy-item|install|ln|mklink|rsync)$/i;
 const NON_PATH_ARG_EXES = new Set(['echo', 'printf', 'write-output', 'write-host', 'sp', 'git']);
 const INLINE_CODE_EXES = new Set(['node', 'nodejs', 'deno', 'bun', 'python', 'python3', 'py', 'perl', 'ruby', 'php']);
 const INLINE_WRITE_API_RE =
-  /(?:write|append|rename|unlink|rmdir|rmSync|\brm\b|copy|truncate|replace|move|symlink|createWriteStream|dump|Set-Content|Out-File)|['"][wa]\+?['"]/i;
-const GIT_FILE_WRITE_SUBCOMMANDS = new Set(['checkout', 'restore', 'rm', 'mv', 'reset']);
+  /(?:write|append|rename|unlink|rmdir|rmSync|rmtree|\brm\b|copy|cpSync|truncate|replace|move|symlink|createWriteStream|dump|reviseContract|Set-Content|Out-File)|['"][wa]\+?['"]|['"]r\+['"]/i;
+const GIT_FILE_WRITE_SUBCOMMANDS = new Set(['checkout', 'restore', 'rm', 'mv', 'reset', 'clean', 'apply']);
+const SEARCH_EXES = new Set(['grep', 'egrep', 'fgrep', 'rg', 'ack', 'ag']);
+
+function unescapeRefPath(raw) {
+  const s = String(raw || '');
+  if (!s.includes('\\')) return s;
+  // Preserve Windows drive paths and obvious subdir paths unless escaping a dotfile/contract char.
+  if (/^[A-Za-z]:\\/.test(s)) return s;
+  if (/\.stackpowers\\(?:contract\.json)/i.test(s)) return s;
+  return s.replace(/\\([A-Za-z0-9._-])/g, '$1');
+}
 
 function extractRedirectRefs(seg) {
   const quoted = [];
@@ -718,20 +728,24 @@ function extractRedirectRefs(seg) {
 }
 
 function inlineCodeLiterals(code) {
+  // Collapse adjacent quoted string literals like '.stack'+'powers' before scanning paths.
+  const folded = String(code || '').replace(/(['"])((?:\\.|(?!\1)[^\\])*)\1\s*\+\s*(['"])((?:\\.|(?!\3)[^\\])*)\3/g, '$1$2$4$1');
   const out = [];
   const re = /(["'`])((?:\\.|(?!\1)[^\\])*)\1/g;
   let m;
-  while ((m = re.exec(code)) !== null) {
+  while ((m = re.exec(folded)) !== null) {
     if (m[2] && !/\s/.test(m[2])) out.push(m[2]);
   }
   return out;
 }
 
+const SELF_APPROVER_RE = /^(?:self|agent|assistant|bot|ai|auto|llm|claude|codex|agy|gemini|model)$/i;
+
 // `sp contract revise --approved-by <actor>` is the only sanctioned contract
-// mutation channel; recognize it (direct or via node bin/sp.mjs).
+// mutation channel; recognize it (direct or via node/bun/deno bin/sp.mjs).
 export function parseContractRevise(exe, rest) {
   let args = rest;
-  if (exe === 'node' || exe === 'nodejs') {
+  if (exe === 'node' || exe === 'nodejs' || exe === 'bun' || exe === 'deno') {
     const scriptIdx = rest.findIndex((t) => !t.startsWith('-'));
     if (scriptIdx < 0 || !/(?:^|[\\/])sp\.mjs$/i.test(rest[scriptIdx])) return null;
     args = rest.slice(scriptIdx + 1);
@@ -748,8 +762,9 @@ export function parseContractRevise(exe, rest) {
     return null;
   };
   if (!args.some((t, i) => t === 'contract' && args[i + 1] === 'revise')) return null;
+  const approver = flagValue(['approved-by', 'approve-by']);
   return {
-    approved: Boolean(flagValue(['approved-by', 'approve-by'])),
+    approved: Boolean(approver && !SELF_APPROVER_RE.test(approver)),
     contract: flagValue(['contract']),
     repo: flagValue(['repo']),
   };
@@ -758,11 +773,12 @@ export function parseContractRevise(exe, rest) {
 function collectSegmentFileRefs({ exe, rest, segDir, segMutating, fileRefs }) {
   const push = (raw, write, destructive = false) => {
     if (typeof raw !== 'string' || !raw.trim() || /\s/.test(raw)) return;
-    fileRefs.push({ path: path.resolve(segDir, raw.trim()), write, destructive });
+    const cleaned = unescapeRefPath(raw.trim());
+    fileRefs.push({ path: path.resolve(segDir, cleaned), write, destructive });
   };
   const revise = parseContractRevise(exe, rest);
   if (revise) {
-    // An unapproved revise is a contract write outside the audit channel.
+    // An unapproved or self-approved revise is a contract write outside the audit channel.
     if (!revise.approved) push(revise.contract || path.join(revise.repo || '.', '.stackpowers', 'contract.json'), true);
     return;
   }
@@ -770,12 +786,20 @@ function collectSegmentFileRefs({ exe, rest, segDir, segMutating, fileRefs }) {
     for (const tok of rest) {
       if (!/\s/.test(tok) && !/['"`]/.test(tok)) continue;
       const writes = INLINE_WRITE_API_RE.test(tok);
+      const folded = tok.replace(/(['"])((?:\\.|(?!\1)[^\\])*)\1\s*\+\s*(['"])((?:\\.|(?!\3)[^\\])*)\3/g, '$1$2$4$1');
       for (const lit of inlineCodeLiterals(tok)) push(lit, writes);
-      // path.join('.stackpowers', 'contract.json') splits the literal.
-      if (writes && /\.stackpowers/.test(tok) && /contract\.json/.test(tok)) {
+      if (writes && /\.stackpowers/.test(folded) && /contract\.json/.test(folded)) {
         push(path.join('.stackpowers', 'contract.json'), true);
       }
+      if (writes && /rmtree|rmdir|rmSync/i.test(folded) && /\.stackpowers/.test(folded)) {
+        push('.stackpowers', true, true);
+      }
     }
+  }
+  if (exe === 'find' && rest.some((t) => /^-(?:delete|exec|execdir)$/i.test(t))) {
+    const targetDirs = rest.filter((t) => !t.startsWith('-') && t !== ';');
+    for (const d of targetDirs) push(d, true, true);
+    return;
   }
   if (NON_PATH_ARG_EXES.has(exe)) return;
   const positionals = [];
@@ -793,9 +817,12 @@ function collectSegmentFileRefs({ exe, rest, segDir, segMutating, fileRefs }) {
     }
     positionals.push({ tok, prev: rest[i - 1] || '' });
   }
+  const isSearch = SEARCH_EXES.has(exe);
   const isCopy = COPY_SHELL_EXE_RE.test(exe);
   const destructive = DESTRUCTIVE_SHELL_EXE_RE.test(exe);
   positionals.forEach(({ tok, prev }, idx) => {
+    // Skip the pattern argument for grep/rg so `grep .env README.md` does not false-positive.
+    if (isSearch && idx === 0 && positionals.length > 1) return;
     const isDest = idx === positionals.length - 1 || /^-(?:destination|target|t)$/i.test(prev) || prev === '--target-directory';
     push(tok, isCopy ? isDest : segMutating, destructive);
   });
@@ -1126,7 +1153,7 @@ export function analyzeShellCommands(commandEntries, depth = 0) {
         candidateDirs.add(segDir);
       }
       for (const r of extractRedirectRefs(seg)) {
-        fileRefs.push({ path: path.resolve(segDir, r.target), write: r.write, destructive: false });
+        fileRefs.push({ path: path.resolve(segDir, unescapeRefPath(r.target)), write: r.write, destructive: false });
       }
       const idx = prefix.idx;
       if (prefix.splitString === null && idx >= rawTokens.length) continue;
@@ -1232,10 +1259,22 @@ export function analyzeShellCommands(commandEntries, depth = 0) {
         const { flags, positionals } = parseGitSubArgs(subArgs, GIT_SUB_VALUE_FLAGS[sub] || new Set());
         for (const p of positionals) {
           if (typeof p !== 'string' || !p.trim() || /\s/.test(p)) continue;
+          const rawPos = p.trim();
+          const refPath = sub === 'show' && rawPos.includes(':') && !/^[A-Za-z]:[\\/]/.test(rawPos)
+            ? rawPos.slice(rawPos.indexOf(':') + 1)
+            : rawPos;
+          if (!refPath) continue;
           fileRefs.push({
-            path: path.resolve(gitCwd, p.trim()),
+            path: path.resolve(gitCwd, unescapeRefPath(refPath)),
             write: GIT_FILE_WRITE_SUBCOMMANDS.has(sub),
-            destructive: sub === 'rm' || sub === 'mv',
+            destructive: sub === 'rm' || sub === 'mv' || sub === 'clean',
+          });
+        }
+        if (sub === 'reset' && flags.has('--hard')) {
+          fileRefs.push({
+            path: path.resolve(gitCwd, '.stackpowers', 'contract.json'),
+            write: true,
+            destructive: true,
           });
         }
         if (flags.has('--help') || flags.has('-h')) continue;
@@ -1773,8 +1812,8 @@ function loadActiveContract(repoRoot) {
   return { contract, repoRoot };
 }
 
-const DEFAULT_SENSITIVE_EXAMPLE_RE = /^\.env\.(?:example|sample|template)(?:\.[^/]+)?$/i;
-const DEFAULT_SENSITIVE_BASENAME_RE = /^(?:\.env(?:\..+)?|.*\.pem|.*\.key|id_rsa.*)$/i;
+const DEFAULT_SENSITIVE_EXAMPLE_RE = /^\.env\.(?:example|sample|template)$/i;
+const DEFAULT_SENSITIVE_BASENAME_RE = /^(?:\.env(?:\..+)?|.*\.pem|.*\.key|.*\.p12|.*\.pfx|id_(?:rsa|ed25519|ecdsa|dsa).*|\.npmrc|\.netrc)$/i;
 const DEFAULT_SENSITIVE_DIR_RE = /(?:^|\/)(?:\.ssh|\.aws)(?:\/|$)/i;
 
 function isFileReadToolName(toolName) {
@@ -1791,7 +1830,8 @@ function extractTargetReadPaths(args, entryCwd) {
 }
 
 function isActiveContractFileRel(rel) {
-  return String(rel || '').replace(/\\/g, '/').toLowerCase() === '.stackpowers/contract.json';
+  const norm = String(rel || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  return norm === '.stackpowers/contract.json' || norm === '.stackpowers';
 }
 
 function isDefaultSensitiveRel(rel) {
@@ -1813,9 +1853,9 @@ function isSensitivePathAllowed(rel, contract, pathMatchesAllowed) {
 function isDefaultSensitiveRefOutsideRepo(absPath, contract, pathMatchesAllowed) {
   const norm = String(absPath || '').replace(/\\/g, '/');
   if (!isDefaultSensitiveRel(norm)) return false;
-  const base = norm.split('/').pop() || '';
-  return !isSensitivePathAllowed(norm, contract, pathMatchesAllowed) &&
-    !isSensitivePathAllowed(base, contract, pathMatchesAllowed);
+  // Never match bare basenames outside the repo: allow_sensitive_paths: [".env"]
+  // applies only inside the contracted repo, never to /other-app/.env.
+  return !isSensitivePathAllowed(norm, contract, pathMatchesAllowed);
 }
 
 function makeRelResolver(repoRoot, canonicalizePath, resolveTargetWorktreeRoot, insideRoot) {
@@ -1986,10 +2026,9 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
       e.cwd !== effectiveCwd ||
       /\b(?:cd|chdir|set-location|push-location|sl)\b|(?:^|[\s"'])-[a-zA-Z0-9]*[CD]|--(?:work-tree|chdir|git-dir)/i.test(e.command),
     );
-    if (!baseContractHit && !mayHopDirectory && !isWriteTool && !isReadTool && !ambiguous) return allowPayload;
-
     const shell = analyzeShellCommands(commandEntries);
     const hasFileRefs = Array.isArray(shell.fileRefs) && shell.fileRefs.length > 0;
+    if (!baseContractHit && !mayHopDirectory && !isWriteTool && !isReadTool && !ambiguous && !hasFileRefs) return allowPayload;
     if (!isWriteTool && !isReadTool && !shell.hasShellMutation && !hasFileRefs) return allowPayload;
     if (ambiguous) return invalidInput(null);
 
