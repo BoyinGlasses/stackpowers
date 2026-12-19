@@ -4,7 +4,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { execSwarmTask, mergeSwarm, runSwarm } from '../tools/lib/swarm-runner.mjs';
+import {
+  execSwarmTask,
+  isStructuralOrDepShipBlocker,
+  mergeSwarm,
+  resolveShipStackFailure,
+  runSwarm,
+} from '../tools/lib/swarm-runner.mjs';
 import { reconcileGraph, transitionTask } from '../tools/lib/task-graph.mjs';
 import { isMergedViaNonFirstParent, postMergeAudit } from '../tools/lib/integration.mjs';
 import { readNdjsonSafe } from '../tools/lib/store-lock.mjs';
@@ -597,4 +603,130 @@ test('R (B3 & octopus hardening): fast-forward + subsequent merge, unset base_sh
   assert.equal(blockedOctopus.code, 'SHIP_STACK_BLOCKED');
   assert.equal(blockedOctopus.ship_stack.blocked_at, 'slice-b');
   assert.equal(fs.existsSync(nodeB.worktree), true);
+});
+
+test('P0-1 regression: trunk-drift hex SHAs with e05/e13 stay MERGE_RECOVERY_UNCERTAIN while real structural/policy codes escalate to SHIP_STACK_BLOCKED', () => {
+  const uncertainRecovery = {
+    ok: false,
+    exitCode: 1,
+    status: 'BLOCKED',
+    code: 'MERGE_RECOVERY_UNCERTAIN',
+    blocked_task: 'slice-a',
+    worktree_preserved: true,
+    error: 'Task "slice-a" commit 3e05a1bc is an ancestor of "main" without a merge-commit parent; refusing ambiguous recovery and preserving worktree.',
+  };
+
+  // Build >=50 synthetic trunk-drift strings matching tools/lib/integration.mjs:741
+  const hexPad = (n, len) => n.toString(16).padStart(len, '0').slice(0, len);
+  const driftMessages = [];
+  for (let i = 0; i < 25; i += 1) {
+    const pos = i % 6;
+    const prefix = hexPad(0xa100 + i * 17, pos);
+    const suffix = hexPad(0x9b20 + i * 31, 5 - pos);
+    const sha8 = `${prefix}e05${suffix}`;
+    const overlap = i % 4 === 0 ? ` (overlapping files: src/e05_mod${i}.mjs, src/schema_v${i}.mjs)` : '';
+    driftMessages.push(
+      `Trunk drift detected: "main" is ${(i % 5) + 1} commit(s) ahead of ${sha8}${overlap}; rebase or merge "main" and re-verify.`,
+    );
+  }
+  for (let i = 0; i < 25; i += 1) {
+    const pos = i % 6;
+    const prefix = hexPad(0xc200 + i * 19, pos);
+    const suffix = hexPad(0x7d40 + i * 29, 5 - pos);
+    const sha8 = `${prefix}e13${suffix}`;
+    const overlap = i % 4 === 0 ? ` (overlapping files: src/e13_mod${i}.mjs, src/e09_util.mjs)` : '';
+    driftMessages.push(
+      `Trunk drift detected: "main" is ${(i % 5) + 1} commit(s) ahead of ${sha8}${overlap}; rebase or merge "main" and re-verify.`,
+    );
+  }
+  // Defensive cases: lowercase e09, bare lowercase e05/e13, and embedded uppercase hex SHAs without word boundaries
+  for (const extraSha of [
+    'e09a1b2c',
+    '1234e09f',
+    'E051234A',
+    '1234E05F',
+    '00000E05',
+    'E13F0099',
+    'CAFE1300',
+    '99999E13',
+    'E09AB12C',
+    'e05',
+    'e13',
+    'e09',
+  ]) {
+    driftMessages.push(
+      `Trunk drift detected: "main" is 2 commit(s) ahead of ${extraSha}; rebase or merge "main" and re-verify.`,
+    );
+  }
+
+  assert.ok(driftMessages.length >= 50, `Expected >=50 synthetic trunk-drift cases, got ${driftMessages.length}`);
+
+  for (const msg of driftMessages) {
+    assert.equal(
+      isStructuralOrDepShipBlocker(msg),
+      false,
+      `Trunk-drift message must not be treated as structural blocker: ${msg}`,
+    );
+    const resolved = resolveShipStackFailure({
+      shipRes: {
+        ok: false,
+        exitCode: 1,
+        blocked_at: 'slice-b',
+        results: [{ id: 'slice-b', ready: false, exitCode: 1, blockers: [msg] }],
+      },
+      uncertainRecovery,
+    });
+    assert.equal(resolved.code, 'MERGE_RECOVERY_UNCERTAIN', `Expected MERGE_RECOVERY_UNCERTAIN for: ${msg}`);
+    assert.equal(resolved, uncertainRecovery);
+  }
+
+  // Without uncertainRecovery, trunk-drift still surfaces SHIP_STACK_BLOCKED
+  const plainDriftBlocked = resolveShipStackFailure({
+    shipRes: {
+      ok: false,
+      exitCode: 1,
+      blocked_at: 'slice-b',
+      results: [{ id: 'slice-b', ready: false, exitCode: 1, blockers: [driftMessages[0]] }],
+    },
+    uncertainRecovery: null,
+  });
+  assert.equal(plainDriftBlocked.code, 'SHIP_STACK_BLOCKED');
+
+  // Real structural, dependency, and policy error codes MUST escalate to SHIP_STACK_BLOCKED
+  const realEscalationBlockers = [
+    'Self-approval forbidden (E05_SELF_APPROVAL): actor "dev" cannot approve contract requiring independent verification.',
+    'E05_TEST_WEAKENING: assertion weakened in verifier',
+    'Missing required independent evidence receipt (E05 / E07): contract requires verification.independent_required = true.',
+    'Authority boundary violation (E13): requested endpoint "merged" exceeds allowed endpoint "merge-ready".',
+    'E13_MERGE_NOT_AUTHORIZED: Both the graph contract and the requested authority must allow merge',
+    'E09_BRANCH_CONFLICT: Branch "sp/slice-a" has competing non-MERGED tasks [slice-a, slice-b].',
+    'E09_WORKTREE_CONFLICT: Worktree "/tmp/wt" has competing non-MERGED tasks [slice-a, slice-b].',
+    'Ownership lock conflict (E09): branch/worktree for "slice-a" conflicts with active task(s) [slice-b].',
+    'SCHEMA_BAD_STATE: Task "slice-a" has unknown state "BOGUS".',
+    'SCHEMA_MISSING_BRANCH: Task "slice-a" in state ACCEPTED requires a non-empty branch.',
+    'OWNER_REQUIRED: Task "slice-a" in state ACCEPTED requires a non-empty owner.',
+    'Task "slice-c" depends on unaccepted task(s): slice-a',
+    'Task "slice-c" is invalidated by [slice-a].',
+  ];
+
+  for (const blocker of realEscalationBlockers) {
+    assert.equal(
+      isStructuralOrDepShipBlocker(blocker),
+      true,
+      `Real structural/policy blocker must match: ${blocker}`,
+    );
+    const resolved = resolveShipStackFailure({
+      shipRes: {
+        ok: false,
+        exitCode: 1,
+        blocked_at: 'slice-b',
+        results: [
+          { id: 'slice-b', ready: false, exitCode: 1, blockers: [driftMessages[0], blocker] },
+        ],
+      },
+      uncertainRecovery,
+    });
+    assert.equal(resolved.code, 'SHIP_STACK_BLOCKED', `Expected SHIP_STACK_BLOCKED for: ${blocker}`);
+    assert.equal(resolved.ok, false);
+  }
 });
