@@ -16,6 +16,7 @@ import {
   parseUnifiedDiff,
   pathMatchesAllowed,
   readGitFileAtRef,
+  resolveContractBaseSha,
   resolveGitWorktreeRoot,
   verifyGitRef,
 } from './diff-core.mjs';
@@ -224,37 +225,70 @@ export function reviewScope({
     }
   } else if (gitRoot) {
     const headCheck = verifyGitRef(effectiveRepoRoot, 'HEAD');
+    const contractBaseSha = headCheck.ok ? resolveContractBaseSha(effectiveRepoRoot, contract?.base_sha) : null;
+    let wtDiff = '';
     if (headCheck.ok) {
-      resolvedDiff = execFileSync(
+      wtDiff = execFileSync(
         'git',
         ['-C', effectiveRepoRoot, '-c', 'core.quotePath=false', 'diff', '--find-renames', 'HEAD'],
         { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10000 },
       );
     }
-    const untrackedDiff = buildUntrackedDiffs(effectiveRepoRoot, resolvedDiff);
-    if (untrackedDiff) {
-      resolvedDiff = resolvedDiff
-        ? `${resolvedDiff.endsWith('\n') ? resolvedDiff : `${resolvedDiff}\n`}${untrackedDiff}`
-        : untrackedDiff;
-    }
-    const wtParsed = parseUnifiedDiff(resolvedDiff);
+    const wtUntracked = buildUntrackedDiffs(effectiveRepoRoot, wtDiff);
+    const wtCombined = wtUntracked
+      ? wtDiff
+        ? `${wtDiff.endsWith('\n') ? wtDiff : `${wtDiff}\n`}${wtUntracked}`
+        : wtUntracked
+      : wtDiff;
+    const wtParsed = parseUnifiedDiff(wtCombined);
     const hasNonExemptWtChanges = wtParsed.some((f) => {
       if (!isExemptStatePath(f.file, contract)) return true;
       const oldPath = f.oldFile || f.renameFrom;
       return Boolean(oldPath && oldPath !== f.file && !isExemptStatePath(oldPath, contract));
     });
-    if (!hasNonExemptWtChanges && verifyGitRef(effectiveRepoRoot, 'HEAD~1').ok) {
-      const commitDiff = execFileSync(
-        'git',
-        ['-C', effectiveRepoRoot, '-c', 'core.quotePath=false', 'diff', '--find-renames', 'HEAD~1..HEAD'],
-        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10000 },
-      );
-      if (commitDiff.trim()) {
-        resolvedDiff = resolvedDiff.trim()
-          ? `${commitDiff.endsWith('\n') ? commitDiff : `${commitDiff}\n`}${resolvedDiff}`
+    if (contractBaseSha) {
+      effectiveBase = contractBaseSha;
+      if (hasNonExemptWtChanges) {
+        resolvedDiff = execFileSync(
+          'git',
+          ['-C', effectiveRepoRoot, '-c', 'core.quotePath=false', 'diff', '--find-renames', contractBaseSha, '--'],
+          { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10000 },
+        );
+        const untrackedDiff = buildUntrackedDiffs(effectiveRepoRoot, resolvedDiff);
+        if (untrackedDiff) {
+          resolvedDiff = resolvedDiff
+            ? `${resolvedDiff.endsWith('\n') ? resolvedDiff : `${resolvedDiff}\n`}${untrackedDiff}`
+            : untrackedDiff;
+        }
+        effectiveHead = null;
+      } else {
+        const commitDiff = execFileSync(
+          'git',
+          ['-C', effectiveRepoRoot, '-c', 'core.quotePath=false', 'diff', '--find-renames', `${contractBaseSha}..HEAD`, '--'],
+          { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10000 },
+        );
+        resolvedDiff = wtCombined.trim()
+          ? commitDiff.trim()
+            ? `${commitDiff.endsWith('\n') ? commitDiff : `${commitDiff}\n`}${wtCombined}`
+            : wtCombined
           : commitDiff;
-        effectiveBase = 'HEAD~1';
         effectiveHead = 'HEAD';
+      }
+    } else {
+      resolvedDiff = wtCombined;
+      if (!hasNonExemptWtChanges && verifyGitRef(effectiveRepoRoot, 'HEAD~1').ok) {
+        const commitDiff = execFileSync(
+          'git',
+          ['-C', effectiveRepoRoot, '-c', 'core.quotePath=false', 'diff', '--find-renames', 'HEAD~1..HEAD'],
+          { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10000 },
+        );
+        if (commitDiff.trim()) {
+          resolvedDiff = resolvedDiff.trim()
+            ? `${commitDiff.endsWith('\n') ? commitDiff : `${commitDiff}\n`}${resolvedDiff}`
+            : commitDiff;
+          effectiveBase = 'HEAD~1';
+          effectiveHead = 'HEAD';
+        }
       }
     }
   }

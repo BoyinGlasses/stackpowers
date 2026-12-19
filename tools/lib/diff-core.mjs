@@ -328,6 +328,22 @@ export function verifyGitRef(repoRoot, ref) {
   }
 }
 
+export function resolveContractBaseSha(repoRoot, rawBaseSha) {
+  if (!repoRoot || typeof rawBaseSha !== 'string') return null;
+  const clean = rawBaseSha.trim();
+  if (!clean || clean.startsWith('-')) return null;
+  try {
+    const sha = execFileSync('git', ['-C', repoRoot, 'rev-parse', '--verify', '--quiet', `${clean}^{commit}`], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000,
+    }).trim();
+    if (!/^[0-9a-f]{40,64}$/i.test(sha)) return null;
+    execFileSync('git', ['-C', repoRoot, 'merge-base', '--is-ancestor', sha, 'HEAD'], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000,
+    });
+    return sha;
+  } catch { return null; }
+}
+
 export function readGitFileAtRef(repoRoot, ref, relFile) {
   if (!repoRoot || !ref || !relFile) return null;
   const norm = normalizePosix(relFile);
