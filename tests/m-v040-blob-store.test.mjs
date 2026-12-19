@@ -92,7 +92,7 @@ test('sp verify run offloads 256 KB output into a redacted deduplicated blob wit
   fs.writeFileSync(path.join(repo, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
   fs.writeFileSync(
     path.join(repo, 'verify', 'noisy.mjs'),
-    `const tok = 'ghp_' + 'A1b2C3d4'.repeat(4);\nprocess.stdout.write('line-'.repeat(55000) + 'secret=' + tok + '\\nTAIL_MARKER_OK\\n');\nprocess.exit(1);\n`,
+    `const tok = 'ghp_' + 'A1b2C3d4'.repeat(4);\nprocess.stdout.write('line-'.repeat(55000) + 'secret=' + tok + '\\nTAIL_MARKER_OK\\n');\nprocess.exitCode = 1;\n`,
     'utf8',
   );
   execFileSync('git', ['init', '-b', 'main'], { cwd: repo, stdio: 'pipe' });
