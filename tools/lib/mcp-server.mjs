@@ -396,11 +396,14 @@ function contractDriverOptions(raw) {
 }
 
 function loadJsonStrict(filePath, label) {
-  if (!fs.existsSync(filePath)) return { ok: false, error: `${label} not found: ${filePath}` };
+  const st = fs.lstatSync(filePath, { throwIfNoEntry: false });
+  if (!st) return { ok: false, error: `${label} not found: ${filePath}` };
+  if (st.isSymbolicLink() || !st.isFile()) return { ok: false, error: `Refusing non-regular or symlinked ${label}: ${filePath}` };
   try {
     return { ok: true, data: JSON.parse(fs.readFileSync(filePath, 'utf8')) };
-  } catch (err) {
-    return { ok: false, error: `Invalid JSON in ${label} (${filePath}): ${err.message}` };
+  } catch {
+    // Do not echo raw JSON.parse error snippets, which may contain file secrets.
+    return { ok: false, error: `Invalid JSON in ${label}: ${filePath}` };
   }
 }
 
@@ -526,6 +529,12 @@ const TOOL_HANDLERS = {
       }
     }
     if (args.surface) {
+      if (args.driver_path || args.out_path || args.feature_id) {
+        return {
+          payload: { ok: false, verdict: 'BLOCKED', error: 'Cannot combine surface with driver_path, out_path, or feature_id.' },
+          isError: true,
+        };
+      }
       if (!contract) {
         return { payload: { ok: false, verdict: 'BLOCKED', code: 'E06_NO_CONTRACT', error: 'Multi-surface verification requires a contract with verification.surfaces.' }, isError: true };
       }
@@ -562,19 +571,45 @@ const TOOL_HANDLERS = {
   async sp_gate_evaluate(args, ctx) {
     const repo = resolveRepoDir(args, ctx);
     if (!repo.ok) return { payload: repo, isError: true };
-    const c = loadJsonStrict(args.contract_path ? resolveInRepo(repo.repoDir, args.contract_path) : defaultContractPath(repo.repoDir), 'Contract file');
+    const confine = (rawPath, label) => {
+      const resolved = resolveInRepo(repo.repoDir, rawPath);
+      if (!isPathInsideDir(resolved, repo.repoDir)) {
+        return {
+          error: {
+            payload: { ok: false, verdict: 'BLOCKED', code: 'E15', tool: 'sp_gate_evaluate', error: `E15: ${label} must remain inside repository directory (${repo.repoDir}): ${rawPath}` },
+            isError: true,
+          },
+        };
+      }
+      return { path: resolved };
+    };
+    let contractFile = defaultContractPath(repo.repoDir);
+    if (args.contract_path) {
+      const checked = confine(args.contract_path, 'contract_path');
+      if (checked.error) return checked.error;
+      contractFile = checked.path;
+    }
+    const c = loadJsonStrict(contractFile, 'Contract file');
     if (!c.ok) return { payload: c, isError: true };
     if (args.receipts) {
-      const resolvedSpec = args.receipts.split(',').map((p) => resolveInRepo(repo.repoDir, p.trim())).filter(Boolean).join(',');
+      const parts = args.receipts.split(',').map((p) => p.trim()).filter(Boolean);
+      const resolvedParts = [];
+      for (const part of parts) {
+        const checked = confine(part, 'receipts');
+        if (checked.error) return checked.error;
+        resolvedParts.push(checked.path);
+      }
       let receiptSet;
       try {
-        receiptSet = loadReceiptSet(resolvedSpec, repo.repoDir);
+        receiptSet = loadReceiptSet(resolvedParts.join(','), repo.repoDir);
       } catch (err) {
         return { payload: { ok: false, verdict: 'BLOCKED', error: err?.message || String(err) }, isError: true };
       }
       let history = null;
       if (args.history_path) {
-        const h = loadJsonStrict(resolveInRepo(repo.repoDir, args.history_path), 'History file');
+        const hCheck = confine(args.history_path, 'history_path');
+        if (hCheck.error) return hCheck.error;
+        const h = loadJsonStrict(hCheck.path, 'History file');
         if (!h.ok) return { payload: h, isError: true };
         const err = historyError(h.data);
         if (err) return { payload: { ok: false, verdict: 'BLOCKED', error: err }, isError: true };
@@ -591,9 +626,14 @@ const TOOL_HANDLERS = {
       });
       return { payload, isError: false };
     }
-    const receiptPath = args.receipt_path
-      ? resolveInRepo(repo.repoDir, args.receipt_path)
-      : findLatestReceiptPath(repo.repoDir) || findLatestReceiptPath(contractRootFor(repo.repoDir));
+    let receiptPath;
+    if (args.receipt_path) {
+      const checked = confine(args.receipt_path, 'receipt_path');
+      if (checked.error) return checked.error;
+      receiptPath = checked.path;
+    } else {
+      receiptPath = findLatestReceiptPath(repo.repoDir) || findLatestReceiptPath(contractRootFor(repo.repoDir));
+    }
     if (!receiptPath) {
       return { payload: { ok: false, verdict: 'BLOCKED', error: `No receipt found under ${path.join(repo.repoDir, '.stackpowers')} or its runs/ directory; pass receipt_path` }, isError: true };
     }
@@ -601,7 +641,9 @@ const TOOL_HANDLERS = {
     if (!r.ok) return { payload: r, isError: true };
     let history = null;
     if (args.history_path) {
-      const h = loadJsonStrict(resolveInRepo(repo.repoDir, args.history_path), 'History file');
+      const hCheck = confine(args.history_path, 'history_path');
+      if (hCheck.error) return hCheck.error;
+      const h = loadJsonStrict(hCheck.path, 'History file');
       if (!h.ok) return { payload: h, isError: true };
       const err = historyError(h.data);
       if (err) return { payload: { ok: false, verdict: 'BLOCKED', error: err }, isError: true };
