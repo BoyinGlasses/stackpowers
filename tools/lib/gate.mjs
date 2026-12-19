@@ -741,14 +741,29 @@ export function loadReceiptSet(spec, cwd = process.cwd()) {
   if (!raw) throw new Error('--receipts requires a directory or comma-separated receipt paths');
   const first = path.resolve(cwd, raw);
   let files;
-  if (!raw.includes(',') && fs.existsSync(first) && fs.statSync(first).isDirectory()) {
+  const firstStat = fs.lstatSync(first, { throwIfNoEntry: false });
+  if (!raw.includes(',') && firstStat?.isDirectory() && !firstStat.isSymbolicLink()) {
     const nested = path.join(first, 'surfaces');
-    const dir = fs.existsSync(nested) && fs.statSync(nested).isDirectory() ? nested : first;
-    files = fs.readdirSync(dir).filter((f) => f.endsWith('.receipt.json')).map((f) => path.join(dir, f));
+    const nestedStat = fs.lstatSync(nested, { throwIfNoEntry: false });
+    const dir = nestedStat?.isDirectory() && !nestedStat.isSymbolicLink() ? nested : first;
+    files = fs.readdirSync(dir)
+      .filter((f) => f.endsWith('.receipt.json'))
+      .map((f) => path.join(dir, f));
   } else {
     files = raw.split(',').map((p) => p.trim()).filter(Boolean).map((p) => path.resolve(cwd, p));
   }
-  return [...new Set(files)].sort().map((file) => ({ path: file, receipt: JSON.parse(fs.readFileSync(file, 'utf8')) }));
+  return [...new Set(files)].sort().map((file) => {
+    const st = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!st) throw new Error(`Receipt file not found: ${file}`);
+    if (st.isSymbolicLink() || !st.isFile()) throw new Error(`Refusing non-regular or symlinked receipt path: ${file}`);
+    let receipt;
+    try {
+      receipt = JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch {
+      throw new Error(`Invalid JSON in receipt file: ${file}`);
+    }
+    return { path: file, receipt };
+  });
 }
 
 // Gate a claim-indexed receipt set: every declared surface needs exactly one
