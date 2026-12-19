@@ -542,7 +542,7 @@ async function main() {
   const sub = positionals[1];
 
   if (flags.help && !cmd) {
-    process.stdout.write(`${usageText()}\n`);
+    emit({ ok: true, usage: usageText() }, jsonMode, [usageText()]);
     return 0;
   }
   if (flags.version && !cmd) {
