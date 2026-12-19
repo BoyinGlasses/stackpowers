@@ -124,13 +124,12 @@ function writeAndExit(payloadObj) {
 }
 
 export function detectHost(argv = process.argv, env = process.env) {
+  if (argv.includes('--claude')) return 'claude';
   if (argv.includes('--codex')) return 'codex';
-  if (argv.includes('--opencode') || env.OPENCODE_PLUGIN_ROOT) {
-    return 'opencode';
-  }
-  if (argv.includes('--agy') || env.AGY_PLUGIN_ROOT || globalThis.__STACKPOWERS_AGY_HOOK__) {
-    return 'agy';
-  }
+  if (argv.includes('--opencode')) return 'opencode';
+  if (argv.includes('--agy')) return 'agy';
+  if (env.OPENCODE_PLUGIN_ROOT) return 'opencode';
+  if (env.AGY_PLUGIN_ROOT || globalThis.__STACKPOWERS_AGY_HOOK__) return 'agy';
   return 'claude';
 }
 
