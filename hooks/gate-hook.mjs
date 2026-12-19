@@ -523,6 +523,37 @@ function tokenizeShellWords(segment) {
   return words;
 }
 
+const WINDOWS_PATH_PREFIX_RE = /^(?:[A-Za-z]:\\|\\\\|\.\.?\\)/;
+const WINDOWS_EXE_PATH_RE = /\\[^\\]+\.(?:exe|cmd|bat|ps1|mjs|js|cjs|py|sh)$/i;
+
+// Unescape POSIX single-character backslash escapes on command/subcommand/flag
+// tokens while preserving Windows drive, UNC, and relative file paths.
+function unescapePosixToken(tok) {
+  if (!tok || !tok.includes('\\')) return tok;
+  if (WINDOWS_PATH_PREFIX_RE.test(tok)) return tok;
+  return tok.replace(/\\(.)/g, '$1');
+}
+
+function resolveCommandName(tok) {
+  if (!tok) return '';
+  const norm = WINDOWS_PATH_PREFIX_RE.test(tok) || WINDOWS_EXE_PATH_RE.test(tok) ? tok : unescapePosixToken(tok);
+  return path.basename(norm).toLowerCase().replace(/\.exe$/, '');
+}
+
+function normalizeFlagToken(tok) {
+  if (!tok || !tok.includes('\\')) return tok;
+  if (WINDOWS_PATH_PREFIX_RE.test(tok)) return tok;
+  const eq = tok.indexOf('=');
+  if (eq > 0) {
+    const lhs = tok.slice(0, eq);
+    if (/^(?:\\[-+]|[-+])/.test(lhs)) return `${lhs.replace(/\\(.)/g, '$1')}${tok.slice(eq)}`;
+    return tok;
+  }
+  if (/^-[CD](?:[A-Za-z]:|\.\.?\\|[^\\]+\\)/.test(tok)) return tok;
+  if (/^(?:\\[-+]|[-+])/.test(tok)) return tok.replace(/\\(.)/g, '$1');
+  return tok;
+}
+
 const GIT_VALUE_GLOBAL_FLAGS = new Set([
   '-C',
   '-c',
@@ -549,7 +580,7 @@ const GIT_MERGE_VALUE_FLAGS = new Set([
 function extractGitMergeRefs(subArgs) {
   const refs = [];
   for (let j = 0; j < subArgs.length; j++) {
-    const t = subArgs[j];
+    const t = normalizeFlagToken(subArgs[j]);
     if (t === '--') {
       for (let k = j + 1; k < subArgs.length; k++) {
         if (subArgs[k]) refs.push(subArgs[k]);
@@ -585,7 +616,7 @@ function parseGitSubArgs(subArgs, valueFlags) {
   const flags = new Set();
   const positionals = [];
   for (let j = 0; j < subArgs.length; j++) {
-    const t = subArgs[j];
+    const t = normalizeFlagToken(subArgs[j]);
     if (t === '--') {
       positionals.push(...subArgs.slice(j + 1));
       break;
@@ -654,7 +685,8 @@ function hasOutputFileRedirect(seg) {
 }
 
 function hasInPlaceEditFlag(rest, allowLongInPlace = false) {
-  for (const t of rest) {
+  for (const raw of rest) {
+    const t = normalizeFlagToken(raw);
     if (t === '--') break;
     if (allowLongInPlace && /^--in-place(?:=|$)/.test(t)) return true;
     if (/^-[a-zA-Z]*i/.test(t) && !t.startsWith('--')) return true;
@@ -689,16 +721,17 @@ function skipCommandPrefixes(tokens) {
   const chdirs = [];
   while (idx < tokens.length) {
     const tok = tokens[idx];
-    if (tok === '&' || SHELL_PREFIX_WORDS.has(tok) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
+    const unescTok = unescapePosixToken(tok);
+    if (tok === '&' || SHELL_PREFIX_WORDS.has(unescTok) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
       idx++;
       continue;
     }
-    const name = path.basename(tok).toLowerCase().replace(/\.exe$/, '');
+    const name = resolveCommandName(tok);
     const valueFlags = COMMAND_WRAPPER_VALUE_FLAGS.get(name);
     if (!valueFlags) break;
     idx++;
     while (idx < tokens.length) {
-      const t = tokens[idx];
+      const t = normalizeFlagToken(tokens[idx]);
       if (t === '--') {
         idx++;
         break;
@@ -822,7 +855,7 @@ function scanPosixShortCluster(tok) {
 function extractWrappedShellCommand(exe, rest) {
   if (POSIX_WRAPPER_SHELLS.has(exe)) {
     for (let j = 0; j < rest.length; j++) {
-      const t = rest[j];
+      const t = normalizeFlagToken(rest[j]);
       if (t === '--') break;
       const cluster = scanPosixShortCluster(t);
       if (!cluster) continue;
@@ -830,7 +863,7 @@ function extractWrappedShellCommand(exe, rest) {
         // Options may follow -c; the command string is the first operand.
         let k = j + (cluster.takesValue ? 2 : 1);
         while (k < rest.length) {
-          const o = rest[k];
+          const o = normalizeFlagToken(rest[k]);
           if (o === '--') {
             k++;
             break;
@@ -859,7 +892,7 @@ function extractWrappedShellCommand(exe, rest) {
   }
   if (exe === 'pwsh' || exe === 'powershell') {
     for (let j = 0; j < rest.length; j++) {
-      const t = rest[j];
+      const t = normalizeFlagToken(rest[j]);
       if (!t.startsWith('-') || t.length < 2) continue;
       const opt = t.slice(1).toLowerCase();
       if (opt === 'ec' || 'encodedcommand'.startsWith(opt)) {
@@ -976,7 +1009,7 @@ export function analyzeShellCommands(commandEntries, depth = 0) {
       const idx = prefix.idx;
       if (prefix.splitString === null && idx >= rawTokens.length) continue;
 
-      const exe = prefix.splitString !== null ? 'env' : path.basename(rawTokens[idx]).toLowerCase().replace(/\.exe$/, '');
+      const exe = prefix.splitString !== null ? 'env' : resolveCommandName(rawTokens[idx]);
       const rest = rawTokens.slice(idx + 1);
 
       const wrapped = prefix.splitString !== null ? { inner: prefix.splitString, opaque: false } : extractWrappedShellCommand(exe, rest);
@@ -1034,7 +1067,7 @@ export function analyzeShellCommands(commandEntries, depth = 0) {
           gitDir = target;
         };
         for (let j = 0; j < rest.length; j++) {
-          const t = rest[j];
+          const t = normalizeFlagToken(rest[j]);
           if (GIT_VALUE_GLOBAL_FLAGS.has(t)) {
             const val = rest[++j];
             if (t === '-C' && val) {
@@ -1066,7 +1099,7 @@ export function analyzeShellCommands(commandEntries, depth = 0) {
             continue;
           }
           if (t.startsWith('-')) continue;
-          sub = t.toLowerCase();
+          sub = unescapePosixToken(t).toLowerCase();
           subIdx = j;
           break;
         }
@@ -1108,13 +1141,13 @@ export function analyzeShellCommands(commandEntries, depth = 0) {
       if (exe === 'gh' || exe === 'glab') {
         const nonFlags = [];
         for (let j = 0; j < rest.length; j++) {
-          const t = rest[j];
+          const t = normalizeFlagToken(rest[j]);
           if ((t === '-R' || t === '--repo' || t === '--hostname') && rest[j + 1]) {
             j++;
             continue;
           }
           if (t.startsWith('-')) continue;
-          nonFlags.push(t.toLowerCase());
+          nonFlags.push(unescapePosixToken(t).toLowerCase());
           if (nonFlags.length >= 2) break;
         }
         if ((exe === 'gh' && nonFlags[0] === 'pr' && nonFlags[1] === 'merge') ||
