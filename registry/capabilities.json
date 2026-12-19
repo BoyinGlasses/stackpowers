@@ -1946,6 +1946,17 @@
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
       "activation_cues": ["sp mcp", "stdio MCP server", "sp_init", "sp_doctor", "sp_contract_status", "sp_verify_run", "sp_scope_review", "sp_gate_evaluate"]
+    },
+    {
+      "id": "pilot-harness",
+      "kind": "tool",
+      "path": "tools/lib/pilot-harness.mjs",
+      "routes": ["workflow-eval"],
+      "rigor_min": "verified",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["pilot-18", "evals/pilot-protocol.json", "blind grader", "pilot dry-run"]
     }
   ]
 }
