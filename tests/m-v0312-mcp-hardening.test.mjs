@@ -233,6 +233,72 @@ test('E15: read-only active contract denies sp_init and sp_verify_run writes', a
   assert.equal(run.payload.verdict, 'PASS', JSON.stringify(run.payload));
 });
 
+test('E15: sp_verify_run enforces explicit read-only contract_path, missing authority, and out_path confinement', async (t) => {
+  const server = startServer(t);
+
+  // 1. Explicit read-only contract_path in a repo without default .stackpowers/contract.json.
+  const { repoDir: noDefaultDir, contractPath: defaultFile } = initRepo(t);
+  fs.rmSync(defaultFile);
+  const explicitRo = path.join(noDefaultDir, 'ro-contract.json');
+  writeJson(explicitRo, {
+    id: 'explicit-ro',
+    revision: 1,
+    endpoint: 'review',
+    authority: 'read-only',
+    verification: { strategy: 'real-driver', driver: 'verify/run.mjs' },
+  });
+  const byPath = await server.call('sp_verify_run', {
+    repo_dir: noDefaultDir,
+    contract_path: 'ro-contract.json',
+    out_path: '.stackpowers/receipt.json',
+  });
+  assert.equal(byPath.isError, true, JSON.stringify(byPath.payload));
+  assert.equal(byPath.payload.code, 'E15');
+  assert.equal(fs.existsSync(path.join(noDefaultDir, '.stackpowers', 'receipt.json')), false);
+
+  // 2. Contract missing both endpoint and authority fails closed with E15.
+  const { repoDir: missingAuthDir, contractPath: missingAuthFile } = initRepo(t);
+  writeJson(missingAuthFile, {
+    id: 'missing-auth',
+    revision: 1,
+    verification: { strategy: 'real-driver', driver: 'verify/run.mjs' },
+  });
+  const initMissing = await server.call('sp_init', { repo_dir: missingAuthDir });
+  assert.equal(initMissing.isError, true, JSON.stringify(initMissing.payload));
+  assert.equal(initMissing.payload.code, 'E15');
+  const verifyMissing = await server.call('sp_verify_run', { repo_dir: missingAuthDir });
+  assert.equal(verifyMissing.isError, true, JSON.stringify(verifyMissing.payload));
+  assert.equal(verifyMissing.payload.code, 'E15');
+
+  // 3. out_path escaping repo_dir via ../ or absolute path is denied without writing.
+  const { repoDir: writableDir } = initRepo(t);
+  const outsideDir = makeTempDir(t, 'sp-mcp-escape-');
+  const absOut = path.join(outsideDir, 'escaped-receipt.json');
+  for (const badOut of ['../escaped-receipt.json', absOut]) {
+    const escaped = await server.call('sp_verify_run', { repo_dir: writableDir, out_path: badOut });
+    assert.equal(escaped.isError, true, `${badOut}: ${JSON.stringify(escaped.payload)}`);
+    assert.equal(escaped.payload.code, 'E15', `${badOut}: ${JSON.stringify(escaped.payload)}`);
+  }
+  assert.equal(fs.existsSync(absOut), false);
+  assert.equal(fs.existsSync(path.resolve(writableDir, '../escaped-receipt.json')), false);
+
+  // 4. out_path targeting a nested read-only sub-repo inside a writable parent repo is denied.
+  const nestedRo = path.join(writableDir, 'sub-ro');
+  writeJson(path.join(nestedRo, '.stackpowers', 'contract.json'), {
+    id: 'nested-ro',
+    revision: 1,
+    endpoint: 'review',
+    authority: 'read-only',
+  });
+  const nestedDenied = await server.call('sp_verify_run', {
+    repo_dir: writableDir,
+    out_path: 'sub-ro/runs/receipt.json',
+  });
+  assert.equal(nestedDenied.isError, true, JSON.stringify(nestedDenied.payload));
+  assert.equal(nestedDenied.payload.code, 'E15');
+  assert.equal(fs.existsSync(path.join(nestedRo, 'runs', 'receipt.json')), false);
+});
+
 test('sp_gate_evaluate: discovers runs/ receipts and honors history_path (E03) and approved_by (E05)', async (t) => {
   const { repoDir, contractPath } = initRepo(t);
   const server = startServer(t);
