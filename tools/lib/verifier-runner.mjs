@@ -122,13 +122,17 @@ function splitNodeCommand(tokens) {
   return { preArgs, script: rest[at], args: rest.slice(at + 1) };
 }
 
-// Command-form drivers ("node --test tests/x.test.mjs") arrive as a verifySpec.
-function commandFormDriver({ verifySpec }) {
+// Command-form drivers ("node --test tests/x.test.mjs") arrive as a verifySpec
+// or, with no other driver source, as the contract's verification.driver.
+function commandFormDriver({ verifySpec, driverPath, featureMap, featureMapPath, contract }) {
   if (verifySpec && typeof verifySpec === 'object' && typeof verifySpec.command === 'string' && verifySpec.command.trim()) {
     const args = Array.isArray(verifySpec.args) ? verifySpec.args.map(String) : [];
     return splitNodeCommand([verifySpec.command.trim(), ...args]);
   }
-  return null;
+  if (driverPath || featureMap !== null || featureMapPath) return null;
+  const declared = contract?.verification?.driver;
+  if (typeof declared !== 'string' || /["'`$;&|<>()\0]/.test(declared)) return null;
+  return splitNodeCommand(declared.trim().split(/\s+/));
 }
 
 function resolvePathAgainst(baseDir, inputPath) {
