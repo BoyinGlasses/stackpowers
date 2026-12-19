@@ -169,7 +169,7 @@ test('M2-M5 CLI dispatch enforces subcommands, unknown-subcommand errors, eval h
   assert.match(unknownCmdParsed.error || '', /Unknown command/i);
 });
 
-test('live host validators (claude & agy) succeed when binaries exist', () => {
+test('live host validators (claude & agy) succeed when binaries exist', { skip: process.env.SP_CI_SKIP_HOST_BIN === '1' }, () => {
   const claudeRes = (() => {
     try {
       const out = execFileSync('claude', ['plugin', 'validate', '--profile', 'directory', '--strict', '--json', REPO_ROOT], {
@@ -427,7 +427,7 @@ test('P1-4 / P1-5 / P2-5: LICENSE, OpenCode plugin MIT attribution, package.json
   assert.match(gitattrs, /^\*\.png binary$/m);
 });
 
-test('P0-5: package-release stages self-contained unified evals and strict-valid single-host bundles', (t) => {
+test('P0-5: package-release stages self-contained unified evals and strict-valid single-host bundles', { skip: process.env.SP_CI_SKIP_HOST_BIN === '1' }, (t) => {
   const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-m1-release-hosts-'));
   t.after(() => fs.rmSync(tmpBase, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 }));
 

@@ -316,7 +316,7 @@ test('E10 fallback tests: missing wake daemon triggers clarification and missing
   assert.equal(checkRes.json?.ci_status, 'unavailable');
 });
 
-test('Strict sp validate and host validators (claude, agy) pass after M4.2 additions', () => {
+test('Strict sp validate and host validators (claude, agy) pass after M4.2 additions', { skip: process.env.SP_CI_SKIP_HOST_BIN === '1' }, () => {
   const spStrict = runSp(['validate', '--strict', '--json']);
   assert.equal(spStrict.status, 0, spStrict.stdout + spStrict.stderr);
   assert.equal(spStrict.json?.valid, true);

@@ -671,7 +671,7 @@ describe('Tier 2 — F16: Hooks, Manifests & Commands negative & boundary contro
     assert.ok(hookErrs.some((e) => e.file === 'hooks.json'), 'Expected HOOK_UNSAFE_SHELL for hooks.json');
   });
 
-  it('T2-F16-03 adding root AGENTS.md fails sp validate and fails agy plugin validate --strict --json', (t) => {
+  it('T2-F16-03 adding root AGENTS.md fails sp validate and fails agy plugin validate --strict --json', { skip: process.env.SP_CI_SKIP_HOST_BIN === '1' }, (t) => {
     const tmp = copyFullTempBundle(t, 'sp-e2e-root-agents-');
     fs.writeFileSync(path.join(tmp, 'AGENTS.md'), '# Forbidden root rule\n', 'utf8');
 
@@ -693,7 +693,7 @@ describe('Tier 2 — F16: Hooks, Manifests & Commands negative & boundary contro
     );
   });
 
-  it('T2-F16-04 missing icon asset and malformed .claude-plugin/plugin.json fail sp validate and claude plugin validate', (t) => {
+  it('T2-F16-04 missing icon asset and malformed .claude-plugin/plugin.json fail sp validate and claude plugin validate', { skip: process.env.SP_CI_SKIP_HOST_BIN === '1' }, (t) => {
     const tmpA = copyFullTempBundle(t, 'sp-e2e-noicon-');
     fs.rmSync(path.join(tmpA, 'assets', 'icon.png'), { force: true });
 

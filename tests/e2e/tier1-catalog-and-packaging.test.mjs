@@ -762,7 +762,7 @@ describe('Tier 1 — F15: Deterministic Tools & sp CLI (bin/sp.mjs)', () => {
 });
 
 describe('Tier 1 — F16: Hooks, Manifests & Commands', () => {
-  it('T1-F16-01 passes live Claude Code strict validator and SessionStart hook contract', () => {
+  it('T1-F16-01 passes live Claude Code strict validator and SessionStart hook contract', { skip: process.env.SP_CI_SKIP_HOST_BIN === '1' }, () => {
     const dirRes = runCmd('claude', ['plugin', 'validate', '--profile', 'directory', '--strict', '--json', REPO_ROOT], {
       timeout: 45000,
     });
@@ -793,7 +793,7 @@ describe('Tier 1 — F16: Hooks, Manifests & Commands', () => {
     assert.equal(hookRes.json?.additional_context, undefined);
   });
 
-  it('T1-F16-02 passes Antigravity validator with 0 errors and 0 Antigravity warnings, plus root hooks.json & rules/', () => {
+  it('T1-F16-02 passes Antigravity validator with 0 errors and 0 Antigravity warnings, plus root hooks.json & rules/', { skip: process.env.SP_CI_SKIP_HOST_BIN === '1' }, () => {
     const agyRes = runCmd('agy', ['plugin', 'validate', '--json', REPO_ROOT], { timeout: 45000 });
     assertHostBinarySuccess(agyRes, 'agy plugin validate');
     assert.equal(agyRes.status, 0, `agy plugin validate failed: ${agyRes.stdout}\n${agyRes.stderr}`);

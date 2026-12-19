@@ -305,7 +305,7 @@ test('Negative packaging controls: missing adapter path or broken playbook link 
   assert.equal(codes.has('E23_BROKEN_MD_LINK'), true);
 });
 
-test('Strict sp validate and live host validators (claude, agy) pass on repository root', () => {
+test('Strict sp validate and live host validators (claude, agy) pass on repository root', { skip: process.env.SP_CI_SKIP_HOST_BIN === '1' }, () => {
   const spStrict = runSp(['validate', '--strict', '--json']);
   assert.equal(spStrict.status, 0, spStrict.stdout + spStrict.stderr);
   assert.equal(spStrict.json?.valid, true);
