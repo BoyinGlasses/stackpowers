@@ -39,6 +39,25 @@ function normPathKey(p) {
   return process.platform === 'win32' ? canonical.toLowerCase() : canonical;
 }
 
+function findGitWorktreeRoot(startDir) {
+  let dir = path.resolve(startDir);
+  while (true) {
+    if (fs.statSync(path.join(dir, '.git'), { throwIfNoEntry: false })) return dir;
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+// A linked worktree that inherits the main checkout's contract is gated
+// against its own root and HEAD, never the inherited main checkout.
+function resolveTargetWorktreeRoot(dir, repoRoot) {
+  const wtRoot = dir ? findGitWorktreeRoot(dir) : null;
+  if (!wtRoot || normPathKey(wtRoot) === normPathKey(repoRoot)) return repoRoot;
+  const inherited = findContractRepoRoot(wtRoot);
+  return inherited && normPathKey(inherited) === normPathKey(repoRoot) ? wtRoot : repoRoot;
+}
+
 function formatNodeCliCommand(cliPath) {
   const clean = String(cliPath || '').trim();
   if (!clean) return 'node bin/sp.mjs';
@@ -1611,9 +1630,11 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
           for (const targetPath of writeTargets) {
             const canonTarget = canonicalizePath(targetPath);
             const tKey = process.platform === 'win32' ? canonTarget.toLowerCase() : canonTarget;
-            if (!insideRoot(tKey, repoKey)) continue;
+            const canonScopeRoot = canonicalizePath(resolveTargetWorktreeRoot(path.dirname(targetPath), repoRoot));
+            const scopeKey = process.platform === 'win32' ? canonScopeRoot.toLowerCase() : canonScopeRoot;
+            if (!insideRoot(tKey, scopeKey)) continue;
             if (wtKeys.some((wk) => insideRoot(tKey, wk))) continue;
-            const rel = path.relative(canonRepoRoot, canonTarget).replace(/\\/g, '/');
+            const rel = path.relative(canonScopeRoot, canonTarget).replace(/\\/g, '/');
             if (!rel || rel === '.stackpowers' || isExemptStatePath(rel, contract)) continue;
             if (normalizedDenied.length > 0 && pathMatchesAllowed(rel, normalizedDenied)) {
               return formatHookVerdict({
