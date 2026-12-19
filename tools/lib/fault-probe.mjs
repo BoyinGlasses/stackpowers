@@ -506,13 +506,38 @@ export function mutateProductContent(content, filePath = '', hunks = []) {
   return collectForIndices(lines.map((_, idx) => idx));
 }
 
-const PROBE_SCRUB_ENV_KEY_RE =
-  /^(?:AWS_|GITHUB_TOKEN$|GH_TOKEN$|OPENAI_API_KEY$|ANTHROPIC_API_KEY$|GEMINI_API_KEY$|GOOGLE_API_KEY$|DATABASE_URL$|NPM_TOKEN$|NODE_AUTH_TOKEN$|.*_API_KEY$|.*_SECRET$|.*_TOKEN$|.*_PASSWORD$|.*_PASSWD$|.*_PRIVATE_KEY$|.*_CREDENTIAL(?:S)?$)/i;
+const PROBE_SAFE_ENV_KEYS = new Set([
+  'PATH',
+  'HOME',
+  'USERPROFILE',
+  'HOMEDRIVE',
+  'HOMEPATH',
+  'SYSTEMROOT',
+  'SYSTEMDRIVE',
+  'WINDIR',
+  'TEMP',
+  'TMP',
+  'TMPDIR',
+  'NODE_ENV',
+  'LANG',
+  'PATHEXT',
+  'COMSPEC',
+  'TZ',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'PROGRAMFILES',
+  'PROGRAMFILES(X86)',
+]);
+
+function isAllowedProbeEnvKey(key) {
+  const upper = String(key || '').toUpperCase();
+  return PROBE_SAFE_ENV_KEYS.has(upper) || upper.startsWith('LC_');
+}
 
 export function buildProbeEnv(extra = {}, baseEnv = process.env) {
   const env = {};
   for (const [k, v] of Object.entries(baseEnv || {})) {
-    if (PROBE_SCRUB_ENV_KEY_RE.test(k)) continue;
+    if (!isAllowedProbeEnvKey(k)) continue;
     env[k] = v;
   }
   Object.assign(env, { PYTHONDONTWRITEBYTECODE: '1' }, extra);
