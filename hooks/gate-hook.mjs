@@ -642,7 +642,7 @@ const SHELL_PREFIX_WORDS = new Set(['{', '}', '!', 'if', 'then', 'elif', 'else',
 const MAX_WRAPPER_DEPTH = 4;
 
 function hasOutputFileRedirect(seg) {
-  const unquoted = seg.replace(/(["'])(?:\\.|(?!\1).)*\1/g, '""');
+  const unquoted = seg.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, '""');
   const re = /(?<![<>=!-])(?:[0-9]+|&)?(?:>>|>\||>(?!=)(?!&[0-9-]))\s*([^\s;&|]+)/g;
   let m;
   while ((m = re.exec(unquoted)) !== null) {
