@@ -5,7 +5,7 @@ Non-workflow reference (`E29`): Reading these policies informs local judgment on
 ## 8 Cross-Cutting Policies
 
 1. **`verification-first`**: Establish proof capability and falsifiable checks before scaling autonomy; never invent SLAs when baselines are absent ([prove-it-works.md](prove-it-works.md), [test-behavior.md](test-behavior.md), `E18`).
-2. **`scope-integrity`**: Enforce authorized `goal`, `non_goals`, and `allowed_paths`; reject Missing/Extra/Misunderstood work; log unrelated discoveries to [deferred-work.md](../templates/deferred-work.md) (`E02`, `E16`, `E25`).
+2. **`scope-integrity`**: Enforce authorized `goal`, `non_goals`, and `allowed_paths`; reject Missing/Extra/Misunderstood work; list unrelated discoveries in the reply, or log them to [deferred-work.md](../templates/deferred-work.md) only with write authority (`E02`, `E16`, `E25`).
 3. **`evidence-over-claims`**: Require fresh `HEAD` SHA, `contract_revision`, and `verifier.revision` in 14-field receipts ([evidence-receipt.json](../templates/evidence-receipt.json)); `INCONCLUSIVE` and `BLOCKED` never equal `PASS` (`E07`, `E31`).
 4. **`simplicity-by-default`**: Reuse existing code and choose the smallest sufficient solution; apply the deletion test before adding layers ([laziness-protocol.md](laziness-protocol.md), [subtract-before-add.md](subtract-before-add.md), `E01`, `E02`, `E17`).
 5. **`context-discipline`**: Apply progressive disclosure and durable out-of-chat state per [context-discipline.md](context-discipline.md) (`E08`, `E22`).
