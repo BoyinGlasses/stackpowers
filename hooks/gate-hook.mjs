@@ -590,6 +590,8 @@ const GIT_MUTATING_SUBCOMMANDS = new Set([
 ]);
 
 const POSIX_WRAPPER_SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ash', 'ksh']);
+// Group braces and control keywords precede the command they run.
+const SHELL_PREFIX_WORDS = new Set(['{', '}', '!', 'if', 'then', 'elif', 'else', 'do', 'while', 'until']);
 const MAX_WRAPPER_DEPTH = 4;
 
 function hasOutputFileRedirect(seg) {
@@ -754,7 +756,7 @@ export function analyzeShellCommands(commandEntries, depth = 0) {
       let idx = 0;
       while (idx < rawTokens.length) {
         const tok = rawTokens[idx];
-        if (tok === '&' || tok === 'env' || tok === 'command' || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
+        if (tok === '&' || tok === 'env' || tok === 'command' || SHELL_PREFIX_WORDS.has(tok) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
           idx++;
           continue;
         }
