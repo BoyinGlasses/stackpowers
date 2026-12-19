@@ -562,7 +562,8 @@ describe('Tier 2 — F15: Deterministic Tools & sp CLI negative & boundary contr
 
     const head = gitHeadSha(spacedRepo);
     const contractPath = path.join(spacedRepo, 'my contract.json');
-    const receiptPath = path.join(spacedRepo, 'logs dir', 'my receipt.json');
+    // Untracked receipts are control-plane state only under .stackpowers/ (P1-1); keep the spaces.
+    const receiptPath = path.join(spacedRepo, '.stackpowers', 'logs dir', 'my receipt.json');
     writeJson(contractPath, buildContractFixture());
 
     const createRes = runSp([
