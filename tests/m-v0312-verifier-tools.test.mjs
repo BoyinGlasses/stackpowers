@@ -181,7 +181,7 @@ test('v0.3.12-F4: statechart-check marks reachable deadlocks UNSOUND (exit 1)', 
   assert.equal(ok.exitCode, 0);
 });
 
-test('v0.3.12-F5: statechart --replay-driver runs without secret environment variables', (t) => {
+test('v0.3.12-F5: statechart --replay-driver runs with strict safe-env allowlist', (t) => {
   const dir = makeTempDir('sp-v0312-replay-', { t });
   const dumpPath = path.join(dir, 'env-dump.json');
   fs.writeFileSync(
@@ -191,7 +191,18 @@ test('v0.3.12-F5: statechart --replay-driver runs without secret environment var
       `fs.writeFileSync(${JSON.stringify(dumpPath)}, JSON.stringify({`,
       '  secret: process.env.SP_V0312_SECRET ?? null,',
       '  token: process.env.SP_V0312_TOKEN ?? null,',
+      '  postgres: process.env.POSTGRES_URL ?? null,',
+      '  pgpass: process.env.PGPASSWORD ?? null,',
+      '  redis: process.env.REDIS_URL ?? null,',
+      '  bareSecret: process.env.SECRET ?? null,',
+      '  bareToken: process.env.TOKEN ?? null,',
+      '  sshSock: process.env.SSH_AUTH_SOCK ?? null,',
+      '  kubeconfig: process.env.KUBECONFIG ?? null,',
+      '  nodeOptions: process.env.NODE_OPTIONS ?? null,',
       '  plain: process.env.SP_V0312_PLAIN ?? null,',
+      '  tz: process.env.TZ ?? null,',
+      '  nodeEnv: process.env.NODE_ENV ?? null,',
+      '  hasPath: Boolean(process.env.PATH || process.env.Path),',
       '  counterexamples: process.env.SP_COUNTEREXAMPLES_JSON ?? null,',
       '}));',
     ].join('\n') + '\n',
@@ -210,14 +221,22 @@ test('v0.3.12-F5: statechart --replay-driver runs without secret environment var
       { from: 'Idle', to: 'Done', event: 'finish' },
     ],
   };
-  const saved = {
-    SP_V0312_SECRET: process.env.SP_V0312_SECRET,
-    SP_V0312_TOKEN: process.env.SP_V0312_TOKEN,
-    SP_V0312_PLAIN: process.env.SP_V0312_PLAIN,
+  const injected = {
+    SP_V0312_SECRET: 'top-secret',
+    SP_V0312_TOKEN: 'ghp-v0312',
+    POSTGRES_URL: 'postgres://u:p@host/db',
+    PGPASSWORD: 'pg-secret-password',
+    REDIS_URL: 'redis://:pw@host:6379',
+    SECRET: 'bare-secret',
+    TOKEN: 'bare-token',
+    SSH_AUTH_SOCK: '/tmp/ssh-agent.sock',
+    KUBECONFIG: '/tmp/kubeconfig',
+    SP_V0312_PLAIN: 'non-allowlisted',
+    TZ: 'UTC',
+    NODE_ENV: 'test',
   };
-  process.env.SP_V0312_SECRET = 'top-secret';
-  process.env.SP_V0312_TOKEN = 'ghp-v0312';
-  process.env.SP_V0312_PLAIN = 'visible';
+  const saved = Object.fromEntries(Object.keys(injected).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, injected);
   try {
     const res = checkStatechartPreservation({ model, replayDriverPath: 'replay.mjs', repoDir: dir });
     assert.equal(res.runtime_replayed, true, JSON.stringify(res.violations));
@@ -230,8 +249,19 @@ test('v0.3.12-F5: statechart --replay-driver runs without secret environment var
   const dump = JSON.parse(fs.readFileSync(dumpPath, 'utf8'));
   assert.equal(dump.secret, null);
   assert.equal(dump.token, null);
-  // Positive control: ordinary variables and the counterexample payload still reach the driver.
-  assert.equal(dump.plain, 'visible');
+  assert.equal(dump.postgres, null);
+  assert.equal(dump.pgpass, null);
+  assert.equal(dump.redis, null);
+  assert.equal(dump.bareSecret, null);
+  assert.equal(dump.bareToken, null);
+  assert.equal(dump.sshSock, null);
+  assert.equal(dump.kubeconfig, null);
+  assert.equal(dump.nodeOptions, null);
+  assert.equal(dump.plain, null);
+  // Positive control: allowlisted runtime variables and the counterexample payload still reach the driver.
+  assert.equal(dump.tz, 'UTC');
+  assert.equal(dump.nodeEnv, 'test');
+  assert.equal(dump.hasPath, true);
   assert.ok(JSON.parse(dump.counterexamples).length > 0);
 });
 
