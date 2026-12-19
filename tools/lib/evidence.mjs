@@ -139,6 +139,29 @@ export function isAutoLinkedWorktreeDep(worktreeDir, porcelainLine) {
   }
 }
 
+const repoPrefixCache = new Map();
+
+// Porcelain paths are relative to the Git top level; a contract project may live in a subdirectory.
+function resolveRepoPrefix(repoDir) {
+  if (!repoDir) return '';
+  const key = path.resolve(repoDir);
+  if (repoPrefixCache.has(key)) return repoPrefixCache.get(key);
+  let prefix = '';
+  try {
+    prefix = execFileSync('git', ['-C', key, 'rev-parse', '--show-prefix'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 3000,
+      shell: false,
+    }).trim().replace(/\\/g, '/');
+  } catch {
+    prefix = '';
+  }
+  if (repoPrefixCache.size > 256) repoPrefixCache.clear();
+  repoPrefixCache.set(key, prefix);
+  return prefix;
+}
+
 export function isIgnorableUntrackedStateLine(porcelainLine, repoDir = null) {
   const raw = String(porcelainLine || '');
   // Tracked modifications are ALWAYS dirty (including inside .stackpowers/); only untracked state artifacts are ignored.
@@ -146,28 +169,25 @@ export function isIgnorableUntrackedStateLine(porcelainLine, repoDir = null) {
   if (repoDir && isAutoLinkedWorktreeDep(repoDir, raw)) {
     return true;
   }
-  const rel = parsePorcelainStatusPath(raw);
+  const fullRel = parsePorcelainStatusPath(raw);
+  if (fullRel.split('/').includes('..')) return false;
+  const prefix = resolveRepoPrefix(repoDir);
+  const rel = prefix && fullRel.startsWith(prefix) ? fullRel.slice(prefix.length) : fullRel;
   const lower = rel.toLowerCase();
-  // Stackpowers untracked control-plane data/log files under .stackpowers/ (never executable scripts or path traversal)
-  if (
-    lower.startsWith('.stackpowers/') &&
-    !rel.split('/').includes('..') &&
-    /\.(?:json|diff|patch|log|txt|md|ya?ml|tsv)$/.test(lower)
-  ) {
+  // Stackpowers untracked control-plane data/log files under the project's .stackpowers/ (never executable scripts)
+  if (lower.startsWith('.stackpowers/') && /\.(?:json|diff|patch|log|txt|md|ya?ml|tsv)$/.test(lower)) {
     return true;
   }
   // swarm-runner writes this one ledger in the integration repo, not the worker.
   if (rel === '.stackpowers/runs/dispatch-ledger.jsonl') return true;
-  const base = path.posix.basename(lower);
-  if (/\.(?:diff|patch|log)$/.test(base)) return true;
-  if (
-    /(?:^|[\s._-])(?:contract|receipt|history|checkpoint|feature-map|task-graph|ci-(?:pass|fail|pending))(?:[\s._-][^/]*)?\.json$/.test(
-      base,
-    )
-  ) {
-    return true;
-  }
-  return false;
+  // Legacy control-plane files (`receipt.json`, `verify.log`) written next to the project root by
+  // older CLIs. Never basename-match nested paths: `src/payment-receipt.json` and `src/app.log`
+  // are product files and must keep the tree dirty.
+  if (rel.includes('/')) return false;
+  if (/\.(?:diff|patch|log)$/.test(lower)) return true;
+  return /(?:^|[\s._-])(?:contract|receipt|history|checkpoint|feature-map|task-graph|ci-(?:pass|fail|pending))(?:[\s._-][^/]*)?\.json$/.test(
+    lower,
+  );
 }
 
 export function probeRepoCleanliness(repoDir) {
