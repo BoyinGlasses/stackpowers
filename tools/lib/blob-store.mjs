@@ -31,19 +31,40 @@ export function storeBlob(repoDir, content, { excerptBytes = EXCERPT_MAX_BYTES }
   const bytes = Buffer.from(redacted, 'utf8');
   const sha = crypto.createHash('sha256').update(bytes).digest('hex');
   const blobPath = `${BLOB_DIR}/${sha}.log`;
-  const abs = path.join(path.resolve(repoDir), ...blobPath.split('/'));
+  const absRepo = path.resolve(repoDir);
+  const blobDir = path.join(absRepo, ...BLOB_DIR.split('/'));
+  const dirStat = fs.lstatSync(blobDir, { throwIfNoEntry: false });
+  if (dirStat?.isSymbolicLink()) {
+    throw new Error(`Refusing symlinked blob directory: ${blobDir}`);
+  }
+  const abs = path.join(blobDir, `${sha}.log`);
   let reused = false;
-  try {
-    reused = fs.statSync(abs).size === bytes.length;
-  } catch {
-    reused = false;
+  const existingStat = fs.lstatSync(abs, { throwIfNoEntry: false });
+  if (existingStat) {
+    if (existingStat.isSymbolicLink() || !existingStat.isFile()) {
+      throw new Error(`Refusing non-regular blob path: ${abs}`);
+    }
+    if (existingStat.size === bytes.length) {
+      const existingSha = crypto.createHash('sha256').update(fs.readFileSync(abs)).digest('hex');
+      reused = existingSha === sha;
+    }
   }
   if (!reused) {
-    fs.mkdirSync(path.dirname(abs), { recursive: true });
-    // Write then rename so a crash never leaves a truncated blob under a valid address.
-    const tmp = `${abs}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmp, bytes);
-    fs.renameSync(tmp, abs);
+    fs.mkdirSync(blobDir, { recursive: true });
+    // Exclusive random temp file + rename so crashes or concurrent writers never corrupt an address.
+    const tmp = `${abs}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+    const fd = fs.openSync(tmp, 'wx', 0o600);
+    try {
+      fs.writeFileSync(fd, bytes);
+    } finally {
+      fs.closeSync(fd);
+    }
+    try {
+      fs.renameSync(tmp, abs);
+    } catch (err) {
+      try { fs.unlinkSync(tmp); } catch { /* ignore cleanup error */ }
+      throw err;
+    }
   }
   return {
     blob_path: blobPath,
