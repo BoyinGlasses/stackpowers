@@ -48,18 +48,21 @@ function listSuiteFiles(suite, rootDir = process.cwd()) {
 
 function supportsSkipPattern(nodeVersion = process.versions.node) {
   const [major, minor] = nodeVersion.split('.').map(Number);
-  return major > 22 || (major === 22 && minor >= 1) || (major === 20 && minor >= 17);
+  return major > 22 || (major === 22 && minor >= 1);
+}
+
+export function buildTestEnv(skipHostBin = true, baseEnv = process.env) {
+  if (skipHostBin) return { ...baseEnv, SP_CI_SKIP_HOST_BIN: '1' };
+  const env = { ...baseEnv };
+  delete env.SP_CI_SKIP_HOST_BIN;
+  return env;
 }
 
 export function buildTestArgs(suite, { skipHostBin = true, nodeVersion = process.versions.node, rootDir = process.cwd() } = {}) {
   const files = listSuiteFiles(suite, rootDir);
   const args = ['--test', '--test-concurrency=1'];
-  if (skipHostBin) {
-    if (supportsSkipPattern(nodeVersion)) {
-      args.push(`--test-skip-pattern=${SKIP_HOST_BIN_PATTERN}`);
-    } else {
-      args.push(`--test-name-pattern=${INCLUDE_WITHOUT_HOST_BIN_PATTERN}`);
-    }
+  if (skipHostBin && supportsSkipPattern(nodeVersion)) {
+    args.push(`--test-skip-pattern=${SKIP_HOST_BIN_PATTERN}`);
   }
   args.push(...files);
   return args;
@@ -78,6 +81,6 @@ if (isMain) {
   }
   const skipHostBin = !process.argv.includes('--no-skip-host-bin');
   const args = buildTestArgs(suite, { skipHostBin });
-  const res = spawnSync(process.execPath, args, { stdio: 'inherit' });
+  const res = spawnSync(process.execPath, args, { stdio: 'inherit', env: buildTestEnv(skipHostBin) });
   process.exit(res.status ?? 1);
 }
