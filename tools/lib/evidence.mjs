@@ -709,6 +709,15 @@ export function checkFreshness({
         message: 'Commit-bound proof requires a repository HEAD or an explicit candidate SHA',
       });
     }
+    if (isDirtyRepo && artifactKind !== 'working-tree') {
+      mismatches.push({
+        field: 'artifact.working_tree',
+        expected: 'clean',
+        actual: `dirty (${gitState.dirtyFiles.length} uncommitted change(s))`,
+        dirty_files: gitState.dirtyFiles,
+        message: `Uncommitted working-tree changes (${gitState.dirtyFiles.length} file(s)) invalidate ${artifactKind} receipt (${artifactIdentity})`,
+      });
+    }
   } else {
     if (artifactKind === 'working-tree') {
       const prefix = 'working-tree@';
@@ -748,13 +757,13 @@ export function checkFreshness({
           message: `Receipt artifact.identity (${artifactIdentity}) is stale vs HEAD (${currentHead})`,
         });
       }
-      if (artifactKind === 'git-commit' && isDirtyRepo) {
+      if (isDirtyRepo) {
         mismatches.push({
           field: 'artifact.working_tree',
           expected: 'clean',
           actual: `dirty (${gitState.dirtyFiles.length} uncommitted change(s))`,
           dirty_files: gitState.dirtyFiles,
-          message: `Uncommitted working-tree changes (${gitState.dirtyFiles.length} file(s)) invalidate git-commit receipt (${artifactIdentity})`,
+          message: `Uncommitted working-tree changes (${gitState.dirtyFiles.length} file(s)) invalidate ${artifactKind} receipt (${artifactIdentity})`,
         });
       }
     }
