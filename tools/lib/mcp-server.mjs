@@ -245,6 +245,29 @@ function resolveRepoDir(args, ctx) {
 
 const resolveInRepo = (repoDir, p, fallbackRel) => (!p ? path.join(repoDir, fallbackRel) : path.isAbsolute(p) ? path.resolve(p) : path.resolve(repoDir, p));
 
+const COMMAND_RUNTIMES = { node: 'node', python: 'python', python3: 'python', sh: 'sh', pwsh: 'pwsh' };
+
+// contract.verification.driver may be a path or an argv command such as
+// "node --test test/unit.test.mjs". Map it onto runVerifier inputs; never run shell text.
+function contractDriverOptions(raw) {
+  if (!raw) return {};
+  if (!/\s/.test(raw) || path.isAbsolute(raw)) return { driverPath: raw };
+  const tokens = raw.split(/\s+/);
+  if (/[\0;&|<>`$"'()]/.test(raw)) return { error: `Unsupported verification.driver command: ${raw}` };
+  const goRun = tokens[0] === 'go' && tokens[1] === 'run';
+  const runtime = goRun ? 'go' : COMMAND_RUNTIMES[tokens[0]];
+  if (!runtime) return { error: `Unsupported verification.driver runtime "${tokens[0]}" (expected node|python|go run|sh|pwsh)` };
+  const rest = tokens.slice(goRun ? 2 : 1);
+  const firstArg = rest.findIndex((tok) => !tok.startsWith('-'));
+  if (firstArg === -1) return { error: `verification.driver names no script: ${raw}` };
+  if (rest.slice(0, firstArg).some((flag) => /^(?:-e|--eval|-p|--print|-c|-m|-command|-encodedcommand|-enc)(?:=|$)/i.test(flag))) {
+    return { error: `verification.driver must not evaluate inline code: ${raw}` };
+  }
+  if (firstArg === 0) return { driverPath: rest[0], runtime, driverArgs: rest.slice(1) };
+  // Runtime flags (e.g. node --test) need the exact argv, so the receipt command equals the declared driver.
+  return { verifySpec: { command: tokens[0], args: tokens.slice(1) } };
+}
+
 function loadJsonStrict(filePath, label) {
   if (!fs.existsSync(filePath)) return { ok: false, error: `${label} not found: ${filePath}` };
   try {
@@ -330,8 +353,10 @@ const TOOL_HANDLERS = {
       }
     }
     const contractDriver = typeof contract?.verification?.driver === 'string' && contract.verification.driver.trim() ? contract.verification.driver.trim() : null;
+    const driverOpts = args.driver_path ? { driverPath: args.driver_path } : !featureMap ? contractDriverOptions(contractDriver) : {};
+    if (driverOpts.error) return { payload: { ok: false, verdict: 'BLOCKED', code: 'E06_UNRESOLVED_DRIVER', error: driverOpts.error }, isError: true };
     const payload = await runVerifierAsync({
-      driverPath: args.driver_path || (!featureMap ? contractDriver : null),
+      ...driverOpts,
       contract,
       featureMap,
       featureMapPath,
