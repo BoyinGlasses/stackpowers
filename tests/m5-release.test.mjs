@@ -401,7 +401,7 @@ test('release archives pin an exact checkout, survive extraction and checksum al
     const dir = path.join(tmp, name + '-extracted');
     fs.mkdirSync(dir);
     execFileSync(process.platform === 'linux' ? 'bsdtar' : 'tar', ['-xf', path.join(out, name), '-C', dir]);
-    const profile = name.split('-')[2].split('.')[0];
+    const profile = name.slice(`stackpowers-v${version}-`.length).split('.')[0];
     assert.equal(read(path.join(dir, 'package.json')).version, version);
     assert.equal(read(path.join(dir, 'registry/capabilities.json')).version, version);
     const manifests = {

@@ -2,6 +2,35 @@
 
 All notable changes to Stackpowers are documented in this file.
 
+## [1.0.0-rc.1] - 2026-12-19
+
+First `1.x` release candidate: frozen `1.x` stability and SemVer contract with `package.json` `exports` map, honest multi-host qualification audit, and tag-triggered draft release pipeline.
+
+### Stability contract, `exports` map, and API freeze (`WP-100-01`)
+
+- Added `docs/stability-and-semver.md` defining frozen `1.x` contracts (`bin/sp.mjs` core commands/exit codes/`--json` envelopes, `schemas/*.schema.json` required fields, host hook protocols, `package.json` `exports`, and 9-skill `SKILL.md` frontmatter) versus experimental surfaces (`sp swarm`, unsoaked MCP extensions, `opencode`/`cursor` live runtimes).
+- Added explicit `exports` map to `package.json` (`.`, `./opencode`, `./schemas/*`, `./package.json`), updated `adapters/opencode/README.md`, and updated `tools/package-release.mjs` (`sanitizeHostPackageJson`) to prune `.` and `./opencode` from non-OpenCode/non-unified host bundles.
+- Relaxed SemVer validation in `tools/archive-release.mjs` and profile parsing in `tests/m5-release.test.mjs` to support prerelease versions such as `1.0.0-rc.1`.
+- Added `tests/m-v100-api-freeze.test.mjs` locking CLI exit codes `0`/`1`/`2`, `--json` top-level keys, schema required fields, and `exports` resolution (`ERR_PACKAGE_PATH_NOT_EXPORTED` on private `tools/lib/*` paths).
+
+### Honest multi-host qualification audit (`WP-100-02`)
+
+- Verified zero docs (`README.md`, `adapters/MATRIX.md`, `docs/host-compatibility.md`) falsely label any host `live-tested` without a fresh isolated transcript at the RC SHA.
+- Updated `evals/transcripts/summary.json` to include `opencode` honestly alongside `codex`, `agy`, and `claude` with status `unverified-live`, verdict `BLOCKED`, and reason `live_host_paid_spend_and_auth_pending_rc_soak`.
+
+### Automated release pipeline and planning sync (`WP-100-03`)
+
+- Added `.github/workflows/release.yml` (tag push `v*.*.*` and `workflow_dispatch` with `dry_run: true` default) running `validate --strict`, `ablate-prose --strict`, `eval run --tier all`, `archive-release.mjs`, `sha256sum -c`, extracted unified bundle validation, `npm publish --dry-run`, and idempotent draft GitHub Release creation (`--prerelease` for prerelease versions).
+- Updated `planning/README.md` and `planning/design.md` with shipped `0.3.12–0.6.0` commits and remaining `WP-100-04` GA soak gate.
+
+### Unverified / BLOCKED
+
+- Live LLM host sessions (`claude`, `agy`, `codex`, `opencode`), live LLM `sp swarm` runs, and the 18-session pilot (`evals/pilot-protocol.json`) remain `unrun` / `BLOCKED` pending explicit paid spend authorization and isolated host soak (`WP-100-04`).
+
+### Rollback
+
+- Rollback target: `v0.6.0` (`d2b9fe23085815d3bff579b921fd12cffb8503fd`).
+
 ## [0.6.0] - 2026-12-19
 
 Five-monolith decomposition (`<=600` LOC per file, zero import cycles), per-worker runtime slot isolation, shared-config contention serialization with `code_inputs`, and honest OpenCode V2 parity probes.

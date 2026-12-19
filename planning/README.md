@@ -1,23 +1,23 @@
 # Stackpowers release plan
 
-**Proposed on 2026-12-13 against 0.3.1 at `1d48c0d`; updated 2026-12-19 at `4d1aab0`.** Rows A–U shipped across 0.3.2–0.3.11 ([changelog](../CHANGELOG.md)). The 0.3.11 acceptance audit reopened the series, so the work in [Road to 1.0](#road-to-10) is open. These are planning targets. They confer no permission to edit a user's project, call a paid model, merge, tag or publish. Current behavior is described in [architecture](../docs/architecture.md).
+**Proposed on 2026-12-13 against 0.3.1 at `1d48c0d`; updated 2026-12-19 at `v1.0.0-rc.1`.** Rows A–U shipped across 0.3.2–0.3.11 ([changelog](../CHANGELOG.md)). Milestones `0.3.12 → 0.4.0 → 0.5.0 → 0.6.0` are shipped and verified on `main`; `1.0.0-rc.1` is queued for prerelease verification, leaving `WP-100-04` (GA soak and sign-off) open. These notes confer no permission to edit a user's project, call a paid model, merge, tag or publish. Current behavior is described in [architecture](../docs/architecture.md).
 
-A user should be able to state a goal once. One agent should respect the requested boundary, exercise the actual product, change course when the evidence disagrees and leave proof another session can check. Keep the nine skills, existing hosts and plugin-only runtime through 0.3.x. Improve the skill and its corresponding executable check together.
+A user should be able to state a goal once. One agent should respect the requested boundary, exercise the actual product, change course when the evidence disagrees and leave proof another session can check. Keep the nine skills, existing hosts and plugin-only runtime through 1.0. Improve the skill and its corresponding executable check together.
 
-**Start with 0.3.12.** Turn Windows CI green, then close each reproduced bypass with a failing-before, passing-after test. The 0.3.2–0.3.8 sections below are kept as the record of what each shipped row had to prove.
+**Current gate: `1.0.0-rc.1` prerelease -> `WP-100-04` soak.** The 0.3.2–0.3.8 sections below are kept as the record of what each shipped row had to prove.
 
 ## Road to 1.0
 
-Approved path: `0.3.12 → 0.4.0 → 0.5.0 → 0.6.0 → 1.0.0-rc.1 → 1.0.0`. Each step lands on `main` with green CI, then follows the [release checklist](../docs/release-and-packaging.md) before the next starts. Points use the scale below, with **8** for a structural split bracketed by the full suite.
+Approved path: `0.3.12 → 0.4.0 → 0.5.0 → 0.6.0 → 1.0.0-rc.1 → 1.0.0`. Each shipped step landed on `main` with green CI and followed the [release checklist](../docs/release-and-packaging.md) before the next started. Points use the scale below, with **8** for a structural split bracketed by the full suite.
 
-| Target | Outcome | Work | Points | Exit gate |
-|---|---|---|---:|---|
-| 0.3.12 | Close 0.3.x: no reproduced bypass ships | WP-312-01..08 | 28 | Ubuntu and Windows CI green. Every audited runtime P0 and P1 has a regression test. `sp --version` and `sp contract revise` work. |
-| 0.4.0 | Trust core | WP-400-01..07 | 31 | Contract writes only through `sp contract revise` (E33). Default secret deny. Claim-indexed receipts per surface. `sp mcp` parity and opt-in Git hooks. Node 20 and 22 on Ubuntu, Windows and macOS. `SECURITY.md`. |
-| 0.5.0 | Measure value before adding prose | WP-500-01..06 | 26 | Seeded search fixture and frozen 18-session pilot harness. `ablate-prose --strict` flags nothing. PR proof packet and CI gate, trace ledger, opt-in invariants, compaction anchor. Pilot numbers are reported or marked unrun. |
-| 0.6.0 | Smaller modules, isolated parallel work | WP-600-01..05 | 28 | Five monoliths split into modules of at most 600 lines with no export change. Per-worker runtime slots. Shared-config serialization and `code_inputs`. Live Swarm and OpenCode runs, or an exact BLOCKED record. |
-| 1.0.0-rc.1 | Freeze and certify | WP-100-01..03 | 13 | Stability and SemVer contract with a `package.json` exports map. Live host runs at the RC SHA, or honest relabeling. Tag-triggered draft release. |
-| 1.0.0 | General availability | WP-100-04 | 2 | Soak on at least two repositories and two hosts with no P0 or P1 regression. Maintainer sign-off. |
+| Target | Status | Outcome | Work | Points | Exit gate |
+|---|---|---|---|---:|---|
+| 0.3.12 | Shipped (`47eb796`) | Close 0.3.x: no reproduced bypass ships | WP-312-01..08 | 28 | Ubuntu and Windows CI green (PR #10). Every audited runtime P0 and P1 has a regression test. `sp --version` and `sp contract revise` work. |
+| 0.4.0 | Shipped (`a0fe415`) | Trust core | WP-400-01..07 | 31 | Contract writes via `sp contract revise` (E33). Default secret deny. Claim-indexed receipts per surface. `sp mcp` parity and opt-in Git hooks. Node 20/22 × 3 OS (PR #11). `SECURITY.md`. |
+| 0.5.0 | Shipped (`efa25a9`) | Measure value before adding prose | WP-500-01..06 | 26 | Seeded search fixture and frozen 18-session pilot harness (marked `unrun`). `ablate-prose --strict` = 0. PR proof packet and CI gate, trace ledger, opt-in invariants, compaction anchor (PR #12). |
+| 0.6.0 | Shipped (`d2b9fe2`) | Smaller modules, isolated parallel work | WP-600-01..05 | 28 | Five monoliths split into `<=600` LOC modules with 0 cycles. Per-worker runtime slots. Shared-config serialization and `code_inputs`. Live Swarm and OpenCode model runs recorded `BLOCKED` (PR #13). |
+| 1.0.0-rc.1 | In progress | Freeze and certify | WP-100-01..03 | 13 | Stability and SemVer contract with `package.json` exports map. Honest host status relabeling (`unverified-live` / `BLOCKED`). Tag-triggered draft release workflow. |
+| 1.0.0 | Pending GA soak | General availability | WP-100-04 | 2 | Soak on at least two repositories and two hosts with no P0 or P1 regression. Maintainer sign-off. |
 
 Each milestone keeps the plugin boundary, nine skills and zero runtime dependencies. The [design premises](design.md#5-evaluate-decisions-before-expanding-the-plugin) still apply: when one fails at its gate, move that item past 1.0 instead of weakening proof. Paid pilot or live-host runs need explicit spend approval. Without it, record them as unrun.
 

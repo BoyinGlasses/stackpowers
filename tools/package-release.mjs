@@ -200,8 +200,22 @@ function sanitizeHostPackageJson(dstRoot, host) {
   const pkgPath = path.join(dstRoot, 'package.json');
   if (!fs.existsSync(pkgPath)) return;
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+  let changed = false;
   if (Object.prototype.hasOwnProperty.call(pkg, 'main')) {
     delete pkg.main;
+    changed = true;
+  }
+  if (pkg.exports && typeof pkg.exports === 'object' && !Array.isArray(pkg.exports)) {
+    const nextExports = { ...pkg.exports };
+    for (const key of ['.', './opencode']) {
+      if (Object.prototype.hasOwnProperty.call(nextExports, key)) {
+        delete nextExports[key];
+        changed = true;
+      }
+    }
+    pkg.exports = nextExports;
+  }
+  if (changed) {
     fs.writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`, 'utf8');
   }
 }
