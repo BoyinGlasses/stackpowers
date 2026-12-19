@@ -719,43 +719,54 @@ function skipCommandPrefixes(tokens) {
   return { idx, splitString: null };
 }
 
+function scanPosixShortCluster(tok) {
+  if (!/^[-+][a-zA-Z]+$/.test(tok)) return null;
+  let hasC = false;
+  let takesValue = false;
+  for (let i = 1; i < tok.length; i++) {
+    const ch = tok[i];
+    if (ch === 'o' || ch === 'O') {
+      takesValue = i === tok.length - 1;
+      break;
+    }
+    if (ch === 'c' && tok[0] === '-') hasC = true;
+  }
+  return { hasC, takesValue };
+}
+
 function extractWrappedShellCommand(exe, rest) {
   if (POSIX_WRAPPER_SHELLS.has(exe)) {
     for (let j = 0; j < rest.length; j++) {
       const t = rest[j];
       if (t === '--') break;
-      if (t === '-o' || t === '+o') {
-        j++;
-        continue;
-      }
-      if (/^-[a-zA-Z]*c$/.test(t)) {
+      const cluster = scanPosixShortCluster(t);
+      if (!cluster) continue;
+      if (cluster.hasC) {
         // Options may follow -c; the command string is the first operand.
-        let k = j + 1;
+        let k = j + (cluster.takesValue ? 2 : 1);
         while (k < rest.length) {
           const o = rest[k];
           if (o === '--') {
             k++;
             break;
           }
-          if (o === '-o' || o === '+o') k += 2;
-          else if (/^[-+][a-zA-Z]+$/.test(o)) k++;
-          else break;
+          const post = scanPosixShortCluster(o);
+          if (!post) break;
+          k += post.takesValue ? 2 : 1;
         }
         return { inner: rest[k] ?? '', opaque: false };
       }
+      if (cluster.takesValue) j++;
     }
     return null;
   }
   if (exe === 'cmd') {
     for (let j = 0; j < rest.length; j++) {
       const t = rest[j];
-      if (/^\/[ck]$/i.test(t)) {
-        const tail = rest.slice(j + 1);
-        return { inner: tail.length === 1 ? tail[0] : tail.join(' '), opaque: false };
-      }
-      const glued = /^\/[ck](.+)$/i.exec(t);
+      if (!t.startsWith('/')) continue;
+      const glued = /\/[ck](.*)$/i.exec(t);
       if (glued) {
-        const tail = [glued[1], ...rest.slice(j + 1)];
+        const tail = [glued[1], ...rest.slice(j + 1)].filter((s) => s.length > 0);
         return { inner: tail.length === 1 ? tail[0] : tail.join(' '), opaque: false };
       }
     }
@@ -764,10 +775,12 @@ function extractWrappedShellCommand(exe, rest) {
   if (exe === 'pwsh' || exe === 'powershell') {
     for (let j = 0; j < rest.length; j++) {
       const t = rest[j];
-      if (/^-(?:encodedcommand|enc|ec|e)$/i.test(t)) {
+      if (!t.startsWith('-') || t.length < 2) continue;
+      const opt = t.slice(1).toLowerCase();
+      if (opt === 'ec' || 'encodedcommand'.startsWith(opt)) {
         return { inner: null, opaque: true };
       }
-      if (/^-(?:c|cmd|command)$/i.test(t)) {
+      if (opt === 'cmd' || opt === 'cwa' || 'commandwithargs'.startsWith(opt)) {
         const tail = rest.slice(j + 1);
         return { inner: tail.length === 1 ? tail[0] : tail.join(' '), opaque: false };
       }
