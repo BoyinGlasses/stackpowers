@@ -534,7 +534,28 @@ export function reviewScope({
     const movedIntoExempt = isMovedNonExemptToExempt(f);
     if (isExemptStatePath(f.file, contract) && !movedIntoExempt) continue;
     const oldPath = f.oldFile || f.renameFrom || f.file;
-    const targetFile = movedIntoExempt ? oldPath : f.file;
+    const oldPathStillPresent = (() => {
+      if (!oldPath || oldPath === f.file) return true;
+      if (gitRoot && typeof diffText !== 'string' && effectiveHead) {
+        return readGitFileAtRef(effectiveRepoRoot, effectiveHead, oldPath) !== null;
+      }
+      if (effectiveRepoRoot) {
+        try {
+          return fs.existsSync(path.join(effectiveRepoRoot, oldPath));
+        } catch {
+          return false;
+        }
+      }
+      return false;
+    })();
+    const renamedAway = Boolean(
+      oldPath &&
+        oldPath !== f.file &&
+        (isExplicitlyDenied(oldPath) || !isExemptStatePath(oldPath, contract)) &&
+        !oldPathStillPresent,
+    );
+    const exportsRemovedAtSource = movedIntoExempt || renamedAway;
+    const targetFile = exportsRemovedAtSource ? oldPath : f.file;
     if (/(test|spec|fixture)/i.test(targetFile)) continue;
 
     const prevText =
@@ -556,12 +577,12 @@ export function reviewScope({
 
     const prevExports =
       prevText !== null ? extractExportsFromLines(prevText.split(/\r?\n/)) : extractExportsFromLines(f.removedLines);
-    const currExports = movedIntoExempt
+    const currExports = exportsRemovedAtSource
       ? new Map()
       : currText !== null
         ? extractExportsFromLines(currText.split(/\r?\n/))
         : extractExportsFromLines(f.addedLines);
-    const addedDiffExports = movedIntoExempt ? new Map() : extractExportsFromLines(f.addedLines);
+    const addedDiffExports = exportsRemovedAtSource ? new Map() : extractExportsFromLines(f.addedLines);
 
     for (const [sym, prevInfo] of prevExports.entries()) {
       const currInfo = currExports.get(sym);
