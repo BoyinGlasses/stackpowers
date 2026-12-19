@@ -400,9 +400,17 @@ function isFileWriteToolName(toolName) {
   );
 }
 
-function extractTargetWritePaths(args, baseDir) {
+const WRITE_PATH_KEYS = ['file_path', 'filePath', 'path', 'Path', 'TargetFile', 'target_file', 'notebook_path', 'notebookPath'];
+// move/rename/delete tools name both ends; every end must be scope-checked.
+// Edit tools reuse names like Target for replacement text, so scope these keys.
+const MOVE_PATH_KEYS = ['source', 'Source', 'old_path', 'oldPath', 'destination', 'Destination', 'new_path', 'newPath', 'target'];
+
+function extractTargetWritePaths(args, baseDir, toolName = '') {
   const paths = [];
-  for (const key of ['file_path', 'filePath', 'path', 'Path', 'TargetFile', 'target_file', 'notebook_path', 'notebookPath']) {
+  const keys = /^(?:move_file|rename_file|delete_file|remove_file)$/i.test(toolName)
+    ? [...WRITE_PATH_KEYS, ...MOVE_PATH_KEYS]
+    : WRITE_PATH_KEYS;
+  for (const key of keys) {
     if (typeof args?.[key] === 'string' && args[key].trim()) {
       paths.push(path.resolve(baseDir, args[key].trim()));
     }
@@ -1524,7 +1532,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
     }
 
     const isWriteTool = isFileWriteToolName(toolName);
-    const writeTargets = isWriteTool ? extractTargetWritePaths(args, entryCwd) : [];
+    const writeTargets = isWriteTool ? extractTargetWritePaths(args, entryCwd, toolName) : [];
     // MultiEdit may share one outer file. Per-file lists must identify every target.
     const hasOuterWriteTarget = ['file_path', 'filePath', 'path', 'Path', 'TargetFile', 'target_file'].some(
       (k) => typeof args?.[k] === 'string' && args[k].trim().length > 0,
