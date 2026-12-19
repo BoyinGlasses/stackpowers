@@ -15,11 +15,15 @@ Restructure or simplify code (`clean up`, `simplify`, `restructure`, `extract`) 
 
 ## Conditional Steps
 1. **Frame invariants & compatibility (`frame-task`):** Lock preserved `contract.invariants[]`, `non_goals[]`, and external API signatures via `frame-task` (`skills/frame-task/SKILL.md`, [contract.schema.json](../schemas/contract.schema.json)).
-2. **Pin observable behavior BEFORE restructuring:** Verify existing [Test Behavior](../principles/test-behavior.md) coverage on `T0`. **If** observable behavior is unpinned, build real-path characterization checks via [Create Verifier](create-verifier.md) (`E06`) before touching production modules.
-3. **Choose mechanical lever when multi-file (`E30`):** **If** the refactor is a repetitive mechanical transform across many files, prefer one tested deterministic codemod/script ([Build the Lever](../principles/build-the-lever.md)) over brittle manual repetition.
+2. **Pin observable behavior BEFORE restructuring:** Verify existing [Test Behavior](../principles/test-behavior.md) coverage on `T0`. **If** observable behavior
+  is unpinned, build real-path characterization checks via [Create Verifier](create-verifier.md) (`E06`) before touching production modules.
+3. **Choose mechanical lever when multi-file (`E30`):** **If** the refactor is a repetitive mechanical transform across many files, prefer one tested deterministic
+  codemod/script ([Build the Lever](../principles/build-the-lever.md)) over brittle manual repetition.
 4. **Restructure cleanly (`execute-work`):** Simplify ownership and delete redundant layers via `execute-work` (`skills/execute-work/SKILL.md`, [Subtract Before Add](../principles/subtract-before-add.md)).
 5. **Verify blast radius & slop:** Run [Blast Radius](blast-radius.md) for any exported/shared symbols (`E20`) and [Deslop](deslop.md) to prune leftover wrappers.
-6. **Review with `E17` fairness & `E05` gate (`review-work`):** Audit via `review-work` (`skills/review-work/SKILL.md`) with [Architecture Lens](../lenses/architecture.md), [Scope Integrity Lens](../lenses/scope-integrity.md), and [Simplicity Lens](../lenses/simplicity.md). **Critical (`E17`):** Do NOT reject a clean, contract-preserving refactor solely because file count or LOC delta grew; enforce `E05` against any weakened tests via `sp gate evaluate`.
+6. **Review with `E17` fairness & `E05` gate (`review-work`):** Audit via `review-work` (`skills/review-work/SKILL.md`) with [Architecture Lens](../lenses/architecture.md),
+  [Scope Integrity Lens](../lenses/scope-integrity.md), and [Simplicity Lens](../lenses/simplicity.md). **Critical (`E17`):** Do NOT reject a clean, contract-preserving
+  refactor solely because file count or LOC delta grew; enforce `E05` against any weakened tests via `sp gate evaluate`.
 
 ## Scope & Non-Duplication Boundaries
 - Unrelated bugs exposed during refactoring go to `.stackpowers/deferred-work.md` ([deferred-work.md](../templates/deferred-work.md), `E25`)—do not bundle behavioral changes into a refactor.

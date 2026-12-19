@@ -15,7 +15,8 @@ Tackle open-ended, cross-cutting, or unfamiliar migrations that do not fit a can
 1. **Measure baseline before touching product code (`E18`, `E21`):** Build or run a deterministic `T0` baseline check (`sp verify run`, test count, error count, or perf baseline) so every subsequent step has an objective comparator.
 2. **Publish an auditable Phase Table:** Break the unknown problem into small vertical phases (`Phase | Hypothesis | Blast Surface | Verification Command | Keep/Revert Criterion`). Stop at `plan` if `contract.endpoint === "plan"`.
 3. **Falsify the riskiest unknown first:** Run a throwaway [Architecture Spike](architecture-spike.md) on the highest-uncertainty assumption before investing in downstream phases.
-4. **Execute scientific `keep-or-revert` slices (`execute-work`):** Apply one phase slice at a time (`skills/execute-work/SKILL.md`), verify immediately via `sp verify run` / `sp verify fault-probe`, **keep** only when invariants hold and metrics improve, and **revert** cleanly on falsification (`E03`).
+4. **Execute scientific `keep-or-revert` slices (`execute-work`):** Apply one phase slice at a time (`skills/execute-work/SKILL.md`), verify immediately via `sp verify run`
+  / `sp verify fault-probe`, **keep** only when invariants hold and metrics improve, and **revert** cleanly on falsification (`E03`).
 5. **Migrate and delete shims (`E30`):** When a migration phase finishes within authorized scope, remove obsolete shims ([migrate-and-delete.md](../principles/migrate-and-delete.md)) and clean up temporary planning scratch notes.
 
 ## Scope & Non-Duplication Boundaries
