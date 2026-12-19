@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { renderPrePushHook } from '../tools/lib/git-hooks.mjs';
 
 const SP_BIN = path.resolve('bin/sp.mjs');
 
@@ -89,4 +90,13 @@ test('sp init --git-hooks preserves existing custom hook without --force and res
   assert.equal(forced.status, 0, forced.stdout + forced.stderr);
   assert.equal(JSON.parse(forced.stdout).git_hooks.hook_path, customHook);
   assert.match(fs.readFileSync(customHook, 'utf8'), /stackpowers-pre-push-hook/);
+});
+
+test('renderPrePushHook safely escapes single quotes, removes STACKPOWERS_CLI hijack, and avoids shell:true', () => {
+  const rendered = renderPrePushHook({ cliPath: "/tmp/x'; id; #/bin/sp.mjs" });
+  assert.doesNotMatch(rendered, /const embeddedCli = "[^"]*';/);
+  assert.doesNotMatch(rendered, /STACKPOWERS_CLI/);
+  assert.doesNotMatch(rendered, /shell:\s*process\.platform/);
+  assert.match(rendered, /'\\''/);
+  assert.match(rendered, /shell:\s*false/);
 });
