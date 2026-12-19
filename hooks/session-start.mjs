@@ -40,13 +40,41 @@ export function stripFrontmatter(markdown) {
 }
 
 export function detectHost(argv = process.argv, env = process.env) {
-  if (argv.includes('--agy') || env.AGY_PLUGIN_ROOT || globalThis.__STACKPOWERS_AGY_HOOK__) {
+  if (argv.includes('--claude')) return 'claude';
+  if (argv.includes('--agy')) return 'agy';
+  if (env.AGY_PLUGIN_ROOT || globalThis.__STACKPOWERS_AGY_HOOK__) {
     return 'agy';
   }
-  if (argv.includes('--claude') || env.CLAUDE_PLUGIN_ROOT) {
+  if (env.CLAUDE_PLUGIN_ROOT) {
     return 'claude';
   }
   return 'claude';
+}
+
+function isStackpowersPluginRoot(dir, host) {
+  if (typeof dir !== 'string' || !dir.trim()) return false;
+  const resolved = path.resolve(dir.trim());
+  const manifests = host === 'agy'
+    ? [path.join(resolved, 'plugin.json')]
+    : [path.join(resolved, '.claude-plugin', 'plugin.json'), path.join(resolved, 'plugin.json')];
+  for (const manifestPath of manifests) {
+    if (!fs.existsSync(manifestPath)) continue;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      if (parsed && parsed.name === 'stackpowers') return true;
+    } catch {
+      // ignore invalid manifest
+    }
+  }
+  return false;
+}
+
+export function resolvePluginRoot(host, env = process.env, fallback = DEFAULT_PLUGIN_ROOT) {
+  const candidates = host === 'agy' ? [env.AGY_PLUGIN_ROOT, env.PLUGIN_ROOT] : [env.CLAUDE_PLUGIN_ROOT];
+  for (const candidate of candidates) {
+    if (isStackpowersPluginRoot(candidate, host)) return path.resolve(candidate.trim());
+  }
+  return fallback;
 }
 
 export function buildBootstrapText(pluginRoot = DEFAULT_PLUGIN_ROOT) {
@@ -103,10 +131,7 @@ export function buildSessionStartPayload({
 
 export function main(argv = process.argv, env = process.env) {
   const host = detectHost(argv, env);
-  const pluginRoot =
-    host === 'agy'
-      ? env.AGY_PLUGIN_ROOT || env.PLUGIN_ROOT || DEFAULT_PLUGIN_ROOT
-      : env.CLAUDE_PLUGIN_ROOT || DEFAULT_PLUGIN_ROOT;
+  const pluginRoot = resolvePluginRoot(host, env, DEFAULT_PLUGIN_ROOT);
 
   try {
     const payload = buildSessionStartPayload({ pluginRoot, host });
