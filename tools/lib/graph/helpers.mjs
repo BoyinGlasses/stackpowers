@@ -251,6 +251,23 @@ export function normalizeWorktreeKey(wt, baseDir = null) {
   return posix;
 }
 
+export function getNodeRequiredCodeInputs(node) {
+  const out = [];
+  const seen = new Set();
+  for (const field of ['input_dependencies', 'code_inputs']) {
+    if (!Array.isArray(node?.[field])) continue;
+    for (const raw of node[field]) {
+      if (!isNonEmptyString(raw)) continue;
+      const id = raw.trim();
+      if (!seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+  }
+  return out;
+}
+
 export class GraphMutationAbortError extends Error {
   constructor(result) {
     super(result?.error || 'Graph mutation aborted');

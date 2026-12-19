@@ -3,7 +3,7 @@ import path from 'node:path';
 import {
   TASK_STATE_SET, REQUIRED_NODE_FIELDS, OWNER_REQUIRED_STATES, ACTIVE_BRANCH_STATES,
   SATISFIED_DEP_STATES, isNonEmptyString, resolveBranchSha, resolveCommitSha,
-  isCommitAncestor, readJsonSafe, resolveRefFile, normalizeWorktreeKey,
+  isCommitAncestor, readJsonSafe, resolveRefFile, normalizeWorktreeKey, getNodeRequiredCodeInputs,
 } from './helpers.mjs';
 
 export function validateTaskGraph(graph, { repoDir = null, baseDir = null } = {}) {
@@ -122,6 +122,17 @@ export function validateTaskGraph(graph, { repoDir = null, baseDir = null } = {}
       });
     }
     if (
+      node.code_inputs !== undefined &&
+      (!Array.isArray(node.code_inputs) || node.code_inputs.some((d) => !isNonEmptyString(d)))
+    ) {
+      errors.push({
+        code: 'SCHEMA_BAD_FIELD',
+        id: node.id,
+        field: 'code_inputs',
+        message: `Node "${node.id}" code_inputs must be an array of non-empty strings`,
+      });
+    }
+    if (
       node.input_paths !== undefined &&
       (!Array.isArray(node.input_paths) || node.input_paths.some((p) => !isNonEmptyString(p)))
     ) {
@@ -186,6 +197,26 @@ export function validateTaskGraph(graph, { repoDir = null, baseDir = null } = {}
         }
       }
     }
+    if (Array.isArray(node.code_inputs)) {
+      for (const inp of node.code_inputs) {
+        if (!isNonEmptyString(inp)) continue;
+        if (inp === node.id) {
+          cycles.push([node.id, node.id]);
+          errors.push({
+            code: 'SELF_DEPENDENCY',
+            id: node.id,
+            message: `Task "${node.id}" cannot list itself in code_inputs`,
+          });
+        } else if (!nodeById.has(inp)) {
+          errors.push({
+            code: 'MISSING_DEPENDENCY',
+            id: node.id,
+            dependency: inp,
+            message: `Task "${node.id}" code_inputs entry "${inp}" references unknown node`,
+          });
+        }
+      }
+    }
   }
 
   // 3-color DFS cycle detection (0=unvisited, 1=visiting, 2=visited)
@@ -199,7 +230,7 @@ export function validateTaskGraph(graph, { repoDir = null, baseDir = null } = {}
     color.set(nodeId, 1);
     stack.push(nodeId);
     const node = nodeById.get(nodeId);
-    const deps = Array.isArray(node?.depends_on) ? node.depends_on : [];
+    const deps = [...new Set([...(Array.isArray(node?.depends_on) ? node.depends_on : []), ...getNodeRequiredCodeInputs(node)])];
     for (const dep of deps) {
       if (!nodeById.has(dep) || dep === nodeId) continue;
       const c = color.get(dep);
@@ -291,8 +322,9 @@ export function validateTaskGraph(graph, { repoDir = null, baseDir = null } = {}
 export function inspectBaseInputs(graph, node, { repoDir = null, baseRef = null, candidateSha = null } = {}) {
   const absRepo = repoDir && fs.existsSync(repoDir) ? path.resolve(repoDir) : null;
   const nodeById = new Map((graph?.nodes || []).filter((n) => n && isNonEmptyString(n.id)).map((n) => [n.id, n]));
-  const deps = Array.isArray(node?.depends_on) ? node.depends_on.filter(isNonEmptyString) : [];
-  const requiredSet = new Set(Array.isArray(node?.input_dependencies) ? node.input_dependencies.filter(isNonEmptyString) : []);
+  const requiredList = getNodeRequiredCodeInputs(node);
+  const deps = [...new Set([...(Array.isArray(node?.depends_on) ? node.depends_on.filter(isNonEmptyString) : []), ...requiredList])];
+  const requiredSet = new Set(requiredList);
   const inputPaths = Array.isArray(node?.input_paths) ? node.input_paths.filter(isNonEmptyString).map((p) => p.trim()) : [];
   const effectiveBaseRef = isNonEmptyString(baseRef)
     ? baseRef.trim()
@@ -386,6 +418,11 @@ export function inspectBaseInputs(graph, node, { repoDir = null, baseRef = null,
         : dependencies.length > 0 && dependencies.every((d) => SATISFIED_DEP_STATES.has(d.state) && d.included_in_base === true)),
   );
 
+  const codeInputShas = {};
+  for (const d of requiredDeps) {
+    if (d.revision) codeInputShas[d.id] = d.revision;
+  }
+
   return {
     ok: missingRequired.length === 0,
     base_ref: effectiveBaseRef,
@@ -395,6 +432,7 @@ export function inspectBaseInputs(graph, node, { repoDir = null, baseRef = null,
     missing_from_base: missingFromBase,
     missing_required: missingRequired,
     input_paths: inputPaths,
+    ...(Object.keys(codeInputShas).length > 0 ? { code_input_shas: codeInputShas } : {}),
     dependencies,
   };
 }

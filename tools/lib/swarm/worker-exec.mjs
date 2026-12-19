@@ -6,6 +6,7 @@ import { resolveGitHead } from '../evidence.mjs';
 import { checkPremiseLoop } from '../gate.mjs';
 import { readNdjsonSafe, writeFileAtomicSync } from '../store-lock.mjs';
 import { inspectBaseInputs } from '../task-graph.mjs';
+import { getNodeRequiredCodeInputs } from '../graph/helpers.mjs';
 import * as verifierMod from '../verifier-runner.mjs';
 import { isNonEmptyString, runGit, resolveSpCliCommand, validateTaskIdSlug, buildRunReceiptRelPath, buildNormalizedPremise } from './helpers.mjs';
 import { workerScope, evaluateWorkerScopeFence, resolveExternalWorktreePath } from './scope-fence.mjs';
@@ -104,7 +105,7 @@ export async function execSwarmTask({
   if (!scope.ok) return scope;
 
   // Verify required upstream code inputs are present on the selected base (or reused worktree/branch) BEFORE claiming RUNNING.
-  if (Array.isArray(node.input_dependencies) && node.input_dependencies.length > 0) {
+  if (getNodeRequiredCodeInputs(node).length > 0) {
     const wtProbe = resolveExternalWorktreePath(absRepo, taskId, worktreeRoot);
     const reusedWt =
       !reset && wtProbe.ok && fs.existsSync(wtProbe.worktreePath) && fs.existsSync(path.join(wtProbe.worktreePath, '.git'))

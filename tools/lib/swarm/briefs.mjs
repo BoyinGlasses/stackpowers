@@ -4,6 +4,7 @@ import { compileBrief } from '../context-compiler.mjs';
 import { loadLayeredProfiles, recordDispatchEvent, resolveActor } from '../dispatch.mjs';
 import { sanitizeSecrets, writeFileAtomicSync } from '../store-lock.mjs';
 import { computeReadyQueue, inspectBaseInputs, validateTaskGraph } from '../task-graph.mjs';
+import { getNodeRequiredCodeInputs } from '../graph/helpers.mjs';
 import { SATISFIED_STATES, resolveSpCliCommand, runGit } from './helpers.mjs';
 import { workerScope } from './scope-fence.mjs';
 import {
@@ -122,7 +123,7 @@ export function prepareSwarm({
   const retryNodes = [];
   for (const n of graph.nodes) {
     if (!n || n.state !== 'NEEDS_FIX') continue;
-    if (Array.isArray(n.input_dependencies) && n.input_dependencies.length > 0) {
+    if (getNodeRequiredCodeInputs(n).length > 0) {
       const retryBase = inspectBaseInputs(graph, n, { repoDir: absRepo, baseRef });
       if (!retryBase.ok) {
         blockedInputs.push({

@@ -280,6 +280,7 @@ export function prepareWorktreeLocked({
       verified_integrated_base: baseInputs.verified_integrated_base,
       missing_from_base: baseInputs.missing_from_base,
       input_paths: baseInputs.input_paths,
+      ...(baseInputs.code_input_shas ? { code_input_shas: baseInputs.code_input_shas } : {}),
       dependencies: baseInputs.dependencies,
     };
 

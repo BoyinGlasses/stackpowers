@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolveGitHead } from '../evidence.mjs';
-import { normalizeWorktreeKey } from '../graph/helpers.mjs';
+import { getNodeRequiredCodeInputs, normalizeWorktreeKey } from '../graph/helpers.mjs';
 import { inspectBaseInputs } from '../graph/schema-ops.mjs';
 import { endpointRank } from '../authority.mjs';
 import { isNonEmptyString, runGit } from './helpers.mjs';
@@ -304,7 +304,7 @@ export function shipStack({
       continue;
     }
 
-    const requiredInputDeps = Array.isArray(node.input_dependencies) ? node.input_dependencies : [];
+    const requiredInputDeps = getNodeRequiredCodeInputs(node);
     if (
       node.state === 'PENDING' &&
       requiredInputDeps.length > 0 &&

@@ -5,7 +5,7 @@ import { endpointRank, resolveAuthority } from '../authority.mjs';
 import { isMergedViaNonFirstParent } from '../integration/rebase.mjs';
 import {
   ACTIVE_BRANCH_STATES, isNonEmptyString, canonicalTrunkRef, matchesReadyCandidate,
-  resolveBranchSha, isCommitAncestor, resolveEffectiveVerifierRef, readJsonSafe, resolveRefFile,
+  resolveBranchSha, isCommitAncestor, resolveEffectiveVerifierRef, readJsonSafe, resolveRefFile, getNodeRequiredCodeInputs,
 } from './helpers.mjs';
 import { inspectBaseInputs } from './schema-ops.mjs';
 
@@ -203,7 +203,7 @@ export function reconcileGraph(graph, { repoDir = null, baseDir = null, nodeIds 
                   }
                 }
               }
-              if (absRepo && effectiveHeadSha && Array.isArray(node.input_dependencies) && node.input_dependencies.length > 0) {
+              if (absRepo && effectiveHeadSha && getNodeRequiredCodeInputs(node).length > 0) {
                 const depInputCheck = inspectBaseInputs(graph, node, { repoDir: absRepo, candidateSha: effectiveHeadSha });
                 if (!depInputCheck.ok) {
                   nodeIssues.push({

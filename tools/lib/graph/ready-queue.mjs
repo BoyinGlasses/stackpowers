@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { evaluateCiStatus } from '../integration/gh-probe.mjs';
 import {
   TASK_STATES, ACTIVE_BRANCH_STATES, SATISFIED_DEP_STATES, isNonEmptyString,
-  resolveBranchSha, normalizeWorktreeKey,
+  resolveBranchSha, normalizeWorktreeKey, getNodeRequiredCodeInputs,
 } from './helpers.mjs';
 import { validateTaskGraph, inspectBaseInputs } from './schema-ops.mjs';
 
@@ -72,7 +72,8 @@ export function computeReadyQueue(graph, { repoDir = null, baseDir = null, baseR
       reasons.push(`invalidated by [${node.invalidated_by.join(', ')}]`);
     }
 
-    const unmetDeps = (node.depends_on || []).filter((depId) => {
+    const reqInputs = getNodeRequiredCodeInputs(node);
+    const unmetDeps = [...new Set([...(node.depends_on || []), ...reqInputs])].filter((depId) => {
       const depNode = nodeById.get(depId);
       return !depNode || !SATISFIED_DEP_STATES.has(depNode.state);
     });
@@ -81,7 +82,7 @@ export function computeReadyQueue(graph, { repoDir = null, baseDir = null, baseR
     }
 
     let missingIntegratedInputs = null;
-    if (unmetDeps.length === 0 && Array.isArray(node.input_dependencies) && node.input_dependencies.length > 0) {
+    if (unmetDeps.length === 0 && reqInputs.length > 0) {
       const baseCheck = inspectBaseInputs(graph, node, { repoDir, baseRef });
       if (!baseCheck.ok) {
         missingIntegratedInputs = baseCheck;

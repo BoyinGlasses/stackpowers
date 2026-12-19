@@ -7,6 +7,7 @@ import { validateReceipt } from '../evidence.mjs';
 import { evaluateCiStatus, isMergedViaNonFirstParent, parseCiReport, shipStack } from '../integration.mjs';
 import { containsRawCredentials, copyFileAtomicExclSync, isCredentialArtifactPath, readNdjsonSafe } from '../store-lock.mjs';
 import { canonicalTrunkRef, inspectBaseInputs, reconcileGraph } from '../task-graph.mjs';
+import { getNodeRequiredCodeInputs } from '../graph/helpers.mjs';
 import { isNonEmptyString, runGit, validateGitBranchRef, isInsideDir } from './helpers.mjs';
 import { resolveGraphAndLedgerPaths, loadControlPlaneContract } from './state.mjs';
 import { executeMergePlan } from './merge-execute.mjs';
@@ -418,7 +419,7 @@ export function mergeSwarm({
     // A readiness-equivalent proof is not necessarily retainable for this
     // exact Git head. Check the entire batch without copying any files.
     const head = runGit(absRepo, ['show-ref', '--verify', '--hash', `refs/heads/${node.branch}`]).stdout;
-    if (Array.isArray(node.input_dependencies) && node.input_dependencies.length > 0 && head) {
+    if (getNodeRequiredCodeInputs(node).length > 0 && head) {
       const depInputCheck = inspectBaseInputs(graph, node, { repoDir: absRepo, candidateSha: head });
       if (!depInputCheck.ok) {
         return {

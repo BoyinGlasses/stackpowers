@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { getNodeRequiredCodeInputs } from '../graph/helpers.mjs';
 import { runGit, shasMatch, resolveTrunk } from './helpers.mjs';
 
 export function isMergedViaNonFirstParent(absRepo, targetSha, trunkSha) {
@@ -166,8 +167,8 @@ export function isIntraGraphBatchDriftOnly(absRepo, branchSha, trunk, intraGraph
   const trunkSha = trunkVerify.stdout;
   if (shasMatch(branchSha, trunkSha)) return false;
   if (runGit(absRepo, ['merge-base', '--is-ancestor', trunkSha, branchSha]).ok) return false;
-  if (Array.isArray(node?.input_dependencies) && node.input_dependencies.length > 0) {
-    // Nodes declaring code input_dependencies must never waive trunk drift for unmerged inputs.
+  if (getNodeRequiredCodeInputs(node).length > 0) {
+    // Nodes declaring code input_dependencies / code_inputs must never waive trunk drift for unmerged inputs.
     return false;
   }
   const mbRes = runGit(absRepo, ['merge-base', branchSha, trunkSha]);

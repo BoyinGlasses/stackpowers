@@ -9,7 +9,7 @@ import {
   SATISFIED_DEP_STATES, ALLOWED_TRANSITIONS, isNonEmptyString, canonicalTrunkRef,
   matchesReadyCandidate, resolveBranchSha, isCommitAncestor, hasConfiguredGitRemote,
   resolveEffectiveVerifierRef, cloneGraph, readJsonSafe, inferGraphBaseDir,
-  resolveRefFile, normalizeWorktreeKey,
+  resolveRefFile, normalizeWorktreeKey, getNodeRequiredCodeInputs,
 } from './helpers.mjs';
 import { validateTaskGraph, inspectBaseInputs } from './schema-ops.mjs';
 
@@ -258,7 +258,7 @@ export function prepareTransition({
         { unmet_dependencies: unmet },
       );
     }
-    if (to === 'RUNNING' && repoDir && Array.isArray(node.input_dependencies) && node.input_dependencies.length > 0) {
+    if (to === 'RUNNING' && repoDir && getNodeRequiredCodeInputs(node).length > 0) {
       const baseCheck = inspectBaseInputs(workingGraph, node, { repoDir, baseRef });
       if (!baseCheck.ok) {
         return reject(
@@ -388,8 +388,7 @@ export function prepareTransition({
     isAcceptOrShip &&
     branchSha &&
     (repoDir || effectiveRepoDir) &&
-    Array.isArray(node.input_dependencies) &&
-    node.input_dependencies.length > 0
+    getNodeRequiredCodeInputs(node).length > 0
   ) {
     const inputCheck = inspectBaseInputs(workingGraph, node, {
       repoDir: repoDir ? path.resolve(repoDir) : effectiveRepoDir,
