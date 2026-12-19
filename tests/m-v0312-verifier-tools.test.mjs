@@ -113,6 +113,29 @@ test('v0.3.12-F3: verify check-drift flags untracked files under watched_paths',
   assert.equal(drift.status, 'reverify_required');
   assert.ok(drift.changed_files.includes('src/new-feature.mjs'));
   assert.deepEqual(drift.impacted_features[0].matched_paths, ['src/new-feature.mjs']);
+
+  // Untracked .stackpowers/ control-plane data files must NOT cause false drift under watched_paths: ["**"],
+  // while executable scripts under .stackpowers/ and real untracked product files STILL trigger drift.
+  fs.rmSync(path.join(repo, 'src', 'new-feature.mjs'), { force: true });
+  fs.rmSync(path.join(repo, 'docs', 'notes.md'), { force: true });
+  fs.mkdirSync(path.join(repo, '.stackpowers', 'runs', 'r1'), { recursive: true });
+  fs.writeFileSync(path.join(repo, '.stackpowers', 'receipt.json'), '{"verdict":"PASS"}\n', 'utf8');
+  fs.writeFileSync(path.join(repo, '.stackpowers', 'runs', 'r1', 'verify.log'), 'PASS\n', 'utf8');
+  const wildMap = { features: [{ id: 'F-WILD', surface: 'cli', watched_paths: ['**'] }] };
+  const wildClean = checkVerifierDrift({ featureMap: wildMap, repoDir: repo, sinceSha: 'HEAD' });
+  assert.equal(wildClean.verdict, 'PASS', JSON.stringify(wildClean));
+  assert.equal(wildClean.status, 'clean_reusable');
+
+  fs.writeFileSync(path.join(repo, '.stackpowers', 'evil.mjs'), 'export const bad = 1;\n', 'utf8');
+  const wildEvil = checkVerifierDrift({ featureMap: wildMap, repoDir: repo, sinceSha: 'HEAD' });
+  assert.equal(wildEvil.verdict, 'FAIL', JSON.stringify(wildEvil));
+  assert.ok(wildEvil.changed_files.includes('.stackpowers/evil.mjs'));
+  fs.rmSync(path.join(repo, '.stackpowers', 'evil.mjs'), { force: true });
+
+  fs.writeFileSync(path.join(repo, 'src', 'new.mjs'), 'export const c = 3;\n', 'utf8');
+  const wildReal = checkVerifierDrift({ featureMap: wildMap, repoDir: repo, sinceSha: 'HEAD' });
+  assert.equal(wildReal.verdict, 'FAIL', JSON.stringify(wildReal));
+  assert.ok(wildReal.changed_files.includes('src/new.mjs'));
 });
 
 test('v0.3.12-F4: statechart-check marks reachable deadlocks UNSOUND (exit 1)', () => {
