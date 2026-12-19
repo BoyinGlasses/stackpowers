@@ -569,6 +569,54 @@ function extractGitMergeRefs(subArgs) {
   return refs;
 }
 
+const GIT_SUB_VALUE_FLAGS = {
+  commit: new Set(['-m', '--message', '-F', '--file', '-C', '--reuse-message', '-c', '--reedit-message', '--fixup',
+    '--squash', '--author', '--date', '-t', '--template', '--cleanup', '--trailer', '--pathspec-from-file']),
+  push: new Set(['-o', '--push-option', '--repo', '--receive-pack', '--exec']),
+  merge: GIT_MERGE_VALUE_FLAGS,
+  stash: new Set(['-m', '--message', '--pathspec-from-file']),
+  clean: new Set(['-e', '--exclude']),
+  apply: new Set(['--exclude', '--include', '--directory', '--whitespace']),
+};
+
+// Split git subcommand argv into flags and operands. Short clusters (-am)
+// end at the first value flag; git's unique long-option prefixes (--mess)
+// of value flags also consume a value, so they cannot smuggle a flag in.
+function parseGitSubArgs(subArgs, valueFlags) {
+  const flags = new Set();
+  const positionals = [];
+  for (let j = 0; j < subArgs.length; j++) {
+    const t = subArgs[j];
+    if (t === '--') {
+      positionals.push(...subArgs.slice(j + 1));
+      break;
+    }
+    if (t.startsWith('--')) {
+      const eq = t.indexOf('=');
+      const name = eq === -1 ? t : t.slice(0, eq);
+      flags.add(name);
+      if (eq === -1 && (valueFlags.has(name) ||
+          (name.length >= 4 && [...valueFlags].some((f) => f.startsWith('--') && f.startsWith(name))))) {
+        j++;
+      }
+      continue;
+    }
+    if (t.startsWith('-') && t.length > 1) {
+      for (let k = 1; k < t.length; k++) {
+        const f = `-${t[k]}`;
+        flags.add(f);
+        if (valueFlags.has(f)) {
+          if (k === t.length - 1) j++;
+          break;
+        }
+      }
+      continue;
+    }
+    positionals.push(t);
+  }
+  return { flags, positionals };
+}
+
 const MUTATING_SHELL_EXE_RE =
   /^(?:rm|del|erase|rmdir|mv|move|cp|copy|tee|touch|mkdir|md|patch|install|truncate|dd|chmod|chown|ln|mklink|set-content|add-content|clear-content|out-file|remove-item|new-item|rename-item|move-item|copy-item|set-itemproperty)$/i;
 
@@ -901,31 +949,33 @@ export function analyzeShellCommands(commandEntries, depth = 0) {
           break;
         }
         const subArgs = subIdx >= 0 ? rest.slice(subIdx + 1) : [];
-        if (subArgs.includes('--help') || subArgs.includes('-h')) continue;
-        if (sub === 'commit' && !subArgs.includes('--dry-run')) {
+        // Option values (-m "--abort", -o --dry-run) are never flags.
+        const { flags, positionals } = parseGitSubArgs(subArgs, GIT_SUB_VALUE_FLAGS[sub] || new Set());
+        if (flags.has('--help') || flags.has('-h')) continue;
+        if (sub === 'commit' && !flags.has('--dry-run')) {
           actions.push({ kind: 'commit', dir: gitDir });
           hasShellMutation = true;
-        } else if (sub === 'push' && !subArgs.includes('--dry-run') && !subArgs.includes('-n')) {
+        } else if (sub === 'push' && !flags.has('--dry-run') && !flags.has('-n')) {
           actions.push({ kind: 'push', dir: gitDir });
           hasShellMutation = true;
         } else if (
           sub === 'merge' &&
-          !subArgs.includes('--abort') &&
-          !subArgs.includes('--quit') &&
-          !subArgs.includes('--continue')
+          !flags.has('--abort') &&
+          !flags.has('--quit') &&
+          !flags.has('--continue')
         ) {
           actions.push({ kind: 'merge', source: 'git', dir: gitDir, refs: extractGitMergeRefs(subArgs) });
           hasShellMutation = true;
         } else if (sub === 'stash') {
-          const firstNonFlag = subArgs.find((a) => !a.startsWith('-'))?.toLowerCase() || '';
+          const firstNonFlag = positionals[0]?.toLowerCase() || '';
           if (firstNonFlag !== 'list' && firstNonFlag !== 'show') {
             hasShellMutation = true;
           }
         } else if (sub && GIT_MUTATING_SUBCOMMANDS.has(sub)) {
-          if (sub === 'clean' && (subArgs.includes('-n') || subArgs.includes('--dry-run'))) {
+          if (sub === 'clean' && (flags.has('-n') || flags.has('--dry-run'))) {
             continue;
           }
-          if (sub === 'apply' && subArgs.includes('--check')) {
+          if (sub === 'apply' && flags.has('--check')) {
             continue;
           }
           hasShellMutation = true;
