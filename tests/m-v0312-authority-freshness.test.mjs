@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { isReadOnlyContract as authorityIsReadOnly } from '../tools/lib/authority.mjs';
-import { isReadOnlyContract as diffCoreIsReadOnly, isExemptStatePath } from '../tools/lib/diff-core.mjs';
+import { buildUntrackedDiffs, isReadOnlyContract as diffCoreIsReadOnly, isExemptStatePath } from '../tools/lib/diff-core.mjs';
 import { checkFreshness, createReceipt, isIgnorableUntrackedStateLine, probeRepoCleanliness } from '../tools/lib/evidence.mjs';
 import { evaluateGate } from '../tools/lib/gate.mjs';
 import { reviewScope } from '../tools/lib/scope-diff.mjs';
@@ -344,6 +344,61 @@ test('P1-1: subdir project does not ignore git-root untracked .stackpowers files
   const state = probeRepoCleanliness(appDir);
   assert.equal(state.dirty, true);
   assert.ok(state.dirtyFiles.some((l) => l.includes('.stackpowers/evil.json')), JSON.stringify(state.dirtyFiles));
+});
+
+test('P1-4a: isExemptStatePath restricts .stackpowers/runs/ to data extensions only', () => {
+  const writable = makeContract();
+  for (const dataPath of [
+    '.stackpowers/runs/r1/receipt.json',
+    '.stackpowers/runs/dispatch-ledger.jsonl',
+    '.stackpowers/runs/verify.log',
+    '.stackpowers/runs/out.txt',
+    '.stackpowers/runs/summary.md',
+    '.stackpowers/runs/fix.diff',
+    '.stackpowers/runs/fix.patch',
+    '.stackpowers/runs/config.yaml',
+    '.stackpowers/runs/config.yml',
+    '.stackpowers/runs/decisions.tsv',
+  ]) {
+    assert.equal(isExemptStatePath(dataPath, writable), true, dataPath);
+  }
+  for (const codePath of [
+    '.stackpowers/runs/evil.mjs',
+    '.stackpowers/runs/r1/evil.js',
+    '.stackpowers/runs/evil.cjs',
+    '.stackpowers/runs/evil.py',
+    '.stackpowers/runs/evil.sh',
+    '.stackpowers/runs/evil.ps1',
+    '.stackpowers/runs/evil.exe',
+  ]) {
+    assert.equal(isExemptStatePath(codePath, writable), false, codePath);
+  }
+});
+
+test('P1-4b: buildUntrackedDiffs uses lstatSync and does not follow symlinks', (t) => {
+  const { dir } = makeRepo(t);
+  const outsideDir = makeTempDir(t, 'sp-v0312-symlink-outside-');
+  const secretFile = path.join(outsideDir, 'secret.txt');
+  fs.writeFileSync(secretFile, 'TOP_SECRET_SYMLINK_PAYLOAD\n', 'utf8');
+
+  // Test file symlink (if OS permits) AND directory junction/symlink; never follow symlinks to leak file bytes.
+  let linkedFile = false;
+  try {
+    fs.symlinkSync(secretFile, path.join(dir, 'leak-link.txt'), 'file');
+    linkedFile = true;
+  } catch (err) {
+    if (err.code !== 'EPERM' && err.code !== 'EACCES') throw err;
+  }
+  if (linkedFile) {
+    const diff = buildUntrackedDiffs(dir);
+    assert.equal(diff.includes('TOP_SECRET_SYMLINK_PAYLOAD'), false, 'buildUntrackedDiffs must not follow file symlinks');
+    assert.equal(diff.includes('leak-link.txt'), false, 'buildUntrackedDiffs must skip symlink entries');
+  }
+  // Also assert source directly uses lstatSync (regression guard even on non-symlink-privileged Windows hosts)
+  const diffCoreSrc = fs.readFileSync(path.resolve(process.cwd(), 'tools/lib/diff-core.mjs'), 'utf8');
+  const fnSlice = diffCoreSrc.slice(diffCoreSrc.indexOf('export function buildUntrackedDiffs'));
+  assert.match(fnSlice.slice(0, 1200), /\blstatSync\s*\(/, 'buildUntrackedDiffs must use lstatSync');
+  assert.doesNotMatch(fnSlice.slice(0, 1200), /\bstatSync\s*\(/, 'buildUntrackedDiffs must not call statSync');
 });
 
 // ---------------------------------------------------------------------------
