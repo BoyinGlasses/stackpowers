@@ -86,12 +86,44 @@ test('sp contract revise fails closed without approver, change or valid values',
     ['--approved-by', 'alice'],
     ['--approved-by', 'alice', '--endpoint', 'shipped'],
     ['--approved-by', 'alice', '--allow-write', 'maybe'],
+    ['--approved-by', 'alice', '--allow-write', ''],
+    ['--approved-by', 'alice', '--allow-merge', ''],
+    ['--approved-by', 'alice', '--allow-deploy', ''],
+    ['--approved-by', 'alice', '--allow-write=   '],
   ]) {
     const res = sp(['contract', 'revise', '--repo', dir, ...args, '--json']);
     assert.equal(res.status, 2, `${args.join(' ')}: ${res.stdout}`);
     assert.equal(JSON.parse(res.stdout).ok, false);
   }
   assert.equal(fs.readFileSync(file, 'utf8'), before);
+});
+
+test('sp contract revise resolves relative --contract against --repo before cwd and logs scope.forbidden_writes', (t) => {
+  const cwdRepo = contractRepo(t);
+  const targetRepo = contractRepo(t);
+  const cwdBefore = fs.readFileSync(cwdRepo.file, 'utf8');
+
+  const res = sp(
+    [
+      'contract', 'revise',
+      '--repo', targetRepo.dir,
+      '--contract', '.stackpowers/contract.json',
+      '--allow-write', 'false',
+      '--approved-by', 'bob',
+      '--json',
+    ],
+    cwdRepo.dir,
+  );
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  const out = JSON.parse(res.stdout);
+  assert.equal(out.ok, true);
+  assert.equal(fs.realpathSync.native(out.contract_file), fs.realpathSync.native(targetRepo.file));
+  assert.equal(fs.readFileSync(cwdRepo.file, 'utf8'), cwdBefore, 'cwd contract must not be modified');
+  assert.deepEqual(out.changed, ['authority.allow_write', 'scope.forbidden_writes']);
+  const saved = JSON.parse(fs.readFileSync(targetRepo.file, 'utf8'));
+  assert.equal(saved.authority.allow_write, false);
+  assert.equal(saved.scope.forbidden_writes, true);
+  assert.deepEqual(saved.revision_history.at(-1).changed, ['authority.allow_write', 'scope.forbidden_writes']);
 });
 
 test('review guidance keeps deferred findings in the reply unless writing is authorized', () => {
