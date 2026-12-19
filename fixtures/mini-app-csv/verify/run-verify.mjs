@@ -146,7 +146,10 @@ export function verifyVariant({ variant = 'positive', logDir = null, headSha = n
   };
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === __filename;
+function realOrResolve(p) {
+  try { return fs.realpathSync(p); } catch { return path.resolve(p); }
+}
+const isMain = Boolean(process.argv[1]) && realOrResolve(process.argv[1]) === realOrResolve(__filename);
 if (isMain) {
   const opts = parseArgs(process.argv.slice(2));
   const res = verifyVariant({ variant: opts.variant, logDir: opts['log-dir'] || null });
