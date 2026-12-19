@@ -468,7 +468,7 @@ function splitShellSegments(cmdText) {
       cur = '';
       continue;
     }
-    if (ch === ';' || ch === '|' || ch === '\n' || ch === '\r') {
+    if (ch === ';' || ch === '|' || ch === '\n' || ch === '\r' || ch === '(' || ch === ')') {
       if (cur.trim()) segments.push(cur.trim());
       cur = '';
       continue;
