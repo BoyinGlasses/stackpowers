@@ -68,6 +68,11 @@
             "description": "Subset of depends_on whose verified code commits must be ancestors of this task's selected base before execution (no auto branch composition).",
             "items": { "type": "string", "minLength": 1 }
           },
+          "code_inputs": {
+            "type": "array",
+            "description": "Upstream task IDs whose verified code commits must be ancestors of this task's selected base before execution.",
+            "items": { "type": "string", "minLength": 1 }
+          },
           "input_paths": {
             "type": "array",
             "description": "Optional repo-relative paths this task reads from upstream dependencies.",

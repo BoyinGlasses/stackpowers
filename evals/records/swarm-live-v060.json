@@ -1,0 +1,61 @@
+{
+  "recorded_at": "2026-12-19T08:33:54.4358821Z",
+  "milestone": "v0.6.0",
+  "framework_revision": "377bbcf0c8a90b970169da975b70f2e42f157ea9",
+  "paid_spend_authorized": false,
+  "local_probes": {
+    "hosts": {
+      "claude": {
+        "binary_available": true,
+        "version": "2.1.325 (Claude Code)",
+        "status": "manifest-and-hook-validated"
+      },
+      "agy": {
+        "binary_available": true,
+        "version": "1.6.1",
+        "status": "manifest-and-hook-validated"
+      },
+      "codex": {
+        "binary_available": true,
+        "version": "codex-cli 0.177.3",
+        "status": "manifest-and-hook-validated"
+      },
+      "opencode": {
+        "binary_available": true,
+        "version": "opencode v2.5.1",
+        "status": "unverified-live",
+        "adapter_verified": false,
+        "native_stop_hook": "unsupported"
+      },
+      "cursor": {
+        "binary_available": false,
+        "version": null,
+        "status": "unsupported"
+      }
+    },
+    "opencode_v2_static_smoke": {
+      "verdict": "PASS",
+      "v1_export": true,
+      "v2_setup": true,
+      "hook_registered": true,
+      "deny_enforced": true
+    }
+  },
+  "live_swarm_e2e": {
+    "status": "BLOCKED",
+    "verdict": "BLOCKED",
+    "reason": "paid_spend_not_authorized_for_live_model_sessions",
+    "tokens_in": "unavailable",
+    "tokens_out": "unavailable",
+    "cost_usd": "unavailable"
+  },
+  "opencode_live_session": {
+    "status": "BLOCKED",
+    "verdict": "BLOCKED",
+    "reason": "paid_spend_not_authorized_for_live_model_sessions",
+    "native_stop_hook": "unsupported",
+    "tokens_in": "unavailable",
+    "tokens_out": "unavailable",
+    "cost_usd": "unavailable"
+  }
+}

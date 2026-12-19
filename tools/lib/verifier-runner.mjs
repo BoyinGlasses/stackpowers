@@ -280,6 +280,7 @@ function prepareVerifierExecution({
   dryRun = false,
   scrubEnv = false,
   surface = null,
+  extraEnv = null,
 } = {}) {
   if (!hasValidIntentBinding(contract)) {
     return {
@@ -485,6 +486,9 @@ function prepareVerifierExecution({
   const childEnv = scrubEnv ? buildScrubbedEnv() : { ...process.env };
   delete childEnv.NODE_TEST_CONTEXT;
   delete childEnv.NODE_TEST_WORKER_ID;
+  if (extraEnv && typeof extraEnv === 'object') {
+    Object.assign(childEnv, extraEnv);
+  }
 
   if (dryRun) {
     return {

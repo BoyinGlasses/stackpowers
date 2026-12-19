@@ -2,6 +2,34 @@
 
 All notable changes to Stackpowers are documented in this file.
 
+## [0.6.0] - 2026-12-19
+
+Five-monolith decomposition (`<=600` LOC per file, zero import cycles), per-worker runtime slot isolation, shared-config contention serialization with `code_inputs`, and honest OpenCode V2 parity probes.
+
+### Monolith decomposition (`WP-600-01`)
+
+- Split `hooks/gate-hook.mjs` into `hooks/lib/*.mjs`, `tools/lib/integration.mjs` into `tools/lib/integration/*.mjs`, `tools/lib/dispatch.mjs` into `tools/lib/dispatch/*.mjs`, `tools/lib/task-graph.mjs` into `tools/lib/graph/*.mjs`, and `tools/lib/swarm-runner.mjs` into `tools/lib/swarm/*.mjs` (45 files, all `<=600` LOC) while preserving existing exports via thin barrel facades.
+- Updated `tools/package-release.mjs` to copy `hooks/lib` into Claude, AGY, Codex, and OpenCode host bundles.
+- Updated `tools/lib/integration/{helpers,ship-stack}.mjs` to import graph helpers directly, removing the pre-existing `integration <-> task-graph` cycle (`sp garden audit`: `0` cycles).
+
+### Per-worker runtime slot isolation (`WP-600-02`)
+
+- Added `tools/lib/swarm/runtime-slots.mjs` allocating deterministic slots (`SP_WORKER_SLOT`, `SP_PORT_BASE = 18000 + slot*100`, `SP_TMPDIR`, `SP_TEST_DB_SUFFIX = _sp_slot_<n>`), injected via `extraEnv` into worker dispatch and verifiers, released on completion/cancel, and reclaimed for dead PIDs on `recoverSwarmTask` (`tests/m-v060-runtime-slots.test.mjs`).
+
+### Shared-config contention fence and `code_inputs` (`WP-600-03`)
+
+- Added `code_inputs` support to `schemas/task-graph.schema.json`, `tools/lib/graph/*`, `tools/lib/integration/*`, and `tools/lib/swarm/*`, recording verified `code_input_shas` in `base_inputs`.
+- Added `DEFAULT_SHARED_CONFIG_GLOBS` and `findSharedConfigOverlap` to `tools/lib/swarm/scheduler.mjs` to serialize concurrent worker tasks touching overlapping shared-config files (`tests/m-v060-scheduler-code-inputs.test.mjs`).
+
+### Honest local probes and OpenCode V2 parity (`WP-600-04`, `WP-600-05`)
+
+- Recorded sanitized local harness binary probes and OpenCode V2 static/hook smoke verification (`PASS`) in `evals/records/swarm-live-v060.json`. Paid live LLM swarm and OpenCode model sessions remain explicitly `BLOCKED` (`paid_spend_not_authorized_for_live_model_sessions`).
+- Noted in `adapters/opencode/README.md` that native OpenCode `Stop` hook binding is `unsupported` (`BLOCKED`).
+
+### Rollback
+
+- Rollback target: `v0.5.0` (`efa25a92d7ea18695f8bb83e204a8cfc8b9b059f`).
+
 ## [0.5.0] - 2026-12-19
 
 Frozen 18-session pilot harness, strict prose budget enforcement in CI, PR proof packets and zero-dep CI gate, append-only trajectory ledger, optional project invariants, and compaction anchor (`PreCompact`).

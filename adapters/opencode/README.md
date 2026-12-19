@@ -25,5 +25,6 @@
 
 ## Windows & `E10` Fallback Notes
 - Without a recorded live session, `opencode` stays `unverified-live` even when `sp doctor` finds the binary (`binary_available: true`).
+- Native `Stop` hook binding is `unsupported` (`BLOCKED`) in OpenCode V1/V2; run `sp gate evaluate` via CLI before closing a task.
 - `sp route-preflight --prompt "fix bug" --host opencode --json` returns exit `0` with `host_capabilities.opencode.available === false`, `status: "unverified-live"`, `adapter_verified: false`, truthful live `binary_available` probing, and an explicit `E10` `unverified-live` note.
 - `sp budget route --step-type semantic --risk med --host opencode --json` returns exit `2` (`status: "BLOCKED"`, `tier: null`, `host_status: "unverified-live"`), whereas `--step-type tool` runs locally at `T0`.
