@@ -32,11 +32,18 @@ test('evals/live-host-runner.mjs uses isolated flags, no coached hints, and hone
 });
 
 test('docs do not claim live-tested based on purged stale 481c5a6 transcripts', () => {
-  for (const rel of ['README.md', 'adapters/MATRIX.md', 'docs/host-compatibility.md']) {
+  const files = ['README.md', 'adapters/MATRIX.md', 'docs/host-compatibility.md', 'UPSTREAM.md'];
+  for (const host of fs.readdirSync(path.resolve('adapters'))) {
+    const readme = path.join('adapters', host, 'README.md');
+    if (fs.existsSync(path.resolve(readme))) files.push(readme);
+  }
+  for (const rel of files) {
     const text = fs.readFileSync(path.resolve(rel), 'utf8');
     for (const line of text.split(/\r?\n/)) {
-      if (/^\|/.test(line) && /(?:agy|codex|claude|opencode|cursor)/i.test(line)) {
-        assert.doesNotMatch(line, /`live-tested`/, `${rel} still claims live-tested: ${line}`);
+      if (rel.startsWith('adapters/') && rel.endsWith('README.md')) {
+        assert.doesNotMatch(line, /`live-tested`|live-tested host/i, `${rel} still claims live-tested: ${line}`);
+      } else if (/^\|/.test(line) && /(?:agy|codex|claude|opencode|cursor)/i.test(line)) {
+        assert.doesNotMatch(line, /`live-tested`|\blive-tested\s*\(/i, `${rel} still claims live-tested: ${line}`);
       }
     }
   }
