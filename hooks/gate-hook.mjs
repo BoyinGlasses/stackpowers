@@ -689,6 +689,118 @@ function hasOutputFileRedirect(seg) {
   return false;
 }
 
+// E33: file operands a segment touches, so protected paths (the active
+// contract, secret files) can be fenced. Over-approximates on purpose.
+const DESTRUCTIVE_SHELL_EXE_RE = /^(?:rm|del|erase|rmdir|mv|move|remove-item|move-item|rename-item)$/i;
+const COPY_SHELL_EXE_RE = /^(?:cp|copy|copy-item|install|ln|mklink|rsync)$/i;
+const NON_PATH_ARG_EXES = new Set(['echo', 'printf', 'write-output', 'write-host', 'sp', 'git']);
+const INLINE_CODE_EXES = new Set(['node', 'nodejs', 'deno', 'bun', 'python', 'python3', 'py', 'perl', 'ruby', 'php']);
+const INLINE_WRITE_API_RE =
+  /(?:write|append|rename|unlink|rmdir|rmSync|\brm\b|copy|truncate|replace|move|symlink|createWriteStream|dump|Set-Content|Out-File)|['"][wa]\+?['"]/i;
+const GIT_FILE_WRITE_SUBCOMMANDS = new Set(['checkout', 'restore', 'rm', 'mv', 'reset']);
+
+function extractRedirectRefs(seg) {
+  const quoted = [];
+  const masked = seg.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, (m) => {
+    quoted.push(m.slice(1, -1));
+    return `\u0000${quoted.length - 1}\u0000`;
+  });
+  const re = /(?<![<>=!-])(?:[0-9]+|&)?(>>|>\||>(?!=)(?!&[0-9-])|<(?![<(]))\s*([^\s;&|<>]+)/g;
+  const refs = [];
+  let m;
+  while ((m = re.exec(masked)) !== null) {
+    const target = m[2].replace(/\u0000(\d+)\u0000/g, (_, i) => quoted[Number(i)]);
+    const lower = target.toLowerCase();
+    if (!target || lower === '/dev/null' || lower === 'nul' || lower === '\\\\.\\nul') continue;
+    refs.push({ target, write: m[1] !== '<' });
+  }
+  return refs;
+}
+
+function inlineCodeLiterals(code) {
+  const out = [];
+  const re = /(["'`])((?:\\.|(?!\1)[^\\])*)\1/g;
+  let m;
+  while ((m = re.exec(code)) !== null) {
+    if (m[2] && !/\s/.test(m[2])) out.push(m[2]);
+  }
+  return out;
+}
+
+// `sp contract revise --approved-by <actor>` is the only sanctioned contract
+// mutation channel; recognize it (direct or via node bin/sp.mjs).
+export function parseContractRevise(exe, rest) {
+  let args = rest;
+  if (exe === 'node' || exe === 'nodejs') {
+    const scriptIdx = rest.findIndex((t) => !t.startsWith('-'));
+    if (scriptIdx < 0 || !/(?:^|[\\/])sp\.mjs$/i.test(rest[scriptIdx])) return null;
+    args = rest.slice(scriptIdx + 1);
+  } else if (exe !== 'sp') {
+    return null;
+  }
+  const flagValue = (names) => {
+    for (let i = 0; i < args.length; i++) {
+      const m = /^--([a-z-]+)(?:=(.*))?$/.exec(args[i]);
+      if (!m || !names.includes(m[1])) continue;
+      const value = m[2] !== undefined ? m[2] : args[i + 1];
+      if (typeof value === 'string' && value.trim() && !value.startsWith('-')) return value.trim();
+    }
+    return null;
+  };
+  if (!args.some((t, i) => t === 'contract' && args[i + 1] === 'revise')) return null;
+  return {
+    approved: Boolean(flagValue(['approved-by', 'approve-by'])),
+    contract: flagValue(['contract']),
+    repo: flagValue(['repo']),
+  };
+}
+
+function collectSegmentFileRefs({ exe, rest, segDir, segMutating, fileRefs }) {
+  const push = (raw, write, destructive = false) => {
+    if (typeof raw !== 'string' || !raw.trim() || /\s/.test(raw)) return;
+    fileRefs.push({ path: path.resolve(segDir, raw.trim()), write, destructive });
+  };
+  const revise = parseContractRevise(exe, rest);
+  if (revise) {
+    // An unapproved revise is a contract write outside the audit channel.
+    if (!revise.approved) push(revise.contract || path.join(revise.repo || '.', '.stackpowers', 'contract.json'), true);
+    return;
+  }
+  if (INLINE_CODE_EXES.has(exe)) {
+    for (const tok of rest) {
+      if (!/\s/.test(tok) && !/['"`]/.test(tok)) continue;
+      const writes = INLINE_WRITE_API_RE.test(tok);
+      for (const lit of inlineCodeLiterals(tok)) push(lit, writes);
+      // path.join('.stackpowers', 'contract.json') splits the literal.
+      if (writes && /\.stackpowers/.test(tok) && /contract\.json/.test(tok)) {
+        push(path.join('.stackpowers', 'contract.json'), true);
+      }
+    }
+  }
+  if (NON_PATH_ARG_EXES.has(exe)) return;
+  const positionals = [];
+  for (let i = 0; i < rest.length; i++) {
+    const tok = rest[i];
+    if (tok === '--') continue;
+    if (exe === 'dd' && /^(?:if|of)=/.test(tok)) {
+      push(tok.slice(3), tok.startsWith('of='));
+      continue;
+    }
+    if (tok.startsWith('-')) {
+      const eq = tok.indexOf('=');
+      if (eq > 0) push(tok.slice(eq + 1), segMutating);
+      continue;
+    }
+    positionals.push({ tok, prev: rest[i - 1] || '' });
+  }
+  const isCopy = COPY_SHELL_EXE_RE.test(exe);
+  const destructive = DESTRUCTIVE_SHELL_EXE_RE.test(exe);
+  positionals.forEach(({ tok, prev }, idx) => {
+    const isDest = idx === positionals.length - 1 || /^-(?:destination|target|t)$/i.test(prev) || prev === '--target-directory';
+    push(tok, isCopy ? isDest : segMutating, destructive);
+  });
+}
+
 function hasInPlaceEditFlag(rest, allowLongInPlace = false) {
   for (const raw of rest) {
     const t = normalizeFlagToken(raw);
@@ -982,6 +1094,7 @@ function extractCommandSubstitutions(cmdText) {
 export function analyzeShellCommands(commandEntries, depth = 0) {
   const actions = [];
   const candidateDirs = new Set();
+  const fileRefs = [];
   let hasShellMutation = false;
 
   for (const entry of commandEntries) {
@@ -995,6 +1108,7 @@ export function analyzeShellCommands(commandEntries, depth = 0) {
       } else {
         const nested = analyzeShellCommands(substituted.inner.map((command) => ({ command, cwd: curDir })), depth + 1);
         actions.push(...nested.actions);
+        fileRefs.push(...nested.fileRefs);
         for (const d of nested.candidateDirs) candidateDirs.add(d);
         if (nested.hasShellMutation) hasShellMutation = true;
       }
@@ -1011,6 +1125,9 @@ export function analyzeShellCommands(commandEntries, depth = 0) {
         segDir = path.resolve(segDir, hop);
         candidateDirs.add(segDir);
       }
+      for (const r of extractRedirectRefs(seg)) {
+        fileRefs.push({ path: path.resolve(segDir, r.target), write: r.write, destructive: false });
+      }
       const idx = prefix.idx;
       if (prefix.splitString === null && idx >= rawTokens.length) continue;
 
@@ -1024,6 +1141,7 @@ export function analyzeShellCommands(commandEntries, depth = 0) {
         } else if (wrapped.inner && wrapped.inner.trim()) {
           const nested = analyzeShellCommands([{ command: wrapped.inner, cwd: segDir }], depth + 1);
           actions.push(...nested.actions);
+          fileRefs.push(...nested.fileRefs);
           for (const d of nested.candidateDirs) candidateDirs.add(d);
           if (nested.hasShellMutation) hasShellMutation = true;
         }
@@ -1051,13 +1169,14 @@ export function analyzeShellCommands(commandEntries, depth = 0) {
         continue;
       }
 
-      if (
+      const segMutating =
         MUTATING_SHELL_EXE_RE.test(exe) ||
         (exe === 'sed' && hasInPlaceEditFlag(rest, true)) ||
-        (exe === 'perl' && hasInPlaceEditFlag(rest, false))
-      ) {
+        (exe === 'perl' && hasInPlaceEditFlag(rest, false));
+      if (segMutating) {
         hasShellMutation = true;
       }
+      collectSegmentFileRefs({ exe, rest, segDir, segMutating, fileRefs });
 
       if (exe === 'git') {
         let gitCwd = segDir;
@@ -1111,6 +1230,14 @@ export function analyzeShellCommands(commandEntries, depth = 0) {
         const subArgs = subIdx >= 0 ? rest.slice(subIdx + 1) : [];
         // Option values (-m "--abort", -o --dry-run) are never flags.
         const { flags, positionals } = parseGitSubArgs(subArgs, GIT_SUB_VALUE_FLAGS[sub] || new Set());
+        for (const p of positionals) {
+          if (typeof p !== 'string' || !p.trim() || /\s/.test(p)) continue;
+          fileRefs.push({
+            path: path.resolve(gitCwd, p.trim()),
+            write: GIT_FILE_WRITE_SUBCOMMANDS.has(sub),
+            destructive: sub === 'rm' || sub === 'mv',
+          });
+        }
         if (flags.has('--help') || flags.has('-h')) continue;
         if (sub === 'commit' && !flags.has('--dry-run')) {
           actions.push({ kind: 'commit', dir: gitDir });
@@ -1164,7 +1291,7 @@ export function analyzeShellCommands(commandEntries, depth = 0) {
     }
   }
 
-  return { actions, candidateDirs: [...candidateDirs], hasShellMutation };
+  return { actions, candidateDirs: [...candidateDirs], hasShellMutation, fileRefs };
 }
 
 function parseEventFlag(argv) {
@@ -1646,6 +1773,120 @@ function loadActiveContract(repoRoot) {
   return { contract, repoRoot };
 }
 
+const DEFAULT_SENSITIVE_EXAMPLE_RE = /^\.env\.(?:example|sample|template)(?:\.[^/]+)?$/i;
+const DEFAULT_SENSITIVE_BASENAME_RE = /^(?:\.env(?:\..+)?|.*\.pem|.*\.key|id_rsa.*)$/i;
+const DEFAULT_SENSITIVE_DIR_RE = /(?:^|\/)(?:\.ssh|\.aws)(?:\/|$)/i;
+
+function isFileReadToolName(toolName) {
+  return /^(?:Read|read_file|view_file)$/i.test(String(toolName || '').trim());
+}
+
+function extractTargetReadPaths(args, entryCwd) {
+  if (!args || typeof args !== 'object') return [];
+  const raw = [];
+  for (const k of ['file_path', 'filePath', 'Path', 'path', 'AbsolutePath', 'target_file']) {
+    if (typeof args[k] === 'string' && args[k].trim()) raw.push(args[k].trim());
+  }
+  return [...new Set(raw.map((p) => path.resolve(entryCwd, p)))];
+}
+
+function isActiveContractFileRel(rel) {
+  return String(rel || '').replace(/\\/g, '/').toLowerCase() === '.stackpowers/contract.json';
+}
+
+function isDefaultSensitiveRel(rel) {
+  const norm = String(rel || '').replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!norm) return false;
+  if (DEFAULT_SENSITIVE_DIR_RE.test(norm)) return true;
+  const base = norm.split('/').pop() || '';
+  if (DEFAULT_SENSITIVE_EXAMPLE_RE.test(base)) return false;
+  return DEFAULT_SENSITIVE_BASENAME_RE.test(base);
+}
+
+function isSensitivePathAllowed(rel, contract, pathMatchesAllowed) {
+  const allow = Array.isArray(contract?.scope?.allow_sensitive_paths)
+    ? contract.scope.allow_sensitive_paths.filter((p) => typeof p === 'string' && p.trim()).map((p) => p.trim())
+    : [];
+  return allow.length > 0 && pathMatchesAllowed(rel, allow);
+}
+
+function isDefaultSensitiveRefOutsideRepo(absPath, contract, pathMatchesAllowed) {
+  const norm = String(absPath || '').replace(/\\/g, '/');
+  if (!isDefaultSensitiveRel(norm)) return false;
+  const base = norm.split('/').pop() || '';
+  return !isSensitivePathAllowed(norm, contract, pathMatchesAllowed) &&
+    !isSensitivePathAllowed(base, contract, pathMatchesAllowed);
+}
+
+function makeRelResolver(repoRoot, canonicalizePath, resolveTargetWorktreeRoot, insideRoot) {
+  const canonRepoRoot = canonicalizePath(repoRoot);
+  return (absPath) => {
+    const canonTarget = canonicalizePath(absPath);
+    const tKey = process.platform === 'win32' ? canonTarget.toLowerCase() : canonTarget;
+    const scopeRoot = resolveTargetWorktreeRoot(path.dirname(absPath), repoRoot);
+    const canonScopeRoot = canonicalizePath(scopeRoot);
+    const sKey = process.platform === 'win32' ? canonScopeRoot.toLowerCase() : canonScopeRoot;
+    if (insideRoot(tKey, sKey)) {
+      return { inRepo: true, rel: path.relative(canonScopeRoot, canonTarget).replace(/\\/g, '/') };
+    }
+    const rKey = process.platform === 'win32' ? canonRepoRoot.toLowerCase() : canonRepoRoot;
+    if (insideRoot(tKey, rKey)) {
+      return { inRepo: true, rel: path.relative(canonRepoRoot, canonTarget).replace(/\\/g, '/') };
+    }
+    return { inRepo: false, rel: canonTarget.replace(/\\/g, '/') };
+  };
+}
+
+function checkE33ContractTamper({ writeTargets, fileRefs, repoRoot, contract, host, eventName, mode, insideRoot, canonicalizePath, resolveTargetWorktreeRoot }) {
+  const relFor = makeRelResolver(repoRoot, canonicalizePath, resolveTargetWorktreeRoot, insideRoot);
+  const contractWriteAttempt = [
+    ...writeTargets.map((p) => ({ path: p, write: true })),
+    ...fileRefs.filter((r) => r.write),
+  ].find((r) => {
+    const info = relFor(r.path);
+    return info.inRepo && isActiveContractFileRel(info.rel);
+  });
+  if (contractWriteAttempt) {
+    return formatHookVerdict({
+      host,
+      eventName,
+      mode,
+      reason: `E33 (CONTRACT_TAMPER): Direct modification of ".stackpowers/contract.json" is forbidden while active contract "${contract.id || 'current'}" exists. Use "sp contract revise --approved-by <owner>" instead.`,
+    });
+  }
+  return null;
+}
+
+function checkE33SecretPaths({ writeTargets, readTargets, fileRefs, repoRoot, contract, host, eventName, mode, insideRoot, canonicalizePath, resolveTargetWorktreeRoot, pathMatchesAllowed }) {
+  const relFor = makeRelResolver(repoRoot, canonicalizePath, resolveTargetWorktreeRoot, insideRoot);
+  const secretCandidates = [
+    ...writeTargets.map((p) => ({ path: p, kind: 'write' })),
+    ...readTargets.map((p) => ({ path: p, kind: 'read' })),
+    ...fileRefs.map((r) => ({ path: r.path, kind: r.write ? 'write' : 'read' })),
+  ];
+  for (const cand of secretCandidates) {
+    const info = relFor(cand.path);
+    if (info.inRepo) {
+      if (isDefaultSensitiveRel(info.rel) && !isSensitivePathAllowed(info.rel, contract, pathMatchesAllowed)) {
+        return formatHookVerdict({
+          host,
+          eventName,
+          mode,
+          reason: `E33 (SECRET_PATH): ${cand.kind === 'write' ? 'Write' : 'Access'} to sensitive path "${info.rel}" is denied by default secret policy (override via contract.scope.allow_sensitive_paths).`,
+        });
+      }
+    } else if (isDefaultSensitiveRefOutsideRepo(cand.path, contract, pathMatchesAllowed)) {
+      return formatHookVerdict({
+        host,
+        eventName,
+        mode,
+        reason: `E33 (SECRET_PATH): ${cand.kind === 'write' ? 'Write' : 'Access'} to sensitive path "${info.rel}" is denied by default secret policy (override via contract.scope.allow_sensitive_paths).`,
+      });
+    }
+  }
+  return null;
+}
+
 export async function evaluateGateHook({
   cwd,
   eventName = 'Stop',
@@ -1721,7 +1962,9 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
     }
 
     const isWriteTool = isFileWriteToolName(toolName);
+    const isReadTool = !isWriteTool && isFileReadToolName(toolName);
     const writeTargets = isWriteTool ? extractTargetWritePaths(args, entryCwd, toolName) : [];
+    const readTargets = isReadTool ? extractTargetReadPaths(args, entryCwd) : [];
     // MultiEdit may share one outer file. Per-file lists must identify every target.
     const hasOuterWriteTarget = ['file_path', 'filePath', 'path', 'Path', 'TargetFile', 'target_file'].some(
       (k) => typeof args?.[k] === 'string' && args[k].trim().length > 0,
@@ -1743,17 +1986,24 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
       e.cwd !== effectiveCwd ||
       /\b(?:cd|chdir|set-location|push-location|sl)\b|(?:^|[\s"'])-[a-zA-Z0-9]*[CD]|--(?:work-tree|chdir|git-dir)/i.test(e.command),
     );
-    if (!baseContractHit && !mayHopDirectory && !isWriteTool && !ambiguous) return allowPayload;
+    if (!baseContractHit && !mayHopDirectory && !isWriteTool && !isReadTool && !ambiguous) return allowPayload;
 
     const shell = analyzeShellCommands(commandEntries);
-    if (!isWriteTool && !shell.hasShellMutation) return allowPayload;
+    const hasFileRefs = Array.isArray(shell.fileRefs) && shell.fileRefs.length > 0;
+    if (!isWriteTool && !isReadTool && !shell.hasShellMutation && !hasFileRefs) return allowPayload;
     if (ambiguous) return invalidInput(null);
 
     // Intersect the event, tool and destination ceilings. Only the operator's
     // global override applies to all roots; local warnings must come last.
     const policies = new Map();
     if (baseContractHit) policies.set(baseContractHit.repoRoot, baseContractHit);
-    const dirs = new Set([entryCwd, ...writeTargets.map(p => path.dirname(p)), ...shell.candidateDirs]);
+    const dirs = new Set([
+      entryCwd,
+      ...writeTargets.map(p => path.dirname(p)),
+      ...readTargets.map(p => path.dirname(p)),
+      ...shell.fileRefs.map(r => path.dirname(r.path)),
+      ...shell.candidateDirs,
+    ]);
     dirs.delete(effectiveCwd);
     const rootByDir = new Map([[effectiveCwd, baseContractHit?.repoRoot]]);
     for (const dir of dirs) {
@@ -1771,12 +2021,32 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
     for (const hit of active) {
       const { contract, repoRoot } = hit;
       const mode = rawMode === 'warn' || policyMode(hit) === 'warn' ? 'warn' : 'block';
-      if (isReadOnlyContract(contract)) {
-        const operation = isWriteTool ? 'file modification via ' + toolName : 'mutating shell commands';
-        return formatHookVerdict({
-          host, eventName, mode,
-          reason: `E15: Active contract "${contract.id || 'current'}" is read-only (endpoint=${contract.endpoint}); ${operation} forbidden.`,
+      const canonRepoRoot = canonicalizePath(repoRoot);
+      const insideRoot = (targetKey, baseKey) => targetKey === baseKey || targetKey.startsWith(`${baseKey}${path.sep}`);
+      // E33: active contract anti-tamper runs before read-only/exempt checks.
+      if (writeTargets.length > 0 || shell.fileRefs.length > 0) {
+        const tamperVerdict = checkE33ContractTamper({
+          writeTargets,
+          fileRefs: shell.fileRefs,
+          repoRoot,
+          contract,
+          host,
+          eventName,
+          mode,
+          insideRoot,
+          canonicalizePath,
+          resolveTargetWorktreeRoot,
         });
+        if (tamperVerdict) return tamperVerdict;
+      }
+      if (isReadOnlyContract(contract)) {
+        if (isWriteTool || shell.hasShellMutation) {
+          const operation = isWriteTool ? 'file modification via ' + toolName : 'mutating shell commands';
+          return formatHookVerdict({
+            host, eventName, mode,
+            reason: `E15: Active contract "${contract.id || 'current'}" is read-only (endpoint=${contract.endpoint}); ${operation} forbidden.`,
+          });
+        }
       }
 
       // E09 orchestrator-no-worker-code & single-agent scope enforcement (allowed_paths / denied_paths)
@@ -1791,9 +2061,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
                 n.worktree.trim().length > 0,
             )
           : [];
-        const canonRepoRoot = canonicalizePath(repoRoot);
         const repoKey = process.platform === 'win32' ? canonRepoRoot.toLowerCase() : canonRepoRoot;
-        const insideRoot = (targetKey, baseKey) => targetKey === baseKey || targetKey.startsWith(`${baseKey}${path.sep}`);
         const wtKeys = activeWorkerNodes.map((n) =>
           normPathKey(path.isAbsolute(n.worktree.trim()) ? n.worktree.trim() : path.resolve(repoRoot, n.worktree.trim())),
         );
@@ -1852,6 +2120,27 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
             }
           }
         }
+      }
+
+      // E33 default secret-path baseline runs after explicit E09 scope checks so
+      // contract denied_paths keep their E09 code while default secrets still block.
+      if (writeTargets.length > 0 || readTargets.length > 0 || shell.fileRefs.length > 0) {
+        const { pathMatchesAllowed } = await import('../tools/lib/diff-core.mjs');
+        const secretVerdict = checkE33SecretPaths({
+          writeTargets,
+          readTargets,
+          fileRefs: shell.fileRefs,
+          repoRoot,
+          contract,
+          host,
+          eventName,
+          mode,
+          insideRoot,
+          canonicalizePath,
+          resolveTargetWorktreeRoot,
+          pathMatchesAllowed,
+        });
+        if (secretVerdict) return secretVerdict;
       }
 
       // A receipt belongs only to its own workspace. Apply origin and tool
