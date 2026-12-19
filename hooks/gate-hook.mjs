@@ -1275,6 +1275,7 @@ export function analyzeShellCommands(commandEntries, depth = 0) {
             path: path.resolve(gitCwd, '.stackpowers', 'contract.json'),
             write: true,
             destructive: true,
+            synthetic: true,
           });
         }
         if (flags.has('--help') || flags.has('-h')) continue;
@@ -2062,11 +2063,15 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
       const mode = rawMode === 'warn' || policyMode(hit) === 'warn' ? 'warn' : 'block';
       const canonRepoRoot = canonicalizePath(repoRoot);
       const insideRoot = (targetKey, baseKey) => targetKey === baseKey || targetKey.startsWith(`${baseKey}${path.sep}`);
-      // E33: active contract anti-tamper runs before read-only/exempt checks.
-      if (writeTargets.length > 0 || shell.fileRefs.length > 0) {
+      // E33: active contract anti-tamper runs before read-only/exempt checks;
+      // defer synthetic git-reset refs under read-only contracts so E15 reports accurately.
+      const e33FileRefs = isReadOnlyContract(contract)
+        ? shell.fileRefs.filter((r) => !r.synthetic)
+        : shell.fileRefs;
+      if (writeTargets.length > 0 || e33FileRefs.length > 0) {
         const tamperVerdict = checkE33ContractTamper({
           writeTargets,
-          fileRefs: shell.fileRefs,
+          fileRefs: e33FileRefs,
           repoRoot,
           contract,
           host,
