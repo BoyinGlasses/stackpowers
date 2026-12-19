@@ -108,7 +108,7 @@ jobs:
         run: node bin/sp.mjs eval baseline --json
 
       - name: Run prose ablation check
-        run: node bin/sp.mjs eval ablate-prose --json
+        run: node bin/sp.mjs eval ablate-prose --strict --json
 
       - name: Stage and strictly validate unified and per-host bundles
         run: node -e "const fs=require('fs'),os=require('os'),path=require('path'),cp=require('child_process');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));const out=fs.mkdtempSync(path.join(os.tmpdir(),'sp-ci-stage-'));try{const p=cp.spawnSync(process.execPath,['tools/package-release.mjs','--out',out,'--version',pkg.version,'--json'],{stdio:'inherit'});if((p.status??1)!==0)process.exit(p.status??1);for(const sub of ['unified','hosts/claude','hosts/agy','hosts/codex','hosts/opencode','hosts/cursor']){const dir=path.join(out,sub);const v=cp.spawnSync(process.execPath,['bin/sp.mjs','validate','--root',dir,'--strict','--json'],{stdio:'inherit'});if((v.status??1)!==0)process.exit(v.status??1);}}finally{fs.rmSync(out,{recursive:true,force:true});}"
