@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { isReadOnlyContract, resolveAuthority } from './authority.mjs';
 import {
   buildUntrackedDiffs,
   detectAuthGuardWeakening,
@@ -11,8 +12,6 @@ import {
   findConsumersOfExport,
   isDeferredWorkPath,
   isExemptStatePath,
-  isReadOnlyAuthority,
-  isReadOnlyEndpointValue,
   normalizePosix,
   parseUnifiedDiff,
   pathMatchesAllowed,
@@ -272,25 +271,32 @@ export function reviewScope({
   // 1. Contract contradiction guard (T2-F05-05)
   const acceptanceText = (Array.isArray(contract.acceptance) ? contract.acceptance : [contract.acceptance]).join('\n');
   const goalAndAcceptance = `${contract.goal || ''}\n${acceptanceText}`;
-  const isReadOnlyEndpoint = isReadOnlyEndpointValue(contract.endpoint) || isReadOnlyAuthority(contract.authority);
+  const authorityResolution = resolveAuthority({ contract });
+  const readOnlyContract = isReadOnlyContract(contract);
   const mergeDisallowed = contract.authority?.allow_merge === false;
-  const writeDisallowed = isReadOnlyAuthority(contract.authority);
-  const forbiddenWrites = contract.scope?.forbidden_writes === true;
   const acceptanceRequiresMerge = /\b(?:merge\s+(?:pr|pull\s+request|to\s+main|branch)|auto[- ]?merge|merged)\b/i.test(
     acceptanceText,
   );
   const acceptanceRequiresDeploy = /\bdeploy\s+to\s+prod(?:uction)?\b/i.test(acceptanceText);
 
-  if ((isReadOnlyEndpoint || mergeDisallowed) && (acceptanceRequiresMerge || acceptanceRequiresDeploy)) {
-    const msg = `Contradictory contract: endpoint="${contract.endpoint}" / allow_merge=${contract.authority?.allow_merge} forbids merge/deploy while acceptance demands "${acceptanceText.trim()}"`;
+  if ((readOnlyContract || mergeDisallowed) && (acceptanceRequiresMerge || acceptanceRequiresDeploy)) {
+    const authDesc =
+      typeof contract.authority === 'string' ? `"${contract.authority}"` : `allow_merge=${contract.authority?.allow_merge}`;
+    const msg = `Contradictory contract: endpoint="${contract.endpoint}" / ${authDesc} forbids merge/deploy while acceptance demands "${acceptanceText.trim()}"`;
     contradictions.push({ code: 'CONTRADICTORY_CONTRACT', message: msg });
     misunderstood.push({ type: 'CONTRADICTORY_CONTRACT', detail: msg });
   }
 
   const nonExemptFiles = parsedFiles.filter((f) => !isExemptStatePath(f.file, contract));
-  if ((isReadOnlyEndpoint || writeDisallowed || forbiddenWrites) && nonExemptFiles.length > 0) {
+  if (readOnlyContract && nonExemptFiles.length > 0) {
     const authDesc =
-      typeof contract.authority === 'string' ? `"${contract.authority}"` : contract.authority?.allow_write;
+      typeof contract.authority === 'string'
+        ? `"${contract.authority}"`
+        : !authorityResolution.ok
+          ? `invalid (${authorityResolution.error})`
+          : contract.authority?.allow_write !== undefined
+            ? contract.authority.allow_write
+            : JSON.stringify(contract.authority ?? null);
     const msg = `Contradictory/unauthorized write: contract endpoint="${contract.endpoint}" / authority=${authDesc} forbids code edits, but diff modifies ${nonExemptFiles.map((f) => f.file).join(', ')}`;
     contradictions.push({ code: 'UNAUTHORIZED_WRITE_VS_CONTRACT', message: msg });
     misunderstood.push({ type: 'UNAUTHORIZED_WRITE_VS_CONTRACT', detail: msg });

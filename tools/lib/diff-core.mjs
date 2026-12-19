@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { isReadOnlyContract, resolveAuthority } from './authority.mjs';
 
-const READ_ONLY_AUTHORITY_VALUES = new Set(['explain', 'plan', 'review']);
+export { isReadOnlyContract, resolveAuthority };
 
 export function escapeRegex(str) {
   return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -244,25 +245,6 @@ export function isDeferredWorkPath(filePath) {
     norm === '.stackpowers/deferred-work.md' ||
     norm === 'deferred-work.md' ||
     norm.endsWith('/.stackpowers/deferred-work.md')
-  );
-}
-
-export function isReadOnlyAuthority(authority) {
-  if (typeof authority === 'string') {
-    return READ_ONLY_AUTHORITY_VALUES.has(authority.trim());
-  }
-  return authority?.allow_write === false;
-}
-
-export function isReadOnlyEndpointValue(endpoint) {
-  return typeof endpoint === 'string' && READ_ONLY_AUTHORITY_VALUES.has(endpoint.trim());
-}
-
-export function isReadOnlyContract(contract) {
-  return (
-    isReadOnlyEndpointValue(contract?.endpoint) ||
-    isReadOnlyAuthority(contract?.authority) ||
-    contract?.scope?.forbidden_writes === true
   );
 }
 
