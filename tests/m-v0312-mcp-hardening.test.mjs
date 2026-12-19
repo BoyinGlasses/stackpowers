@@ -151,3 +151,38 @@ test('sp_verify_run: command-form contract drivers run and bind the declared com
   assert.equal(shell.payload.code, 'E06_UNRESOLVED_DRIVER');
   assert.ok(fs.existsSync(path.join(repoDir, 'src', 'app.mjs')));
 });
+
+test('E15: read-only active contract denies sp_init and sp_verify_run writes', async (t) => {
+  const { repoDir } = initRepo(t, { contract: { endpoint: 'review', authority: 'read-only' } });
+  const gitignoreBefore = fs.readFileSync(path.join(repoDir, '.gitignore'), 'utf8');
+  const server = startServer(t);
+
+  const init = await server.call('sp_init', { repo_dir: repoDir });
+  assert.equal(init.isError, true, JSON.stringify(init.payload));
+  assert.equal(init.payload.code, 'E15');
+  assert.equal(init.payload.verdict, 'BLOCKED');
+  assert.equal(fs.readFileSync(path.join(repoDir, '.gitignore'), 'utf8'), gitignoreBefore);
+  assert.equal(fs.existsSync(path.join(repoDir, '.stackpowers', 'runs')), false);
+
+  const preview = await server.call('sp_init', { repo_dir: repoDir, dry_run: true });
+  assert.equal(preview.isError, false, JSON.stringify(preview.payload));
+
+  const verify = await server.call('sp_verify_run', { repo_dir: repoDir, driver_path: 'verify/run.mjs', out_path: '.stackpowers/receipt.json' });
+  assert.equal(verify.isError, true, JSON.stringify(verify.payload));
+  assert.equal(verify.payload.code, 'E15');
+  assert.equal(fs.existsSync(path.join(repoDir, '.stackpowers', 'receipt.json')), false);
+
+  // A linked worktree inherits the read-only ceiling.
+  const wtDir = path.join(makeTempDir(t, 'sp-mcp-ro-wt-'), 'wt');
+  git(repoDir, ['worktree', 'add', '-b', 'ro-lane', wtDir]);
+  const wtInit = await server.call('sp_init', { repo_dir: wtDir });
+  assert.equal(wtInit.payload.code, 'E15');
+  assert.equal(fs.existsSync(path.join(wtDir, '.stackpowers')), false);
+
+  // Positive control: a write-authorized contract still initializes and verifies.
+  const writable = initRepo(t);
+  const ok = await server.call('sp_init', { repo_dir: writable.repoDir });
+  assert.equal(ok.isError, false, JSON.stringify(ok.payload));
+  const run = await server.call('sp_verify_run', { repo_dir: writable.repoDir });
+  assert.equal(run.payload.verdict, 'PASS', JSON.stringify(run.payload));
+});
