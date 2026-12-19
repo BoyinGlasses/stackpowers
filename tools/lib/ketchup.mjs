@@ -3,7 +3,8 @@ import path from 'node:path';
 import { isMergeAuthorized } from './authority.mjs';
 import { checkFreshness, resolveGitHead, validateReceipt } from './evidence.mjs';
 
-const RECEIPT_FILE_RE = /(?:^|[\s._-])receipt(?:[\s._-][^/]*)?\.json$/i;
+// Keep receipt discovery identical to hooks/gate-hook.mjs.
+const RECEIPT_FILE_RE = /(?:receipt|evidence).*\.json$/i;
 
 function readJsonIfExists(filePath) {
   if (!filePath || !fs.existsSync(filePath)) return null;
@@ -31,9 +32,13 @@ function resolveLatestReceiptPath(absRepo, spDir, explicitReceiptPath) {
     }
   };
 
-  const defaultReceipt = path.join(spDir, 'receipt.json');
-  if (fs.existsSync(defaultReceipt)) {
-    addCandidate(defaultReceipt);
+  const isReceiptFile = (entry) => entry.isFile() && RECEIPT_FILE_RE.test(entry.name) && !/\.schema\.json$/i.test(entry.name);
+  try {
+    for (const entry of fs.readdirSync(spDir, { withFileTypes: true })) {
+      if (isReceiptFile(entry)) addCandidate(path.join(spDir, entry.name));
+    }
+  } catch {
+    // ignore missing or unreadable .stackpowers dir
   }
 
   const runsDir = path.join(spDir, 'runs');
@@ -44,7 +49,7 @@ function resolveLatestReceiptPath(absRepo, spDir, explicitReceiptPath) {
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) {
           walk(full, depth + 1);
-        } else if (entry.isFile() && RECEIPT_FILE_RE.test(entry.name) && !/\.schema\.json$/i.test(entry.name)) {
+        } else if (isReceiptFile(entry)) {
           addCandidate(full);
         }
       }
@@ -56,7 +61,7 @@ function resolveLatestReceiptPath(absRepo, spDir, explicitReceiptPath) {
     }
   }
 
-  if (candidates.length === 0) return defaultReceipt;
+  if (candidates.length === 0) return path.join(spDir, 'receipt.json');
   candidates.sort((a, b) => (b.mtimeNs > a.mtimeNs ? 1 : b.mtimeNs < a.mtimeNs ? -1 : b.seq - a.seq));
   return candidates[0].filePath;
 }
