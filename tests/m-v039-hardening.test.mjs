@@ -653,7 +653,8 @@ test('LOW-1, LOW-2, LOW-7, LOW-9: ketchup goal/authority, garden --since validat
     assert.ok(nodeProps[field], `task-graph.schema.json missing node property: ${field}`);
   }
 
-  // LOW-9: ablate-prose scans all 7 knowledge dirs and catches packed/oversized prose honestly
+  // LOW-9: ablate-prose scans all 7 knowledge dirs (real repo is now clean after WP-500-02,
+  // and oversized temp fixtures are flagged honestly)
   const ablate = runSp(['eval', 'ablate-prose', '--json'], { cwd: REPO_ROOT });
   assert.equal(ablate.status, 0);
   assert.deepEqual(ablate.json?.scanned_directories, [
@@ -665,12 +666,15 @@ test('LOW-1, LOW-2, LOW-7, LOW-9: ketchup goal/authority, garden --since validat
     'roles',
     'integrations',
   ]);
+  assert.equal(ablate.json?.ablation_candidates_count, 0);
+  const bloatedDir = makeTempDir('sp-low9-prose-', { t });
+  fs.mkdirSync(path.join(bloatedDir, 'rules'), { recursive: true });
+  fs.writeFileSync(path.join(bloatedDir, 'rules', 'packed.md'), `${'word '.repeat(70)}\n`, 'utf8');
+  const ablateBad = runSp(['eval', 'ablate-prose', '--root', bloatedDir, '--json'], { cwd: REPO_ROOT });
+  assert.equal(ablateBad.status, 0);
+  assert.ok(ablateBad.json?.ablation_candidates_count > 0);
   assert.ok(
-    ablate.json?.ablation_candidates_count > 0,
-    `Expected real packed/oversized prose candidates > 0, got ${ablate.json?.ablation_candidates_count}`,
-  );
-  assert.ok(
-    ablate.json?.ablation_candidates.every(
+    ablateBad.json?.ablation_candidates.every(
       (c) =>
         c.lines > 75 ||
         c.estimated_tokens > 1200 ||
