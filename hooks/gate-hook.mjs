@@ -680,10 +680,13 @@ const COMMAND_WRAPPER_VALUE_FLAGS = new Map([
     '--max-lines', '-s', '--max-chars', '-a', '--arg-file'])],
 ]);
 
-// Returns the index of the real command word. splitString is set when
-// `env -S` packs the command into one word; null otherwise.
+// Returns the index of the real command word, any wrapper chdir targets, and
+// splitString when `env -S` packs the command into one word.
+const SUDO_SHORT_VALUE_FLAGS = new Set(['u', 'g', 'h', 'p', 'C', 'r', 't', 'U', 'T']);
+
 function skipCommandPrefixes(tokens) {
   let idx = 0;
+  const chdirs = [];
   while (idx < tokens.length) {
     const tok = tokens[idx];
     if (tok === '&' || SHELL_PREFIX_WORDS.has(tok) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
@@ -706,17 +709,99 @@ function skipCommandPrefixes(tokens) {
       }
       if (!t.startsWith('-') || t === '-') break;
       // `command -v/-V` only looks the name up.
-      if (name === 'command' && /^-[a-zA-Z]*[vV]/.test(t)) return { idx: tokens.length, splitString: null };
-      if (name === 'env' && /^(?:-S|--split-string(?:=|$))/.test(t)) {
-        const attached = t.startsWith('-S') ? t.slice(2) : t.slice('--split-string='.length);
-        return { idx: tokens.length, splitString: [attached, ...tokens.slice(idx + 1)].filter(Boolean).join(' ') };
+      if (name === 'command' && /^-[a-zA-Z]*[vV]/.test(t)) return { idx: tokens.length, splitString: null, chdirs };
+      if (name === 'env') {
+        if (t === '--chdir' && tokens[idx + 1]) {
+          chdirs.push(tokens[idx + 1]);
+          idx += 2;
+          continue;
+        }
+        if (t.startsWith('--chdir=')) {
+          const val = t.slice('--chdir='.length);
+          if (val) chdirs.push(val);
+          idx++;
+          continue;
+        }
+        if (t === '--split-string' || t.startsWith('--split-string=')) {
+          const attached = t.startsWith('--split-string=') ? t.slice('--split-string='.length) : '';
+          return { idx: tokens.length, splitString: [attached, ...tokens.slice(idx + 1)].filter(Boolean).join(' '), chdirs };
+        }
+        if (!t.startsWith('--') && t.length > 1) {
+          let consumed = false;
+          for (let k = 1; k < t.length; k++) {
+            const ch = t[k];
+            if (ch === 'S') {
+              const attached = t.slice(k + 1);
+              return { idx: tokens.length, splitString: [attached, ...tokens.slice(idx + 1)].filter(Boolean).join(' '), chdirs };
+            }
+            if (ch === 'C') {
+              const attached = t.slice(k + 1);
+              if (attached) {
+                chdirs.push(attached);
+                idx++;
+              } else {
+                if (tokens[idx + 1]) chdirs.push(tokens[idx + 1]);
+                idx += 2;
+              }
+              consumed = true;
+              break;
+            }
+            if (ch === 'u') {
+              idx += k === t.length - 1 ? 2 : 1;
+              consumed = true;
+              break;
+            }
+          }
+          if (consumed) continue;
+          idx++;
+          continue;
+        }
+      }
+      if (name === 'sudo') {
+        if (t === '--chdir' && tokens[idx + 1]) {
+          chdirs.push(tokens[idx + 1]);
+          idx += 2;
+          continue;
+        }
+        if (t.startsWith('--chdir=')) {
+          const val = t.slice('--chdir='.length);
+          if (val) chdirs.push(val);
+          idx++;
+          continue;
+        }
+        if (!t.startsWith('--') && t.length > 1) {
+          let consumed = false;
+          for (let k = 1; k < t.length; k++) {
+            const ch = t[k];
+            if (ch === 'D') {
+              const attached = t.slice(k + 1);
+              if (attached) {
+                chdirs.push(attached);
+                idx++;
+              } else {
+                if (tokens[idx + 1]) chdirs.push(tokens[idx + 1]);
+                idx += 2;
+              }
+              consumed = true;
+              break;
+            }
+            if (SUDO_SHORT_VALUE_FLAGS.has(ch)) {
+              idx += k === t.length - 1 ? 2 : 1;
+              consumed = true;
+              break;
+            }
+          }
+          if (consumed) continue;
+          idx++;
+          continue;
+        }
       }
       idx++;
       if (valueFlags.has(t)) idx++;
     }
     if (name === 'timeout' && idx < tokens.length) idx++;
   }
-  return { idx, splitString: null };
+  return { idx, splitString: null, chdirs };
 }
 
 function scanPosixShortCluster(tok) {
@@ -883,6 +968,11 @@ export function analyzeShellCommands(commandEntries, depth = 0) {
       }
       const rawTokens = tokenizeShellWords(seg);
       const prefix = skipCommandPrefixes(rawTokens);
+      let segDir = curDir;
+      for (const hop of prefix.chdirs) {
+        segDir = path.resolve(segDir, hop);
+        candidateDirs.add(segDir);
+      }
       const idx = prefix.idx;
       if (prefix.splitString === null && idx >= rawTokens.length) continue;
 
@@ -894,7 +984,7 @@ export function analyzeShellCommands(commandEntries, depth = 0) {
         if (wrapped.opaque || depth >= MAX_WRAPPER_DEPTH) {
           hasShellMutation = true;
         } else if (wrapped.inner && wrapped.inner.trim()) {
-          const nested = analyzeShellCommands([{ command: wrapped.inner, cwd: curDir }], depth + 1);
+          const nested = analyzeShellCommands([{ command: wrapped.inner, cwd: segDir }], depth + 1);
           actions.push(...nested.actions);
           for (const d of nested.candidateDirs) candidateDirs.add(d);
           if (nested.hasShellMutation) hasShellMutation = true;
@@ -917,7 +1007,7 @@ export function analyzeShellCommands(commandEntries, depth = 0) {
           }
         }
         if (dirArg) {
-          curDir = path.resolve(curDir, dirArg);
+          curDir = path.resolve(segDir, dirArg);
           candidateDirs.add(curDir);
         }
         continue;
@@ -932,27 +1022,47 @@ export function analyzeShellCommands(commandEntries, depth = 0) {
       }
 
       if (exe === 'git') {
-        let gitDir = curDir;
+        let gitCwd = segDir;
+        let gitDir = segDir;
         let sub = null;
         let subIdx = -1;
+        const recordGitDir = (val) => {
+          const resolved = path.resolve(gitCwd, val);
+          const target = path.basename(resolved) === '.git' ? path.dirname(resolved) : resolved;
+          candidateDirs.add(resolved);
+          candidateDirs.add(target);
+          gitDir = target;
+        };
         for (let j = 0; j < rest.length; j++) {
           const t = rest[j];
           if (GIT_VALUE_GLOBAL_FLAGS.has(t)) {
             const val = rest[++j];
-            if ((t === '-C' || t === '--work-tree') && val) {
-              gitDir = path.resolve(gitDir, val);
+            if (t === '-C' && val) {
+              gitCwd = path.resolve(gitCwd, val);
+              gitDir = gitCwd;
               candidateDirs.add(gitDir);
+            } else if (t === '--work-tree' && val) {
+              gitDir = path.resolve(gitCwd, val);
+              candidateDirs.add(gitDir);
+            } else if (t === '--git-dir' && val) {
+              recordGitDir(val);
             }
             continue;
           }
           if (t.startsWith('-C') && t.length > 2) {
-            gitDir = path.resolve(gitDir, t.slice(2));
+            gitCwd = path.resolve(gitCwd, t.slice(2));
+            gitDir = gitCwd;
             candidateDirs.add(gitDir);
             continue;
           }
           if (t.startsWith('--work-tree=')) {
-            gitDir = path.resolve(gitDir, t.slice('--work-tree='.length));
+            gitDir = path.resolve(gitCwd, t.slice('--work-tree='.length));
             candidateDirs.add(gitDir);
+            continue;
+          }
+          if (t.startsWith('--git-dir=')) {
+            const val = t.slice('--git-dir='.length);
+            if (val) recordGitDir(val);
             continue;
           }
           if (t.startsWith('-')) continue;
@@ -1009,7 +1119,7 @@ export function analyzeShellCommands(commandEntries, depth = 0) {
         }
         if ((exe === 'gh' && nonFlags[0] === 'pr' && nonFlags[1] === 'merge') ||
             (exe === 'glab' && nonFlags[0] === 'mr' && nonFlags[1] === 'merge')) {
-          actions.push({ kind: 'merge', source: exe, dir: curDir, refs: [] });
+          actions.push({ kind: 'merge', source: exe, dir: segDir, refs: [] });
           hasShellMutation = true;
         }
       }
@@ -1762,7 +1872,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
     }
 
     const mayHopDirectory = commandEntries.some((e) =>
-      e.cwd !== effectiveCwd || /\b(?:cd|chdir|set-location|push-location|sl)\b|-C\b|--work-tree/i.test(e.command),
+      e.cwd !== effectiveCwd ||
+      /\b(?:cd|chdir|set-location|push-location|sl)\b|(?:^|[\s"'])-[a-zA-Z0-9]*[CD]|--(?:work-tree|chdir|git-dir)/i.test(e.command),
     );
     if (!baseContractHit && !mayHopDirectory && !isWriteTool && !ambiguous) return allowPayload;
 
