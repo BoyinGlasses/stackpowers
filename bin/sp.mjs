@@ -187,7 +187,7 @@ function parseBooleanFlag(value, defaultValue = false) {
   if (typeof value === 'string') {
     const norm = value.trim().toLowerCase();
     if (norm === 'true' || norm === '1' || norm === 'yes') return true;
-    if (norm === 'false' || norm === '0' || norm === 'no' || norm === '') return false;
+    if (norm === 'false' || norm === '0' || norm === 'no') return false;
     return null;
   }
   return Boolean(value);
