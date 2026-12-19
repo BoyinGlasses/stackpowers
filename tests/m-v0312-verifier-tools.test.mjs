@@ -7,7 +7,7 @@ import { runVerifier, checkVerifierDrift } from '../tools/lib/verifier-runner.mj
 import { evaluateGate } from '../tools/lib/gate.mjs';
 import { checkStatechartPreservation } from '../tools/lib/statechart-check.mjs';
 import { generateKetchupBrief } from '../tools/lib/ketchup.mjs';
-import { createReceipt } from '../tools/lib/evidence.mjs';
+import { computeFileSha256, createReceipt } from '../tools/lib/evidence.mjs';
 import { buildContractFixture, makeTempDir, makeTempGitRepo, runSp, writeJson } from './e2e/_helpers.mjs';
 
 function git(dir, args) {
@@ -273,4 +273,42 @@ test('v0.3.12-F7: ketchup discovers evidence receipts from a subdirectory and a 
   assert.equal(none.ok, true);
   assert.equal(none.receipt_path, null);
   assert.equal(none.verdict, 'UNVERIFIED');
+});
+
+test('v0.3.12-F8: command-form "node --test" drivers bind the script digest and pass the gate', (t) => {
+  const driver = 'node --test tests/unit.test.mjs';
+  const contract = buildContractFixture({ verification: { strategy: 'node test runner', driver, independent_required: true } });
+  const repo = makeTempGitRepo((dir) => {
+    fs.mkdirSync(path.join(dir, 'tests'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'tests', 'unit.test.mjs'),
+      "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('adds', () => assert.equal(1 + 1, 2));\n",
+      'utf8',
+    );
+    writeJson(path.join(dir, 'contract.json'), contract);
+  }, { t });
+
+  // MCP path: the server passes command-form drivers as a verifySpec.
+  const viaSpec = runVerifier({ repoDir: repo, contract, verifySpec: { command: 'node', args: ['--test', 'tests/unit.test.mjs'] } });
+  assert.equal(viaSpec.verdict, 'PASS', JSON.stringify(viaSpec));
+  assert.equal(viaSpec.receipt.command, driver);
+  assert.equal(viaSpec.receipt.verifier.path, 'tests/unit.test.mjs');
+  assert.equal(viaSpec.receipt.verifier.revision, computeFileSha256(path.join(repo, 'tests', 'unit.test.mjs')));
+  const specGate = gate(contract, viaSpec.receipt, repo);
+  assert.equal(specGate.verdict, 'PASS', JSON.stringify(specGate.violations));
+
+  // CLI path: with no --driver, verify run falls back to the contract's command-form driver.
+  const out = path.join(repo, '.stackpowers', 'receipt.json');
+  const cli = runSp(['verify', 'run', '--contract', 'contract.json', '--repo', repo, '--out', out, '--json'], { cwd: repo });
+  assert.equal(cli.status, 0, cli.stdout + cli.stderr);
+  const cliReceipt = JSON.parse(fs.readFileSync(out, 'utf8'));
+  assert.equal(cliReceipt.command, driver);
+  const cliGate = gate(contract, cliReceipt, repo);
+  assert.equal(cliGate.verdict, 'PASS', JSON.stringify(cliGate.violations));
+
+  // Negative control: editing the test script after the run makes the receipt stale (E07).
+  fs.appendFileSync(path.join(repo, 'tests', 'unit.test.mjs'), "test('more', () => {});\n", 'utf8');
+  const stale = gate(contract, cliReceipt, repo);
+  assert.equal(stale.verdict, 'FAIL');
+  assert.ok(stale.violations.some((v) => v.code === 'E07_STALE_EVIDENCE' && v.field === 'verifier.revision'), JSON.stringify(stale.violations));
 });
