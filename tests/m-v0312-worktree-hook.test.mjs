@@ -140,3 +140,64 @@ test('P0-5: PreToolUse git push and Stop in a linked worktree gate the worktree 
   assert.deepEqual(await push(wt), { decision: 'allow' });
   assert.deepEqual(await stop(wt), { decision: 'allow' });
 });
+
+test('P1: DAG wave merge in a linked worktree evaluates against the target worktree root', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-v0312-wt-dag-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const main = path.join(tmp, 'main');
+  const wt = path.join(tmp, 'wt');
+  fs.mkdirSync(path.join(main, 'src'), { recursive: true });
+  git(main, 'init', '-b', 'main');
+  git(main, 'config', 'user.email', 'wt-dag@stackpowers.local');
+  git(main, 'config', 'user.name', 'Worktree DAG Tester');
+  fs.writeFileSync(path.join(main, '.gitignore'), '.stackpowers/\n', 'utf8');
+  fs.writeFileSync(path.join(main, 'src', 'feature.mjs'), 'export const step = 1;\n', 'utf8');
+  git(main, 'add', '-A');
+  git(main, 'commit', '-m', 'chore: baseline');
+
+  // Create a worker branch with an unverified change.
+  git(main, 'checkout', '-b', 'worker-branch');
+  fs.writeFileSync(path.join(main, 'src', 'feature.mjs'), 'export const step = 2;\n', 'utf8');
+  git(main, 'commit', '-am', 'feat: worker change');
+  git(main, 'checkout', 'main');
+
+  // Main has merge-authorized contract, NO task-graph.json.
+  const mergeContract = {
+    ...contract,
+    endpoint: 'merged',
+    authority: { ...contract.authority, allow_merge: true },
+  };
+  fs.mkdirSync(path.join(main, '.stackpowers'), { recursive: true });
+  fs.writeFileSync(path.join(main, '.stackpowers', 'contract.json'), JSON.stringify(mergeContract, null, 2), 'utf8');
+
+  // Linked worktree has its own valid receipt for its HEAD AND its own DAG task-graph blocking worker-branch.
+  git(main, 'worktree', 'add', '-b', 'integ', wt);
+  writeReceipt(wt);
+  fs.writeFileSync(
+    path.join(wt, '.stackpowers', 'task-graph.json'),
+    JSON.stringify({
+      graph_id: 'wt-dag-1',
+      nodes: [{ id: 'T1', branch: 'worker-branch', state: 'RUNNING' }],
+    }),
+    'utf8',
+  );
+
+  const mergeInWt = await evaluateGateHook({
+    cwd: wt,
+    eventName: 'PreToolUse',
+    input: { toolCall: { name: 'run_command', args: { CommandLine: 'git merge worker-branch', Cwd: wt } } },
+    host: 'agy',
+  });
+  assert.equal(mergeInWt.decision, 'deny', JSON.stringify(mergeInWt));
+  assert.match(mergeInWt.reason, /DAG wave merge blocked/);
+
+  // git -C <wt> merge from main also resolves the worktree root for DAG merge evaluation.
+  const mergeHopped = await evaluateGateHook({
+    cwd: main,
+    eventName: 'PreToolUse',
+    input: { toolCall: { name: 'run_command', args: { CommandLine: `git -C "${wt}" merge worker-branch`, Cwd: main } } },
+    host: 'agy',
+  });
+  assert.equal(mergeHopped.decision, 'deny', JSON.stringify(mergeHopped));
+  assert.match(mergeHopped.reason, /DAG wave merge blocked/);
+});
