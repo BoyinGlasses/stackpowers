@@ -79,6 +79,7 @@ const BOOLEAN_FLAGS = new Set([
   'board',
   'no-cancel',
   'list-tools',
+  'version',
 ]);
 
 function parseArgs(argv) {
@@ -110,6 +111,8 @@ function parseArgs(argv) {
       }
     } else if (token === '-h') {
       flags.help = true;
+    } else if (token === '-v') {
+      flags.version = true;
     } else {
       positionals.push(token);
     }
@@ -329,6 +332,7 @@ function emit(result, jsonMode, humanLines = []) {
 function usageText() {
   return [
     'Usage: node bin/sp.mjs <command> [subcommand] [--json] [options]',
+    '       node bin/sp.mjs --version | -v [--json]',
     '',
     'Implemented commands:',
     '  init [--repo <dir>] [--dry-run] [--json]',
@@ -436,6 +440,11 @@ async function main() {
 
   if (flags.help && !cmd) {
     process.stdout.write(`${usageText()}\n`);
+    return 0;
+  }
+  if (flags.version && !cmd) {
+    const { name, version } = JSON.parse(fs.readFileSync(path.join(DEFAULT_ROOT, 'package.json'), 'utf8'));
+    emit({ ok: true, name, version }, jsonMode, [`${name} ${version}`]);
     return 0;
   }
   if (flags.help && cmd && COMMAND_EXAMPLES[cmd]) {
