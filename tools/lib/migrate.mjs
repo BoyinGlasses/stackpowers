@@ -1,29 +1,25 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const KNOWN_CONTRACT_KEYS = new Set([
-  '$schema', 'id', 'task_id', 'revision', 'revision_history', 'active', 'intent', 'intent_digest',
-  'goal', 'non_goals', 'invariants', 'acceptance', 'scope', 'verification', 'endpoint',
-  'authority', 'budget', 'base_sha', 'owner', 'host', 'gate_hook_mode', 'created_at', 'updated_at',
-]);
+const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-const KNOWN_RECEIPT_KEYS = new Set([
-  '$schema', 'contract_id', 'contract_revision', 'contract_intent_digest', 'artifact', 'verifier',
-  'scenario', 'properties', 'environment', 'command', 'exit_status', 'expected', 'observed',
-  'artifacts', 'verdict', 'actor', 'equivalence_justification', 'task_id', 'gate_change_approved_by',
-  'timestamp', 'surface_id', 'blob_path', 'blob_sha256', 'failure_excerpt',
-]);
+function loadSchemaMeta(filename) {
+  const schema = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, 'schemas', filename), 'utf8'));
+  return {
+    keys: new Set(['$schema', ...Object.keys(schema.properties || {})]),
+    required: Array.isArray(schema.required) ? schema.required : [],
+  };
+}
 
-const KNOWN_GRAPH_KEYS = new Set([
-  '$schema', 'graph_id', 'version', 'integration_branch', 'trunk', 'hold', 'nodes', 'edges', 'metadata',
-]);
+const SCHEMA_META = {
+  contract: loadSchemaMeta('contract.schema.json'),
+  receipt: loadSchemaMeta('evidence-receipt.schema.json'),
+  graph: loadSchemaMeta('task-graph.schema.json'),
+  checkpoint: loadSchemaMeta('checkpoint.schema.json'),
+};
 
-const KNOWN_CHECKPOINT_KEYS = new Set([
-  '$schema', 'version', 'task_id', 'goal_intent', 'stage', 'git', 'files_to_read', 'decisions',
-  'open_risks', 'verification_state', 'next_step', 'owner', 'updated_at', 'contract_id', 'contract_revision',
-]);
-
-function inspectObject(filePath, kind, knownKeys, issues) {
+function inspectObject(filePath, kind, meta, issues) {
   let parsed;
   try {
     parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
@@ -35,7 +31,7 @@ function inspectObject(filePath, kind, knownKeys, issues) {
     issues.push({ file: filePath, kind, severity: 'error', code: 'NOT_OBJECT', message: `${kind} must be a JSON object` });
     return null;
   }
-  const unknown = Object.keys(parsed).filter((k) => !knownKeys.has(k));
+  const unknown = Object.keys(parsed).filter((k) => !meta.keys.has(k));
   if (unknown.length > 0) {
     issues.push({
       file: filePath,
@@ -68,8 +64,7 @@ function inspectObject(filePath, kind, knownKeys, issues) {
     }
   }
   if (kind === 'checkpoint') {
-    const req = ['goal_intent', 'stage', 'next_step'];
-    const missing = req.filter((k) => !(k in parsed));
+    const missing = meta.required.filter((k) => !(k in parsed));
     if (missing.length > 0) {
       issues.push({ file: filePath, kind, severity: 'error', code: 'MISSING_CHECKPOINT_FIELDS', message: `checkpoint missing required field(s): ${missing.join(', ')}` });
     }
@@ -88,16 +83,16 @@ export function checkStackpowersMigration({ repoDir = process.cwd() } = {}) {
   }
   const checked = [];
   const issues = [];
-  const checkIfPresent = (rel, kind, knownKeys) => {
+  const checkIfPresent = (rel, kind) => {
     const abs = path.join(absRepo, rel);
     if (!fs.existsSync(abs)) return;
     checked.push({ path: rel, kind });
-    inspectObject(abs, kind, knownKeys, issues);
+    inspectObject(abs, kind, SCHEMA_META[kind], issues);
   };
-  checkIfPresent('.stackpowers/contract.json', 'contract', KNOWN_CONTRACT_KEYS);
-  checkIfPresent('.stackpowers/task-graph.json', 'graph', KNOWN_GRAPH_KEYS);
-  checkIfPresent('.stackpowers/checkpoint.json', 'checkpoint', KNOWN_CHECKPOINT_KEYS);
-  checkIfPresent('.stackpowers/receipt.json', 'receipt', KNOWN_RECEIPT_KEYS);
+  checkIfPresent('.stackpowers/contract.json', 'contract');
+  checkIfPresent('.stackpowers/task-graph.json', 'graph');
+  checkIfPresent('.stackpowers/checkpoint.json', 'checkpoint');
+  checkIfPresent('.stackpowers/receipt.json', 'receipt');
 
   const runsDir = path.join(spDir, 'runs');
   const walkReceipts = (dir) => {
@@ -108,7 +103,7 @@ export function checkStackpowersMigration({ repoDir = process.cwd() } = {}) {
       else if (ent.isFile() && /(?:receipt|evidence).*\.json$/i.test(ent.name)) {
         const rel = path.relative(absRepo, full).replace(/\\/g, '/');
         checked.push({ path: rel, kind: 'receipt' });
-        inspectObject(full, 'receipt', KNOWN_RECEIPT_KEYS, issues);
+        inspectObject(full, 'receipt', SCHEMA_META.receipt, issues);
       }
     }
   };
