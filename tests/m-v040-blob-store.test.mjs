@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { EXCERPT_MAX_BYTES, storeBlob, tailExcerpt } from '../tools/lib/blob-store.mjs';
 
 const GH_TOKEN = `ghp_${'A1b2C3d4'.repeat(4)}`;
@@ -71,4 +72,78 @@ test('tailExcerpt never splits a multi-byte character', () => {
 test('storeBlob rejects a missing repository directory', () => {
   assert.throws(() => storeBlob('', 'x'), TypeError);
   assert.throws(() => storeBlob(null, 'x'), TypeError);
+});
+
+test('sp verify run offloads 256 KB output into a redacted deduplicated blob with bounded receipt/JSON', (t) => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-blob-e2e-'));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(repo, '.stackpowers'), { recursive: true });
+  fs.mkdirSync(path.join(repo, 'verify'), { recursive: true });
+  const contract = {
+    id: 'blob-e2e',
+    revision: 1,
+    intent: 'verify bounded blob offloading',
+    goal: 'verify bounded blob offloading',
+    endpoint: 'implement-and-verify',
+    authority: { allow_write: true, allow_merge: false, allow_deploy: false },
+    scope: { allowed_paths: ['**'] },
+  };
+  fs.writeFileSync(path.join(repo, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
+  fs.writeFileSync(
+    path.join(repo, 'verify', 'noisy.mjs'),
+    `const tok = 'ghp_' + 'A1b2C3d4'.repeat(4);\nprocess.stdout.write('line-'.repeat(55000) + 'secret=' + tok + '\\nTAIL_MARKER_OK\\n');\nprocess.exit(1);\n`,
+    'utf8',
+  );
+  execFileSync('git', ['init', '-b', 'main'], { cwd: repo, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repo, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo, stdio: 'pipe' });
+  execFileSync('git', ['add', '.'], { cwd: repo, stdio: 'pipe' });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: repo, stdio: 'pipe' });
+
+  const spBin = path.resolve('bin/sp.mjs');
+  const runOnce = (outName) => {
+    const outPath = path.join(repo, '.stackpowers', outName);
+    let rawStdout = '';
+    let status = 0;
+    try {
+      rawStdout = execFileSync(process.execPath, [spBin, 'verify', 'run', '--repo', repo, '--contract', path.join(repo, '.stackpowers', 'contract.json'), '--driver', 'verify/noisy.mjs', '--out', outPath, '--json'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (err) {
+      status = err.status ?? 1;
+      rawStdout = String(err.stdout || '');
+    }
+    return { status, rawStdout, json: JSON.parse(rawStdout), receiptRaw: fs.readFileSync(outPath, 'utf8') };
+  };
+
+  const r1 = runOnce('r1.receipt.json');
+  assert.equal(r1.status, 1);
+  assert.ok(Buffer.byteLength(r1.rawStdout, 'utf8') < 8 * 1024, `CLI JSON too large: ${Buffer.byteLength(r1.rawStdout, 'utf8')}`);
+  assert.ok(Buffer.byteLength(r1.receiptRaw, 'utf8') < 8 * 1024, `Receipt too large: ${Buffer.byteLength(r1.receiptRaw, 'utf8')}`);
+  const receipt = JSON.parse(r1.receiptRaw);
+  assert.match(receipt.blob_sha256, /^[0-9a-f]{64}$/);
+  assert.equal(receipt.blob_path, `.stackpowers/runs/blobs/${receipt.blob_sha256}.log`);
+  assert.match(receipt.failure_excerpt, /TAIL_MARKER_OK/);
+  assert.equal(receipt.failure_excerpt.includes(GH_TOKEN), false);
+  const blobContent = fs.readFileSync(path.join(repo, receipt.blob_path), 'utf8');
+  assert.ok(Buffer.byteLength(blobContent, 'utf8') > 256 * 1024);
+  assert.equal(blobContent.includes(GH_TOKEN), false);
+  assert.match(blobContent, /<REDACTED_GH_TOKEN>/);
+
+  const blobDir = path.join(repo, '.stackpowers', 'runs', 'blobs');
+  const beforeFiles = fs.readdirSync(blobDir);
+  const r2 = runOnce('r2.receipt.json');
+  assert.equal(r2.json.blob_sha256, receipt.blob_sha256);
+  assert.deepEqual(fs.readdirSync(blobDir), beforeFiles);
+});
+
+test('storeBlob handles 256 KB single-line dashed output in linear time and still redacts URL credentials', (t) => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-blob-redos-'));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  const start = Date.now();
+  const payload = `${'line-'.repeat(55000)} https://alice:s3cr3t@example.com/path\n`;
+  const res = storeBlob(repo, payload);
+  const elapsed = Date.now() - start;
+  assert.ok(elapsed < 2000, `Expected linear-time redaction (<2000ms), took ${elapsed}ms`);
+  const stored = fs.readFileSync(path.join(repo, res.blob_path), 'utf8');
+  assert.equal(stored.includes('alice:s3cr3t'), false);
+  assert.match(stored, /https:\/\/<REDACTED_USER>:<REDACTED_PASS>@example\.com\/path/);
 });
