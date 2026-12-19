@@ -1,7 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { checkFreshness, probeRepoCleanliness, resolveContractOwners, validateReceipt } from './evidence.mjs';
+import { isReadOnlyContract, resolveAuthority } from './authority.mjs';
+import {
+  checkFreshness,
+  isIgnorableUntrackedStateLine,
+  probeRepoCleanliness,
+  resolveContractOwners,
+  validateReceipt,
+} from './evidence.mjs';
 import {
   buildUntrackedDiffs,
   detectSurfaceWeakening,
@@ -9,6 +16,7 @@ import {
   normalizePosix,
   parseUnifiedDiff,
   pathMatchesAllowed,
+  resolveContractBaseSha,
   resolveGitWorktreeRoot,
 } from './diff-core.mjs';
 
@@ -120,37 +128,45 @@ function resolveValidCommitSha(repoDir, ref) {
 }
 
 function loadDefaultGitDiff(repoDir, contract = null) {
-  if (!repoDir) return { diff: '', headRef: null };
+  if (!repoDir) return { diff: '', headRef: null, ignorableUntracked: new Set() };
   const gitState = probeRepoCleanliness(repoDir);
-  if (!gitState.isGitRepo) return { diff: '', headRef: null };
+  if (!gitState.isGitRepo) return { diff: '', headRef: null, ignorableUntracked: new Set() };
   const resolved = path.resolve(repoDir);
   const gitRoot = resolveGitWorktreeRoot(resolved);
   const inSubdir = isRepoSubdir(resolved, gitRoot);
   const relArgs = inSubdir ? ['--relative'] : [];
   const pathspecArgs = inSubdir ? ['--', '.'] : ['--'];
-  const contractBaseSha = resolveValidCommitSha(resolved, contract?.base_sha);
+  const contractBaseSha = resolveContractBaseSha(resolved, contract?.base_sha);
 
   if (gitState.dirty) {
     const diffTarget = contractBaseSha || 'HEAD';
     try {
-      let diff = execFileSync(
+      const trackedDiff = execFileSync(
         'git',
         ['-C', resolved, '-c', 'core.quotePath=false', 'diff', '--find-renames', ...relArgs, diffTarget, ...pathspecArgs],
         { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000 },
       );
-      const untrackedDiff = buildUntrackedDiffs(resolved, diff);
+      let diff = trackedDiff;
+      const untrackedDiff = buildUntrackedDiffs(resolved, trackedDiff);
+      const ignorableUntracked = new Set();
       if (untrackedDiff) {
+        for (const f of parseUnifiedDiff(untrackedDiff)) {
+          const norm = normalizePosix(f.file);
+          if (norm && isIgnorableUntrackedStateLine(`?? ${norm}`, resolved)) {
+            ignorableUntracked.add(norm);
+          }
+        }
         diff = diff ? `${diff.endsWith('\n') ? diff : `${diff}\n`}${untrackedDiff}` : untrackedDiff;
       }
-      return { diff, headRef: null };
+      return { diff, headRef: null, ignorableUntracked };
     } catch {
-      return { diff: '', headRef: null };
+      return { diff: '', headRef: null, ignorableUntracked: new Set() };
     }
   }
 
   if (contractBaseSha) {
     if (gitState.head && contractBaseSha.toLowerCase() === gitState.head.toLowerCase()) {
-      return { diff: '', headRef: 'HEAD' };
+      return { diff: '', headRef: 'HEAD', ignorableUntracked: new Set() };
     }
     try {
       const diff = execFileSync(
@@ -168,14 +184,14 @@ function loadDefaultGitDiff(repoDir, contract = null) {
         ],
         { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000 },
       );
-      return { diff, headRef: 'HEAD' };
+      return { diff, headRef: 'HEAD', ignorableUntracked: new Set() };
     } catch {
-      return { diff: '', headRef: null };
+      return { diff: '', headRef: null, ignorableUntracked: new Set() };
     }
   }
 
   if (!resolveValidCommitSha(resolved, 'HEAD~1')) {
-    return { diff: '', headRef: null };
+    return { diff: '', headRef: null, ignorableUntracked: new Set() };
   }
   try {
     const diff = execFileSync(
@@ -183,13 +199,13 @@ function loadDefaultGitDiff(repoDir, contract = null) {
       ['-C', resolved, '-c', 'core.quotePath=false', 'diff', '--find-renames', ...relArgs, 'HEAD~1..HEAD', ...pathspecArgs],
       { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000 },
     );
-    return { diff, headRef: 'HEAD' };
+    return { diff, headRef: 'HEAD', ignorableUntracked: new Set() };
   } catch {
-    return { diff: '', headRef: null };
+    return { diff: '', headRef: null, ignorableUntracked: new Set() };
   }
 }
 
-function evaluateDiffScopeViolations(diffText, contract) {
+function evaluateDiffScopeViolations(diffText, contract, ignorableUntracked = null) {
   const hasAllowedPaths = Array.isArray(contract?.scope?.allowed_paths);
   const deniedPaths = Array.isArray(contract?.scope?.denied_paths)
     ? contract.scope.denied_paths.filter((p) => typeof p === 'string' && p.trim()).map((p) => p.trim())
@@ -210,6 +226,7 @@ function evaluateDiffScopeViolations(diffText, contract) {
       if (norm && norm !== '/dev/null') candidates.add(norm);
     }
     for (const rel of candidates) {
+      if (ignorableUntracked?.has(rel)) continue;
       if (isExemptStatePath(rel, contract)) continue;
       if (normalizedDenied.length > 0 && pathMatchesAllowed(rel, normalizedDenied)) {
         const key = `DENIED_PATH:${rel}`;
@@ -241,29 +258,72 @@ function evaluateDiffScopeViolations(diffText, contract) {
   return violations;
 }
 
+function evaluateReadOnlyViolations(diffText, contract, ignorableUntracked = null) {
+  if (!isReadOnlyContract(contract)) return [];
+  if (!diffText || !diffText.trim()) return [];
+  const authRes = resolveAuthority({ contract });
+  const authDesc =
+    typeof contract?.authority === 'string'
+      ? `"${contract.authority}"`
+      : !authRes.ok
+        ? `invalid (${authRes.error})`
+        : JSON.stringify(contract?.authority ?? null);
+  const parsedFiles = parseUnifiedDiff(diffText);
+  const violations = [];
+  const seen = new Set();
+
+  for (const f of parsedFiles) {
+    const candidates = new Set();
+    for (const raw of [f.file, f.oldFile, f.newFile, f.renameFrom, f.renameTo]) {
+      const norm = normalizePosix(raw);
+      if (norm && norm !== '/dev/null') candidates.add(norm);
+    }
+    for (const rel of candidates) {
+      if (ignorableUntracked?.has(rel)) continue;
+      if (isExemptStatePath(rel, contract)) continue;
+      if (seen.has(rel)) continue;
+      seen.add(rel);
+      violations.push({
+        code: 'E15_READ_ONLY_WRITE',
+        type: 'READ_ONLY_VIOLATION',
+        file: rel,
+        message: `Read-only contract (endpoint="${contract.endpoint}", authority=${authDesc}) forbids edits, but diff modifies "${rel}"`,
+      });
+    }
+  }
+  return violations;
+}
+
 // One diff source for every gate check: explicit text, an explicit base, or the contract default.
 function resolveGateDiff({ diffText, diffBase, repoDir, baseDir, contract }) {
   if (diffText !== null && diffText !== undefined) {
-    return { ok: true, diff: diffText, headRef: null, weakeningRepoDir: repoDir || null };
+    return { ok: true, diff: diffText, headRef: null, weakeningRepoDir: repoDir || null, ignorableUntracked: null };
   }
   if (diffBase !== null && diffBase !== undefined) {
     const res = loadGitDiff(repoDir || baseDir, diffBase);
     if (!res.ok) return { ok: false, error: res.error };
     const rangeMatch = String(diffBase).trim().match(/\.\.\.?([^\s]*)$/);
     const headRef = rangeMatch ? (rangeMatch[1] ? rangeMatch[1].trim() : 'HEAD') : null;
-    return { ok: true, diff: res.diff, headRef, weakeningRepoDir: repoDir || baseDir };
+    return { ok: true, diff: res.diff, headRef, weakeningRepoDir: repoDir || baseDir, ignorableUntracked: null };
   }
   if (repoDir) {
     const auto = loadDefaultGitDiff(repoDir, contract);
-    return { ok: true, diff: auto.diff, headRef: auto.headRef, weakeningRepoDir: repoDir };
+    return {
+      ok: true,
+      diff: auto.diff,
+      headRef: auto.headRef,
+      weakeningRepoDir: repoDir,
+      ignorableUntracked: auto.ignorableUntracked,
+    };
   }
-  return { ok: true, diff: '', headRef: null, weakeningRepoDir: null };
+  return { ok: true, diff: '', headRef: null, weakeningRepoDir: null, ignorableUntracked: null };
 }
 
-// E05 weakening (unless independently approved) and E09 scope findings for one resolved diff.
+// E15 read-only, E05 weakening (unless independently approved) and E09 scope findings for one resolved diff.
 function evaluateDiffFindings(diffRes, { contract, receipt, gateChangeApprovedBy, contractOwners, receiptActor }) {
+  const readOnlyViolations = evaluateReadOnlyViolations(diffRes.diff, contract, diffRes.ignorableUntracked);
   const weakening = detectTestWeakening(diffRes.diff, { repoDir: diffRes.weakeningRepoDir, headRef: diffRes.headRef });
-  const scopeViolations = evaluateDiffScopeViolations(diffRes.diff, contract);
+  const scopeViolations = evaluateDiffScopeViolations(diffRes.diff, contract, diffRes.ignorableUntracked);
   let weakeningViolations = [];
   if (weakening.weakened) {
     const allowGateChange =
@@ -276,12 +336,12 @@ function evaluateDiffFindings(diffRes, { contract, receipt, gateChangeApprovedBy
       weakeningViolations = weakening.findings.map((f) => ({ code: 'E05_TEST_WEAKENING', ...f }));
     }
   }
-  return { weakeningViolations, scopeViolations };
+  return { readOnlyViolations, weakeningViolations, scopeViolations };
 }
 
 function collectDiffViolations(diffRes, approval) {
-  const { weakeningViolations, scopeViolations } = evaluateDiffFindings(diffRes, approval);
-  return [...weakeningViolations, ...scopeViolations];
+  const { readOnlyViolations, weakeningViolations, scopeViolations } = evaluateDiffFindings(diffRes, approval);
+  return [...readOnlyViolations, ...weakeningViolations, ...scopeViolations];
 }
 
 const REQUIRED_CONTRACT_FIELDS = [
@@ -477,16 +537,23 @@ export function evaluateGate({
 
   if (!freshness.fresh) {
     const violations = freshness.mismatches.map((m) => ({ code: 'E07_STALE_EVIDENCE', ...m }));
-    // Uncommitted edits make the receipt stale, but their weakening and scope breaches are
-    // still real findings; report them too instead of hiding them behind E07.
+    let actionRequired = 'rerun-verification-on-current-head';
+    // Uncommitted edits make the receipt stale, but their read-only, weakening and scope breaches
+    // are still real findings; report them too instead of hiding them behind E07.
     if (freshness.mismatches.some((m) => m.field === 'artifact.working_tree')) {
       const diffRes = resolveGateDiff(diffInputs);
-      if (diffRes.ok) violations.push(...collectDiffViolations(diffRes, approval));
+      if (diffRes.ok) {
+        const diffViolations = collectDiffViolations(diffRes, approval);
+        if (diffViolations.some((v) => v.code === 'E15_READ_ONLY_WRITE')) {
+          actionRequired = 'revert-unauthorized-writes-under-read-only-contract';
+        }
+        violations.push(...diffViolations);
+      }
     }
     return {
       verdict: 'FAIL',
       exitCode: 1,
-      action_required: 'rerun-verification-on-current-head',
+      action_required: actionRequired,
       violations,
     };
   }
@@ -516,7 +583,15 @@ export function evaluateGate({
       violations: [{ code: 'GIT_DIFF_FAILED', diff_base: diffBase, message: diffRes.error }],
     };
   }
-  const { weakeningViolations, scopeViolations } = evaluateDiffFindings(diffRes, approval);
+  const { readOnlyViolations, weakeningViolations, scopeViolations } = evaluateDiffFindings(diffRes, approval);
+  if (readOnlyViolations.length > 0) {
+    return {
+      verdict: 'FAIL',
+      exitCode: 1,
+      action_required: 'revert-unauthorized-writes-under-read-only-contract',
+      violations: [...readOnlyViolations, ...weakeningViolations, ...scopeViolations],
+    };
+  }
   if (weakeningViolations.length > 0) {
     return {
       verdict: 'FAIL',
