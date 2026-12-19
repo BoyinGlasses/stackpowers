@@ -667,7 +667,7 @@ export function reviewScope({
             }
           }
           for (const h of canonicalHelpers) {
-            if (!h || typeof h.pattern !== 'string' || !h.pattern) continue;
+            if (!h || typeof h.pattern !== 'string' || !h.pattern || h.pattern.length > 200) continue;
             let re;
             try { re = new RegExp(h.pattern); } catch { continue; }
             if (re.test(addedText)) {
