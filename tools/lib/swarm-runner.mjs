@@ -3245,6 +3245,31 @@ function hasRecordedMergedEvent(ledgerPath, graphId, taskId, mergedSha) {
   );
 }
 
+const STRUCTURAL_OR_DEP_SHIP_BLOCKER_RE =
+  /\b(?:depends on unaccepted|invalidated|SCHEMA_[A-Z0-9_]*|OWNER_REQUIRED|(?:E05|E09|E13)(?:_[A-Z0-9_]*)?)\b/;
+
+export function isStructuralOrDepShipBlocker(blocker) {
+  return typeof blocker === 'string' && STRUCTURAL_OR_DEP_SHIP_BLOCKER_RE.test(blocker);
+}
+
+export function resolveShipStackFailure({ shipRes, uncertainRecovery = null } = {}) {
+  // If shipStack failed only on trunk-drift fallout from an uncertain (ff/non-merge-parent) commit already on target, surface MERGE_RECOVERY_UNCERTAIN.
+  const hasStructuralOrDepBlocker = (shipRes?.results || []).some((r) =>
+    (r?.blockers || []).some((b) => isStructuralOrDepShipBlocker(b)),
+  );
+  if (uncertainRecovery && !hasStructuralOrDepBlocker) {
+    return uncertainRecovery;
+  }
+  return {
+    ok: false,
+    exitCode: shipRes?.exitCode || 1,
+    status: 'BLOCKED',
+    code: 'SHIP_STACK_BLOCKED',
+    error: `shipStack blocked merge: ${shipRes?.blocked_at || 'validation failed'}`,
+    ship_stack: shipRes,
+  };
+}
+
 export function mergeSwarm({
   repoDir,
   graphPath = null,
@@ -3419,21 +3444,7 @@ export function mergeSwarm({
   });
 
   if (!shipRes.ok) {
-    // If shipStack failed only on trunk-drift fallout from an uncertain (ff/non-merge-parent) commit already on target, surface MERGE_RECOVERY_UNCERTAIN.
-    const hasStructuralOrDepBlocker = (shipRes.results || []).some((r) =>
-      (r.blockers || []).some((b) => /depends on unaccepted|invalidated|SCHEMA_|OWNER_REQUIRED|E09_|E13|E05/i.test(b)),
-    );
-    if (uncertainRecovery && !hasStructuralOrDepBlocker) {
-      return uncertainRecovery;
-    }
-    return {
-      ok: false,
-      exitCode: shipRes.exitCode || 1,
-      status: 'BLOCKED',
-      code: 'SHIP_STACK_BLOCKED',
-      error: `shipStack blocked merge: ${shipRes.blocked_at || 'validation failed'}`,
-      ship_stack: shipRes,
-    };
+    return resolveShipStackFailure({ shipRes, uncertainRecovery });
   }
 
   if (uncertainRecovery) {
