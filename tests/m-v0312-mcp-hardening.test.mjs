@@ -387,3 +387,64 @@ test('stdio framing: frames over 4 MiB are rejected and the server keeps serving
   await ping(3);
   assert.equal(server.child.exitCode, null, server.stderr());
 });
+
+test('stdio framing: header overflow and huge Content-Length recover cleanly without spurious errors', async (t) => {
+  const server = startServer(t);
+  const expectTooLargeFramed = (res) => {
+    assert.equal(res._framing, 'content-length', JSON.stringify(res));
+    assert.equal(res.id, null, JSON.stringify(res));
+    assert.equal(res.error?.code, -32600, JSON.stringify(res));
+    assert.match(res.error.message, /4194304-byte limit/);
+  };
+  const pingNdjson = async (id) => {
+    await server.write(`${JSON.stringify({ jsonrpc: '2.0', id, method: 'ping' })}\n`);
+    const res = await server.read(5000);
+    assert.deepEqual(res, { jsonrpc: '2.0', id, result: {}, _framing: 'ndjson' });
+  };
+  const pingFramed = async (id) => {
+    const raw = JSON.stringify({ jsonrpc: '2.0', id, method: 'ping' });
+    await server.write(`Content-Length: ${Buffer.byteLength(raw, 'utf8')}\r\n\r\n${raw}`);
+    const res = await server.read(5000);
+    assert.deepEqual(res, { jsonrpc: '2.0', id, result: {}, _framing: 'content-length' });
+  };
+
+  // 1. Multi-line CRLF-CRLF header overflow streamed across chunks: no spurious -32700.
+  await server.write('Content-Type: application/vscode-jsonrpc; charset=utf-8\r\nX-Pad: ');
+  for (let i = 0; i < 4; i++) await server.write('a'.repeat(4096));
+  await server.write('\r\nX-Tail: 1\r\n\r\n');
+  expectTooLargeFramed(await server.read(5000));
+  await pingNdjson(10);
+
+  // 2. Multi-line LF-LF header overflow.
+  await server.write(`Content-Type: text/plain\nX-Pad: ${'b'.repeat(12000)}\n\n`);
+  expectTooLargeFramed(await server.read(5000));
+  await pingNdjson(11);
+
+  // 3. Single-line invalid overflowing header ending with single \n (no blank line).
+  await server.write(`Content-Length: ${'9'.repeat(12000)}\n`);
+  expectTooLargeFramed(await server.read(5000));
+  await pingNdjson(12);
+
+  // 4. Huge multi-MiB headed header flood (exceeding 4 MiB + 8 KiB) does not leak trailing NDJSON errors.
+  await server.write('Content-Type: application/json\r\nX-Flood: ');
+  for (let i = 0; i < 70; i++) await server.write('z'.repeat(64 * 1024));
+  await server.write('\r\n\r\n');
+  expectTooLargeFramed(await server.read(5000));
+  await pingNdjson(13);
+
+  // 5. Finite huge Content-Length with no body: rejects immediately without locking session.
+  await server.write('Content-Length: 999999999999\r\n\r\n');
+  expectTooLargeFramed(await server.read(5000));
+  await pingNdjson(14);
+
+  // 6. Slightly-over-limit Content-Length with no body followed by framed and NDJSON pings.
+  await server.write('Content-Length: 5000000\r\n\r\n');
+  expectTooLargeFramed(await server.read(5000));
+  await pingFramed(15);
+
+  await server.write('Content-Length: 5000000\r\n\r\n');
+  expectTooLargeFramed(await server.read(5000));
+  await pingNdjson(16);
+
+  assert.equal(server.child.exitCode, null, server.stderr());
+});
