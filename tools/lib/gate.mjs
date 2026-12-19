@@ -20,6 +20,7 @@ import {
   resolveContractBaseSha,
   resolveGitWorktreeRoot,
 } from './diff-core.mjs';
+import { declaredSurfaces, surfaceContract } from './verifier-runner.mjs';
 
 export function detectTestWeakening(diffText = '', { repoDir = null, headRef = null } = {}) {
   return detectSurfaceWeakening(diffText, { repoDir, headRef });
@@ -729,5 +730,110 @@ export function evaluateGate({
     artifact_identity: receipt.artifact.identity,
     freshness,
     violations: [],
+  };
+}
+
+// Load a claim-indexed receipt set from a directory (or its surfaces/ child) or
+// a comma-separated list of receipt files. Paths are sorted so input order never
+// changes the result.
+export function loadReceiptSet(spec, cwd = process.cwd()) {
+  const raw = String(spec ?? '').trim();
+  if (!raw) throw new Error('--receipts requires a directory or comma-separated receipt paths');
+  const first = path.resolve(cwd, raw);
+  let files;
+  if (!raw.includes(',') && fs.existsSync(first) && fs.statSync(first).isDirectory()) {
+    const nested = path.join(first, 'surfaces');
+    const dir = fs.existsSync(nested) && fs.statSync(nested).isDirectory() ? nested : first;
+    files = fs.readdirSync(dir).filter((f) => f.endsWith('.receipt.json')).map((f) => path.join(dir, f));
+  } else {
+    files = raw.split(',').map((p) => p.trim()).filter(Boolean).map((p) => path.resolve(cwd, p));
+  }
+  return [...new Set(files)].sort().map((file) => ({ path: file, receipt: JSON.parse(fs.readFileSync(file, 'utf8')) }));
+}
+
+// Gate a claim-indexed receipt set: every declared surface needs exactly one
+// fresh, passing receipt, and all receipts must bind the same artifact and
+// contract revision. Each receipt is still judged by evaluateGate on its own.
+export function evaluateGateReceipts({ contract, receipts = [], baseDir = null, ...options } = {}) {
+  const contractViolations = validateContractForGate(contract);
+  if (contractViolations.length > 0) {
+    return { verdict: 'FAIL', exitCode: 1, action_required: null, violations: contractViolations };
+  }
+  const { surfaces, errors } = declaredSurfaces(contract);
+  if (!surfaces.length || errors.length) {
+    return {
+      verdict: 'FAIL',
+      exitCode: 1,
+      action_required: 'declare-verification-surfaces',
+      violations: [{
+        code: surfaces.length ? 'E06_INVALID_SURFACES' : 'E06_NO_SURFACES',
+        message: surfaces.length ? errors.join('; ') : '--receipts requires contract.verification.surfaces[]',
+      }],
+    };
+  }
+  const declared = new Map(surfaces.map((s) => [s.id, s]));
+  const groups = new Map();
+  const violations = [];
+  for (const entry of receipts) {
+    const id = entry?.receipt?.surface_id;
+    if (!declared.has(id)) {
+      violations.push({ code: 'E06_UNDECLARED_SURFACE', surface_id: id ?? null, receipt: entry?.path ?? null,
+        message: `Receipt ${entry?.path ?? ''} does not name a declared surface` });
+      continue;
+    }
+    groups.set(id, [...(groups.get(id) || []), entry]);
+  }
+  const bound = receipts.filter((e) => declared.has(e?.receipt?.surface_id));
+  for (const [field, code, read] of [
+    ['artifact.identity', 'E07_MIXED_ARTIFACT', (r) => r?.artifact?.identity],
+    ['contract_revision', 'E07_MIXED_REVISION', (r) => r?.contract_revision],
+  ]) {
+    const values = [...new Set(bound.map((e) => JSON.stringify(read(e.receipt) ?? null)))].sort();
+    if (values.length > 1) {
+      violations.push({ code, field, values: values.map((v) => JSON.parse(v)), message: `Surface receipts disagree on ${field}` });
+    }
+  }
+  const results = [...declared.keys()].sort().map((id) => {
+    const entries = groups.get(id) || [];
+    if (!entries.length) return { surface_id: id, verdict: 'UNCOVERED', violations: [] };
+    if (entries.length > 1) {
+      return { surface_id: id, verdict: 'CONFLICT', receipts: entries.map((e) => e.path).sort(),
+        violations: [{ code: 'E06_SURFACE_CONFLICT', message: `Surface ${id} has ${entries.length} receipts; keep one` }] };
+    }
+    const [entry] = entries;
+    const surface = declared.get(id);
+    const shown = Array.isArray(entry.receipt?.properties) ? entry.receipt.properties : [];
+    const missing = surface.properties.filter((p) => !shown.includes(p));
+    const res = evaluateGate({
+      ...options,
+      contract: surfaceContract(contract, surface),
+      receipt: entry.receipt,
+      baseDir: baseDir || options.repoDir || path.dirname(path.resolve(entry.path || '.')),
+    });
+    const extra = missing.length ? [{ code: 'E06_UNCOVERED_PROPERTY', missing, message: `Receipt does not demonstrate ${missing.join(', ')}` }] : [];
+    const verdict = res.verdict === 'PASS' && missing.length ? 'UNCOVERED' : res.verdict;
+    return { surface_id: id, verdict, receipt: entry.path ?? null, violations: [...res.violations, ...extra] };
+  });
+  const uncovered = results.filter((r) => r.verdict === 'UNCOVERED' || r.verdict === 'CONFLICT').map((r) => r.surface_id);
+  const failed = results.filter((r) => !['PASS', 'UNCOVERED', 'CONFLICT'].includes(r.verdict)).map((r) => r.surface_id);
+  const all = [...violations, ...results.flatMap((r) => r.violations.map((v) => ({ surface_id: r.surface_id, ...v })))];
+  const softOnly = !violations.length && !uncovered.length && results.every((r) => ['PASS', 'BLOCKED', 'INCONCLUSIVE'].includes(r.verdict));
+  const verdict = !all.length && !uncovered.length && !failed.length
+    ? 'PASS'
+    : softOnly ? (results.some((r) => r.verdict === 'BLOCKED') ? 'BLOCKED' : 'INCONCLUSIVE') : 'FAIL';
+  const stale = all.some((v) => String(v.code).startsWith('E07'));
+  return {
+    verdict,
+    exitCode: verdict === 'PASS' ? 0 : verdict === 'FAIL' ? 1 : 2,
+    action_required: verdict === 'PASS' ? null
+      : stale ? 'rerun-verification-on-current-head'
+        : uncovered.length ? 'verify-uncovered-surfaces' : 'repair-and-reverify-failed-surfaces',
+    contract_id: contract.id,
+    contract_revision: contract.revision,
+    ...(verdict === 'PASS' ? { artifact_identity: bound[0]?.receipt?.artifact?.identity ?? null } : {}),
+    uncovered_surfaces: uncovered,
+    failed_surfaces: failed,
+    surfaces: results,
+    violations: all,
   };
 }
