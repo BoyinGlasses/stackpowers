@@ -1,0 +1,33 @@
+name: Stackpowers CI Proof Gate
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  proof-gate:
+    name: Proof Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Verify PR proof packet against head SHA
+        run: |
+          node bin/sp.mjs ci-gate \
+            --pr-head "${{ github.event.pull_request.head.sha }}" \
+            --contract .stackpowers/contract.json \
+            --receipts .stackpowers/runs \
+            --repo . \
+            --diff-base "origin/${{ github.base_ref }}" \
+            --json

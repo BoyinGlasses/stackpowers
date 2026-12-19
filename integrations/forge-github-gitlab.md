@@ -29,6 +29,7 @@ Optional integration for PR status, CI checks, stack ordering, and authorized me
 - **Trunk drift (`E32`) or stale `HEAD` (`E07`):** Any rebase, merge, or new commit invalidates prior receipts and requires fresh verification before merge authorization.
 
 ## Canonical References
+- [CI Gate Workflow Template](../templates/ci-gate.yml) (`sp pr-packet` / `sp ci-gate`)
 - [Optional Integrations Overview](README.md)
 - [Integration Role](../roles/integration.md)
 - [Finish Work Skill](../skills/finish-work/SKILL.md)
