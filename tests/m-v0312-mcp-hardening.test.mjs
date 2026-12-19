@@ -69,14 +69,24 @@ function startServer(t) {
   let waiter = null;
   const pump = () => {
     if (!waiter) return;
-    const idx = out.indexOf(0x0a);
-    if (idx === -1) return;
-    const line = out.subarray(0, idx).toString('utf8');
-    out = out.subarray(idx + 1);
+    let msg;
+    if (/^Content-Length:/i.test(out.subarray(0, 15).toString('utf8'))) {
+      const end = out.indexOf('\r\n\r\n');
+      if (end === -1) return;
+      const len = Number(/Content-Length:\s*(\d+)/i.exec(out.subarray(0, end).toString('utf8'))[1]);
+      if (out.length < end + 4 + len) return;
+      msg = { framing: 'content-length', body: out.subarray(end + 4, end + 4 + len).toString('utf8') };
+      out = out.subarray(end + 4 + len);
+    } else {
+      const idx = out.indexOf(0x0a);
+      if (idx === -1) return;
+      msg = { framing: 'ndjson', body: out.subarray(0, idx).toString('utf8') };
+      out = out.subarray(idx + 1);
+    }
     const { resolve, timer } = waiter;
     waiter = null;
     clearTimeout(timer);
-    resolve(JSON.parse(line));
+    resolve({ ...JSON.parse(msg.body), _framing: msg.framing });
   };
   child.stdout.on('data', (chunk) => { out = Buffer.concat([out, chunk]); pump(); });
   child.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
@@ -239,4 +249,41 @@ test('sp_gate_evaluate: discovers runs/ receipts and honors history_path (E03) a
   assert.ok(weakened.payload.violations.some((v) => v.code === 'E05_TEST_WEAKENING'));
   const approved = await server.call('sp_gate_evaluate', { repo_dir: repoDir, receipt_path: receiptPath, diff_base: baseSha, approved_by: 'independent-reviewer' });
   assert.equal(approved.payload.verdict, 'PASS', JSON.stringify(approved.payload));
+});
+
+test('stdio framing: frames over 4 MiB are rejected and the server keeps serving', async (t) => {
+  const server = startServer(t);
+  const pad = 'x'.repeat(4 * 1024 * 1024 + 16);
+  const expectTooLarge = (res) => {
+    assert.equal(res.id, null, JSON.stringify(res).slice(0, 300));
+    assert.equal(res.error?.code, -32600);
+    assert.match(res.error.message, /4194304-byte limit/);
+  };
+  const ping = async (id) => {
+    await server.write(`${JSON.stringify({ jsonrpc: '2.0', id, method: 'ping' })}\n`);
+    const res = await server.read();
+    assert.deepEqual(res, { jsonrpc: '2.0', id, result: {}, _framing: 'ndjson' });
+  };
+
+  // Oversized NDJSON line: rejected once, rest of the line discarded, never executed.
+  await server.write(`${JSON.stringify({ jsonrpc: '2.0', id: 98, method: 'ping', params: { pad } })}\n`);
+  expectTooLarge(await server.read());
+  await ping(1);
+
+  // Oversized Content-Length body: rejected from the header, body skipped unparsed.
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'ping', params: { pad } });
+  await server.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+  const framed = await server.read();
+  assert.equal(framed._framing, 'content-length');
+  delete framed._framing;
+  expectTooLarge(framed);
+  await ping(2);
+
+  // Unterminated flood: rejected once the cap is crossed, not buffered until the newline.
+  await server.write('{"jsonrpc":"2.0","id":97,"method":"ping","params":"');
+  for (let i = 0; i < 96; i++) await server.write('y'.repeat(64 * 1024));
+  expectTooLarge(await server.read());
+  await server.write('"}\n');
+  await ping(3);
+  assert.equal(server.child.exitCode, null, server.stderr());
 });
