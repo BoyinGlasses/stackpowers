@@ -1549,11 +1549,13 @@ function resolveDagNodeContext(node, repoRoot, fallbackContract) {
   return { wtDir, receiptPath, receipt, receiptBaseDir, nodeContract };
 }
 
-function evaluateDagWaveMerge({ act, repoRoot, contract, evaluateGate }) {
+function evaluateDagWaveMerge({ act, repoRoot, controlRoot = repoRoot, contract, evaluateGate }) {
   if (act.source !== 'git' || !Array.isArray(act.refs) || act.refs.length === 0) {
     return { handled: false };
   }
-  const graph = loadTaskGraphSafe(repoRoot);
+  const localGraph = loadTaskGraphSafe(repoRoot);
+  const graphRoot = localGraph ? repoRoot : controlRoot && controlRoot !== repoRoot ? controlRoot : repoRoot;
+  const graph = localGraph || (graphRoot !== repoRoot ? loadTaskGraphSafe(graphRoot) : null);
   if (!graph || !Array.isArray(graph.nodes) || graph.nodes.length === 0) {
     return { handled: false };
   }
@@ -1572,7 +1574,7 @@ function evaluateDagWaveMerge({ act, repoRoot, contract, evaluateGate }) {
     const matchingNodes = [];
     for (const node of graph.nodes) {
       if (!node || typeof node !== 'object') continue;
-      const ctx = resolveDagNodeContext(node, repoRoot, contract);
+      const ctx = resolveDagNodeContext(node, graphRoot, contract);
       const branch = typeof node.branch === 'string' ? node.branch.trim() : '';
       const branchNameMatch = branch && (branch === ref || `refs/heads/${branch}` === ref);
       const branchSha = branch ? resolveGitCommitSha(ctx.wtDir || repoRoot, `refs/heads/${branch}`) : null;
@@ -2039,8 +2041,10 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
         if (!requiresGatePass) continue;
         const { evaluateGate } = await import('../tools/lib/gate.mjs');
 
+        const gateRepoDir = resolveTargetWorktreeRoot(act.dir, repoRoot);
+
         if (isMergeCmd) {
-          const dagMerge = evaluateDagWaveMerge({ act, repoRoot, contract, evaluateGate });
+          const dagMerge = evaluateDagWaveMerge({ act, repoRoot: gateRepoDir, controlRoot: repoRoot, contract, evaluateGate });
           if (dagMerge.handled) {
             if (dagMerge.ok) continue;
             return formatHookVerdict({
@@ -2052,7 +2056,6 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
           }
         }
 
-        const gateRepoDir = resolveTargetWorktreeRoot(act.dir, repoRoot);
         const receiptPath = findLatestReceiptPath(gateRepoDir) || (gateRepoDir !== repoRoot ? findLatestReceiptPath(repoRoot) : null);
         if (!receiptPath) {
           const spCli = resolveSpCliCommand(repoRoot, env);
