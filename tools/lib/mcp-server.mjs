@@ -291,6 +291,31 @@ function resolveRepoDir(args, ctx) {
 
 const resolveInRepo = (repoDir, p, fallbackRel) => (!p ? path.join(repoDir, fallbackRel) : path.isAbsolute(p) ? path.resolve(p) : path.resolve(repoDir, p));
 
+function canonicalizePath(targetPath) {
+  const resolved = path.resolve(targetPath);
+  try {
+    return fs.realpathSync.native(resolved);
+  } catch {
+    const suffix = [];
+    let cursor = resolved;
+    while (true) {
+      const parent = path.dirname(cursor);
+      if (parent === cursor) return resolved;
+      suffix.push(path.basename(cursor));
+      cursor = parent;
+      try {
+        return path.join(fs.realpathSync.native(cursor), ...suffix.reverse());
+      } catch { /* walk up to nearest existing ancestor */ }
+    }
+  }
+}
+
+function isPathInsideDir(targetPath, baseDir) {
+  const norm = (p) => (process.platform === 'win32' ? canonicalizePath(p).toLowerCase() : canonicalizePath(p));
+  const rel = path.relative(norm(baseDir), norm(targetPath));
+  return Boolean(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
 const COMMAND_RUNTIMES = { node: 'node', python: 'python', python3: 'python', sh: 'sh', pwsh: 'pwsh' };
 // Strict allowlist of value-less pre-script flags per runtime.
 // Node flags match NODE_BOOLEAN_FLAGS in tools/lib/verifier-runner.mjs.
@@ -430,12 +455,33 @@ const TOOL_HANDLERS = {
     if (!repo.ok) return { payload: repo, isError: true };
     const denied = readOnlyDenial(repo.repoDir, 'sp_verify_run');
     if (denied) return denied;
+    let resolvedOutPath = null;
+    if (args.out_path) {
+      resolvedOutPath = resolveInRepo(repo.repoDir, args.out_path);
+      if (!isPathInsideDir(resolvedOutPath, repo.repoDir)) {
+        return {
+          payload: {
+            ok: false,
+            verdict: 'BLOCKED',
+            code: 'E15',
+            tool: 'sp_verify_run',
+            error: `E15: out_path must remain inside repository directory (${repo.repoDir}): ${args.out_path}`,
+          },
+          isError: true,
+        };
+      }
+      const outDenied = readOnlyDenial(path.dirname(resolvedOutPath), 'sp_verify_run');
+      if (outDenied) return outDenied;
+    }
     let contract = null;
     const defaultContract = defaultContractPath(repo.repoDir);
     if (args.contract_path || fs.existsSync(defaultContract)) {
-      const loaded = loadJsonStrict(args.contract_path ? resolveInRepo(repo.repoDir, args.contract_path) : defaultContract, 'Contract file');
+      const contractFile = args.contract_path ? resolveInRepo(repo.repoDir, args.contract_path) : defaultContract;
+      const loaded = loadJsonStrict(contractFile, 'Contract file');
       if (!loaded.ok) return { payload: loaded, isError: true };
       contract = loaded.data;
+      const contractDenied = denyReadOnlyContract(contract, 'sp_verify_run', contractFile);
+      if (contractDenied) return contractDenied;
     }
     let featureMap = null;
     let featureMapPath = null;
@@ -461,7 +507,7 @@ const TOOL_HANDLERS = {
       featureMap,
       featureMapPath,
       repoDir: repo.repoDir,
-      outPath: args.out_path ? resolveInRepo(repo.repoDir, args.out_path) : null,
+      outPath: resolvedOutPath,
       actor: args.actor || 'verifier-runner',
       scenario: args.feature_id || null,
     });
