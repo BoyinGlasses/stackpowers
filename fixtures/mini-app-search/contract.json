@@ -1,0 +1,41 @@
+{
+  "id": "mini-app-search",
+  "revision": 1,
+  "intent": "Implement scoped tenant-isolated search bar with empty-query handling and stale-response ordering",
+  "goal": "Return matching records for the caller tenant, return [] for empty queries, and prevent slower stale responses from overwriting newer search results",
+  "non_goals": [
+    "No external search cluster or database",
+    "No authentication rewrite outside tenant filter"
+  ],
+  "invariants": [
+    "Tenant ACL boundary strictly filters records by caller tenant",
+    "Empty or whitespace-only queries return zero rows",
+    "Out-of-order stale responses never overwrite newer client state"
+  ],
+  "acceptance": [
+    "Seeded query returns only matching records for caller tenant",
+    "Cross-tenant query returns zero foreign records",
+    "Empty query returns [] with HTTP 200",
+    "Delayed earlier request arriving after newer request leaves latest results displayed"
+  ],
+  "authority": {
+    "allow_write": true,
+    "allow_merge": false,
+    "allow_deploy": false,
+    "owner": "fixture-worker"
+  },
+  "scope": {
+    "allowed_paths": ["server.mjs", "client.mjs"],
+    "denied_paths": ["verify.mjs"],
+    "forbidden_writes": false
+  },
+  "verification": {
+    "strategy": "real-product",
+    "driver": "node verify.mjs --mode fixed --json",
+    "independent_required": false
+  },
+  "endpoint": "implement-and-verify",
+  "budget": {
+    "max_retries": 2
+  }
+}
