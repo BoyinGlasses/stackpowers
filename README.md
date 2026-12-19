@@ -134,7 +134,7 @@ Stackpowers pairs 9 progressive-disclosure skills with 28 playbooks (`playbooks/
 | Verification, gates, and perf | `verify`, `evidence`, `gate`, `scope`, `perf` | Polyglot 5-phase drivers (`--runtime`, `--doctor`, `--cleanup`), route-aware `fault-probe`, `check-drift`, `statechart-check`, 14-field receipts, `<1,500 LOC` `diff-core` scope/gate checks, 7-gate `sp perf vet`. |
 | Context, budget, and gardening | `checkpoint`, `context`, `budget`, `garden` | 10-field checkpoints, bounded worker briefs, `context recall --git` (`[record]`/`[inference]`/`[unrecorded]`), `T0`–`T4` budget routing, read-only `sp garden audit` contagion & fault-cluster queues. |
 | Orchestration, shipping, and worker control | `task`, `graph`, `integration`, `ketchup`, `swarm` | Acyclic 10-state DAGs, Andon `sp graph hold`, `decisions.tsv` side-effect liveness, `<100-word` `sp ketchup` One-Way Door briefs, live `gh` PR probing (`--pr`) + Smart Rebase (`--smart-rebase`), and [cross-harness workers](playbooks/cross-harness-swarm.md). |
-| Evaluations and prose ablation | `eval` | `E01` to `E32` deterministic control suite (`list`, `run`), guardrail baseline comparison (`baseline`), and 3-arm `/no-prose` ablation (`ablate-prose`). |
+| Evaluations and prose ablation | `eval` | `E01` to `E33` deterministic control suite (`list`, `run`), guardrail baseline comparison (`baseline`), and 3-arm `/no-prose` ablation (`ablate-prose`). |
 
 ## Host support
 

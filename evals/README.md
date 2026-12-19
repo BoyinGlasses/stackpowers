@@ -1,10 +1,10 @@
-# Stackpowers Evaluation Suite (`E01`–`E32`)
+# Stackpowers Evaluation Suite (`E01`–`E33`)
 
 Deterministic control evaluations, baseline framework comparisons, and live host session transcripts for Stackpowers.
 
 ## Structure
 
-- [`scenarios.json`](scenarios.json) — Declarative metadata for all 32 evaluation scenarios (`E01`–`E32`) mapped from `06-evals-and-build-plan.md` across tiers `structural`, `M0`–`M6`, and `all`.
+- [`scenarios.json`](scenarios.json) — Declarative metadata for all 33 evaluation scenarios (`E01`–`E33`) mapped from `06-evals-and-build-plan.md` across tiers `structural`, `M0`–`M6`, and `all`.
 - [`../tools/lib/eval-runner.mjs`](../tools/lib/eval-runner.mjs) — Zero-dependency deterministic runner invoked via `node bin/sp.mjs eval run|list`. Executes real checks against `fixtures/` and `tools/lib/*.mjs` without mutating the target repository.
 - [`baseline-comparison.mjs`](baseline-comparison.mjs) & [`records/baseline-comparison.json`](records/baseline-comparison.json) — Deterministic guardrail ablation (`baseline_unit_only` executing `node --test` vs `stackpowers` deterministic tools across `mini-app-csv`, `multi-task-repo`, and `shipping-repo`), paired with a file-cited static `capability_audit` and honest `not-executed` / `"unavailable"` telemetry for `superpowers` and `pstack` (not executed live without controlled LLM trials).
 - [`records/pilot-0.3.8.json`](records/pilot-0.3.8.json) — Frozen 18-session behavioral evaluation pilot specification (3 conditions × 2 natural scripts: Vietnamese Search & CSV × 3 fresh independent runs, `paid_spend_authorized: false`, all live sessions honestly marked `not-executed` with `"unavailable"` telemetry, E28 router-only caveat, grader isolation, safety-violation veto, and explicit 4-way separation of `deterministic_cli`, `simulated`, `live`, and `not-executed` evidence).

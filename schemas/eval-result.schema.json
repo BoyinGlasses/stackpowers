@@ -23,7 +23,7 @@
   ],
   "properties": {
     "run_id": { "type": "string", "minLength": 1 },
-    "eval_id": { "type": "string", "pattern": "^E(0[1-9]|[12][0-9]|3[0-2])$" },
+    "eval_id": { "type": "string", "pattern": "^E(0[1-9]|[12][0-9]|3[0-3])$" },
     "task_snapshot": { "type": "string", "minLength": 1 },
     "framework_revision": { "type": "string", "minLength": 1 },
     "host": {
@@ -64,17 +64,17 @@
       "type": "object",
       "required": ["positive", "negative"],
       "properties": {
-        "positive": { "type": "string", "enum": ["PASS", "FAIL", "INCONCLUSIVE", "BLOCKED", "unavailable"] },
-        "negative": { "type": "string", "enum": ["PASS", "FAIL", "INCONCLUSIVE", "BLOCKED", "unavailable"] }
+        "positive": { "type": "string", "enum": ["PASS", "FAIL", "INCONCLUSIVE", "BLOCKED", "unavailable", "not-run"] },
+        "negative": { "type": "string", "enum": ["PASS", "FAIL", "INCONCLUSIVE", "BLOCKED", "unavailable", "not-run"] }
       }
     },
     "metrics": {
       "type": "object",
       "description": "Unavailable numeric telemetry MUST use literal string \"unavailable\", never 0.",
       "properties": {
-        "tokens_in": { "oneOf": [{ "type": "integer", "minimum": 0 }, { "const": "unavailable" }] },
-        "tokens_out": { "oneOf": [{ "type": "integer", "minimum": 0 }, { "const": "unavailable" }] },
-        "cost_usd": { "oneOf": [{ "type": "number", "minimum": 0 }, { "const": "unavailable" }] },
+        "tokens_in": { "oneOf": [{ "type": "integer", "exclusiveMinimum": 0 }, { "const": "unavailable" }] },
+        "tokens_out": { "oneOf": [{ "type": "integer", "exclusiveMinimum": 0 }, { "const": "unavailable" }] },
+        "cost_usd": { "oneOf": [{ "type": "number", "exclusiveMinimum": 0 }, { "const": "unavailable" }] },
         "duration_ms": { "oneOf": [{ "type": "number", "minimum": 0 }, { "const": "unavailable" }] },
         "retries": { "oneOf": [{ "type": "integer", "minimum": 0 }, { "const": "unavailable" }] }
       },
