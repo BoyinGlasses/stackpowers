@@ -2,6 +2,37 @@
 
 All notable changes to Stackpowers are documented in this file.
 
+## [0.4.0] - 2026-12-19
+
+Trust core hardening, multi-surface verification with content-addressed evidence blobs, universal host layer with 9-tool MCP parity, polyglot init and schema migration checks, live-host honesty reset, and 6-runner CI matrix with slimmed npm packaging.
+
+### Trust core and anti-tamper (`E33`)
+
+- Added `revision_history`, `allow_sensitive_paths`, and `base_sha` support to `schemas/contract.schema.json` with chained `prior_hash` (`sha256:<hex>`) tracking in `tools/lib/contract-init.mjs`.
+- Enforced `E33` contract anti-tamper checks before `E15`/`E09` and default secret-path denial after `E09` in `hooks/gate-hook.mjs`, closing cross-cwd, backslash-escape, directory-wide `.stackpowers`, destructive `git` (`clean`, `apply`, `reset --hard`, `find -delete`), inline script (`cpSync`, `reviseContract`, `r+`, `rmtree`, `bun`/`deno`), self-approval (`SELF_APPROVER_RE`), bare-basename, `git show <ref>:`, and sensitive filename (`id_ed25519*`, `id_ecdsa*`, `id_dsa*`, `*.p12`, `*.pfx`, `.npmrc`, `.netrc`, `.env.example.prod`) bypasses (`tests/m-v040-anti-tamper.test.mjs`).
+- Added scenario `E33` in `evals/scenarios.json` and `tools/lib/eval-runner.mjs`, synced `E01`–`E33` counts and schemas (`schemas/eval-result.schema.json`: `'not-run'` control enum and `exclusiveMinimum: 0` on `tokens_in`/`tokens_out`/`cost_usd`).
+
+### Multi-surface verification and content-addressed evidence blobs
+
+- Added `tools/lib/blob-store.mjs` with SHA-256 content-addressed storage, symlink rejection (`lstatSync`), content verification on reuse, and exclusive `0o600` temp writes, plus ReDoS bounding (`includes('://')` and `{1,20}` scheme limit) and empty-user URI redaction in `tools/lib/store-lock.mjs` (`tests/m-v040-blob-store.test.mjs`).
+- Extended `schemas/evidence-receipt.schema.json` and `tools/lib/verifier-runner.mjs` with `surface_id`, `task_id`, `gate_change_approved_by`, `verifier.path`, `blob_path`, `blob_sha256`, and `failure_excerpt`; added `verify run --surface` and multi-surface `gate evaluate --receipts` with symlink rejection and sanitized JSON parse errors in `tools/lib/gate.mjs` (`tests/m-v040-multi-surface.test.mjs`).
+
+### 9-tool MCP parity and managed `pre-push` git hooks
+
+- Expanded `tools/lib/mcp-server.mjs` to 9 tools with annotations, `surface`/`receipts` wiring, `sp_checkpoint_save` (`E15`), `sp_checkpoint_reconcile`, and `sp_ketchup`, plus symlink rejection, sanitized JSON errors, `isPathInsideDir` path confinement in `sp_gate_evaluate`, and conflicting surface-argument rejection (`tests/m-v040-mcp-parity.test.mjs`).
+- Added `tools/lib/git-hooks.mjs` with POSIX single-quoted CLI escaping, pinned embedded CLI path (no `STACKPOWERS_CLI` env override), no Windows `shell: true`, `lstatSync` symlink refusal, and multi-surface `--receipts` support (`tests/m-v040-git-hooks.test.mjs`).
+
+### Polyglot init, schema migration checks, CLI polish, and live-host honesty
+
+- Added `tools/lib/init-detect.mjs`, `tools/lib/migrate.mjs` (deriving known keys and required fields directly from `schemas/*.schema.json`), `sp init --detect`, `sp init --git-hooks`, `--force`, and `sp migrate --check` (`tests/m-v040-polyglot-init.test.mjs`).
+- Fixed CLI `--flag=false`, `--help --json`, `garden audit --since`, `--repo`-relative `gate` paths, and `exitCode: 2` error handling; updated `COMMAND_EXAMPLES` and 29 playbook/integration docs from `node bin/sp.mjs` to `sp`; synced `docs/cli-reference.md` (22 command groups) and `README.md` (170 capability entries).
+- Purged stale coached live-host transcripts under `evals/transcripts/` and reset `evals/transcripts/summary.json`, stripped coached hints in `tools/lib/live-host-runner.mjs` (`negative: 'not-run'`), and relabeled `README.md`, `adapters/MATRIX.md`, `adapters/{agy,codex,cursor}/README.md`, `docs/host-compatibility.md`, `evals/README.md`, and `UPSTREAM.md` to `manifest-and-hook-validated` / `unverified-live` (`tests/m-v040-live-host-honesty.test.mjs`).
+
+### 6-runner CI matrix, security docs, and slimmed packaging
+
+- Added `tools/run-ci-tests.mjs` (Node 20 `--test-name-pattern` fallback + `fileURLToPath` `isMain` guard, registered in `registry/capabilities.json`) and expanded `.github/workflows/ci.yml` to Node `[20, 22]` × `[ubuntu-latest, windows-latest, macos-latest]` plus `pack-smoke` (invoking `npm-cli.js` via `process.execPath` without `shell: true`).
+- Added `SECURITY.md` and `CONTRIBUTING.md`, set `bin/sp.mjs` executable mode (`100755`), restricted `package.json` `"files"` to `"assets/icon.png"` (tarball ~503 KB, `<550 KB` budget), added `homepage`/`bugs`/`author` metadata, and pointed `README.md` banner to raw GitHub URL (`tests/m-v040-ci-packaging.test.mjs`). Rollback target: `v0.3.12`.
+
 ## [0.3.12] - 2026-12-19
 
 Zero-bypass runtime hardening, `sp mcp` security fixes, CLI completeness, and parallel CI split superseding the unreleased `0.3.11` branch before shipping on `main`.

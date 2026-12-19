@@ -5,7 +5,7 @@ Optional integration for reading logs, distributed traces, error events, and run
 ## Availability Detection
 
 1. Check whether real observability sources exist in the environment:
-   - Local logs, trace dumps, or metrics JSON files passed to `node bin/sp.mjs budget report [--metrics <path>] --json` ([`tools/lib/budget.mjs`](../tools/lib/budget.mjs)).
+   - Local logs, trace dumps, or metrics JSON files passed to `sp budget report [--metrics <path>] --json` ([`tools/lib/budget.mjs`](../tools/lib/budget.mjs)).
    - Host-configured APM, log-query, or error-tracking CLI/MCP tools with active authentication.
 2. Confirm that queried traces/metrics match the target revision, environment, and workload before using them as evidence ([Explain the Number](../principles/explain-the-number.md)).
 

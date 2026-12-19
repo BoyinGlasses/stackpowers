@@ -17,7 +17,7 @@
 | **3. Model / Reasoning & Telemetry (`model`)** | `unsupported` / `unverified` | `sp budget route --step-type <tool|semantic> --host cursor --json` exits `2` (`status: "BLOCKED"`, `unsupported: true`, `tier: null`); telemetry stays `"unavailable"`. |
 | **4. Isolation & Git Worktree (`worktree`)** | `unsupported` / `unverified` | Not tested on Cursor. |
 | **5. Checkpoints & Compaction (`checkpoint`)** | `unsupported` / `unverified` | Not tested on Cursor. |
-| **6. Runtime Verification (`verification`)** | `unsupported` / `unverified` | Cursor host verification unavailable; select a live-tested host (`agy`, `codex`) or manifest-and-hook-validated `claude` (with valid credentials). |
+| **6. Runtime Verification (`verification`)** | `unsupported` / `unverified` | Cursor host verification unavailable; select a manifest-and-hook-validated host (`claude`, `agy`, `codex`) with valid credentials. |
 | **7. CI / PR Authorization (`ci`)** | `unsupported` / `unverified` | Not tested on Cursor. |
 | **8. Events / Wakeups (`wakeup`)** | `unsupported` / `unverified` | `background_wake_daemon: false`; unattended execution unsupported. |
 

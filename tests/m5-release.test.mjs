@@ -140,7 +140,7 @@ test('tools/package-release.mjs passes syntax check and --help exits 0', () => {
   assert.match(helpJson.json?.usage || '', /--out/);
 });
 
-test('Positive release packaging with spaced --out path and --verify-hosts passes sp validate, strict host validators, SHA256SUMS, and manifest honesty', (t) => {
+test('Positive release packaging with spaced --out path and --verify-hosts passes sp validate, strict host validators, SHA256SUMS, and manifest honesty', { skip: process.env.SP_CI_SKIP_HOST_BIN === '1' }, (t) => {
   const baseTmp = makeTempDir(t, 'sp-m5-release ');
   const outDir = path.join(baseTmp, 'release out');
 
@@ -348,7 +348,7 @@ test('E23: the on-disk manifest is portable and never claims a live session', (t
   }
 });
 
-test('release archives pin an exact checkout, survive extraction and checksum all download assets', (t) => {
+test('release archives pin an exact checkout, survive extraction and checksum all download assets', { skip: process.env.SP_CI_SKIP_HOST_BIN === '1' }, (t) => {
   assert.ok(fs.existsSync(path.join(REPO_ROOT, 'tools', 'archive-release.mjs')), 'missing exact-SHA archive command');
   const tmp = makeTempDir(t, 'sp-m5-archive ');
   const root = path.join(tmp, 'fixture');

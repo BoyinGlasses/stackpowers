@@ -1,4 +1,4 @@
-![Stackpowers: Verification-first engineering for coding agents](assets/banner.png)
+![Stackpowers: Verification-first engineering for coding agents](https://raw.githubusercontent.com/BoyinGlasses/stackpowers/main/assets/banner.png)
 
 # Stackpowers
 
@@ -110,7 +110,7 @@ Five rules stay active across skills and CLI gates:
 
 ### Core skills (9)
 
-Stackpowers pairs 9 progressive-disclosure skills with 28 playbooks (`playbooks/`), 20 engineering principles plus `policies.md` (`principles/`), 9 review lenses (`lenses/`), and 7 logical roles (`roles/`), indexed across 165 entries in the full `registry/capabilities.json`. Every `SKILL.md` keeps YAML frontmatter limited to `name` and `description` for cross-host compatibility.
+Stackpowers pairs 9 progressive-disclosure skills with 28 playbooks (`playbooks/`), 20 engineering principles plus `policies.md` (`principles/`), 9 review lenses (`lenses/`), and 7 logical roles (`roles/`), indexed across 170 entries in the full `registry/capabilities.json`. Every `SKILL.md` keeps YAML frontmatter limited to `name` and `description` for cross-host compatibility.
 
 | Skill | Responsibility |
 |---|---|
@@ -126,7 +126,7 @@ Stackpowers pairs 9 progressive-disclosure skills with 28 playbooks (`playbooks/
 
 ### Deterministic CLI (`bin/sp.mjs`)
 
-[bin/sp.mjs](bin/sp.mjs) exposes 21 command groups with uniform exit codes (`0` pass/valid, `1` fail/drift/rejected, `2` blocked/inconclusive/usage error), non-mutating `--dry-run`, layered `--help` examples, and `--json` output. See [docs/cli-reference.md](docs/cli-reference.md) for command groups and JSON schemas. Use `node bin/sp.mjs --help` for flags.
+[bin/sp.mjs](bin/sp.mjs) exposes 22 command groups with uniform exit codes (`0` pass/valid, `1` fail/drift/rejected, `2` blocked/inconclusive/usage error), non-mutating `--dry-run`, layered `--help` examples, and `--json` output. See [docs/cli-reference.md](docs/cli-reference.md) for command groups and JSON schemas. Use `node bin/sp.mjs --help` for flags.
 
 | Group | Commands | What it checks or produces |
 |---|---|---|
@@ -134,7 +134,7 @@ Stackpowers pairs 9 progressive-disclosure skills with 28 playbooks (`playbooks/
 | Verification, gates, and perf | `verify`, `evidence`, `gate`, `scope`, `perf` | Polyglot 5-phase drivers (`--runtime`, `--doctor`, `--cleanup`), route-aware `fault-probe`, `check-drift`, `statechart-check`, 14-field receipts, `<1,500 LOC` `diff-core` scope/gate checks, 7-gate `sp perf vet`. |
 | Context, budget, and gardening | `checkpoint`, `context`, `budget`, `garden` | 10-field checkpoints, bounded worker briefs, `context recall --git` (`[record]`/`[inference]`/`[unrecorded]`), `T0`–`T4` budget routing, read-only `sp garden audit` contagion & fault-cluster queues. |
 | Orchestration, shipping, and worker control | `task`, `graph`, `integration`, `ketchup`, `swarm` | Acyclic 10-state DAGs, Andon `sp graph hold`, `decisions.tsv` side-effect liveness, `<100-word` `sp ketchup` One-Way Door briefs, live `gh` PR probing (`--pr`) + Smart Rebase (`--smart-rebase`), and [cross-harness workers](playbooks/cross-harness-swarm.md). |
-| Evaluations and prose ablation | `eval` | `E01` to `E32` deterministic control suite (`list`, `run`), guardrail baseline comparison (`baseline`), and 3-arm `/no-prose` ablation (`ablate-prose`). |
+| Evaluations and prose ablation | `eval` | `E01` to `E33` deterministic control suite (`list`, `run`), guardrail baseline comparison (`baseline`), and 3-arm `/no-prose` ablation (`ablate-prose`). |
 
 ## Host support
 
@@ -143,16 +143,16 @@ The table below describes **historical host coverage**, not a live run of the cu
 | Host | Status | Packaging files | Verified notes | Guide |
 |---|---|---|---|---|
 | Claude Code (`claude`) | `manifest-and-hook-validated` (`2.1.325`) | `.claude-plugin/{plugin,marketplace}.json`, `hooks/hooks.json`, `hooks/session-start.mjs` | `claude plugin validate --profile directory --strict --json .` exits `0` (`0` errors, `0` warnings) and `hooks/session-start.mjs` emits `hookSpecificOutput`-only payload. Live LLM session in `evals/transcripts/claude-session.json` recorded `verdict: "BLOCKED"` due to `401 authentication_failed` (`BLOCKED != PASS`), awaiting an authenticated isolated rerun. | `adapters/claude/README.md` |
-| Antigravity (`agy`) | `live-tested` (`1.5.24`) | `plugin.json`, `hooks.json`, `rules/stackpowers.md`, `hooks/session-start.mjs` | `agy plugin validate --json .` exits `0` (`0` errors). Co-hosted Claude `hooks/hooks.json` produces 1 warning at repo root under `--strict`; the `hosts/agy` release bundle excludes it and passes `--strict` with `0` warnings. | `adapters/agy/README.md` |
-| Codex CLI (`codex`) | `live-tested` (`0.172.0`) | `.codex-plugin/plugin.json`, `.agents/plugins/marketplace.json` | A previous `codex exec` session ran; `"hooks": "./hooks/codex-hooks.json"` selects local PreToolUse/Stop gates (fixture-tested, not live-verified for this release). `multi_agent` is deprecated and `codex plugin list` timed out locally (`>60s`). | `adapters/codex/README.md` |
-| OpenCode (`opencode`) | `unverified-live` | `package.json`, `index.js`, `.opencode/plugins/stackpowers.js` | Dual V1/V2 ESM exports pass local Node unit tests. `opencode-cli.exe` is absent in the test environment; semantic routing returns exit `2` (`BLOCKED`). | `adapters/opencode/README.md` |
+| Antigravity (`agy`) | `manifest-and-hook-validated` (`1.5.24`, `unverified-live`) | `plugin.json`, `hooks.json`, `rules/stackpowers.md`, `hooks/session-start.mjs` | `agy plugin validate --json .` exits `0` (`0` errors). Co-hosted Claude `hooks/hooks.json` produces 1 warning at repo root under `--strict`; the `hosts/agy` release bundle excludes it and passes `--strict` with `0` warnings. Prior `481c5a6` transcript was purged pending a fresh isolated live session. | `adapters/agy/README.md` |
+| Codex CLI (`codex`) | `manifest-and-hook-validated` (`0.172.0`, `unverified-live`) | `.codex-plugin/plugin.json`, `.agents/plugins/marketplace.json` | `"hooks": "./hooks/codex-hooks.json"` selects local PreToolUse/Stop gates (fixture-tested). Prior `481c5a6` transcript was purged pending a fresh isolated live session. `multi_agent` is deprecated and `codex plugin list` timed out locally (`>60s`). | `adapters/codex/README.md` |
+| OpenCode (`opencode`) | `unverified-live` | `package.json`, `index.js`, `.opencode/plugins/stackpowers.js` | Dual V1/V2 ESM exports pass local Node unit tests; CLI binary presence is probed dynamically via `sp doctor`; semantic routing returns exit `2` (`BLOCKED`) until live OpenCode transcripts exist. | `adapters/opencode/README.md` |
 | Cursor (`cursor`) | `unverified-live` (`static-packaged`; live CLI `unsupported`) | `.cursor-plugin/plugin.json`, `.cursor/rules/stackpowers.mdc` | `hosts/cursor` stages static plugin & `.mdc` rule; `route-preflight` reports `unsupported` and `budget route` exits `2` (`BLOCKED`) until live Cursor transcripts exist. | `adapters/cursor/README.md` |
 
-Full 8-area capability breakdown, verification scope limits (including offline orchestration/forge boundaries and the `481c5a6` live transcript snapshot caveat), and fallback rules: [adapters/MATRIX.md](adapters/MATRIX.md) and [docs/host-compatibility.md](docs/host-compatibility.md).
+Full 8-area capability breakdown, verification scope limits (including offline orchestration/forge boundaries and purged stale `481c5a6` transcripts), and fallback rules: [adapters/MATRIX.md](adapters/MATRIX.md) and [docs/host-compatibility.md](docs/host-compatibility.md).
 
 ## Verification, evals, and releases
 
-Run the full test suite (unit + E2E + Tier 5 adversarial), targeted test suites, strict manifest validator, and 32-scenario eval suite locally:
+Run the full test suite (unit + E2E + Tier 5 adversarial), targeted test suites, strict manifest validator, and 33-scenario eval suite locally:
 
 ```bash
 npm test              # runs all suites: unit + E2E + Tier 5 adversarial

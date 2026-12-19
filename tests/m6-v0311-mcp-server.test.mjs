@@ -194,10 +194,10 @@ test('CLI: sp mcp --list-tools [--json], --help, and unknown subcommand exit cle
   const parsed = JSON.parse(listJson.stdout);
   assert.equal(parsed.ok, true);
   assert.equal(parsed.server, 'stackpowers');
-  assert.equal(parsed.count, 6);
+  assert.equal(parsed.count, 9);
   assert.deepEqual(
     parsed.tools.map((t) => t.name),
-    ['sp_init', 'sp_doctor', 'sp_contract_status', 'sp_verify_run', 'sp_scope_review', 'sp_gate_evaluate'],
+    ['sp_init', 'sp_doctor', 'sp_contract_status', 'sp_verify_run', 'sp_scope_review', 'sp_gate_evaluate', 'sp_checkpoint_save', 'sp_checkpoint_reconcile', 'sp_ketchup'],
   );
 
   const listHuman = spawnSync(process.execPath, [SP_CLI, 'mcp', '--list-tools'], {
@@ -206,7 +206,7 @@ test('CLI: sp mcp --list-tools [--json], --help, and unknown subcommand exit cle
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   assert.equal(listHuman.status, 0, listHuman.stderr);
-  assert.match(listHuman.stdout, /mcp tools \(6\):/);
+  assert.match(listHuman.stdout, /mcp tools \(9\):/);
   assert.match(listHuman.stdout, /sp_gate_evaluate/);
 
   const helpRes = spawnSync(process.execPath, [SP_CLI, 'mcp', '--help', '--json'], {
@@ -250,7 +250,7 @@ test('E2E stdio (newline-delimited): initialize, tools/list, all 6 T0 tools, and
   client.sendNdjson({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
   const listRes = await client.readNdjson();
   assert.equal(listRes.id, 3);
-  assert.equal(listRes.result.tools.length, 6);
+  assert.equal(listRes.result.tools.length, 9);
   for (const tool of listRes.result.tools) {
     assert.equal(tool.inputSchema.type, 'object');
   }
@@ -404,7 +404,7 @@ test('E2E stdio (Content-Length framed): chunked frames, UTF-8 byte lengths, err
   client.sendFramed({ jsonrpc: '2.0', id: 'cl-2', method: 'tools/list' });
   const listRes = await client.readFramed();
   assert.equal(listRes.id, 'cl-2');
-  assert.equal(listRes.result.tools.length, 6);
+  assert.equal(listRes.result.tools.length, 9);
 
   client.sendFramed({ jsonrpc: '2.0', id: 'cl-3', method: 'tools/call', params: { name: 'sp_contract_status', arguments: {} } });
   const statusRes = await client.readFramed();
@@ -430,7 +430,7 @@ test('E2E stdio (Content-Length framed): chunked frames, UTF-8 byte lengths, err
 });
 
 test('Unit exports: MCP_TOOLS, handleMcpRequest, and startMcpServer work in-process with PassThrough streams', async (t) => {
-  assert.equal(MCP_TOOLS.length, 6);
+  assert.equal(MCP_TOOLS.length, 9);
   const badReq = await handleMcpRequest({ jsonrpc: '1.0', id: 1, method: 'ping' });
   assert.equal(badReq.error.code, -32600);
   const notif = await handleMcpRequest({ jsonrpc: '2.0', method: 'notifications/initialized' });

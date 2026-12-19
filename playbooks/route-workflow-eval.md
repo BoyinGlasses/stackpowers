@@ -16,11 +16,11 @@ Route skill evaluation, agent/model benchmarking, baseline comparison, and workf
 ## Conditional Steps
 1. **Verify route & host telemetry capabilities (`sp route-preflight`):** Confirm `workflow-eval` classification, trigger-overlap cleanliness (`E22`), and available host instrumentation (`E10`):
    ```bash
-   node bin/sp.mjs route-preflight --prompt "<request>" --json
+   sp route-preflight --prompt "<request>" --json
    ```
 2. **Validate bundle & skill registration (`sp validate --strict`):** Ensure all skills, frontmatter keys (`name`, `description`), markdown links (`E23`), and `registry/capabilities.json` entries pass before benchmarking:
    ```bash
-   node bin/sp.mjs validate --strict --json
+   sp validate --strict --json
    ```
 3. **Execute matched benchmark & baseline comparison (`evaluate-workflow.md`):** Follow [Evaluate Workflow](evaluate-workflow.md) using `sp eval list --json`, `sp eval baseline --json`, and `sp eval run --tier <all|structural|M0..M6> --json` (see `evals/README.md` for `E01`–`E32` catalog details).
 4. **Apply improvement method (`improve-workflow`):** Invoke [improve-workflow](../skills/improve-workflow/SKILL.md) to select the matching capability (`correct`, `automate`, `write-skill`, `evaluate-skill`, `evaluate-agents`, `optimize-workflow`, `reflect`, or `hillclimb`) and validate any proposed change against historical faults and positive/negative controls (`E14`).

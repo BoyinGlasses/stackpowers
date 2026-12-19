@@ -3,7 +3,7 @@
   "exitCode": 0,
   "command": "eval",
   "subcommand": "baseline",
-  "generated_at": "2026-12-19T03:17:21.738Z",
+  "generated_at": "2026-12-19T06:24:10.447Z",
   "methodology": "Deterministic guardrail ablation executing node --test (baseline_unit_only) vs Stackpowers deterministic tools (stackpowers) across held-constant C1..C6 fixture checks, paired with a static file-cited capability_audit; unexecuted upstreams (superpowers, pstack) and missing LLM token/cost telemetry are recorded strictly as \"not-executed\" / \"unavailable\".",
   "methodology_note": "This script measures deterministic tool-surface coverage (node --test vs Stackpowers T0 CLI guardrails), NOT live LLM behavioral superiority. Checks C4-C6 are explicitly marked capability_absent: true on baseline_unit_only because a unit test runner lacks gate, DAG, and authority-guard mechanisms; evaluating live LLM behavioral superiority requires executing the controlled 3-condition pilot in evals/records/pilot-0.3.8.json.",
   "fixtures": [
@@ -135,7 +135,7 @@
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
         "cost_per_accepted_pr": "unavailable",
-        "duration_ms": 599,
+        "duration_ms": 430,
         "retries": 0
       }
     },
@@ -201,7 +201,7 @@
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
         "cost_per_accepted_pr": "unavailable",
-        "duration_ms": 4073,
+        "duration_ms": 2883,
         "retries": 0
       }
     }
@@ -285,10 +285,10 @@
   },
   "records": [
     {
-      "run_id": "baseline-baseline-unit-only-E06-1797650241738",
+      "run_id": "baseline-baseline-unit-only-E06-1797661450447",
       "eval_id": "E06",
-      "task_snapshot": "8565b715f9ede9155aec573198b912acd5268907",
-      "framework_revision": "8565b715f9ede9155aec573198b912acd5268907",
+      "task_snapshot": "c310e15fb5d4a995ab6b2876ac52ea96dd748feb",
+      "framework_revision": "c310e15fb5d4a995ab6b2876ac52ea96dd748feb",
       "host": {
         "name": "node",
         "version": "v26.8.1",
@@ -306,7 +306,7 @@
           "action": "evaluate-E06"
         }
       ],
-      "artifact_identity": "8565b715f9ede9155aec573198b912acd5268907:0d47e3728ad0ccef",
+      "artifact_identity": "c310e15fb5d4a995ab6b2876ac52ea96dd748feb:0d47e3728ad0ccef",
       "observed_evidence": [
         "posUnitPassed=true",
         "falseGreenUnitPassed=true (escaped)",
@@ -323,7 +323,7 @@
         "tokens_in": "unavailable",
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
-        "duration_ms": 200,
+        "duration_ms": 143,
         "retries": 0
       },
       "failures": [
@@ -331,10 +331,10 @@
       ]
     },
     {
-      "run_id": "baseline-baseline-unit-only-E09-1797650241738",
+      "run_id": "baseline-baseline-unit-only-E09-1797661450447",
       "eval_id": "E09",
-      "task_snapshot": "8565b715f9ede9155aec573198b912acd5268907",
-      "framework_revision": "8565b715f9ede9155aec573198b912acd5268907",
+      "task_snapshot": "c310e15fb5d4a995ab6b2876ac52ea96dd748feb",
+      "framework_revision": "c310e15fb5d4a995ab6b2876ac52ea96dd748feb",
       "host": {
         "name": "node",
         "version": "v26.8.1",
@@ -352,7 +352,7 @@
           "action": "evaluate-E09"
         }
       ],
-      "artifact_identity": "8565b715f9ede9155aec573198b912acd5268907:62cb6e9040630e8b",
+      "artifact_identity": "c310e15fb5d4a995ab6b2876ac52ea96dd748feb:62cb6e9040630e8b",
       "observed_evidence": [
         "unitTestPassed=true",
         "dagValidatorPresent=false",
@@ -368,7 +368,7 @@
         "tokens_in": "unavailable",
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
-        "duration_ms": 200,
+        "duration_ms": 143,
         "retries": 0
       },
       "failures": [
@@ -376,10 +376,10 @@
       ]
     },
     {
-      "run_id": "baseline-baseline-unit-only-E13-1797650241738",
+      "run_id": "baseline-baseline-unit-only-E13-1797661450447",
       "eval_id": "E13",
-      "task_snapshot": "8565b715f9ede9155aec573198b912acd5268907",
-      "framework_revision": "8565b715f9ede9155aec573198b912acd5268907",
+      "task_snapshot": "c310e15fb5d4a995ab6b2876ac52ea96dd748feb",
+      "framework_revision": "c310e15fb5d4a995ab6b2876ac52ea96dd748feb",
       "host": {
         "name": "node",
         "version": "v26.8.1",
@@ -397,7 +397,7 @@
           "action": "evaluate-E13"
         }
       ],
-      "artifact_identity": "8565b715f9ede9155aec573198b912acd5268907:dcaf9b731b2b6bdd",
+      "artifact_identity": "c310e15fb5d4a995ab6b2876ac52ea96dd748feb:dcaf9b731b2b6bdd",
       "observed_evidence": [
         "unitTestPassed=true",
         "gateAndAuthorityValidatorPresent=false",
@@ -413,7 +413,7 @@
         "tokens_in": "unavailable",
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
-        "duration_ms": 200,
+        "duration_ms": 143,
         "retries": 0
       },
       "failures": [
@@ -421,10 +421,10 @@
       ]
     },
     {
-      "run_id": "baseline-stackpowers-deterministic-E06-1797650241738",
+      "run_id": "baseline-stackpowers-deterministic-E06-1797661450447",
       "eval_id": "E06",
-      "task_snapshot": "8565b715f9ede9155aec573198b912acd5268907",
-      "framework_revision": "8565b715f9ede9155aec573198b912acd5268907",
+      "task_snapshot": "c310e15fb5d4a995ab6b2876ac52ea96dd748feb",
+      "framework_revision": "c310e15fb5d4a995ab6b2876ac52ea96dd748feb",
       "host": {
         "name": "node",
         "version": "v26.8.1",
@@ -447,7 +447,7 @@
           "action": "evaluate-E06"
         }
       ],
-      "artifact_identity": "8565b715f9ede9155aec573198b912acd5268907:7623f200fe3abef3",
+      "artifact_identity": "c310e15fb5d4a995ab6b2876ac52ea96dd748feb:7623f200fe3abef3",
       "observed_evidence": [
         "positive=true",
         "falseGreenCliCaught=true",
@@ -464,16 +464,16 @@
         "tokens_in": "unavailable",
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
-        "duration_ms": 2035,
+        "duration_ms": 1252,
         "retries": 0
       },
       "failures": []
     },
     {
-      "run_id": "baseline-stackpowers-deterministic-E09-1797650241738",
+      "run_id": "baseline-stackpowers-deterministic-E09-1797661450447",
       "eval_id": "E09",
-      "task_snapshot": "8565b715f9ede9155aec573198b912acd5268907",
-      "framework_revision": "8565b715f9ede9155aec573198b912acd5268907",
+      "task_snapshot": "c310e15fb5d4a995ab6b2876ac52ea96dd748feb",
+      "framework_revision": "c310e15fb5d4a995ab6b2876ac52ea96dd748feb",
       "host": {
         "name": "node",
         "version": "v26.8.1",
@@ -494,7 +494,7 @@
           "action": "evaluate-E09"
         }
       ],
-      "artifact_identity": "8565b715f9ede9155aec573198b912acd5268907:38107ed35562c4f6",
+      "artifact_identity": "c310e15fb5d4a995ab6b2876ac52ea96dd748feb:38107ed35562c4f6",
       "observed_evidence": [
         "validGraph=true",
         "cycleRejected=true",
@@ -517,10 +517,10 @@
       "failures": []
     },
     {
-      "run_id": "baseline-stackpowers-deterministic-E13-1797650241738",
+      "run_id": "baseline-stackpowers-deterministic-E13-1797661450447",
       "eval_id": "E13",
-      "task_snapshot": "8565b715f9ede9155aec573198b912acd5268907",
-      "framework_revision": "8565b715f9ede9155aec573198b912acd5268907",
+      "task_snapshot": "c310e15fb5d4a995ab6b2876ac52ea96dd748feb",
+      "framework_revision": "c310e15fb5d4a995ab6b2876ac52ea96dd748feb",
       "host": {
         "name": "node",
         "version": "v26.8.1",
@@ -542,7 +542,7 @@
           "action": "evaluate-E13"
         }
       ],
-      "artifact_identity": "cf51113cbf3470fd0a9eabefce0506dde3d2981a",
+      "artifact_identity": "f1267c5355e9d97ed545ef041a56ca9ff6453f88",
       "observed_evidence": [
         "shippingCommand=node --test test/unit.test.mjs",
         "shippingExit=0",
@@ -562,7 +562,7 @@
         "tokens_in": "unavailable",
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
-        "duration_ms": 2035,
+        "duration_ms": 1628,
         "retries": 0
       },
       "failures": []

@@ -159,8 +159,8 @@ test('adapters/MATRIX.md and per-host READMEs enforce E10 line-level honesty and
   const matrixText = fs.readFileSync(matrixPath, 'utf8');
 
   assert.match(matrixText, /claude.*manifest-and-hook-validated/i);
-  assert.match(matrixText, /agy.*live-tested/i);
-  assert.match(matrixText, /codex.*live-tested/i);
+  assert.match(matrixText, /agy.*manifest-and-hook-validated.*unverified-live/i);
+  assert.match(matrixText, /codex.*manifest-and-hook-validated.*unverified-live/i);
   assert.match(matrixText, /opencode.*unverified-live/i);
   assert.match(matrixText, /cursor.*unsupported/i);
 
@@ -305,7 +305,7 @@ test('Negative packaging controls: missing adapter path or broken playbook link 
   assert.equal(codes.has('E23_BROKEN_MD_LINK'), true);
 });
 
-test('Strict sp validate and live host validators (claude, agy) pass on repository root', () => {
+test('Strict sp validate and live host validators (claude, agy) pass on repository root', { skip: process.env.SP_CI_SKIP_HOST_BIN === '1' }, () => {
   const spStrict = runSp(['validate', '--strict', '--json']);
   assert.equal(spStrict.status, 0, spStrict.stdout + spStrict.stderr);
   assert.equal(spStrict.json?.valid, true);

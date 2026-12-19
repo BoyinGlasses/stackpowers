@@ -2,18 +2,12 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'codex/**']
   pull_request:
     branches: [main]
 
 permissions:
   contents: read
-
-# Hosted runners do not install proprietary `claude` or `agy` host CLI binaries.
-# Skip only the 12 tests that require live `claude`/`agy` binaries (which remain
-# strictly enforced by `npm test`, `--verify-hosts`, and `archive-release.mjs` on release hosts; E10).
-env:
-  SKIP_HOST_BIN_TESTS: '^(T1-F16-01|T1-F16-02|T2-F16-03|T2-F16-04|T4-09|T4-10|live host validators \(claude & agy\) succeed when binaries exist|P0-5: package-release stages self-contained unified evals and strict-valid single-host bundles|Strict sp validate and live host validators \(claude, agy\) pass on repository root|Strict sp validate and host validators \(claude, agy\) pass after M4\.2 additions|Positive release packaging with spaced --out path and --verify-hosts passes sp validate, strict host validators, SHA256SUMS, and manifest honesty|release archives pin an exact checkout, survive extraction and checksum all download assets)'
 
 jobs:
   unit:
@@ -23,8 +17,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
-        node-version: [22]
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node-version: [20, 22]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -46,8 +40,7 @@ jobs:
           git config --global user.email "ci@stackpowers.local"
 
       - name: Run unit test suite (host-binary-independent)
-        shell: bash
-        run: node --test --test-concurrency=1 --test-skip-pattern="$SKIP_HOST_BIN_TESTS" tests/m*.test.mjs
+        run: node tools/run-ci-tests.mjs --suite unit
 
   e2e:
     name: E2E (${{ matrix.os }}, Node ${{ matrix.node-version }})
@@ -56,8 +49,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
-        node-version: [22]
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node-version: [20, 22]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -75,8 +68,7 @@ jobs:
           git config --global user.email "ci@stackpowers.local"
 
       - name: Run E2E test suite (host-binary-independent)
-        shell: bash
-        run: node --test --test-concurrency=1 --test-skip-pattern="$SKIP_HOST_BIN_TESTS" tests/e2e/*.test.mjs
+        run: node tools/run-ci-tests.mjs --suite e2e
 
   tier5-and-validate:
     name: Tier 5 & Validate (${{ matrix.os }}, Node ${{ matrix.node-version }})
@@ -85,8 +77,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
-        node-version: [22]
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node-version: [20, 22]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -104,13 +96,12 @@ jobs:
           git config --global user.email "ci@stackpowers.local"
 
       - name: Run Tier 5 adversarial test suite (host-binary-independent)
-        shell: bash
-        run: node --test --test-concurrency=1 --test-skip-pattern="$SKIP_HOST_BIN_TESTS" tests/tier5-adversarial.test.mjs
+        run: node tools/run-ci-tests.mjs --suite tier5
 
       - name: Validate plugin manifests strictly
         run: node bin/sp.mjs validate --strict --json
 
-      - name: Run deterministic evaluation suite (E01-E32)
+      - name: Run deterministic evaluation suite (E01-E33)
         run: node bin/sp.mjs eval run --tier all --json
 
       - name: Run guardrail baseline comparison
@@ -121,3 +112,29 @@ jobs:
 
       - name: Stage and strictly validate unified and per-host bundles
         run: node -e "const fs=require('fs'),os=require('os'),path=require('path'),cp=require('child_process');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));const out=fs.mkdtempSync(path.join(os.tmpdir(),'sp-ci-stage-'));try{const p=cp.spawnSync(process.execPath,['tools/package-release.mjs','--out',out,'--version',pkg.version,'--json'],{stdio:'inherit'});if((p.status??1)!==0)process.exit(p.status??1);for(const sub of ['unified','hosts/claude','hosts/agy','hosts/codex','hosts/opencode','hosts/cursor']){const dir=path.join(out,sub);const v=cp.spawnSync(process.execPath,['bin/sp.mjs','validate','--root',dir,'--strict','--json'],{stdio:'inherit'});if((v.status??1)!==0)process.exit(v.status??1);}}finally{fs.rmSync(out,{recursive:true,force:true});}"
+
+  pack-smoke:
+    name: Tarball Pack Smoke (${{ matrix.os }}, Node 22)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Configure Git identity
+        run: |
+          git config --global user.name "Stackpowers CI"
+          git config --global user.email "ci@stackpowers.local"
+
+      - name: Pack tarball, check <550 KB budget, install isolated, and smoke test sp CLI
+        run: |
+          node -e "const fs=require('fs'),os=require('os'),path=require('path'),cp=require('child_process');const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'sp-pack-smoke-'));const repo=path.join(tmp,'repo');const inst=path.join(tmp,'inst');fs.mkdirSync(repo,{recursive:true});fs.mkdirSync(inst,{recursive:true});const npmCli=path.join(path.dirname(process.execPath),process.platform==='win32'?'node_modules/npm/bin/npm-cli.js':'../lib/node_modules/npm/bin/npm-cli.js');const runNpm=(args,opts)=>fs.existsSync(npmCli)?cp.execFileSync(process.execPath,[npmCli,...args],opts):cp.execFileSync('npm',args,opts);try{const packOut=runNpm(['pack','--pack-destination',tmp,'--json'],{encoding:'utf8'});const parsed=JSON.parse(packOut);const info=Array.isArray(parsed)?parsed[0]:Object.values(parsed)[0];const tgz=path.join(tmp,info.filename);const size=fs.statSync(tgz).size;console.log('tarball',info.filename,'bytes',size);if(size>=550*1024)throw new Error('Tarball exceeds 550 KB: '+size);runNpm(['install','--prefix',inst,'--no-save',tgz],{stdio:'inherit'});const spBin=path.join(inst,'node_modules','stackpowers','bin','sp.mjs');cp.execFileSync('git',['init','-b','main'],{cwd:repo,stdio:'pipe'});fs.writeFileSync(path.join(repo,'package.json'),JSON.stringify({name:'smoke'}));for(const args of [['--version'],['doctor','--repo',repo,'--json'],['init','--detect','--repo',repo,'--json'],['validate','--root',path.join(inst,'node_modules','stackpowers'),'--strict','--json']]){cp.execFileSync(process.execPath,[spBin,...args],{stdio:'inherit'});}}finally{fs.rmSync(tmp,{recursive:true,force:true});}"

@@ -1,6 +1,6 @@
 # Antigravity (`agy`) Host Adapter
 
-- **Support Status:** `live-tested`
+- **Support Status:** `manifest-and-hook-validated` (`unverified-live`)
 - **Observed Local Version:** `1.5.24`
 - **Validation Command:** `agy plugin validate --json .` -> exits `0` (`0` errors; `1` expected warning on co-hosted Claude `hooks/hooks.json`)
 - **Cross-Host Overview:** [Cross-Host Adapter Capability Matrix](../MATRIX.md)

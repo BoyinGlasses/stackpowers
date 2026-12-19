@@ -14,18 +14,18 @@ Run controlled skill, agent, and workflow evaluations on frozen snapshots with p
 ## Conditional Steps
 1. **Preflight routing & catalog integrity (`sp route-preflight`, `sp validate --strict`):** Confirm the target prompt routes cleanly without lexical overlap (`E22`) or broken links (`E23`):
    ```bash
-   node bin/sp.mjs route-preflight --prompt "<eval request>" --json
-   node bin/sp.mjs validate --strict --json
+   sp route-preflight --prompt "<eval request>" --json
+   sp validate --strict --json
    ```
 2. **Inspect frozen eval catalog & baseline (`sp eval list`, `sp eval baseline`):** Pin the exact scenario tier (`structural`, `M0`–`M6`, or `all`) and baseline record before introducing any candidate change:
    ```bash
-   node bin/sp.mjs eval list --tier all --json
-   node bin/sp.mjs eval baseline --json
+   sp eval list --tier all --json
+   sp eval baseline --json
    ```
    - Keep framework guardrail ablations (`baseline_unit_only` vs `stackpowers`) strictly separate from model-routing experiments, separate `deterministic-cli` / `simulated` / `live` / `not-executed` evidence (see the frozen 18-session natural-prompt pilot spec in `evals/records/pilot-0.3.8.json`), and preserve `not-executed` / `"unavailable"` fields (including `spend_per_accepted_task` when spend is missing or `accepted === 0`) for unrun comparators. Do not run paid live pilot sessions without explicit spend authorization, and keep 0.4+ conditional experiments out of 0.3.x release gates.
 3. **Run frozen suite with positive & negative controls (`sp eval run`):** Execute deterministic control scenarios and verify both positive controls (`PASS`) and known-bad/adversarial controls (`FAIL` caught):
    ```bash
-   node bin/sp.mjs eval run --tier all --json
+   sp eval run --tier all --json
    ```
    - Validate all emitted records against [eval-result.schema.json](../schemas/eval-result.schema.json) (`tokens_in`, `tokens_out`, `cost_usd` strictly literal `"unavailable"` when unmeasured).
 4. **Synthesize failure clusters & build structural fixes (`reflect`, `correct`, `automate`):** When repeatable faults appear (`E14`), apply [Encode Lessons](../principles/encode-lessons.md) and [Build the Lever](../principles/build-the-lever.md) to propose one focused change (type/schema guard, static check, `T0` tool, or concise skill update with `name` + `description` frontmatter only and [capabilities.schema.json](../schemas/capabilities.schema.json) metadata).

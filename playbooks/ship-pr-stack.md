@@ -16,23 +16,23 @@ Coordinate dependency-ordered integration of stacked branches or pull requests w
 ## Conditional Steps
 1. **Validate stack DAG & task states (`sp graph validate`, `sp task list`):** Confirm the dependency graph is acyclic, every active branch has a single owner (`E09`), and candidate stack nodes hold valid `ACCEPTED` / `MERGE_READY` state with zero unresolved `invalidated_by[]` entries (`E27`):
    ```bash
-   node bin/sp.mjs graph validate --graph .stackpowers/task-graph.json --repo <dir> --json
-   node bin/sp.mjs task list --graph .stackpowers/task-graph.json --repo <dir> --json
+   sp graph validate --graph .stackpowers/task-graph.json --repo <dir> --json
+   sp task list --graph .stackpowers/task-graph.json --repo <dir> --json
    ```
 2. **Compute topological stack readiness (`sp integration ship-stack`):** Check topological order, per-branch `HEAD` SHA freshness (`E07`), trunk ancestry (`git` merge-base check `E32`), CI status (`E26`), and requested endpoint vs. authority (`E13`):
    ```bash
-   node bin/sp.mjs integration ship-stack --graph .stackpowers/task-graph.json --repo <dir> --trunk <ref> --endpoint <accepted|merge-ready|merged> --authority <auth> --ci <path> --json
+   sp integration ship-stack --graph .stackpowers/task-graph.json --repo <dir> --trunk <ref> --endpoint <accepted|merge-ready|merged> --authority <auth> --ci <path> --json
    ```
    - `order` is the full inspection order, not the merge list. Use `merge_order` only after readiness succeeds. It contains eligible `ACCEPTED` and `MERGE_READY` tasks in dependency order. Readiness neither merges branches nor grants permission to merge.
    - Halt at `blocked_at` on missing or unresolved dependencies, invalidation, ownership conflicts, stale evidence or a failed CI or authority check. A `MERGED` label does not excuse broken dependencies.
    - Exit `2` as `waiting` when CI is `pending` (`E26`) or when forge/CI telemetry is absent (`E10`).
 3. **Propagate trunk drift & rebases (`E27`, `E32`):** **When** trunk advances or an upstream PR is rebased/updated, invalidate affected downstream nodes and require fresh verification at the new `HEAD` before integration:
    ```bash
-   node bin/sp.mjs graph invalidate --graph .stackpowers/task-graph.json --id <upstream-id> --reason "upstream rebase or trunk drift" --json
-   node bin/sp.mjs evidence check-freshness --receipt <path> --repo <dir> --contract <path> --json
+   sp graph invalidate --graph .stackpowers/task-graph.json --id <upstream-id> --reason "upstream rebase or trunk drift" --json
+   sp evidence check-freshness --receipt <path> --repo <dir> --contract <path> --json
    # After the repaired downstream task reaches VERIFYING, bind its new receipt.
-   node bin/sp.mjs task transition --graph .stackpowers/task-graph.json --id <downstream-id> --to ACCEPTED --evidence <path> --contract <path> --repo <dir> --json
-   node bin/sp.mjs task transition --graph .stackpowers/task-graph.json --id <downstream-id> --to MERGE_READY --ci <path> --trunk <ref> --repo <dir> --json
+   sp task transition --graph .stackpowers/task-graph.json --id <downstream-id> --to ACCEPTED --evidence <path> --contract <path> --repo <dir> --json
+   sp task transition --graph .stackpowers/task-graph.json --id <downstream-id> --to MERGE_READY --ci <path> --trunk <ref> --repo <dir> --json
    ```
 4. **Execute authorized integration in topological order (`E13`):**
    - If `endpoint` is `merge-ready`, transition verified stack nodes to `MERGE_READY` and stop without merging.
@@ -40,7 +40,7 @@ Coordinate dependency-ordered integration of stacked branches or pull requests w
    - If forge CLI, remote, or credentials are unavailable (`E10`), emit `BLOCKED` and stop cleanly at `merge-ready`.
 5. **Run post-merge audit (`sp integration audit`):** Confirm each merged SHA is an ancestor of `--trunk`, verify post-merge checks, and log follow-up risk items to `.stackpowers/deferred-work.md`:
    ```bash
-   node bin/sp.mjs integration audit --repo <dir> --trunk <ref> --merge-sha <sha> --contract <path> --receipt <path> --json
+   sp integration audit --repo <dir> --trunk <ref> --merge-sha <sha> --contract <path> --receipt <path> --json
    ```
 
 ## A ready stack with a pending leaf

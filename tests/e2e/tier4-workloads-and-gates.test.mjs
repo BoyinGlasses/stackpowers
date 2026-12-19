@@ -124,6 +124,8 @@ describe('Tier 4 — Realistic Multi-Feature Workloads & Release Gates (E01–E3
       posReceipt,
       '--repo',
       path.dirname(csvContractPath),
+      '--diff-base',
+      'HEAD',
       '--verifier-path',
       verifyScript,
       '--base-dir',
@@ -1399,7 +1401,7 @@ describe('Tier 4 — Realistic Multi-Feature Workloads & Release Gates (E01–E3
     assert.equal(budgetT0.json?.executor, 'tool');
   });
 
-  it('T4-09 Full Packaging, Release Bundle & Dual Live-Host Validator Smoke (E10, E23)', (t) => {
+  it('T4-09 Full Packaging, Release Bundle & Dual Live-Host Validator Smoke (E10, E23)', { skip: process.env.SP_CI_SKIP_HOST_BIN === '1' }, (t) => {
     const valRoot = runSp(['validate', '--strict', '--json']);
     assertSpExecuted(valRoot, 'T4-09 validate root');
     assert.equal(valRoot.status, 0, valRoot.stdout);
@@ -1481,7 +1483,7 @@ describe('Tier 4 — Realistic Multi-Feature Workloads & Release Gates (E01–E3
     assert.match(agyHook.json?.injectSteps?.[0]?.systemMessage?.systemMessage || '', /using-stackpowers/);
   });
 
-  it('T4-10 Hermetic Host CLI Readiness & Non-Destructive Live Session Check (E01, E15)', (t) => {
+  it('T4-10 Hermetic Host CLI Readiness & Non-Destructive Live Session Check (E01, E15)', { skip: process.env.SP_CI_SKIP_HOST_BIN === '1' }, (t) => {
     // 1. Always-on deterministic host CLI readiness checks (never skipped)
     const claudeVer = runCmd('claude', ['--version']);
     assert.equal(claudeVer.status, 0, `claude --version failed: ${claudeVer.stderr}`);

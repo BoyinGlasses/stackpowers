@@ -14,15 +14,15 @@ Preserve durable task state across context compaction, worker replacement, and c
 
 ## Conditional Steps
 1. **Persist 10-field checkpoint (`sp checkpoint save`):** Before compaction, handoff, or pause, save state conforming to [checkpoint.schema.json](../schemas/checkpoint.schema.json) and [checkpoint.md](../templates/checkpoint.md):
-   `node bin/sp.mjs checkpoint save --file .stackpowers/checkpoint.json --md .stackpowers/checkpoint.md --contract .stackpowers/contract.json --repo <dir> --owner <actor> --branch <name> --stage <stage> --next-step "<text>" --json`
+   `sp checkpoint save --file .stackpowers/checkpoint.json --md .stackpowers/checkpoint.md --contract .stackpowers/contract.json --repo <dir> --owner <actor> --branch <name> --stage <stage> --next-step "<text>" --json`
    Populate all 10 required fields (`goal_intent`, `non_goals_authority`, `ownership`, `implementation_status`, `verified_state`, `decisions`, `rejected_hypotheses`, `open_blockers`, `budget_next_step`, `files_to_read`). Keep `"done"` implementation claims separate from `verified_state.items`.
 2. **Reconcile against live git and contract on pickup (`sp checkpoint reconcile`):** Never resume from stale memory alone. Load (`sp checkpoint load`) and reconcile against live `HEAD`, working tree, branch, contract revision, and disk artifacts:
-   `node bin/sp.mjs checkpoint reconcile --file .stackpowers/checkpoint.json --repo <dir> --contract .stackpowers/contract.json --strict --json`
+   `sp checkpoint reconcile --file .stackpowers/checkpoint.json --repo <dir> --contract .stackpowers/contract.json --strict --json`
    - **Exit `1` (drift):** Inspect drift codes (`GIT_HEAD_DRIFT`, `GIT_DIRTY_WORKING_TREE`, `GIT_BRANCH_DRIFT`, `CONTRACT_ID_DRIFT`, `CONTRACT_REVISION_DRIFT`, `CONTRACT_INTENT_DRIFT`, `TASK_ID_DRIFT`, `MISSING_FILE_TO_READ`, `MISSING_EVIDENCE_POINTER`, `STALE_VERIFIED_ITEM_REVISION`); never inherit invalidated `PASS` claims (`E07`). If invalid/incomplete, repair from git/contract artifacts before launching workers.
 3. **Compile minimal worker brief (`sp context compile`) & selective recall (`sp context recall`):** Avoid pasting raw transcripts ([Context Discipline](../principles/context-discipline.md)); preserve `goal_intent`, `non_goals`, `invariants`, `decisions`, `rejected_hypotheses`, `verified_state`, `open_blockers`, and `files_to_read`:
    ```bash
-   node bin/sp.mjs context compile --task <id> --checkpoint .stackpowers/checkpoint.json --contract .stackpowers/contract.json --repo <dir> --max-bytes 4096 --json
-   node bin/sp.mjs context recall --checkpoint .stackpowers/checkpoint.json --contract .stackpowers/contract.json --repo <dir> --section <all|non_goals|invariants|decisions|rejected_hypotheses|verified_state|open_blockers|files_to_read> --query "<text>" --json
+   sp context compile --task <id> --checkpoint .stackpowers/checkpoint.json --contract .stackpowers/contract.json --repo <dir> --max-bytes 4096 --json
+   sp context recall --checkpoint .stackpowers/checkpoint.json --contract .stackpowers/contract.json --repo <dir> --section <all|non_goals|invariants|decisions|rejected_hypotheses|verified_state|open_blockers|files_to_read> --query "<text>" --json
    ```
 4. **Apply Fresh vs. Resume worker decision:**
    - **Spawn a fresh worker when:** Context is polluted, task boundaries or contract revision changed, or independent verification/review is required (`E05`). Pass the compiled brief (`sp context compile`), explicit directive delta, and prior artifact/review pointers.
@@ -42,8 +42,8 @@ When a session stops between a Git merge into the target branch and `task-graph.
 
 1. **Detect landed-but-unpersisted merges (`sp graph reconcile` & `--dry-run`):**
    ```bash
-   node bin/sp.mjs graph reconcile --graph .stackpowers/task-graph.json --repo <dir> --json
-   node bin/sp.mjs swarm merge --graph .stackpowers/task-graph.json --repo <dir> --dry-run --json
+   sp graph reconcile --graph .stackpowers/task-graph.json --repo <dir> --json
+   sp swarm merge --graph .stackpowers/task-graph.json --repo <dir> --dry-run --json
    ```
    - `MERGE_STATE_DRIFT` (`certain_merge_parent: true`) means a slice still marked `ACCEPTED` or `MERGE_READY` is already merged into the target via a `--no-ff` merge commit.
    - The `--dry-run` plan separates already-included slices (`reconcile_order`) from unmerged slices (`merge_order`) so the dry-run plan, durable graph, Git history, and retained proof agree.

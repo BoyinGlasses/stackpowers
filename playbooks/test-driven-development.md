@@ -21,7 +21,7 @@ Drive behavior-first implementation through minimal RED -> GREEN -> refactor cyc
 3. **Confirm RED on `T0`:** Run the deterministic test command and verify it fails for the exact expected missing/broken behavior (never assume RED without running it).
 4. **Implement smallest sufficient change (`execute-work`):** Write the minimal production code in `skills/execute-work/SKILL.md` scope ([Laziness Protocol](../principles/laziness-protocol.md)) required to pass the failing test.
 5. **Confirm GREEN and refactor safely:** Re-run `T0` tests. **If** clear duplication or structural friction exists, simplify ([Subtract Before Add](../principles/subtract-before-add.md), `E17`) and re-run without triggering `E05` test-weakening checks.
-6. **Bind final evidence (`E07`):** Record final `PASS` into a 14-field receipt via `node bin/sp.mjs evidence create` against current `HEAD` SHA and `contract_revision`.
+6. **Bind final evidence (`E07`):** Record final `PASS` into a 14-field receipt via `sp evidence create` against current `HEAD` SHA and `contract_revision`.
 
 ## Scope & Non-Duplication Boundaries
 - Implementation mechanics live in `execute-work` (`skills/execute-work/SKILL.md`); proof design lives in `design-verification` (`skills/design-verification/SKILL.md`).

@@ -14,7 +14,7 @@ Answer technical questions ("explain", "why", "how", "trace", "analyze") with gr
 - **Boundary Note (`E15`, `E29`):** Never silently escalate `explain` into edits, branches, or unrequested cleanups; role prose does not replace host file-permission controls.
 
 ## Conditional Steps
-1. **Confirm `explain` endpoint and scope:** Read the question via [Using Stackpowers](../skills/using-stackpowers/SKILL.md) (or `node bin/sp.mjs route-preflight --prompt "<text>" --json`); keep zero-write boundary active.
+1. **Confirm `explain` endpoint and scope:** Read the question via [Using Stackpowers](../skills/using-stackpowers/SKILL.md) (or `sp route-preflight --prompt "<text>" --json`); keep zero-write boundary active.
 2. **Inspect targeted files (`E22`):** Read only the directly relevant symbols, callers, configs, and schemas—avoid speculative repo-wide dumps.
 3. **Run read-only diagnostics (`T0`, `E15`):** **When** runtime behavior or git history is asked, run strictly read-only commands (`git log`, `git diff`, `node --test`, read-only CLI probes) capturing exact stdout and exit status.
 4. **Separate observed facts from hypotheses (`E31`):** Cite exact `file:line` spans and command outputs; mark unverified paths or missing telemetry as unverified / `"unavailable"` (`E18`).

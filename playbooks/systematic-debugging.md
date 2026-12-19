@@ -9,7 +9,7 @@ Isolate root causes through reproducible evidence, falsifiable causal hypotheses
 
 ## Roles & Authority
 - **Primary Role:** [Worker/Owner](../roles/worker-owner.md) investigates and fixes; [Verifier](../roles/verifier.md) supplies or re-runs real-path checks.
-- **Execution Split (`E21`):** Use deterministic `T0` commands for reproduction and `node bin/sp.mjs gate evaluate` for premise-loop enforcement.
+- **Execution Split (`E21`):** Use deterministic `T0` commands for reproduction and `sp gate evaluate` for premise-loop enforcement.
 - **Boundary Note:** Never suppress symptoms, mask failures in harnesses (`E04`, `E05`), or fold unrelated bug fixes into the patch (`E25`).
 
 ## Conditional Steps
@@ -40,7 +40,7 @@ Suppose two helper edits failed this check. Save the example below as `.stackpow
 ```
 
 ```sh
-node bin/sp.mjs gate evaluate --repo fixtures/mini-app-csv --contract fixtures/mini-app-csv/contract.json --base-dir .stackpowers/runs/csv-probe --receipt .stackpowers/runs/csv-probe/receipt.json --history .stackpowers/runs/csv-probe/history.json --json
+sp gate evaluate --repo fixtures/mini-app-csv --contract fixtures/mini-app-csv/contract.json --base-dir .stackpowers/runs/csv-probe --receipt .stackpowers/runs/csv-probe/receipt.json --history .stackpowers/runs/csv-probe/history.json --json
 ```
 
 Expect `FAIL` (exit 1), both `RECEIPT_FAIL` and `E03_SAME_PREMISE_LOOP`, and `action_required: attack-the-premise`. Even an otherwise valid `PASS` is `BLOCKED` (exit 2) while this lock remains.

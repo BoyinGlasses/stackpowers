@@ -23,7 +23,7 @@ Repair stale verification harnesses, `feature-map.json` entries, or formal model
 3. **Re-calibrate on positive and negative controls (`E04`, `E19`):**
    - Run against the valid current artifact -> must `PASS`.
    - Run against an intentionally broken variant (or `sp verify run --driver <path> --negative-control <path>` via `tools/lib/verifier-runner.mjs`) -> must `FAIL`.
-4. **Bump `verifier.revision` and bind fresh receipt (`E07`):** Emit updated 14-field receipt ([evidence-receipt.json](../templates/evidence-receipt.json)) via `node bin/sp.mjs evidence create` + `validate`.
+4. **Bump `verifier.revision` and bind fresh receipt (`E07`):** Emit updated 14-field receipt ([evidence-receipt.json](../templates/evidence-receipt.json)) via `sp evidence create` + `validate`.
 5. **Independent verification-gap review:** Run `review-work` (`skills/review-work/SKILL.md`) with [Verification Gap Lens](../lenses/verification-gap.md) to confirm non-weakening.
 
 ## Scope & Non-Duplication Boundaries

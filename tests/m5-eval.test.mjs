@@ -100,7 +100,7 @@ function assertValidEvalResultRecord(rec, label) {
   for (const key of required) {
     assert.ok(Object.hasOwn(rec, key), `${label}: missing required field "${key}"`);
   }
-  assert.match(rec.eval_id, /^E(0[1-9]|[12][0-9]|3[0-2])$/, `${label}: invalid eval_id "${rec.eval_id}"`);
+  assert.match(rec.eval_id, /^E(0[1-9]|[12][0-9]|3[0-3])$/, `${label}: invalid eval_id "${rec.eval_id}"`);
   assert.ok(typeof rec.run_id === 'string' && rec.run_id.length > 0);
   assert.ok(typeof rec.task_snapshot === 'string' && rec.task_snapshot.length > 0);
   assert.ok(typeof rec.framework_revision === 'string' && rec.framework_revision.length > 0);
@@ -131,13 +131,13 @@ test('sp --help documents eval as active command and sp eval --help exits 0', ()
   assert.match(evalHelp.stdout, /eval run/);
 });
 
-test('sp eval list --json returns all 32 scenarios E01..E32', () => {
+test('sp eval list --json returns all 33 scenarios E01..E33', () => {
   const res = runSp(['eval', 'list', '--json']);
   assert.equal(res.status, 0, res.stdout + res.stderr);
   assert.ok(res.json && res.json.ok === true);
-  assert.equal(res.json.total, 32);
-  assert.equal(res.json.scenarios.length, 32);
-  for (let i = 1; i <= 32; i++) {
+  assert.equal(res.json.total, 33);
+  assert.equal(res.json.scenarios.length, 33);
+  for (let i = 1; i <= 33; i++) {
     const id = `E${String(i).padStart(2, '0')}`;
     assert.ok(res.json.scenarios.some((s) => s.id === id && s.eval_id === id), `Missing ${id}`);
   }
@@ -159,16 +159,16 @@ test('sp eval run --tier structural --json and --tier M1 --json pass cleanly', (
   }
 });
 
-test('sp eval run --tier all --json runs all 32 E01..E32 scenarios cleanly and leaves REPO_ROOT untouched', () => {
+test('sp eval run --tier all --json runs all 33 E01..E33 scenarios cleanly and leaves REPO_ROOT untouched', () => {
   const res = runSp(['eval', 'run', '--tier', 'all', '--json']);
   assert.equal(res.status, 0, `--tier all failed: ${res.stdout}\n${res.stderr}`);
-  assert.ok(res.json && res.json.total === 32, `Expected 32, got ${res.json?.total}`);
-  assert.equal(res.json.passed, 32);
+  assert.ok(res.json && res.json.total === 33, `Expected 33, got ${res.json?.total}`);
+  assert.equal(res.json.passed, 33);
   assert.equal(res.json.failed, 0);
   assert.equal(res.json.skipped, 0);
-  assert.equal(res.json.scenarios.length, 32);
-  assert.equal(res.json.results.length, 32);
-  for (let i = 1; i <= 32; i++) {
+  assert.equal(res.json.scenarios.length, 33);
+  assert.equal(res.json.results.length, 33);
+  for (let i = 1; i <= 33; i++) {
     const id = `E${String(i).padStart(2, '0')}`;
     const rec = res.json.results.find((r) => r.eval_id === id);
     assert.ok(rec, `Missing ${id} in results`);

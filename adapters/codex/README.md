@@ -1,6 +1,6 @@
 # Codex CLI (`codex`) Host Adapter
 
-- **Support Status:** `live-tested`
+- **Support Status:** `manifest-and-hook-validated` (`unverified-live`)
 - **Observed Local Version:** `codex-cli 0.172.0`
 - **Observed Live Behavior:** `codex --version` and `codex exec` (`--ephemeral`, `--json`) execute live via Windows `codex.cmd` wrapper
 - **Cross-Host Overview:** [Cross-Host Adapter Capability Matrix](../MATRIX.md)

@@ -1,5 +1,5 @@
 {
-  "version": "0.3.12",
+  "version": "0.4.0",
   "capabilities": [
     {
       "id": "using-stackpowers",
@@ -1792,6 +1792,61 @@
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
       "activation_cues": ["active contract lookup", "linked worktree", "repository boundary"]
+    },
+    {
+      "id": "blob-store",
+      "kind": "tool",
+      "path": "tools/lib/blob-store.mjs",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["verifier log offloading", "bounded failure excerpt", "content-addressed blob"]
+    },
+    {
+      "id": "git-hooks",
+      "kind": "tool",
+      "path": "tools/lib/git-hooks.mjs",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["sp init --git-hooks", "pre-push hook", "non-hook host enforcement"]
+    },
+    {
+      "id": "init-detect",
+      "kind": "tool",
+      "path": "tools/lib/init-detect.mjs",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["sp init --detect", "polyglot starter verifier", "onboarding"]
+    },
+    {
+      "id": "migrate",
+      "kind": "tool",
+      "path": "tools/lib/migrate.mjs",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["sp migrate --check", "schema forward-compat", "upgrade check"]
+    },
+    {
+      "id": "run-ci-tests",
+      "kind": "tool",
+      "path": "tools/run-ci-tests.mjs",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["CI test runner", "Node 20 compatibility", "matrix test"]
     },
     {
       "id": "perf-vet",

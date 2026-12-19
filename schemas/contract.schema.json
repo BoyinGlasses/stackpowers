@@ -65,7 +65,21 @@
             "strategy": { "type": "string", "minLength": 1 },
             "driver": { "type": "string" },
             "independent_required": { "type": "boolean" },
-            "require_ci": { "type": "boolean" }
+            "require_ci": { "type": "boolean" },
+            "surfaces": {
+              "description": "Claim-indexed verification surfaces; each gets its own receipt and all must pass on one artifact and revision.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["id", "driver", "properties"],
+                "properties": {
+                  "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$" },
+                  "driver": { "type": "string", "minLength": 1 },
+                  "runtime": { "type": "string", "minLength": 1 },
+                  "properties": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+                }
+              }
+            }
           }
         }
       ]
@@ -81,7 +95,12 @@
             "denied_paths": { "type": "array", "items": { "type": "string", "minLength": 1 } },
             "forbidden_abstractions": { "type": "array", "items": { "type": "string", "minLength": 1 } },
             "required_paths": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-            "forbidden_writes": { "type": "boolean" }
+            "forbidden_writes": { "type": "boolean" },
+            "allow_sensitive_paths": {
+              "description": "Explicit exceptions to the built-in secret-path deny baseline (.env, .env.*, *.pem, *.key, .ssh/**, .aws/**, id_rsa*).",
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            }
           }
         }
       ]
@@ -130,6 +149,11 @@
     },
     "owner": { "type": "string", "minLength": 1 },
     "task_id": { "type": "string", "minLength": 1 },
+    "base_sha": {
+      "description": "Commit the contract was created against; recorded once by contract init and preserved across revisions. Null outside a git repository.",
+      "type": ["string", "null"],
+      "minLength": 1
+    },
     "active": { "type": "boolean" },
     "gate_hook_mode": {
       "type": "string",
@@ -151,7 +175,23 @@
       "type": "array",
       "items": { "type": "string", "minLength": 1 }
     },
-    "created_at": { "type": "string" }
+    "created_at": { "type": "string" },
+    "revision_history": {
+      "description": "Audit trail written only by `sp contract revise --approved-by <actor>`; direct edits are denied by the gate hook (E33).",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["revision", "approved_by", "changed", "revised_at"],
+        "properties": {
+          "revision": { "type": "integer", "minimum": 2 },
+          "approved_by": { "type": "string", "minLength": 1 },
+          "reason": { "type": "string", "minLength": 1 },
+          "changed": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+          "revised_at": { "type": "string", "minLength": 1 },
+          "prior_hash": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" }
+        }
+      }
+    }
   },
   "additionalProperties": true
 }

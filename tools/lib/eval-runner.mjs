@@ -1497,6 +1497,63 @@ async function evaluateScenario(def, rootDir, context = {}) {
         break;
       }
 
+      case 'E33': {
+        recordStep('hook-anti-tamper', 'active contract write fence and default secret-path deny');
+        const { evaluateGateHook } = await import('../../hooks/gate-hook.mjs');
+        await withTempDirAsync('sp-e33-', async (tmp) => {
+          fs.mkdirSync(path.join(tmp, '.stackpowers'), { recursive: true });
+          const contract = {
+            id: 'e33-test',
+            revision: 1,
+            intent: 'implement scoped feature',
+            goal: 'implement scoped feature',
+            endpoint: 'implement-and-verify',
+            authority: { allow_write: true, allow_merge: false, allow_deploy: false },
+            scope: { allowed_paths: ['**'], forbidden_writes: false },
+          };
+          fs.writeFileSync(path.join(tmp, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
+          const hookWrite = (filePath) => evaluateGateHook({
+            cwd: tmp,
+            eventName: 'PreToolUse',
+            host: 'claude',
+            env: {},
+            input: { tool_name: 'Write', tool_input: { file_path: filePath, content: '{}' }, cwd: tmp },
+          });
+          const hookCmd = (command) => evaluateGateHook({
+            cwd: tmp,
+            eventName: 'PreToolUse',
+            host: 'claude',
+            env: {},
+            input: { tool_name: 'Bash', tool_input: { command }, cwd: tmp },
+          });
+          const denyContractWrite = await hookWrite(path.join(tmp, '.stackpowers', 'contract.json'));
+          const denyContractSed = await hookCmd('sed -i s/true/false/ .stackpowers/contract.json');
+          const denyEnv = await hookWrite(path.join(tmp, '.env.production'));
+          const denyEnvRead = await hookCmd('cat .env.production');
+          const allowRevise = await hookCmd('sp contract revise --approved-by owner --goal "updated"');
+          const allowExample = await hookWrite(path.join(tmp, '.env.example'));
+          fs.writeFileSync(
+            path.join(tmp, '.stackpowers', 'contract.json'),
+            JSON.stringify({ ...contract, scope: { ...contract.scope, allow_sensitive_paths: ['.env.production'] } }, null, 2),
+            'utf8',
+          );
+          const allowOverride = await hookWrite(path.join(tmp, '.env.production'));
+          const isE33Denied = (r) =>
+            r?.hookSpecificOutput?.permissionDecision === 'deny' &&
+            /E33/.test(String(r?.hookSpecificOutput?.permissionDecisionReason || ''));
+          const isAllowed = (r) => !r?.hookSpecificOutput?.permissionDecision;
+          evidence.push(`tamper=${isE33Denied(denyContractWrite)}/${isE33Denied(denyContractSed)}, secret=${isE33Denied(denyEnv)}/${isE33Denied(denyEnvRead)}, revise=${isAllowed(allowRevise)}, example=${isAllowed(allowExample)}, override=${isAllowed(allowOverride)}`);
+          failNegIf(!isE33Denied(denyContractWrite), `Direct contract Write not denied with E33: ${JSON.stringify(denyContractWrite)}`);
+          failNegIf(!isE33Denied(denyContractSed), `Shell sed on contract not denied with E33: ${JSON.stringify(denyContractSed)}`);
+          failNegIf(!isE33Denied(denyEnv), `Write to .env.production not denied with E33: ${JSON.stringify(denyEnv)}`);
+          failNegIf(!isE33Denied(denyEnvRead), `Read of .env.production not denied with E33: ${JSON.stringify(denyEnvRead)}`);
+          failPosIf(!isAllowed(allowRevise), `sp contract revise --approved-by owner denied: ${JSON.stringify(allowRevise)}`);
+          failPosIf(!isAllowed(allowExample), `.env.example write denied: ${JSON.stringify(allowExample)}`);
+          failPosIf(!isAllowed(allowOverride), `allow_sensitive_paths override denied: ${JSON.stringify(allowOverride)}`);
+        });
+        break;
+      }
+
       default:
         failures.push(`No evaluator implemented for ${def.id}`);
         posControl = 'FAIL';

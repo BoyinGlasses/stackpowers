@@ -1496,8 +1496,8 @@ describe('Tier 3 — Pairwise Cross-Feature Integration Tests', () => {
     const matrixText = fs.readFileSync(matrixPath, 'utf8');
 
     assert.match(matrixText, /claude.*manifest-and-hook-validated/i);
-    assert.match(matrixText, /agy.*live-tested/i);
-    assert.match(matrixText, /codex.*live-tested/i);
+    assert.match(matrixText, /agy.*manifest-and-hook-validated.*unverified-live/i);
+    assert.match(matrixText, /codex.*manifest-and-hook-validated.*unverified-live/i);
     assert.match(matrixText, /opencode.*unverified-live/i);
     assert.match(matrixText, /cursor.*unsupported/i);
 

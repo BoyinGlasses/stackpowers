@@ -4,8 +4,8 @@ Optional integration for schema inspection, query-plan checks, migration verific
 
 ## Availability Detection
 
-1. Run `node bin/sp.mjs route-preflight --prompt "<task>" --repo <dir> --json` to detect repository `database` signals (`package.json` / `src/` inspection in [`tools/lib/trigger-lint.mjs`](../tools/lib/trigger-lint.mjs)).
-2. Verify actual database CLI/driver availability and confirm that an **isolated test database** target exists before running any persistence or migration verifier (`node bin/sp.mjs verify run --driver <path> --json`).
+1. Run `sp route-preflight --prompt "<task>" --repo <dir> --json` to detect repository `database` signals (`package.json` / `src/` inspection in [`tools/lib/trigger-lint.mjs`](../tools/lib/trigger-lint.mjs)).
+2. Verify actual database CLI/driver availability and confirm that an **isolated test database** target exists before running any persistence or migration verifier (`sp verify run --driver <path> --json`).
 
 ## Read-Only Default, Test Isolation & Authorization Rules
 

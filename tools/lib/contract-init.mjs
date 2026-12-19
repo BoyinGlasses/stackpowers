@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { contractIntentDigest } from './contract-identity.mjs';
 import { routePreflight } from './trigger-lint.mjs';
@@ -175,6 +176,14 @@ export function reviseContract({
     id: existing.id,
     revision: nextRevision,
   };
+  // Bind the new audit entry to the exact bytes it replaces (E33).
+  const history = Array.isArray(patch.revision_history) ? patch.revision_history : null;
+  const last = history?.[history.length - 1];
+  if (last && typeof last === 'object' && last.revision === nextRevision && !last.prior_hash &&
+      contractPath && fs.existsSync(contractPath)) {
+    const digest = createHash('sha256').update(fs.readFileSync(path.resolve(contractPath))).digest('hex');
+    revised.revision_history = [...history.slice(0, -1), { ...last, prior_hash: `sha256:${digest}` }];
+  }
   // Never advance or drop an already-recorded base_sha during contract revision.
   if (Object.hasOwn(existing, 'base_sha')) {
     revised.base_sha = existing.base_sha;

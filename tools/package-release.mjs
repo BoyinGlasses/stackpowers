@@ -858,7 +858,8 @@ export function main(argv = process.argv.slice(2)) {
     } else {
       process.stdout.write(`${usageText()}\n`);
     }
-    process.exit(0);
+    process.exitCode = 0;
+    return;
   }
 
   if (parseErrors.length > 0) {
@@ -870,7 +871,8 @@ export function main(argv = process.argv.slice(2)) {
       warnings: [],
     };
     emitOutput(payload, Boolean(flags.json), true);
-    process.exit(2);
+    process.exitCode = 2;
+    return;
   }
 
   const result = packageRelease({
@@ -882,7 +884,7 @@ export function main(argv = process.argv.slice(2)) {
   });
 
   emitOutput(result, Boolean(flags.json), !result.ok);
-  process.exit(result.exitCode ?? (result.ok ? 0 : 1));
+  process.exitCode = result.exitCode ?? (result.ok ? 0 : 1);
 }
 
 const isDirectExecution =

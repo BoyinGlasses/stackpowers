@@ -15,7 +15,7 @@ Separate deterministic `T0` execution from semantic `T1`–`T4` judgment, reuse 
 ## Conditional Steps
 1. **Run deterministic `T0` routing check (`sp budget route`):** Classify each step as `tool` vs. `semantic` and `risk` (`low | med | high`) using `tools/lib/budget.mjs`:
    ```bash
-   node bin/sp.mjs budget route --step-type <tool|semantic> --risk <low|med|high> [--host <name>] [--escalate] [--metrics <path>] [--receipt <path>] [--contract <path>] [--repo <dir>] --json
+   sp budget route --step-type <tool|semantic> --risk <low|med|high> [--host <name>] [--escalate] [--metrics <path>] [--receipt <path>] [--contract <path>] [--repo <dir>] --json
    ```
    - **`tool` steps (`E21`):** Always route to `T0` (`executor: "tool"`, `model_required: false`). Running known tests, linters, or `sp` checks never requires a reasoning model.
    - **`semantic` steps:** Route by task risk and concrete uncertainty — `low` -> `T1` (fast bounded extraction/pattern-following), `med` -> `T2` (standard implementation/targeted review), `high` -> `T3` (deep architecture, tricky debugging, verifier design, ambiguous scope), and `--risk high --escalate` -> `T4` (expert escalation on **concrete unresolved uncertainty**, not blind retry counters; per `tools/lib/budget.mjs`, `--risk low --escalate` remains `T1` and `--risk med --escalate` remains `T2`).
@@ -24,10 +24,10 @@ Separate deterministic `T0` execution from semantic `T1`–`T4` judgment, reuse 
    - **If stale, `INCONCLUSIVE`, `BLOCKED`, or `FAIL`:** Re-run fresh verification or escalation (`E07`).
 3. **Evaluate whole accepted-task cost (`E11`):** Never judge routing by single-call unit token price alone. Compute full `(coord + impl + verify + review + repair) / accepted` across retries:
    ```bash
-   node bin/sp.mjs budget report --metrics <path> [--repo <dir>] --json
+   sp budget report --metrics <path> [--repo <dir>] --json
    ```
    - Track human time separately (`human_minutes`, `human_hours`) — never mix human minutes into USD/token totals ([Explain the Number](../principles/explain-the-number.md)).
-   - **Strict missing telemetry (`E10`):** When host usage metrics (`tokens_in`, `tokens_out`, `cost_usd`) are absent, report `"unavailable"` — never coerce missing fields to `0` or `null`. For cross-harness runs, aggregate physical invocation rows directly via `node bin/sp.mjs budget report --ledger .stackpowers/runs/dispatch-ledger.jsonl --json` (exposes `observed_partial_cost_usd` and `missing_cost_actors[]` without double-counting retries).
+   - **Strict missing telemetry (`E10`):** When host usage metrics (`tokens_in`, `tokens_out`, `cost_usd`) are absent, report `"unavailable"` — never coerce missing fields to `0` or `null`. For cross-harness runs, aggregate physical invocation rows directly via `sp budget report --ledger .stackpowers/runs/dispatch-ledger.jsonl --json` (exposes `observed_partial_cost_usd` and `missing_cost_actors[]` without double-counting retries).
 4. **Enforce host capability honesty (`E10`):** Consult `adapters/MATRIX.md` for live host support:
    - If the active host lacks runtime model switching, run with the host's available model and explicitly record the limitation.
    - `--host cursor` (or unknown host) exits `2` (`status: "BLOCKED"`, `unsupported: true`, `tier: null`) without inventing tiers.
