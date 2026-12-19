@@ -2,10 +2,36 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isMergeAuthorized } from './authority.mjs';
 import { findContractRepoRoot } from './contract-root.mjs';
+import { resolveGitWorktreeRoot } from './diff-core.mjs';
 import { checkFreshness, resolveGitHead, validateReceipt } from './evidence.mjs';
 
 // Keep receipt discovery identical to hooks/gate-hook.mjs.
 const RECEIPT_FILE_RE = /(?:receipt|evidence).*\.json$/i;
+
+function normPathKey(p) {
+  if (!p) return '';
+  const resolved = path.resolve(p);
+  let canon = resolved;
+  try {
+    canon = fs.realpathSync.native(resolved);
+  } catch {
+    // keep resolved path
+  }
+  return process.platform === 'win32' ? canon.toLowerCase() : canon;
+}
+
+function resolveTargetRoot(startDir, contractRoot) {
+  const wtRoot = resolveGitWorktreeRoot(startDir);
+  if (!contractRoot) return wtRoot || startDir;
+  if (!wtRoot || normPathKey(wtRoot) === normPathKey(contractRoot)) return contractRoot;
+  let inherited = null;
+  try {
+    inherited = findContractRepoRoot(wtRoot);
+  } catch {
+    // fall back to contractRoot
+  }
+  return inherited && normPathKey(inherited) === normPathKey(contractRoot) ? wtRoot : contractRoot;
+}
 
 function readJsonIfExists(filePath) {
   if (!filePath || !fs.existsSync(filePath)) return null;
@@ -16,10 +42,7 @@ function readJsonIfExists(filePath) {
   }
 }
 
-function resolveLatestReceiptPath(absRepo, spDir, explicitReceiptPath) {
-  if (explicitReceiptPath) {
-    return path.resolve(absRepo, explicitReceiptPath);
-  }
+function discoverLatestReceipt(spDir) {
   const candidates = [];
   let seq = 0;
   const addCandidate = (filePath) => {
@@ -62,7 +85,7 @@ function resolveLatestReceiptPath(absRepo, spDir, explicitReceiptPath) {
     }
   }
 
-  if (candidates.length === 0) return path.join(spDir, 'receipt.json');
+  if (candidates.length === 0) return null;
   candidates.sort((a, b) => (b.mtimeNs > a.mtimeNs ? 1 : b.mtimeNs < a.mtimeNs ? -1 : b.seq - a.seq));
   return candidates[0].filePath;
 }
@@ -112,28 +135,68 @@ export function generateKetchupBrief({
       error: `Repository directory does not exist: ${repoDir || startDir}`,
     };
   }
-  // Find the contract from a subdirectory or a linked worktree, like the gate hook.
+  // Find the contract from a subdirectory or a linked worktree, like the gate hook,
+  // while keeping HEAD and receipt discovery anchored to the active worktree first.
   let contractRoot = null;
   try {
     contractRoot = findContractRepoRoot(startDir);
   } catch {
     // malformed .git metadata: fall back to the given directory
   }
-  const absRepo = contractRoot || startDir;
+  const targetRoot = resolveTargetRoot(startDir, contractRoot);
+  const targetSpDir = path.join(targetRoot, '.stackpowers');
+  const hasSeparateContractRoot = Boolean(contractRoot && normPathKey(contractRoot) !== normPathKey(targetRoot));
+  const contractSpDir = hasSeparateContractRoot ? path.join(contractRoot, '.stackpowers') : targetSpDir;
 
-  const spDir = path.join(absRepo, '.stackpowers');
-  const resolvedContractPath = contractPath ? path.resolve(absRepo, contractPath) : path.join(spDir, 'contract.json');
-  const resolvedCheckpointPath = checkpointPath ? path.resolve(absRepo, checkpointPath) : path.join(spDir, 'checkpoint.json');
-  const resolvedGraphPath = graphPath ? path.resolve(absRepo, graphPath) : path.join(spDir, 'task-graph.json');
-  const resolvedReceiptPath = resolveLatestReceiptPath(absRepo, spDir, receiptPath);
-  const decisionsTsvPath = path.join(spDir, 'runs', 'decisions.tsv');
+  const resolveStatePath = (explicitPath, ...relParts) => {
+    if (explicitPath) {
+      const fromTarget = path.resolve(targetRoot, explicitPath);
+      if (fs.existsSync(fromTarget) || !hasSeparateContractRoot) return { filePath: fromTarget, root: targetRoot };
+      const fromContract = path.resolve(contractRoot, explicitPath);
+      return fs.existsSync(fromContract)
+        ? { filePath: fromContract, root: contractRoot }
+        : { filePath: fromTarget, root: targetRoot };
+    }
+    const fromTarget = path.join(targetSpDir, ...relParts);
+    if (fs.existsSync(fromTarget) || !hasSeparateContractRoot) return { filePath: fromTarget, root: targetRoot };
+    const fromContract = path.join(contractSpDir, ...relParts);
+    return fs.existsSync(fromContract)
+      ? { filePath: fromContract, root: contractRoot }
+      : { filePath: fromTarget, root: targetRoot };
+  };
+
+  const resolvedContractPath = resolveStatePath(contractPath, 'contract.json').filePath;
+  const resolvedCheckpointPath = resolveStatePath(checkpointPath, 'checkpoint.json').filePath;
+  const resolvedGraphPath = resolveStatePath(graphPath, 'task-graph.json').filePath;
+  const decisionsHit = resolveStatePath(null, 'runs', 'decisions.tsv');
+  const decisionsTsvPath = decisionsHit.filePath;
+
+  let resolvedReceiptPath = null;
+  let receiptRoot = targetRoot;
+  if (receiptPath) {
+    const receiptHit = resolveStatePath(receiptPath, 'receipt.json');
+    resolvedReceiptPath = receiptHit.filePath;
+    receiptRoot = receiptHit.root;
+  } else {
+    const targetReceipt = discoverLatestReceipt(targetSpDir);
+    if (targetReceipt) {
+      resolvedReceiptPath = targetReceipt;
+      receiptRoot = targetRoot;
+    } else if (hasSeparateContractRoot) {
+      const fallbackReceipt = discoverLatestReceipt(contractSpDir);
+      if (fallbackReceipt) {
+        resolvedReceiptPath = fallbackReceipt;
+        receiptRoot = contractRoot;
+      }
+    }
+  }
 
   const contract = readJsonIfExists(resolvedContractPath);
   const checkpoint = readJsonIfExists(resolvedCheckpointPath);
   const graph = readJsonIfExists(resolvedGraphPath);
   const receiptFileExists = Boolean(resolvedReceiptPath && fs.existsSync(resolvedReceiptPath));
   const receipt = receiptFileExists ? readJsonIfExists(resolvedReceiptPath) : null;
-  const headSha = resolveGitHead(absRepo);
+  const headSha = resolveGitHead(targetRoot);
 
   // Validate receipt schema/artifacts and check freshness against current repo & contract (E07)
   let effectiveVerdict = 'UNVERIFIED';
@@ -147,11 +210,11 @@ export function generateKetchupBrief({
     receiptFresh = false;
     receiptIssues.push('Receipt file is malformed JSON');
   } else if (receipt) {
-    const validation = validateReceipt(receipt, { baseDir: absRepo });
+    const validation = validateReceipt(receipt, { baseDir: receiptRoot });
     const freshness = checkFreshness({
       receipt,
       contract,
-      repoDir: absRepo,
+      repoDir: targetRoot,
       headSha,
     });
     receiptValid = validation.valid;
@@ -173,7 +236,7 @@ export function generateKetchupBrief({
 
   const evidencePaths = [];
   if (receipt) {
-    evidencePaths.push(path.relative(absRepo, resolvedReceiptPath).replace(/\\/g, '/'));
+    evidencePaths.push(path.relative(receiptRoot, resolvedReceiptPath).replace(/\\/g, '/'));
     if (Array.isArray(receipt.artifacts)) {
       for (const art of receipt.artifacts.slice(0, 3)) {
         if (typeof art === 'string' && art.trim()) evidencePaths.push(art.trim());
@@ -181,7 +244,7 @@ export function generateKetchupBrief({
     }
   }
   if (fs.existsSync(decisionsTsvPath)) {
-    evidencePaths.push(path.relative(absRepo, decisionsTsvPath).replace(/\\/g, '/'));
+    evidencePaths.push(path.relative(decisionsHit.root, decisionsTsvPath).replace(/\\/g, '/'));
   }
 
   const oneWayDoors = [];
@@ -243,7 +306,7 @@ export function generateKetchupBrief({
     ...(savedFile ? { out_file: savedFile } : {}),
     head_sha: headSha,
     verdict: effectiveVerdict,
-    receipt_path: receiptFileExists ? path.relative(absRepo, resolvedReceiptPath).replace(/\\/g, '/') : null,
+    receipt_path: receiptFileExists ? path.relative(receiptRoot, resolvedReceiptPath).replace(/\\/g, '/') : null,
     receipt_valid: receiptValid,
     receipt_fresh: receiptFresh,
     receipt_issues: receiptIssues,
