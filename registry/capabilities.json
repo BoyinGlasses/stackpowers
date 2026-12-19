@@ -1794,6 +1794,17 @@
       "activation_cues": ["active contract lookup", "linked worktree", "repository boundary"]
     },
     {
+      "id": "blob-store",
+      "kind": "tool",
+      "path": "tools/lib/blob-store.mjs",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["verifier log offloading", "bounded failure excerpt", "content-addressed blob"]
+    },
+    {
       "id": "perf-vet",
       "kind": "tool",
       "path": "tools/lib/perf-vet.mjs",
