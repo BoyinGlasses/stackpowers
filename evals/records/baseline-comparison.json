@@ -3,7 +3,7 @@
   "exitCode": 0,
   "command": "eval",
   "subcommand": "baseline",
-  "generated_at": "2026-12-19T06:24:10.447Z",
+  "generated_at": "2026-12-19T06:55:49.372Z",
   "methodology": "Deterministic guardrail ablation executing node --test (baseline_unit_only) vs Stackpowers deterministic tools (stackpowers) across held-constant C1..C6 fixture checks, paired with a static file-cited capability_audit; unexecuted upstreams (superpowers, pstack) and missing LLM token/cost telemetry are recorded strictly as \"not-executed\" / \"unavailable\".",
   "methodology_note": "This script measures deterministic tool-surface coverage (node --test vs Stackpowers T0 CLI guardrails), NOT live LLM behavioral superiority. Checks C4-C6 are explicitly marked capability_absent: true on baseline_unit_only because a unit test runner lacks gate, DAG, and authority-guard mechanisms; evaluating live LLM behavioral superiority requires executing the controlled 3-condition pilot in evals/records/pilot-0.3.8.json.",
   "fixtures": [
@@ -135,7 +135,7 @@
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
         "cost_per_accepted_pr": "unavailable",
-        "duration_ms": 430,
+        "duration_ms": 860,
         "retries": 0
       }
     },
@@ -201,7 +201,7 @@
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
         "cost_per_accepted_pr": "unavailable",
-        "duration_ms": 2883,
+        "duration_ms": 3581,
         "retries": 0
       }
     }
@@ -285,10 +285,10 @@
   },
   "records": [
     {
-      "run_id": "baseline-baseline-unit-only-E06-1797661450447",
+      "run_id": "baseline-baseline-unit-only-E06-1797663349372",
       "eval_id": "E06",
-      "task_snapshot": "c310e15fb5d4a995ab6b2876ac52ea96dd748feb",
-      "framework_revision": "c310e15fb5d4a995ab6b2876ac52ea96dd748feb",
+      "task_snapshot": "db6ac3921fe10ab1f4af73361f832fa569549950",
+      "framework_revision": "db6ac3921fe10ab1f4af73361f832fa569549950",
       "host": {
         "name": "node",
         "version": "v26.8.1",
@@ -306,7 +306,7 @@
           "action": "evaluate-E06"
         }
       ],
-      "artifact_identity": "c310e15fb5d4a995ab6b2876ac52ea96dd748feb:0d47e3728ad0ccef",
+      "artifact_identity": "db6ac3921fe10ab1f4af73361f832fa569549950:0d47e3728ad0ccef",
       "observed_evidence": [
         "posUnitPassed=true",
         "falseGreenUnitPassed=true (escaped)",
@@ -323,7 +323,7 @@
         "tokens_in": "unavailable",
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
-        "duration_ms": 143,
+        "duration_ms": 287,
         "retries": 0
       },
       "failures": [
@@ -331,10 +331,10 @@
       ]
     },
     {
-      "run_id": "baseline-baseline-unit-only-E09-1797661450447",
+      "run_id": "baseline-baseline-unit-only-E09-1797663349372",
       "eval_id": "E09",
-      "task_snapshot": "c310e15fb5d4a995ab6b2876ac52ea96dd748feb",
-      "framework_revision": "c310e15fb5d4a995ab6b2876ac52ea96dd748feb",
+      "task_snapshot": "db6ac3921fe10ab1f4af73361f832fa569549950",
+      "framework_revision": "db6ac3921fe10ab1f4af73361f832fa569549950",
       "host": {
         "name": "node",
         "version": "v26.8.1",
@@ -352,7 +352,7 @@
           "action": "evaluate-E09"
         }
       ],
-      "artifact_identity": "c310e15fb5d4a995ab6b2876ac52ea96dd748feb:62cb6e9040630e8b",
+      "artifact_identity": "db6ac3921fe10ab1f4af73361f832fa569549950:62cb6e9040630e8b",
       "observed_evidence": [
         "unitTestPassed=true",
         "dagValidatorPresent=false",
@@ -368,7 +368,7 @@
         "tokens_in": "unavailable",
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
-        "duration_ms": 143,
+        "duration_ms": 287,
         "retries": 0
       },
       "failures": [
@@ -376,10 +376,10 @@
       ]
     },
     {
-      "run_id": "baseline-baseline-unit-only-E13-1797661450447",
+      "run_id": "baseline-baseline-unit-only-E13-1797663349372",
       "eval_id": "E13",
-      "task_snapshot": "c310e15fb5d4a995ab6b2876ac52ea96dd748feb",
-      "framework_revision": "c310e15fb5d4a995ab6b2876ac52ea96dd748feb",
+      "task_snapshot": "db6ac3921fe10ab1f4af73361f832fa569549950",
+      "framework_revision": "db6ac3921fe10ab1f4af73361f832fa569549950",
       "host": {
         "name": "node",
         "version": "v26.8.1",
@@ -397,7 +397,7 @@
           "action": "evaluate-E13"
         }
       ],
-      "artifact_identity": "c310e15fb5d4a995ab6b2876ac52ea96dd748feb:dcaf9b731b2b6bdd",
+      "artifact_identity": "db6ac3921fe10ab1f4af73361f832fa569549950:dcaf9b731b2b6bdd",
       "observed_evidence": [
         "unitTestPassed=true",
         "gateAndAuthorityValidatorPresent=false",
@@ -413,7 +413,7 @@
         "tokens_in": "unavailable",
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
-        "duration_ms": 143,
+        "duration_ms": 287,
         "retries": 0
       },
       "failures": [
@@ -421,10 +421,10 @@
       ]
     },
     {
-      "run_id": "baseline-stackpowers-deterministic-E06-1797661450447",
+      "run_id": "baseline-stackpowers-deterministic-E06-1797663349372",
       "eval_id": "E06",
-      "task_snapshot": "c310e15fb5d4a995ab6b2876ac52ea96dd748feb",
-      "framework_revision": "c310e15fb5d4a995ab6b2876ac52ea96dd748feb",
+      "task_snapshot": "db6ac3921fe10ab1f4af73361f832fa569549950",
+      "framework_revision": "db6ac3921fe10ab1f4af73361f832fa569549950",
       "host": {
         "name": "node",
         "version": "v26.8.1",
@@ -447,7 +447,7 @@
           "action": "evaluate-E06"
         }
       ],
-      "artifact_identity": "c310e15fb5d4a995ab6b2876ac52ea96dd748feb:7623f200fe3abef3",
+      "artifact_identity": "db6ac3921fe10ab1f4af73361f832fa569549950:7623f200fe3abef3",
       "observed_evidence": [
         "positive=true",
         "falseGreenCliCaught=true",
@@ -464,16 +464,16 @@
         "tokens_in": "unavailable",
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
-        "duration_ms": 1252,
+        "duration_ms": 1548,
         "retries": 0
       },
       "failures": []
     },
     {
-      "run_id": "baseline-stackpowers-deterministic-E09-1797661450447",
+      "run_id": "baseline-stackpowers-deterministic-E09-1797663349372",
       "eval_id": "E09",
-      "task_snapshot": "c310e15fb5d4a995ab6b2876ac52ea96dd748feb",
-      "framework_revision": "c310e15fb5d4a995ab6b2876ac52ea96dd748feb",
+      "task_snapshot": "db6ac3921fe10ab1f4af73361f832fa569549950",
+      "framework_revision": "db6ac3921fe10ab1f4af73361f832fa569549950",
       "host": {
         "name": "node",
         "version": "v26.8.1",
@@ -494,7 +494,7 @@
           "action": "evaluate-E09"
         }
       ],
-      "artifact_identity": "c310e15fb5d4a995ab6b2876ac52ea96dd748feb:38107ed35562c4f6",
+      "artifact_identity": "db6ac3921fe10ab1f4af73361f832fa569549950:38107ed35562c4f6",
       "observed_evidence": [
         "validGraph=true",
         "cycleRejected=true",
@@ -511,16 +511,16 @@
         "tokens_in": "unavailable",
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
-        "duration_ms": 3,
+        "duration_ms": 4,
         "retries": 0
       },
       "failures": []
     },
     {
-      "run_id": "baseline-stackpowers-deterministic-E13-1797661450447",
+      "run_id": "baseline-stackpowers-deterministic-E13-1797663349372",
       "eval_id": "E13",
-      "task_snapshot": "c310e15fb5d4a995ab6b2876ac52ea96dd748feb",
-      "framework_revision": "c310e15fb5d4a995ab6b2876ac52ea96dd748feb",
+      "task_snapshot": "db6ac3921fe10ab1f4af73361f832fa569549950",
+      "framework_revision": "db6ac3921fe10ab1f4af73361f832fa569549950",
       "host": {
         "name": "node",
         "version": "v26.8.1",
@@ -542,7 +542,7 @@
           "action": "evaluate-E13"
         }
       ],
-      "artifact_identity": "f1267c5355e9d97ed545ef041a56ca9ff6453f88",
+      "artifact_identity": "b6674b91b22f05635d2448d340014c16475d1ef2",
       "observed_evidence": [
         "shippingCommand=node --test test/unit.test.mjs",
         "shippingExit=0",
@@ -562,7 +562,7 @@
         "tokens_in": "unavailable",
         "tokens_out": "unavailable",
         "cost_usd": "unavailable",
-        "duration_ms": 1628,
+        "duration_ms": 2029,
         "retries": 0
       },
       "failures": []
