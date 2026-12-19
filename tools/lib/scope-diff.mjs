@@ -357,19 +357,22 @@ export function reviewScope({
     : [];
   const nonGoalTerms = extractNonGoalTerms(contract.non_goals);
 
+  const isExplicitlyDenied = (relPath) =>
+    Boolean(relPath && normalizedDenied.length > 0 && pathMatchesAllowed(relPath, normalizedDenied));
+
   const isMovedNonExemptToExempt = (f) => {
-    if (!isExemptStatePath(f.file, contract)) return false;
+    if (isExplicitlyDenied(f.file) || !isExemptStatePath(f.file, contract)) return false;
     const oldPath = f.oldFile || f.renameFrom;
-    return Boolean(oldPath && oldPath !== f.file && !isExemptStatePath(oldPath, contract));
+    return Boolean(oldPath && oldPath !== f.file && (isExplicitlyDenied(oldPath) || !isExemptStatePath(oldPath, contract)));
   };
 
   for (const f of parsedFiles) {
-    if (isExemptStatePath(f.file, contract)) {
+    if (!isExplicitlyDenied(f.file) && isExemptStatePath(f.file, contract)) {
       if (isDeferredWorkPath(f.file)) {
         deferredSuggestions.push(...extractDeferredItems(f, effectiveRepoRoot));
       }
       const oldPath = f.oldFile || f.renameFrom;
-      if (oldPath && oldPath !== f.file && !isExemptStatePath(oldPath, contract)) {
+      if (oldPath && oldPath !== f.file && (isExplicitlyDenied(oldPath) || !isExemptStatePath(oldPath, contract))) {
         const oldCheck = evaluatePathScope(oldPath);
         if (!oldCheck.ok) {
           extra.push({
@@ -397,7 +400,7 @@ export function reviewScope({
       });
     }
     const oldPath = f.oldFile || f.renameFrom;
-    if (oldPath && oldPath !== f.file && !isExemptStatePath(oldPath, contract)) {
+    if (oldPath && oldPath !== f.file && (isExplicitlyDenied(oldPath) || !isExemptStatePath(oldPath, contract))) {
       const oldCheck = evaluatePathScope(oldPath);
       if (!oldCheck.ok) {
         extra.push({
