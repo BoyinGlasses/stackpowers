@@ -24,7 +24,7 @@ A valid event without an active contract leaves the host's normal policy in cont
 |---|---|---|---|
 | Claude Code and Codex | `hookSpecificOutput.permissionDecision: "deny"` | `additionalContext` without a permission decision; Stop uses `systemMessage` | `decision: "block"` |
 | Antigravity | `decision: "deny"` | `decision: "allow"` plus a reason delegates to normal policy, not `auto_approve` | `decision: "continue"` |
-| OpenCode | V1/V2 before-tool callbacks throw on `blocked: true` | The evaluator returns a warning, not a grant. The callbacks do not display it. | No native Stop binding |
+| OpenCode | V1/V2 before-tool callbacks throw on `blocked: true` | The evaluator returns a warning, not a grant. The callbacks surface it through `console.warn`, the host warn log and a `warning` field on the tool payload; live display is unverified. | No native Stop binding |
 | Cursor | No gate binding | No gate binding | No gate binding |
 
 The stdin hooks read a whole UTF-8 event before evaluating it. A malformed event, an unidentified file target or a contract that cannot be read is not proof of permission. Check the host payload and `.stackpowers/contract.json`, then retry. A missing or unsupported event name exits with a diagnostic and no verdict. A Stop continuation, cancellation or terminal error must not cause a retry loop.
