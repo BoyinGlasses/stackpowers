@@ -68,6 +68,14 @@ const BENIGN = [
   'pwsh -ConfigurationName cfg -File check.ps1',
   'cmd /q/c "echo ok"',
   'cmd /t:0c',
+  'git diff -- C:\\path\\file.js',
+  'git diff -- src\\a.js',
+  'node scripts\\check.mjs',
+  'cat src\\a.js',
+  'C:\\Git\\bin\\git.exe status',
+  '"C:\\Program Files\\Git\\bin\\git.exe" status',
+  'C:\\Windows\\System32\\cmd.exe /c "echo src\\a.js"',
+  'git -C C:\\repo\\sub status',
   'nohup node server.js',
   'time npm test',
   'sudo -n true',
@@ -132,6 +140,19 @@ const ADVERSARIAL = [
   ['git stash -m list', null],
   ['git clean -e -n -f', null],
   ["echo 'x\\' > evil.txt 'y'", null],
+  ['git p\\ush origin main', 'push'],
+  ['git \\push origin main', 'push'],
+  ['git c\\ommit -m x', 'commit'],
+  ['git m\\erge feat', 'merge'],
+  ['g\\it p\\ush origin main', 'push'],
+  ['sh \\-c "rm -rf src"', null],
+  ['sh -\\c "rm -rf src"', null],
+  ['bash -c\\x "rm -rf src"', null],
+  ['\\rm -rf src', null],
+  ['r\\m -rf src', null],
+  ['sed \\-i s/a/b/ f', null],
+  ['env \\-iS "rm -rf src"', null],
+  ['git commit \\-m "--help"', 'commit'],
 ];
 
 for (const command of BENIGN) {
@@ -232,4 +253,11 @@ test('P1: env -C/--chdir, sudo -D/--chdir, and git --git-dir enforce destination
 
   // Positive control: read-only command in destination repo stays allowed.
   assert.deepEqual(await runCmd(`env -C "${roRepo}" git status`), { decision: 'allow' });
+});
+
+test('P1: Windows path arguments stay intact while POSIX backslash escapes are normalized', () => {
+  const winHop = analyzeShellCommands([{ command: 'git -C C:\\repo\\sub push origin main', cwd }]);
+  assert.equal(winHop.hasShellMutation, true);
+  assert.equal(winHop.actions[0]?.kind, 'push');
+  assert.ok(winHop.candidateDirs.some((d) => d.includes('repo') && d.includes('sub')), JSON.stringify(winHop.candidateDirs));
 });
