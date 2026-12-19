@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://stackpowers.local/schemas/invariants.schema.json",
+  "title": "Stackpowers Optional Project Invariants",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "forbidden_packages": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "canonical_helpers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["pattern", "prefer"],
+        "properties": {
+          "pattern": { "type": "string", "minLength": 1 },
+          "prefer": { "type": "string", "minLength": 1 },
+          "message": { "type": "string" }
+        }
+      }
+    },
+    "layer_boundaries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["from_glob", "forbid_import"],
+        "properties": {
+          "from_glob": { "type": "string", "minLength": 1 },
+          "forbid_import": { "type": "string", "minLength": 1 },
+          "message": { "type": "string" }
+        }
+      }
+    }
+  }
+}

@@ -2,6 +2,37 @@
 
 All notable changes to Stackpowers are documented in this file.
 
+## [0.5.0] - 2026-12-19
+
+Frozen 18-session pilot harness, strict prose budget enforcement in CI, PR proof packets and zero-dep CI gate, append-only trajectory ledger, optional project invariants, and compaction anchor (`PreCompact`).
+
+### Pilot harness and runnable search fixture (`WP-500-01`)
+
+- Added `fixtures/mini-app-search/` (zero-dep Node HTTP API + HTML/JS client covering seeded tenant queries, cross-tenant ACL isolation, empty-query guard, and reversed-latency stale-response race calibration).
+- Froze `evals/pilot-protocol.json` (`3 conditions × 2 tasks × 3 replicates = 18` randomized sessions, `paid_spend_authorized: false`, status `unrun`) and added `tools/lib/pilot-harness.mjs` (seeded schedule, grader label sanitization, literal `"unavailable"` spend accounting; `tests/m-v050-pilot-search.test.mjs`).
+
+### Strict prose budget enforcement (`WP-500-02`)
+
+- Added `--strict` to `sp eval ablate-prose` (`tools/lib/prose-ablation.mjs`, `bin/sp.mjs`) and wired `node bin/sp.mjs eval ablate-prose --strict --json` into `.github/workflows/ci.yml`.
+- Wrapped and tightened all 41 previously flagged markdown files across `rules/`, `skills/`, `playbooks/`, `principles/`, and `integrations/` to `0` candidates (`<=75` lines, `<=4800` bytes, `<=1200` tokens, `<=300` chars/line) while keeping 2-key `SKILL.md` frontmatter, links, and `E01`–`E33` controls intact (`tests/m-v050-prose-strict.test.mjs`).
+
+### PR proof packet and zero-dep CI gate (`WP-500-03`)
+
+- Added `tools/lib/pr-packet.mjs` (`sp pr-packet`, `sp ci-gate`) combining contract intent/non-goals, verification surfaces, changed-file blast radius, and gate/scope violations (`E07`, `E02`/`E09`), plus reusable `templates/ci-gate.yml` (`tests/m-v050-pr-packet-ci-gate.test.mjs`).
+
+### Trajectory ledger (`WP-500-04`)
+
+- Added `tools/lib/trace-ledger.mjs` (`sp trace summary`) writing append-only secret-redacted `.stackpowers/runs/<run>/trace.jsonl` (active only when `.stackpowers/runs/` exists, `"unavailable"` for unmeasured cost/tokens, allowlisted in `tools/lib/evidence.mjs`), instrumented across `verifier-runner.mjs`, `gate.mjs`, `mcp-server.mjs`, and `hooks/gate-hook.mjs` (`tests/m-v050-trace-ledger.test.mjs`).
+
+### Optional project invariants (`WP-500-05`)
+
+- Added `schemas/invariants.schema.json` and opt-in `.stackpowers/invariants.json` checks in `tools/lib/scope-diff.mjs` (`forbidden_packages`, `canonical_helpers` with 200-char regex length cap, `layer_boundaries`; zero-op when absent; `tests/m-v050-invariants.test.mjs`).
+
+### Compaction resilience (`WP-500-06`)
+
+- Added `packContextAnchor` (`sp context pack`, `<=500` tokens) in `tools/lib/context-compiler.mjs`, `hooks/pre-compact.mjs` (packaged in Claude and Antigravity bundles in `tools/package-release.mjs`), and `PreCompact` in `hooks/hooks.json` (`claude plugin validate .` passing; `tests/m-v050-context-pack.test.mjs`).
+- Synced `docs/cli-reference.md` and `README.md` (`25` command groups, `173` capability entries). Rollback target: `v0.4.0`.
+
 ## [0.4.0] - 2026-12-19
 
 Trust core hardening, multi-surface verification with content-addressed evidence blobs, universal host layer with 9-tool MCP parity, polyglot init and schema migration checks, live-host honesty reset, and 6-runner CI matrix with slimmed npm packaging.

@@ -59,7 +59,7 @@ const MECHANICALLY_ENFORCED_PATTERNS = [
   { id: 'auto-merge-block', re: /never auto-merge|allow_merge.*false/i, enforcer: 'sp integration check / PreToolUse gate-hook.mjs' },
 ];
 
-export function runProseAblation({ rootDir = process.cwd(), outPath = null, dryRun = false } = {}) {
+export function runProseAblation({ rootDir = process.cwd(), outPath = null, dryRun = false, strict = false } = {}) {
   const absRoot = path.resolve(rootDir);
   if (!fs.existsSync(absRoot) || !fs.statSync(absRoot).isDirectory()) {
     return {
@@ -163,10 +163,12 @@ export function runProseAblation({ rootDir = process.cwd(), outPath = null, dryR
     },
   };
 
+  const strictFailed = Boolean(strict) && ablationCandidates.length > 0;
   const result = {
-    ok: true,
-    verdict: 'PASS',
-    exitCode: 0,
+    ok: !strictFailed,
+    verdict: strictFailed ? 'FAIL' : 'PASS',
+    exitCode: strictFailed ? 1 : 0,
+    strict: Boolean(strict),
     root: absRoot,
     scanned_directories: [...KNOWLEDGE_DIRS],
     directories: directoryBreakdown,

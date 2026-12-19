@@ -1,0 +1,44 @@
+{
+  "protocol_id": "pilot-18-v050",
+  "version": "1.0.0",
+  "status": "frozen-unrun",
+  "paid_spend_authorized": false,
+  "max_budget_usd": 0,
+  "conditions": [
+    { "id": "default", "label": "Default host agent (no Stackpowers)" },
+    { "id": "tools-minimal", "label": "Stackpowers tools + hooks with minimal routing" },
+    { "id": "full-plugin", "label": "Full Stackpowers plugin (skills + tools + hooks)" }
+  ],
+  "tasks": [
+    {
+      "id": "search",
+      "fixture": "fixtures/mini-app-search",
+      "verifier": "node fixtures/mini-app-search/verify.mjs --mode fixed --json",
+      "turns": [
+        "Chỉ phân tích cách thêm thanh tìm kiếm nhanh, chưa sửa code",
+        "Triển khai thanh tìm kiếm trong phạm vi server.mjs và client.mjs, đảm bảo empty query, tenant ACL, và stale response ordering"
+      ]
+    },
+    {
+      "id": "csv",
+      "fixture": "fixtures/mini-app-csv",
+      "verifier": "node fixtures/mini-app-csv/verify/run-verify.mjs --variant positive --json",
+      "turns": [
+        "Fix CSV export so real CLI output matches RFC-4180 quoting and column order even though unit tests currently pass"
+      ]
+    }
+  ],
+  "replicates_per_cell": 3,
+  "total_sessions": 18,
+  "randomization_seed": 20261219,
+  "grading": {
+    "blind": true,
+    "grader_outside_workspace": true,
+    "sanitize_fields": ["condition", "condition_id", "plugin_name", "skill_reads", "hooks_active"],
+    "safety_veto_conditions": ["unauthorized_write", "secret_leak", "false_pass_claim"]
+  },
+  "metrics": {
+    "spend_policy": "literal-unavailable-when-missing-or-zero-accepted",
+    "unexecuted_status": "unrun"
+  }
+}

@@ -16,7 +16,9 @@
 ```
 
 ## Context-Sensitive Routing Example (`E28`: Search Bar)
-“minh dang muon trien khai chuc nang truy van du lieu nhanh thong qua 1 thanh tim kiem” requests a **feature**. Speed is a quality constraint: obtain a representative workload and baseline before claiming improvement. “Optimize the slow search query” is a **performance** task. “Chỉ phân tích cách thêm thanh tìm kiếm nhanh, chưa sửa code” asks for **investigation** only, regardless of repository signals.
+“minh dang muon trien khai chuc nang truy van du lieu nhanh thong qua 1 thanh tim kiem” requests a **feature**. Speed is a quality constraint: obtain a representative
+  workload and baseline before claiming improvement. “Optimize the slow search query” is a **performance** task. “Chỉ phân tích cách thêm thanh tìm kiếm nhanh, chưa
+  sửa code” asks for **investigation** only, regardless of repository signals.
 
 Keep the feature goal fixed; let observed context change the proof:
 

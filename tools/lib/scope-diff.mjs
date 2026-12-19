@@ -628,13 +628,84 @@ export function reviewScope({
     }
   }
 
+  // 7. Optional repo invariants (.stackpowers/invariants.json) — zero-op when absent
+  const invariantViolations = [];
+  if (effectiveRepoRoot) {
+    const invPath = path.join(effectiveRepoRoot, '.stackpowers', 'invariants.json');
+    const invStat = fs.lstatSync(invPath, { throwIfNoEntry: false });
+    if (invStat && invStat.isFile() && !invStat.isSymbolicLink()) {
+      let invariants = null;
+      try {
+        invariants = JSON.parse(fs.readFileSync(invPath, 'utf8'));
+      } catch (err) {
+        invariantViolations.push({
+          code: 'INVARIANT_INVALID_CONFIG',
+          file: '.stackpowers/invariants.json',
+          detail: `Invalid JSON in .stackpowers/invariants.json: ${err.message}`,
+        });
+      }
+      if (invariants && typeof invariants === 'object') {
+        const forbiddenPkgs = Array.isArray(invariants.forbidden_packages) ? invariants.forbidden_packages : [];
+        const canonicalHelpers = Array.isArray(invariants.canonical_helpers) ? invariants.canonical_helpers : [];
+        const layerBoundaries = Array.isArray(invariants.layer_boundaries) ? invariants.layer_boundaries : [];
+        for (const f of parsedFiles) {
+          if (f.status === 'deleted' || isExemptStatePath(f.file, contract)) continue;
+          const addedText = (f.addedLines || []).join('\n');
+          if (!addedText) continue;
+          if (forbiddenPkgs.length > 0 && /(?:^|\/)package\.json$/i.test(f.file)) {
+            for (const pkg of forbiddenPkgs) {
+              if (typeof pkg !== 'string' || !pkg.trim()) continue;
+              const escaped = pkg.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+              if (new RegExp(`"${escaped}"\\s*:`).test(addedText)) {
+                invariantViolations.push({
+                  code: 'INVARIANT_FORBIDDEN_PACKAGE',
+                  file: f.file,
+                  package: pkg.trim(),
+                  detail: `Added forbidden package "${pkg.trim()}" in ${f.file}`,
+                });
+              }
+            }
+          }
+          for (const h of canonicalHelpers) {
+            if (!h || typeof h.pattern !== 'string' || !h.pattern || h.pattern.length > 200) continue;
+            let re;
+            try { re = new RegExp(h.pattern); } catch { continue; }
+            if (re.test(addedText)) {
+              invariantViolations.push({
+                code: 'INVARIANT_CANONICAL_HELPER',
+                file: f.file,
+                prefer: h.prefer,
+                detail: h.message || `Use canonical helper "${h.prefer}" instead of "${h.pattern}" in ${f.file}`,
+              });
+            }
+          }
+          for (const lb of layerBoundaries) {
+            if (!lb || typeof lb.from_glob !== 'string' || typeof lb.forbid_import !== 'string') continue;
+            if (!pathMatchesAllowed(f.file, [lb.from_glob])) continue;
+            const escImport = lb.forbid_import.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const importRe = new RegExp(`(?:from\\s+['"][^'"]*${escImport}|require\\s*\\(\\s*['"][^'"]*${escImport}|import\\s*\\(\\s*['"][^'"]*${escImport})`);
+            if (importRe.test(addedText)) {
+              invariantViolations.push({
+                code: 'INVARIANT_LAYER_BOUNDARY',
+                file: f.file,
+                forbid_import: lb.forbid_import,
+                detail: lb.message || `Layer boundary forbids importing "${lb.forbid_import}" from ${f.file}`,
+              });
+            }
+          }
+        }
+      }
+    }
+  }
+
   const hasFailures =
     missing.length > 0 ||
     extra.length > 0 ||
     misunderstood.length > 0 ||
     thresholdWeakening.length > 0 ||
     blastRadius.length > 0 ||
-    contradictions.length > 0;
+    contradictions.length > 0 ||
+    invariantViolations.length > 0;
 
   const verdict = hasFailures ? 'FAIL' : 'PASS';
   const exitCode = hasFailures ? 1 : 0;
@@ -656,6 +727,7 @@ export function reviewScope({
     intent_divergence: intentDivergence,
     threshold_weakening: thresholdWeakening,
     blast_radius: blastRadius,
+    invariant_violations: invariantViolations,
     deferred_suggestions: deferredSuggestions,
     contradictions,
     refactor_fair: !hasFailures,

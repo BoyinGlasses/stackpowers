@@ -13,10 +13,12 @@ Run a time- and scope-bounded throwaway experiment to falsify a technical, owner
 
 ## Conditional Steps
 1. **Verify contract & uncertainty:** Confirm `contract.intent` and `non_goals[]` (`frame-task` at `skills/frame-task/SKILL.md`); verify existing repo inspection cannot settle the question without an experiment.
-2. **Model boundaries & single ownership:** Identify candidate domain types, schemas, and deep module boundaries (`design-architecture` at `skills/design-architecture/SKILL.md`, [Foundational Thinking](../principles/foundational-thinking.md), [Model the Domain](../principles/model-the-domain.md)).
+2. **Model boundaries & single ownership:** Identify candidate domain types, schemas, and deep module boundaries (`design-architecture` at `skills/design-architecture/SKILL.md`, [Foundational Thinking](../principles/foundational-thinking.md), [Model the
+  Domain](../principles/model-the-domain.md)).
 3. **Define a falsifying hypothesis:** State the exact unknown, test condition, time/budget cap, and what result confirms vs falsifies the approach.
 4. **Execute isolated throwaway check:** Run the minimal probe or `T0` representative measurement (`E18`, `"unavailable"` for missing metrics—never invent numbers) inside an isolated branch/scratch spike separate from deliverable edits.
-5. **Apply deletion test & fold decision (`E16`, `E17`):** Inspect findings with [Architecture Lens](../lenses/architecture.md) and [Subtract Before Add](../principles/subtract-before-add.md), record the decision into the revisable plan without mutating `contract.intent`, and discard throwaway prototype code.
+5. **Apply deletion test & fold decision (`E16`, `E17`):** Inspect findings with [Architecture Lens](../lenses/architecture.md) and [Subtract Before Add](../principles/subtract-before-add.md),
+  record the decision into the revisable plan without mutating `contract.intent`, and discard throwaway prototype code.
 
 ## Scope & Non-Duplication Boundaries
 - Detailed decomposition and drift/traceability rules live in `design-architecture` (`skills/design-architecture/SKILL.md`).
@@ -28,6 +30,7 @@ Run a time- and scope-bounded throwaway experiment to falsify a technical, owner
 
 ## Canonical References
 - [Architect Role](../roles/architect.md), [Worker/Owner Role](../roles/worker-owner.md)
-- [Foundational Thinking](../principles/foundational-thinking.md), [Model the Domain](../principles/model-the-domain.md), [Laziness Protocol](../principles/laziness-protocol.md), [Subtract Before Add](../principles/subtract-before-add.md), [Cross-Cutting Policies](../principles/policies.md)
+- [Foundational Thinking](../principles/foundational-thinking.md), [Model the Domain](../principles/model-the-domain.md), [Laziness Protocol](../principles/laziness-protocol.md),
+  [Subtract Before Add](../principles/subtract-before-add.md), [Cross-Cutting Policies](../principles/policies.md)
 - [Architecture Lens](../lenses/architecture.md), [Contract Schema](../schemas/contract.schema.json)
 - Canonical skills (M2.3+): `frame-task` (`skills/frame-task/SKILL.md`), `design-architecture` (`skills/design-architecture/SKILL.md`), `design-verification` (`skills/design-verification/SKILL.md`), `execute-work` (`skills/execute-work/SKILL.md`)

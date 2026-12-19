@@ -1,6 +1,8 @@
 # Code Intelligence Integration (Optional)
 
-Optional integration for symbol-level navigation (definitions, references, callers, type hierarchies, and module dependency graphs) during investigation, refactoring, and blast-radius review. Reuses host IDE/LSP services, language compilers/typecheckers, or existing AST tools without building a custom Stackpowers code-intelligence server.
+Optional integration for symbol-level navigation (definitions, references, callers, type hierarchies, and module dependency graphs) during investigation, refactoring,
+  and blast-radius review. Reuses host IDE/LSP services, language compilers/typecheckers, or existing AST tools without building a custom Stackpowers code-intelligence
+  server.
 
 ## Availability Detection
 

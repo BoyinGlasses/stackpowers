@@ -13,7 +13,7 @@ import { runFaultProbe } from '../tools/lib/fault-probe.mjs';
 import { checkStatechartPreservation } from '../tools/lib/statechart-check.mjs';
 import { runGardenAudit } from '../tools/lib/garden.mjs';
 import { loadCheckpoint, reconcileCheckpoint, saveCheckpoint } from '../tools/lib/checkpoint.mjs';
-import { compileBrief, recallContext, recallGitHistory } from '../tools/lib/context-compiler.mjs';
+import { compileBrief, packContextAnchor, recallContext, recallGitHistory } from '../tools/lib/context-compiler.mjs';
 import { initContract, loadContract, reviseContract } from '../tools/lib/contract-init.mjs';
 import { hasValidIntentBinding } from '../tools/lib/contract-identity.mjs';
 import { vetPerfBenchmark } from '../tools/lib/perf-vet.mjs';
@@ -31,6 +31,8 @@ import {
 } from '../tools/lib/task-graph.mjs';
 import { generateKetchupBrief } from '../tools/lib/ketchup.mjs';
 import { runProseAblation } from '../tools/lib/prose-ablation.mjs';
+import { buildPrPacket, evaluateCiGate } from '../tools/lib/pr-packet.mjs';
+import { summarizeTrace } from '../tools/lib/trace-ledger.mjs';
 import {
   babysitPR,
   checkIntegration,
@@ -260,6 +262,16 @@ const COMMAND_EXAMPLES = {
   context: [
     'sp context compile --task task-1 --repo . --json',
     'sp context recall --git --symbol evaluateGate --repo . --json',
+    'sp context pack --repo . --max-tokens 500 --json',
+  ],
+  'pr-packet': [
+    'sp pr-packet --contract .stackpowers/contract.json --receipts .stackpowers/runs --repo . --json',
+  ],
+  'ci-gate': [
+    'sp ci-gate --pr-head HEAD --contract .stackpowers/contract.json --receipts .stackpowers/runs --repo . --json',
+  ],
+  trace: [
+    'sp trace summary --repo . --json',
   ],
   budget: [
     'sp budget route --step-type tool --risk low --json',
@@ -281,6 +293,7 @@ const COMMAND_EXAMPLES = {
     'sp eval run --tier all --json',
     'sp eval baseline --json',
     'sp eval ablate-prose --json',
+    'sp eval ablate-prose --strict --json',
   ],
   garden: [
     'sp garden audit --repo . --json',
@@ -381,6 +394,10 @@ function usageText() {
     '  checkpoint reconcile [--file <path>] [--repo <dir>] [--contract <path>] [--base-dir <dir>] [--strict] [--json]',
     '  context compile --task <id> [--checkpoint <path>] [--contract <path>] [--graph <path>] [--ledger <path>] [--repo <dir>] [--max-bytes <n>] [--max-tokens <n>] [--out <path>] [--dry-run] [--json]',
     '  context recall [--checkpoint <path>] [--contract <path>] [--repo <dir>] [--query <text>] [--section <name>] [--max-bytes <n>] [--git] [--symbol <fn>] [--path <file>] [--max-commits <n>] [--json]',
+    '  context pack [--repo <dir>] [--contract <path>] [--checkpoint <path>] [--receipt <path>] [--history <path>] [--max-tokens <n>] [--json]',
+    '  pr-packet --contract <path> (--receipt <path> | --receipts <dir|a,b>) [--repo <dir>] [--pr-head <sha>] [--diff-base <ref>] [--base-dir <dir>] [--out <path>] [--json]',
+    '  ci-gate --pr-head <sha> --contract <path> --receipts <dir|a,b> [--repo <dir>] [--diff-base <ref>] [--base-dir <dir>] [--json]',
+    '  trace summary [--repo <dir>] [--run <id>] [--json]',
     '  budget route --step-type <tool|semantic> [--risk <low|med|high>] [--host <name>] [--metrics <path>] [--receipt <path>] [--contract <path>] [--repo <dir>] [--head <sha>] [--verifier-path <p>] [--verifier-rev <rev>] [--base-dir <dir>] [--escalate] [--json]',
     '  budget report [--metrics <path>] [--ledger <path>] [--repo <dir>] [--json]',
     '  task validate --graph <path> [--repo <dir>] [--json]',
@@ -402,7 +419,7 @@ function usageText() {
     '  eval run [--tier <all|structural|M0..M6>] [--filter <id>] [--root <dir>] [--out <path>] [--dry-run] [--json]',
     '  eval list [--tier <all|structural|M0..M6>] [--filter <id>] [--root <dir>] [--json]',
     '  eval baseline [--root <dir>] [--in <path>] [--out <path>] [--dry-run] [--json]',
-    '  eval ablate-prose [--root <dir>] [--out <path>] [--dry-run] [--json]',
+    '  eval ablate-prose [--root <dir>] [--out <path>] [--strict] [--dry-run] [--json]',
     '  garden audit [--repo <dir>] [--diff-only] [--since <ref>] [--out <path>] [--save] [--dry-run] [--json]',
     '  perf vet --report <path> [--json]',
     '  swarm doctor [--worker <harness[:model][#effort][@agent]>] [--reviewer <spec>] [--explorer <spec>] [--profile <path>] [--trust-repo-profile] [--live] [--repo <dir>] [--json]',
@@ -1283,13 +1300,31 @@ async function main() {
           ok: false,
           status: 'UNIMPLEMENTED',
           command: 'context',
-          message: 'Bare "sp context" requires a subcommand; use compile|recall.',
+          message: 'Bare "sp context" requires a subcommand; use compile|recall|pack.',
         };
         emit(payload, jsonMode, [payload.message]);
         return 2;
       }
 
       const repoDir = resolveOptionalRepoDir(flags, jsonMode, `context ${sub}`);
+
+      if (sub === 'pack') {
+        const contractArg = requireNonEmptyFlag(flags, 'contract', jsonMode, 'context pack');
+        const checkpointArg = requireNonEmptyFlag(flags, 'checkpoint', jsonMode, 'context pack');
+        const receiptArg = requireNonEmptyFlag(flags, 'receipt', jsonMode, 'context pack');
+        const historyArg = requireNonEmptyFlag(flags, 'history', jsonMode, 'context pack');
+        const maxTokens = flags['max-tokens'] !== undefined ? Number(flags['max-tokens']) : 500;
+        const res = packContextAnchor({
+          repoDir: repoDir || process.cwd(),
+          contractPath: contractArg ? resolveRepoRelativePath(contractArg, repoDir) : null,
+          checkpointPath: checkpointArg ? resolveRepoRelativePath(checkpointArg, repoDir) : null,
+          receiptPath: receiptArg ? resolveRepoRelativePath(receiptArg, repoDir) : null,
+          historyPath: historyArg ? resolveRepoRelativePath(historyArg, repoDir) : null,
+          maxTokens,
+        });
+        emit(res, jsonMode, [res.ok ? res.anchor : `Error: ${res.error}`]);
+        return res.exitCode;
+      }
 
       if (sub === 'compile') {
         const taskId = requireNonEmptyFlag(flags, 'task', jsonMode, 'context compile');
@@ -1902,11 +1937,12 @@ async function main() {
         const rootArg = requireNonEmptyFlag(flags, 'root', jsonMode, 'eval ablate-prose');
         const rootDir = rootArg ? path.resolve(rootArg) : DEFAULT_ROOT;
         const outPath = flags.out !== undefined ? requireNonEmptyFlag(flags, 'out', jsonMode, 'eval ablate-prose') : null;
-        const res = runProseAblation({ rootDir, outPath, dryRun });
+        const strict = Boolean(flags.strict);
+        const res = runProseAblation({ rootDir, outPath, dryRun, strict });
         emit(res, jsonMode, [
-          res.ok
-            ? `eval ablate-prose: armA=${res.arms.arm_a_full.estimated_tokens}tok armB=${res.arms.arm_b_router_plus_t0.estimated_tokens}tok (-${res.arms.arm_b_router_plus_t0.token_reduction_vs_full_pct}%) armC=${res.arms.arm_c_minimal_rule.estimated_tokens}tok (-${res.arms.arm_c_minimal_rule.token_reduction_vs_full_pct}%) candidates=${res.ablation_candidates_count}`
-            : `Error: ${res.error}`,
+          res.error
+            ? `Error: ${res.error}`
+            : `eval ablate-prose: verdict=${res.verdict} armA=${res.arms.arm_a_full.estimated_tokens}tok armB=${res.arms.arm_b_router_plus_t0.estimated_tokens}tok (-${res.arms.arm_b_router_plus_t0.token_reduction_vs_full_pct}%) armC=${res.arms.arm_c_minimal_rule.estimated_tokens}tok (-${res.arms.arm_c_minimal_rule.token_reduction_vs_full_pct}%) candidates=${res.ablation_candidates_count}`,
         ]);
         return res.exitCode;
       }
@@ -2413,6 +2449,81 @@ async function main() {
         ]);
         return res.exitCode ?? 0;
       }
+    }
+
+    if (cmd === 'pr-packet') {
+      if (flags.help) return emitCommandHelp('pr-packet', jsonMode);
+      const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'pr-packet');
+      const contractArg = requireNonEmptyFlag(flags, 'contract', jsonMode, 'pr-packet');
+      const receiptArg = requireNonEmptyFlag(flags, 'receipt', jsonMode, 'pr-packet');
+      const receiptsArg = requireNonEmptyFlag(flags, 'receipts', jsonMode, 'pr-packet');
+      const prHead = requireNonEmptyFlag(flags, 'pr-head', jsonMode, 'pr-packet');
+      const diffBase = requireNonEmptyFlag(flags, 'diff-base', jsonMode, 'pr-packet');
+      const baseDir = requireNonEmptyFlag(flags, 'base-dir', jsonMode, 'pr-packet');
+      const outArg = requireNonEmptyFlag(flags, 'out', jsonMode, 'pr-packet');
+      if (!contractArg || (!receiptArg && !receiptsArg)) {
+        emit({ ok: false, error: 'pr-packet requires --contract <path> and --receipt or --receipts' }, jsonMode, [
+          'Error: pr-packet requires --contract <path> and --receipt or --receipts',
+        ]);
+        return 2;
+      }
+      const res = buildPrPacket({
+        contractPath: resolveRepoRelativePath(contractArg, repoDir),
+        receiptPath: receiptArg ? resolveRepoRelativePath(receiptArg, repoDir) : null,
+        receiptsPath: receiptsArg ? resolveRepoRelativePath(receiptsArg, repoDir) : null,
+        repoDir: repoDir || process.cwd(),
+        prHead: prHead || null,
+        diffBase: diffBase || null,
+        baseDir: baseDir ? path.resolve(baseDir) : null,
+      });
+      if (outArg && !dryRun) {
+        const absOut = path.resolve(outArg);
+        fs.mkdirSync(path.dirname(absOut), { recursive: true });
+        fs.writeFileSync(absOut, res.markdown, 'utf8');
+        res.out_path = absOut;
+      }
+      emit(res, jsonMode, [res.markdown.trimEnd()]);
+      return res.exitCode;
+    }
+
+    if (cmd === 'ci-gate') {
+      if (flags.help) return emitCommandHelp('ci-gate', jsonMode);
+      const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'ci-gate');
+      const prHead = requireNonEmptyFlag(flags, 'pr-head', jsonMode, 'ci-gate');
+      const contractArg = requireNonEmptyFlag(flags, 'contract', jsonMode, 'ci-gate');
+      const receiptsArg = requireNonEmptyFlag(flags, 'receipts', jsonMode, 'ci-gate');
+      const receiptArg = requireNonEmptyFlag(flags, 'receipt', jsonMode, 'ci-gate');
+      const diffBase = requireNonEmptyFlag(flags, 'diff-base', jsonMode, 'ci-gate');
+      const baseDir = requireNonEmptyFlag(flags, 'base-dir', jsonMode, 'ci-gate');
+      const res = evaluateCiGate({
+        prHead,
+        contractPath: contractArg ? resolveRepoRelativePath(contractArg, repoDir) : null,
+        receiptsPath: (receiptsArg || receiptArg) ? resolveRepoRelativePath(receiptsArg || receiptArg, repoDir) : null,
+        repoDir: repoDir || process.cwd(),
+        diffBase: diffBase || null,
+        baseDir: baseDir ? path.resolve(baseDir) : null,
+      });
+      emit(res, jsonMode, [
+        res.markdown ? res.markdown.trimEnd() : `ci-gate: ${res.verdict} ${JSON.stringify(res.violations)}`,
+      ]);
+      return res.exitCode;
+    }
+
+    if (cmd === 'trace') {
+      if (flags.help) return emitCommandHelp('trace', jsonMode);
+      if (sub !== 'summary') {
+        emit({ ok: false, error: 'trace requires subcommand "summary"' }, jsonMode, [
+          'Error: trace requires subcommand "summary" (sp trace summary [--repo <dir>] [--run <id>] [--json])',
+        ]);
+        return 2;
+      }
+      const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'trace summary') || process.cwd();
+      const runId = requireNonEmptyFlag(flags, 'run', jsonMode, 'trace summary') || null;
+      const res = summarizeTrace(repoDir, { runId });
+      emit(res, jsonMode, [
+        `trace summary: events=${res.event_count} premise_locks=${res.premise_locks} verifier_runs=${res.verifier.runs} avg_ms=${res.verifier.avg_duration_ms} cost_usd=${res.total_cost_usd}`,
+      ]);
+      return res.exitCode;
     }
 
     emit({ ok: false, error: `Unknown command: ${cmd}` }, jsonMode, [`Unknown command: ${cmd}`, usageText()]);

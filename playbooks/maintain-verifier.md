@@ -19,7 +19,8 @@ Repair stale verification harnesses, `feature-map.json` entries, or formal model
    - (c) Missing fixture or broken environment (`BLOCKED`, `E31`)
    - (d) Authorized contract revision (`contract_revision` bump)
    - (e) **Actual product regression** -> stop harness edits, report the product defect separately, and route repair separately.
-2. **Repair harness only, preserving contract promises:** Update driver, [feature-map.json](../templates/feature-map.json), or model bindings while keeping every original `contract.acceptance[]` invariant and numeric threshold intact ([Prove It Works](../principles/prove-it-works.md), [Test Behavior](../principles/test-behavior.md)).
+2. **Repair harness only, preserving contract promises:** Update driver, [feature-map.json](../templates/feature-map.json), or model bindings while keeping every
+  original `contract.acceptance[]` invariant and numeric threshold intact ([Prove It Works](../principles/prove-it-works.md), [Test Behavior](../principles/test-behavior.md)).
 3. **Re-calibrate on positive and negative controls (`E04`, `E19`):**
    - Run against the valid current artifact -> must `PASS`.
    - Run against an intentionally broken variant (or `sp verify run --driver <path> --negative-control <path>` via `tools/lib/verifier-runner.mjs`) -> must `FAIL`.

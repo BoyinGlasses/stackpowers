@@ -257,6 +257,7 @@ function stageClaudeBundle(srcRoot, dstRoot, outDirAbs) {
   copyFileIfPresent(srcRoot, dstRoot, 'hooks/hooks.json');
   copyFileIfPresent(srcRoot, dstRoot, 'hooks/session-start.mjs');
   copyFileIfPresent(srcRoot, dstRoot, 'hooks/gate-hook.mjs');
+  copyFileIfPresent(srcRoot, dstRoot, 'hooks/pre-compact.mjs');
   finalizeHostBundle(dstRoot, 'claude');
 }
 
@@ -268,6 +269,7 @@ function stageAgyBundle(srcRoot, dstRoot, outDirAbs) {
   copyFileIfPresent(srcRoot, dstRoot, 'hooks.json');
   copyFileIfPresent(srcRoot, dstRoot, 'hooks/session-start.mjs');
   copyFileIfPresent(srcRoot, dstRoot, 'hooks/gate-hook.mjs');
+  copyFileIfPresent(srcRoot, dstRoot, 'hooks/pre-compact.mjs');
   copyDirRecursive(path.join(srcRoot, 'rules'), path.join(dstRoot, 'rules'), {
     srcRoot,
     outDirAbs,

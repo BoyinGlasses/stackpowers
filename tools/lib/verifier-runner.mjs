@@ -11,6 +11,8 @@ import { normalizePosix, pathMatchesAllowed, resolveGitWorktreeRoot, verifyGitRe
 import { resolveRuntimeInvocation } from './fault-probe.mjs';
 import { sanitizeSecrets } from './store-lock.mjs';
 import { storeBlob, tailExcerpt } from './blob-store.mjs';
+import { appendTraceEvent } from './trace-ledger.mjs';
+import { isReadOnlyContract } from './authority.mjs';
 
 const SCRUB_ENV_KEY_RE = /^(?:AWS_|GITHUB_TOKEN$|GH_TOKEN$|OPENAI_API_KEY$|ANTHROPIC_API_KEY$|GEMINI_API_KEY$|GOOGLE_API_KEY$|DATABASE_URL$|NPM_TOKEN$|NODE_AUTH_TOKEN$|.*_SECRET$|.*_API_KEY$|.*_TOKEN$|.*_PASSWORD$|.*_PASSWD$|.*_PRIVATE_KEY$)/i;
 
@@ -761,6 +763,17 @@ function finalizeVerifierExecution(ctx, driverOutcome, state, cleanupExitStatus)
     resolvedOutPath = path.resolve(ctx.outPath);
     fs.mkdirSync(path.dirname(resolvedOutPath), { recursive: true });
     fs.writeFileSync(resolvedOutPath, `${JSON.stringify(receipt, null, 2)}\n`, 'utf8');
+  }
+
+  if (ctx.resolvedRepo && !isReadOnlyContract(ctx.contract)) {
+    appendTraceEvent(ctx.resolvedRepo, {
+      event_type: 'verify_run',
+      decision: overallVerdict,
+      contract_id: ctx.contract?.id || null,
+      contract_rev: Number.isInteger(ctx.contract?.revision) ? ctx.contract.revision : null,
+      head_sha: receipt.artifact?.kind === 'git-commit' ? receipt.artifact.identity : null,
+      duration_ms: driverOutcome.durationMs ?? 0,
+    });
   }
 
   return {
