@@ -257,6 +257,10 @@ function stageClaudeBundle(srcRoot, dstRoot, outDirAbs) {
   copyFileIfPresent(srcRoot, dstRoot, 'hooks/hooks.json');
   copyFileIfPresent(srcRoot, dstRoot, 'hooks/session-start.mjs');
   copyFileIfPresent(srcRoot, dstRoot, 'hooks/gate-hook.mjs');
+  copyDirRecursive(path.join(srcRoot, 'hooks', 'lib'), path.join(dstRoot, 'hooks', 'lib'), {
+    srcRoot,
+    outDirAbs,
+  });
   copyFileIfPresent(srcRoot, dstRoot, 'hooks/pre-compact.mjs');
   finalizeHostBundle(dstRoot, 'claude');
 }
@@ -269,6 +273,10 @@ function stageAgyBundle(srcRoot, dstRoot, outDirAbs) {
   copyFileIfPresent(srcRoot, dstRoot, 'hooks.json');
   copyFileIfPresent(srcRoot, dstRoot, 'hooks/session-start.mjs');
   copyFileIfPresent(srcRoot, dstRoot, 'hooks/gate-hook.mjs');
+  copyDirRecursive(path.join(srcRoot, 'hooks', 'lib'), path.join(dstRoot, 'hooks', 'lib'), {
+    srcRoot,
+    outDirAbs,
+  });
   copyFileIfPresent(srcRoot, dstRoot, 'hooks/pre-compact.mjs');
   copyDirRecursive(path.join(srcRoot, 'rules'), path.join(dstRoot, 'rules'), {
     srcRoot,
@@ -290,6 +298,10 @@ function stageCodexBundle(srcRoot, dstRoot, outDirAbs) {
   }
   copyFileIfPresent(srcRoot, dstRoot, 'hooks/codex-hooks.json');
   copyFileIfPresent(srcRoot, dstRoot, 'hooks/gate-hook.mjs');
+  copyDirRecursive(path.join(srcRoot, 'hooks', 'lib'), path.join(dstRoot, 'hooks', 'lib'), {
+    srcRoot,
+    outDirAbs,
+  });
   finalizeHostBundle(dstRoot, 'codex');
 }
 
@@ -299,6 +311,10 @@ function stageOpencodeBundle(srcRoot, dstRoot, outDirAbs) {
 
   copyFileIfPresent(srcRoot, dstRoot, 'index.js');
   copyFileIfPresent(srcRoot, dstRoot, 'hooks/gate-hook.mjs');
+  copyDirRecursive(path.join(srcRoot, 'hooks', 'lib'), path.join(dstRoot, 'hooks', 'lib'), {
+    srcRoot,
+    outDirAbs,
+  });
   copyDirRecursive(path.join(srcRoot, '.opencode'), path.join(dstRoot, '.opencode'), {
     srcRoot,
     outDirAbs,
