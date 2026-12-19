@@ -17,7 +17,7 @@ Deliver grounded, lens-separated review verdicts across scope, intent, correctne
 - Use an independent actor when `independent_required === true` (`E05`); note limits honestly (`E10`).
 
 ## Capabilities
-- **Preflight (`T0`, `E21`):** With an active contract, run `sp scope review` and (with receipt) `sp gate evaluate`. Without one, skip both without writing `.stackpowers/contract.json`.
+- **Preflight (`T0`, `E21`):** With an active contract, run `sp scope review` and (with receipt) `sp gate evaluate`. If no contract exists, skip both without creating `.stackpowers/contract.json`.
 - **`scope-review` (`E02`, `E17`):** Report `Missing | Extra | Misunderstood` ([scope-integrity.md](../../lenses/scope-integrity.md)); honor `E17` refactor fairness.
 - **Selective lenses (`E12`):** Always check Scope, [correctness.md](../../lenses/correctness.md), and [verification-gap.md](../../lenses/verification-gap.md) (`E05`, `E07`).
   Add [intent-alignment.md](../../lenses/intent-alignment.md), [blast-radius.md](../../playbooks/blast-radius.md),

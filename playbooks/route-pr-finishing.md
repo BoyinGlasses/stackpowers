@@ -20,7 +20,7 @@ Take a PR/branch through CI checks, review triage, trunk-drift checks, fresh `HE
 3. **Triage review (`review-work`):** Check comments against code; fix real bugs, push back on bloat (`E12`), defer extras (`E25`).
 4. **Repair & rebase (`execute-work`, `E32`):** Fix narrowly without weakening tests (`E05`). Rebases invalidate old receipts (`E07`).
 5. **Re-verify `HEAD`:** Run `sp verify run`, `sp evidence check-freshness`, `sp scope review`, and `sp gate evaluate` (`E06`, `E07`).
-6. **Finish (`finish-work`, `E13`):** Use [ship-pr-stack.md](ship-pr-stack.md) for stacks. Merge only when authorized ([forge-github-gitlab.md](../integrations/forge-github-gitlab.md)), then run `sp integration audit`.
+6. **Finish (`finish-work`, `E13`):** Use [ship-pr-stack.md](ship-pr-stack.md) for stacks. Merge only when authorized ([forge-github-gitlab.md](../integrations/forge-github-gitlab.md)), then run `sp integration audit --repo <dir> --trunk <ref> --merge-sha <sha>`.
 
 ## Landing proof conflicts (E13, E32)
 Check [conflicting PR evidence](../skills/finish-work/SKILL.md#conflicting-pr-evidence-e10-e26) first:

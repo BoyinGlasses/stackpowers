@@ -13,8 +13,7 @@ Audit a diff, PR, or module (`review PR`, `audit diff`, `inspect changes`) stric
 - Never escalate `review` into edits, branches, merges, or new scope (`E13`, `E15`, `E29`).
 
 ## Steps
-1. **Preflight (`T0`, `E21`):** Compare `git diff <base>...HEAD` against request. With no active contract,
-   skip `sp scope review` / `sp gate evaluate`, do not create `.stackpowers/contract.json`, report missing
+1. **Preflight (`T0`, `E21`):** Compare `git diff <base>...HEAD` against request. If no active contract exists, skip `sp scope review` and `sp gate evaluate`, do not create `.stackpowers/contract.json`, report missing
    contract/proof, and stay read-only. If active:
    - Run `sp scope review --contract .stackpowers/contract.json --base <base> --head HEAD --repo . --json`.
    - With a receipt, run `sp gate evaluate --contract .stackpowers/contract.json --receipt .stackpowers/receipt.json --repo . --json`.
