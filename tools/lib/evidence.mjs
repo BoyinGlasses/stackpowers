@@ -172,7 +172,14 @@ export function isIgnorableUntrackedStateLine(porcelainLine, repoDir = null) {
   const fullRel = parsePorcelainStatusPath(raw);
   if (fullRel.split('/').includes('..')) return false;
   const prefix = resolveRepoPrefix(repoDir);
-  const rel = prefix && fullRel.startsWith(prefix) ? fullRel.slice(prefix.length) : fullRel;
+  if (prefix) {
+    const matchesPrefix =
+      process.platform === 'win32'
+        ? fullRel.toLowerCase().startsWith(prefix.toLowerCase())
+        : fullRel.startsWith(prefix);
+    if (!matchesPrefix) return false;
+  }
+  const rel = prefix ? fullRel.slice(prefix.length) : fullRel;
   const lower = rel.toLowerCase();
   // Stackpowers untracked control-plane data/log files under the project's .stackpowers/ (never executable scripts)
   if (lower.startsWith('.stackpowers/') && /\.(?:json|diff|patch|log|txt|md|ya?ml|tsv)$/.test(lower)) {
