@@ -55,6 +55,20 @@ test('v0.3.12-F1: verify run records POSIX driver paths so gate evaluate matches
   assert.equal(explicit.receipt.command, 'node verify/run-verify.mjs');
   assert.equal(gate(contract, explicit.receipt, repo).verdict, 'PASS');
 
+  // A contract declaring a Windows backslash driver command must also match the POSIX-normalized receipt.
+  if (process.platform === 'win32') {
+    const winContract = buildContractFixture({
+      verification: { ...contract.verification, driver: 'node verify\\run-verify.mjs' },
+    });
+    const winGate = gate(winContract, explicit.receipt, repo);
+    assert.equal(winGate.verdict, 'PASS', JSON.stringify(winGate.violations));
+
+    const winOther = buildContractFixture({
+      verification: { ...contract.verification, driver: 'node verify\\other.mjs' },
+    });
+    assert.notEqual(gate(winOther, explicit.receipt, repo).verdict, 'PASS');
+  }
+
   // Negative control: a contract naming a different driver must still be rejected.
   const other = buildContractFixture({
     verification: { ...contract.verification, driver: 'node verify/other.mjs' },
@@ -384,6 +398,14 @@ test('v0.3.12-F8: command-form "node --test" drivers bind the script digest and 
   assert.equal(viaPreArgs.verdict, 'PASS', JSON.stringify(viaPreArgs));
   assert.equal(viaPreArgs.receipt.command, driver);
   assert.equal(gate(contract, viaPreArgs.receipt, repo).verdict, 'PASS');
+
+  if (process.platform === 'win32') {
+    const winTestContract = buildContractFixture({
+      verification: { ...contract.verification, driver: 'node --test tests\\unit.test.mjs' },
+    });
+    const winTestGate = gate(winTestContract, viaPreArgs.receipt, repo);
+    assert.equal(winTestGate.verdict, 'PASS', JSON.stringify(winTestGate.violations));
+  }
 
   // Negative control: editing the test script after the run makes the receipt stale (E07).
   fs.appendFileSync(path.join(repo, 'tests', 'unit.test.mjs'), "test('more', () => {});\n", 'utf8');
