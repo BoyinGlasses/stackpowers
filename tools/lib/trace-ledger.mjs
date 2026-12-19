@@ -2,6 +2,7 @@
 // Writes only when `.stackpowers/runs/` already exists; never crashes read-only repos.
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { appendNdjsonAtomicSync, sanitizeObjectSecrets } from './store-lock.mjs';
 
@@ -32,6 +33,17 @@ function toMetricValue(val) {
   return typeof val === 'number' && Number.isFinite(val) && val > 0 ? val : 'unavailable';
 }
 
+function isTrackedTraceFile(absRepo, target) {
+  if (!fs.existsSync(target) || !fs.existsSync(path.join(absRepo, '.git'))) return false;
+  try {
+    const rel = path.relative(absRepo, target).replace(/\\/g, '/');
+    execFileSync('git', ['-C', absRepo, 'ls-files', '--error-unmatch', rel], { stdio: 'ignore', timeout: 2000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function appendTraceEvent(repoDir, event = {}, { runId = DEFAULT_RUN_ID } = {}) {
   try {
     if (!repoDir || typeof repoDir !== 'string') return { written: false, reason: 'no-repo' };
@@ -42,6 +54,9 @@ export function appendTraceEvent(repoDir, event = {}, { runId = DEFAULT_RUN_ID }
       return { written: false, reason: 'runs-dir-absent' };
     }
     const target = traceFilePath(absRepo, runId);
+    if (isTrackedTraceFile(absRepo, target)) {
+      return { written: false, reason: 'trace-file-tracked' };
+    }
     const record = sanitizeObjectSecrets({
       timestamp: new Date().toISOString(),
       host: event.host || process.env.STACKPOWERS_HOST || 'cli',
