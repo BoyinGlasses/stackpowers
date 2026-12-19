@@ -1,0 +1,118 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync, spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SP_CLI = path.join(REPO_ROOT, 'bin', 'sp.mjs');
+
+function makeTempDir(t, prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 }));
+  return dir;
+}
+
+function git(cwd, args) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+
+const real = (p) => fs.realpathSync.native(p);
+
+function writeJson(file, data) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+}
+
+// A committed repo whose .stackpowers/ is ignored, so linked worktrees must inherit it.
+function initRepo(t, { contract = {} } = {}) {
+  const repoDir = makeTempDir(t, 'sp-mcp-hard-');
+  git(repoDir, ['init', '-b', 'main']);
+  git(repoDir, ['config', 'user.email', 'mcp-hard@example.com']);
+  git(repoDir, ['config', 'user.name', 'MCP Hard']);
+  fs.writeFileSync(path.join(repoDir, '.gitignore'), '.stackpowers/\n', 'utf8');
+  fs.mkdirSync(path.join(repoDir, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(repoDir, 'verify'), { recursive: true });
+  fs.writeFileSync(path.join(repoDir, 'src', 'app.mjs'), 'export const add = (a, b) => a + b;\n', 'utf8');
+  fs.writeFileSync(
+    path.join(repoDir, 'verify', 'run.mjs'),
+    "import { add } from '../src/app.mjs';\nconst ok = add(2, 3) === 5;\nconsole.log(JSON.stringify({ verdict: ok ? 'PASS' : 'FAIL', properties: ['calc-add'] }));\nprocess.exit(ok ? 0 : 1);\n",
+    'utf8',
+  );
+  git(repoDir, ['add', '.']);
+  git(repoDir, ['commit', '-m', 'chore: fixture']);
+  const contractPath = path.join(repoDir, '.stackpowers', 'contract.json');
+  writeJson(contractPath, {
+    id: 'mcp-hard-1',
+    revision: 1,
+    intent: 'Keep add helper accurate and verified',
+    goal: 'Verify src/app.mjs add helper via real driver',
+    non_goals: ['telemetry'],
+    acceptance: ['verify/run.mjs exits 0 with PASS'],
+    verification: { strategy: 'real-driver', driver: 'verify/run.mjs' },
+    scope: { allowed_paths: ['src/**', 'verify/**'] },
+    endpoint: 'implement-and-verify',
+    authority: { allow_write: true, allow_merge: false, owner: 'worker-1' },
+    ...contract,
+  });
+  return { repoDir, contractPath };
+}
+
+function startServer(t) {
+  const child = spawn(process.execPath, [SP_CLI, 'mcp'], { cwd: REPO_ROOT, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  let out = Buffer.alloc(0);
+  let stderr = '';
+  let waiter = null;
+  const pump = () => {
+    if (!waiter) return;
+    const idx = out.indexOf(0x0a);
+    if (idx === -1) return;
+    const line = out.subarray(0, idx).toString('utf8');
+    out = out.subarray(idx + 1);
+    const { resolve, timer } = waiter;
+    waiter = null;
+    clearTimeout(timer);
+    resolve(JSON.parse(line));
+  };
+  child.stdout.on('data', (chunk) => { out = Buffer.concat([out, chunk]); pump(); });
+  child.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+  t.after(() => { if (child.exitCode === null) child.kill(); });
+
+  const read = (timeoutMs = 20000) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`timeout; exit=${child.exitCode} stderr=${stderr}`)), timeoutMs);
+    waiter = { resolve, timer };
+    pump();
+  });
+  const write = (data) => new Promise((resolve, reject) => {
+    child.stdin.write(data, (err) => (err ? reject(err) : resolve()));
+  });
+  let nextId = 1;
+  const call = async (name, args) => {
+    const id = nextId++;
+    await write(`${JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } })}\n`);
+    const res = await read();
+    assert.equal(res.id, id);
+    assert.ok(res.result, `expected tool result, got ${JSON.stringify(res)}`);
+    return { isError: res.result.isError, payload: JSON.parse(res.result.content[0].text) };
+  };
+  return { child, read, write, call, stderr: () => stderr };
+}
+
+test('contract lookup: linked worktree inherits the main checkout contract', async (t) => {
+  const { repoDir, contractPath } = initRepo(t);
+  const wtDir = path.join(makeTempDir(t, 'sp-mcp-wt-'), 'wt');
+  git(repoDir, ['worktree', 'add', '-b', 'lane', wtDir]);
+  assert.equal(fs.existsSync(path.join(wtDir, '.stackpowers', 'contract.json')), false);
+
+  const server = startServer(t);
+  const status = await server.call('sp_contract_status', { repo_dir: wtDir });
+  assert.equal(status.payload.has_contract, true, JSON.stringify(status.payload));
+  assert.equal(real(status.payload.contract_path), real(contractPath));
+  assert.equal(status.payload.contract.id, 'mcp-hard-1');
+
+  const scope = await server.call('sp_scope_review', { repo_dir: wtDir });
+  assert.doesNotMatch(String(scope.payload.error || ''), /not found/i);
+  assert.ok(scope.payload.verdict, JSON.stringify(scope.payload));
+});
