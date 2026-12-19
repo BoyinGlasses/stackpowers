@@ -577,7 +577,7 @@ function inspectRepoContext(repoDir) {
       addEcosystem('node');
       if (/postgres|pg|mysql|sqlite|prisma|drizzle|mongoose/.test(pkgText)) addSignal('database');
       if (/express|fastify|hono|koa|next|react|vue|fetch/.test(pkgText)) addSignal('api-or-ui');
-      if (/auth|jwt|oauth|session|rbac|acl|permission/.test(pkgText)) addSignal('access-control');
+      if (/\b(?:auth(?:0|n|z|entic\w*|oriz\w*)?|jwt|oauth2?|sessions?|rbac|acl|permissions?)\b/.test(pkgText)) addSignal('access-control');
       try {
         const parsed = JSON.parse(raw);
         if (parsed?.workspaces) context.isMonorepo = true;
