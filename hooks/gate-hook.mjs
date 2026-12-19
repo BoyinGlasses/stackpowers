@@ -615,6 +615,63 @@ function hasInPlaceEditFlag(rest, allowLongInPlace = false) {
   return false;
 }
 
+// Launchers that run their trailing argv as the real command, with the
+// options that consume a separate value word.
+const COMMAND_WRAPPER_VALUE_FLAGS = new Map([
+  ['env', new Set(['-u', '--unset', '-C', '--chdir'])],
+  ['command', new Set()],
+  ['builtin', new Set()],
+  ['exec', new Set(['-a'])],
+  ['nohup', new Set()],
+  ['nice', new Set(['-n', '--adjustment'])],
+  ['time', new Set(['-f', '--format', '-o', '--output'])],
+  ['timeout', new Set(['-s', '--signal', '-k', '--kill-after'])],
+  ['doas', new Set(['-u', '-C'])],
+  ['sudo', new Set(['-u', '--user', '-g', '--group', '-h', '--host', '-p', '--prompt', '-C', '--close-from',
+    '-D', '--chdir', '-r', '--role', '-t', '--type', '-U', '--other-user', '-T', '--command-timeout'])],
+  ['xargs', new Set(['-I', '-n', '--max-args', '-P', '--max-procs', '-d', '--delimiter', '-E', '-L',
+    '--max-lines', '-s', '--max-chars', '-a', '--arg-file'])],
+]);
+
+// Returns the index of the real command word. splitString is set when
+// `env -S` packs the command into one word; null otherwise.
+function skipCommandPrefixes(tokens) {
+  let idx = 0;
+  while (idx < tokens.length) {
+    const tok = tokens[idx];
+    if (tok === '&' || SHELL_PREFIX_WORDS.has(tok) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
+      idx++;
+      continue;
+    }
+    const name = path.basename(tok).toLowerCase().replace(/\.exe$/, '');
+    const valueFlags = COMMAND_WRAPPER_VALUE_FLAGS.get(name);
+    if (!valueFlags) break;
+    idx++;
+    while (idx < tokens.length) {
+      const t = tokens[idx];
+      if (t === '--') {
+        idx++;
+        break;
+      }
+      if (name === 'env' && t === '-') {
+        idx++;
+        continue;
+      }
+      if (!t.startsWith('-') || t === '-') break;
+      // `command -v/-V` only looks the name up.
+      if (name === 'command' && /^-[a-zA-Z]*[vV]/.test(t)) return { idx: tokens.length, splitString: null };
+      if (name === 'env' && /^(?:-S|--split-string(?:=|$))/.test(t)) {
+        const attached = t.startsWith('-S') ? t.slice(2) : t.slice('--split-string='.length);
+        return { idx: tokens.length, splitString: [attached, ...tokens.slice(idx + 1)].filter(Boolean).join(' ') };
+      }
+      idx++;
+      if (valueFlags.has(t)) idx++;
+    }
+    if (name === 'timeout' && idx < tokens.length) idx++;
+  }
+  return { idx, splitString: null };
+}
+
 function extractWrappedShellCommand(exe, rest) {
   if (POSIX_WRAPPER_SHELLS.has(exe)) {
     for (let j = 0; j < rest.length; j++) {
@@ -753,21 +810,14 @@ export function analyzeShellCommands(commandEntries, depth = 0) {
         hasShellMutation = true;
       }
       const rawTokens = tokenizeShellWords(seg);
-      let idx = 0;
-      while (idx < rawTokens.length) {
-        const tok = rawTokens[idx];
-        if (tok === '&' || tok === 'env' || tok === 'command' || SHELL_PREFIX_WORDS.has(tok) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
-          idx++;
-          continue;
-        }
-        break;
-      }
-      if (idx >= rawTokens.length) continue;
+      const prefix = skipCommandPrefixes(rawTokens);
+      const idx = prefix.idx;
+      if (prefix.splitString === null && idx >= rawTokens.length) continue;
 
-      const exe = path.basename(rawTokens[idx]).toLowerCase().replace(/\.exe$/, '');
+      const exe = prefix.splitString !== null ? 'env' : path.basename(rawTokens[idx]).toLowerCase().replace(/\.exe$/, '');
       const rest = rawTokens.slice(idx + 1);
 
-      const wrapped = extractWrappedShellCommand(exe, rest);
+      const wrapped = prefix.splitString !== null ? { inner: prefix.splitString, opaque: false } : extractWrappedShellCommand(exe, rest);
       if (wrapped) {
         if (wrapped.opaque || depth >= MAX_WRAPPER_DEPTH) {
           hasShellMutation = true;
