@@ -94,7 +94,11 @@ function parseArgs(argv) {
     if (token.startsWith('--')) {
       const eqIdx = token.indexOf('=');
       if (eqIdx > 2) {
-        flags[token.slice(2, eqIdx)] = token.slice(eqIdx + 1);
+        const key = token.slice(2, eqIdx);
+        const value = token.slice(eqIdx + 1);
+        // --json=false / --dry-run=0 switch a boolean flag off; unknown values stay strings.
+        const bool = BOOLEAN_FLAGS.has(key) ? parseBooleanFlag(value) : null;
+        flags[key] = bool === null ? value : bool;
       } else {
         const key = token.slice(2);
         if (BOOLEAN_FLAGS.has(key)) {
