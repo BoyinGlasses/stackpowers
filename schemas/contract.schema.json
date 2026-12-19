@@ -65,7 +65,21 @@
             "strategy": { "type": "string", "minLength": 1 },
             "driver": { "type": "string" },
             "independent_required": { "type": "boolean" },
-            "require_ci": { "type": "boolean" }
+            "require_ci": { "type": "boolean" },
+            "surfaces": {
+              "description": "Claim-indexed verification surfaces; each gets its own receipt and all must pass on one artifact and revision.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["id", "driver", "properties"],
+                "properties": {
+                  "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$" },
+                  "driver": { "type": "string", "minLength": 1 },
+                  "runtime": { "type": "string", "minLength": 1 },
+                  "properties": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+                }
+              }
+            }
           }
         }
       ]
