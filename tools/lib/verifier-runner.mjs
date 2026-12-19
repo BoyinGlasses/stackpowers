@@ -10,6 +10,7 @@ import { hasValidIntentBinding } from './contract-identity.mjs';
 import { normalizePosix, pathMatchesAllowed, resolveGitWorktreeRoot, verifyGitRef } from './diff-core.mjs';
 import { resolveRuntimeInvocation } from './fault-probe.mjs';
 import { sanitizeSecrets } from './store-lock.mjs';
+import { storeBlob, tailExcerpt } from './blob-store.mjs';
 
 const SCRUB_ENV_KEY_RE = /^(?:AWS_|GITHUB_TOKEN$|GH_TOKEN$|OPENAI_API_KEY$|ANTHROPIC_API_KEY$|GEMINI_API_KEY$|GOOGLE_API_KEY$|DATABASE_URL$|NPM_TOKEN$|NODE_AUTH_TOKEN$|.*_SECRET$|.*_API_KEY$|.*_TOKEN$|.*_PASSWORD$|.*_PASSWD$|.*_PRIVATE_KEY$)/i;
 
@@ -615,6 +616,12 @@ function writeLogAndPrepareArtifacts(ctx, driverProc, driverOutcome, negState) {
     logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-verify-'));
   }
   fs.mkdirSync(logDir, { recursive: true });
+  // Raw output goes to a content-addressed blob; the log and receipt keep bounded tails.
+  const stdoutText = sanitizeSecrets(String(driverProc.stdout || '').trim());
+  const stderrText = sanitizeSecrets(String(driverProc.stderr || '').trim());
+  const rawOutput = `--- stdout ---\n${String(driverProc.stdout || '')}\n--- stderr ---\n${String(driverProc.stderr || '')}\n`;
+  const blob = ctx.resolvedRepo ? storeBlob(ctx.resolvedRepo, rawOutput) : null;
+  const excerpt = blob ? blob.excerpt : tailExcerpt(sanitizeSecrets(rawOutput));
   // Surface receipts share one directory, so each keeps its own log.
   const logPath = path.join(logDir, ctx.surfaceId ? `${ctx.surfaceId}.verify.log` : 'verify.log');
   const logLines = [
@@ -626,8 +633,9 @@ function writeLogAndPrepareArtifacts(ctx, driverProc, driverOutcome, negState) {
     ...(ctx.absDoctor ? [`doctor=${ctx.absDoctor}`] : []),
     ...(ctx.absNeg ? [`negative_control=${ctx.absNeg}`, negState.negDetails] : []),
     `overall_verdict=${overallVerdict}`,
-    `stdout=${sanitizeSecrets(String(driverProc.stdout || '').trim())}`,
-    `stderr=${sanitizeSecrets(String(driverProc.stderr || '').trim())}`,
+    ...(blob ? [`blob_path=${blob.blob_path}`, `blob_sha256=${blob.blob_sha256}`] : []),
+    `stdout=${tailExcerpt(stdoutText)}`,
+    `stderr=${tailExcerpt(stderrText)}`,
   ];
   fs.writeFileSync(logPath, `${logLines.join('\n')}\n`, 'utf8');
 
@@ -657,6 +665,8 @@ function writeLogAndPrepareArtifacts(ctx, driverProc, driverOutcome, negState) {
     logPath,
     baseForValidation,
     allArtifacts,
+    blob,
+    excerpt,
   };
 }
 
@@ -733,6 +743,10 @@ function finalizeVerifierExecution(ctx, driverOutcome, state, cleanupExitStatus)
     receipt.task_id = ctx.contract.task_id;
   }
   if (ctx.surfaceId) receipt.surface_id = ctx.surfaceId;
+  if (state.blob) {
+    receipt.blob_path = state.blob.blob_path;
+    receipt.blob_sha256 = state.blob.blob_sha256;
+  }
   const receiptValidation = validateReceipt(receipt, { baseDir: state.baseForValidation });
   if (!receiptValidation.valid && overallVerdict === 'PASS') {
     overallVerdict = 'FAIL';
@@ -742,6 +756,7 @@ function finalizeVerifierExecution(ctx, driverOutcome, state, cleanupExitStatus)
   }
 
   let resolvedOutPath = null;
+  if (overallVerdict !== 'PASS' && state.excerpt) receipt.failure_excerpt = state.excerpt;
   if (ctx.outPath) {
     resolvedOutPath = path.resolve(ctx.outPath);
     fs.mkdirSync(path.dirname(resolvedOutPath), { recursive: true });
@@ -767,6 +782,8 @@ function finalizeVerifierExecution(ctx, driverOutcome, state, cleanupExitStatus)
     receipt_valid: receiptValidation.valid,
     receipt_path: resolvedOutPath,
     log_path: state.logPath,
+    blob_path: state.blob?.blob_path || null,
+    blob_sha256: state.blob?.blob_sha256 || null,
     feature_map: ctx.featureMap || null,
   };
 }

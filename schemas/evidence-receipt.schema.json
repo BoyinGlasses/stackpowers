@@ -45,7 +45,12 @@
       "required": ["id", "revision"],
       "properties": {
         "id": { "type": "string", "minLength": 1 },
-        "revision": { "type": "string", "minLength": 1 }
+        "revision": { "type": "string", "minLength": 1 },
+        "path": {
+          "description": "Repo-relative verifier driver file whose bytes the revision digests; checked by freshness.",
+          "type": "string",
+          "minLength": 1
+        }
       },
       "additionalProperties": true
     },
@@ -88,11 +93,35 @@
         "prior_identity": { "type": "string" }
       }
     },
+    "task_id": {
+      "description": "Contract task_id copied by verify run when the contract declares one.",
+      "type": "string",
+      "minLength": 1
+    },
+    "gate_change_approved_by": {
+      "description": "Actor who approved a verifier or gate change; read by gate evaluate when --approved-by is absent.",
+      "type": "string",
+      "minLength": 1
+    },
     "timestamp": { "type": "string" },
     "surface_id": {
       "description": "Declared contract.verification.surfaces[].id this receipt proves.",
       "type": "string",
       "pattern": "^[a-z0-9][a-z0-9._-]*$"
+    },
+    "blob_path": {
+      "description": "Repo-relative path to content-addressed raw verifier output log.",
+      "type": "string",
+      "minLength": 1
+    },
+    "blob_sha256": {
+      "description": "SHA-256 hex digest of redacted raw verifier output bytes.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "failure_excerpt": {
+      "description": "Bounded UTF-8-safe tail excerpt (<=4 KiB) of redacted output on non-PASS verdicts.",
+      "type": "string"
     }
   },
   "additionalProperties": true
