@@ -50,6 +50,8 @@ const BENIGN = [
   'echo hi & echo there',
   'ls 2>&1 | head',
   'echo done > /dev/null',
+  'echo "a\\" > not_redir"',
+  "echo 'a > not_redir'",
   'echo "$(git rev-parse HEAD)"',
   'echo `git rev-parse HEAD`',
   'command -v git',
@@ -125,6 +127,7 @@ const ADVERSARIAL = [
   ['if git push origin main; then echo ok; fi', 'push'],
   ['git stash -m list', null],
   ['git clean -e -n -f', null],
+  ["echo 'x\\' > evil.txt 'y'", null],
 ];
 
 for (const command of BENIGN) {
