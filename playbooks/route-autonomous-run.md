@@ -16,7 +16,7 @@ Execute a single-goal bounded autonomous loop with calibrated real-product verif
 ## Conditional Steps
 1. **Enforce `E10` host capability gate (`sp route-preflight`):** Before accepting any autonomous, unattended, or overnight request, inspect actual host capabilities:
    ```bash
-   node bin/sp.mjs route-preflight --prompt "<request>" --repo <dir> --json
+   sp route-preflight --prompt "<request>" --repo <dir> --json
    ```
    - Check `host_capabilities.background_wake_daemon`. When `background_wake_daemon: false` (meaning `sp route-preflight` emits `clarification_needed: true` with `E10`), **refuse unattended or overnight continuation promises**. Surface the missing daemon/wakeup capability honestly and require either an explicit active-session bounded loop or confirmed native host scheduler/wakeup support before executing.
 2. **Lock single bounded contract & stop predicates (`frame-task`):** Run [frame-task](../skills/frame-task/SKILL.md) to freeze `intent`, `non_goals[]`, `allowed_paths`, `budget.max_retries` (narrowed by optional task `node.max_retries`), `endpoint`, and explicit stop conditions (goal met with fresh `PASS`, retry budget exhausted, 2-fail premise trap, or missing authorization). Worker writes must satisfy both contract and task `allowed_paths` (including rename source and destination; explicit read-only or deny rules win).
@@ -26,7 +26,7 @@ Execute a single-goal bounded autonomous loop with calibrated real-product verif
    - Run deterministic verification (`sp verify run`, `sp evidence create`, `sp gate evaluate`) and persist/reconcile the 10-field checkpoint per [Checkpoint & Resume](checkpoint-resume.md) (`sp checkpoint save` / `sp checkpoint reconcile --strict`).
    - If tracked in a task graph during external CI waits, inspect `sp task check-stall` (`E26`) rather than polling LLMs in a tight loop.
 5. **Enforce 2-fail premise trap, reversible autonomy & worker decision points (`E03`, `E05`, `E09`, `E31`):**
-   - Decide reversible two-way implementation details autonomously ([Reversible Autonomy](../principles/reversible-autonomy.md)), pausing only at irreversible **One-Way Doors** and surfacing a `<100-word` brief via `node bin/sp.mjs ketchup --repo <dir> --json`.
+   - Decide reversible two-way implementation details autonomously ([Reversible Autonomy](../principles/reversible-autonomy.md)), pausing only at irreversible **One-Way Doors** and surfacing a `<100-word` brief via `sp ketchup --repo <dir> --json`.
    - If two consecutive attempts sharing the same causal premise fail the same gate, **STOP patching**, run [Attack the Premise](../principles/attack-the-premise.md), and spawn a fresh subagent/context brief rather than looping in polluted context.
    - At each autonomous round boundary, follow the [Orchestrate Program worker decision table](../skills/orchestrate-program/SKILL.md#worker-ownership-scope--retry-decisions-e02-e03-e09) and keep disjoint sibling work runnable:
      - **Busy / Canceled:** Never double-dispatch a claimed task; cancel with `--dispatch-id <id>` when targeting an exact active attempt, rely on late-result rejection, and re-dispatch with a fresh brief only if retries remain.

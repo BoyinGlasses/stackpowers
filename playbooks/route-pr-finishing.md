@@ -16,11 +16,11 @@ Take an implemented pull request or branch through CI checks, review feedback tr
 ## Conditional Steps
 1. **Check authority, head freshness & trunk drift (`sp integration check`):** Inspect endpoint authority, current `HEAD` vs. receipt SHA (`E07`), trunk ancestry (`E32`), CI status, and host forge availability (`sp route-preflight`, `E10`):
    ```bash
-   node bin/sp.mjs integration check --repo <dir> --trunk <ref> --endpoint <accepted|merge-ready|merged> --authority <auth> --ci <path> --contract <path> --receipt <path> --json
+   sp integration check --repo <dir> --trunk <ref> --endpoint <accepted|merge-ready|merged> --authority <auth> --ci <path> --contract <path> --receipt <path> --json
    ```
 2. **Babysit CI & external waits (`sp integration babysit`, `E26`):** Monitor PR readiness without polling LLMs in a tight loop:
    ```bash
-   node bin/sp.mjs integration babysit --repo <dir> --trunk <ref> --endpoint <ep> --authority <auth> --ci <path> --contract <path> --receipt <path> --json
+   sp integration babysit --repo <dir> --trunk <ref> --endpoint <ep> --authority <auth> --ci <path> --contract <path> --receipt <path> --json
    ```
    - Exit `2` on `pending` CI means `waiting` — suspend until external CI completes (`E26`).
    - Exit `2` with missing CI/remote/forge means `BLOCKED` (`E10`) — report gap honestly without fabricating CI status or merges.

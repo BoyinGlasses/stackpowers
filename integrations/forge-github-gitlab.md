@@ -4,15 +4,15 @@ Optional integration for PR status, CI checks, stack ordering, and authorized me
 
 ## Availability Detection
 
-1. Run `node bin/sp.mjs route-preflight --prompt "<task>" --repo <dir> --json` to probe `host_capabilities.git` and `host_capabilities.gh` (`available`, `version`, `path` via [`tools/lib/trigger-lint.mjs`](../tools/lib/trigger-lint.mjs)).
+1. Run `sp route-preflight --prompt "<task>" --repo <dir> --json` to probe `host_capabilities.git` and `host_capabilities.gh` (`available`, `version`, `path` via [`tools/lib/trigger-lint.mjs`](../tools/lib/trigger-lint.mjs)).
 2. Confirm remote and CLI authentication before assuming live forge access:
    - `git remote -v` (verifies a real forge remote exists)
    - `gh auth status` (GitHub) or `glab auth status` (GitLab) when using a forge CLI
 3. Use deterministic Stackpowers integration checks ([`tools/lib/integration.mjs`](../tools/lib/integration.mjs)) for local git/CI/authority gating:
-   - `node bin/sp.mjs integration check --repo <dir> [--pr-head <sha>] [--trunk <ref>] [--endpoint <ep>] [--authority <auth>] [--ci <path>] [--contract <path>] [--receipt <path>] --json`
-   - `node bin/sp.mjs integration babysit --repo <dir> ... --json`
-   - `node bin/sp.mjs integration ship-stack --graph <path> --repo <dir> ... --json`
-   - `node bin/sp.mjs integration audit --repo <dir> --trunk <ref> --merge-sha <sha> ... --json`
+   - `sp integration check --repo <dir> [--pr-head <sha>] [--trunk <ref>] [--endpoint <ep>] [--authority <auth>] [--ci <path>] [--contract <path>] [--receipt <path>] --json`
+   - `sp integration babysit --repo <dir> ... --json`
+   - `sp integration ship-stack --graph <path> --repo <dir> ... --json`
+   - `sp integration audit --repo <dir> --trunk <ref> --merge-sha <sha> ... --json`
 
 ## Read-Only Default & Authorization Rules
 

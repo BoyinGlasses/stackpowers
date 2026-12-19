@@ -6,7 +6,7 @@ Optional integration for real-product UI runtime verification (DOM state, user i
 
 1. Inspect the target repository before claiming browser runtime capability:
    - Check `package.json` or test configs for `@playwright/test`, `playwright`, or existing browser E2E scripts.
-   - Probe whether the browser binary and local test server/preview entrypoint actually launch in the current environment (`node bin/sp.mjs verify run --driver <path> --json`).
+   - Probe whether the browser binary and local test server/preview entrypoint actually launch in the current environment (`sp verify run --driver <path> --json`).
    - Check whether the active host exposes a native browser/Playwright tool when interactive inspection is needed.
 2. Never treat unit tests, mocked DOM renders, or static HTML reads as live browser execution (`E06`).
 

@@ -15,7 +15,7 @@ Route steps across deterministic `T0` tools and isolated or combined semantic ac
 ## Conditional Steps
 1. **Preflight host capabilities (`sp route-preflight`):** Probe actual local binaries, route classification, and host constraints before promising subagents, worktrees, or long-running loops:
    ```bash
-   node bin/sp.mjs route-preflight --prompt "<request>" [--repo <dir>] [--host <name>] --json
+   sp route-preflight --prompt "<request>" [--repo <dir>] [--host <name>] --json
    ```
    - Inspect `host_capabilities` (`claude`, `agy`, `codex`, `opencode`, `cursor`, `dispatch_capabilities`, `subagents_via_sp_cli`, `background_wake_daemon`).
    - **If `clarification_needed === true`** (e.g., `autonomous-run` requested while `background_wake_daemon === false`) or target host is `unverified-live` / `unsupported`, surface the gap honestly instead of fabricating autonomy (`E10`).
@@ -30,7 +30,7 @@ Route steps across deterministic `T0` tools and isolated or combined semantic ac
          executor: agent          # worker-owner over compiled context brief
          context: [contract, diff, files_to_read]
        - id: run-real-verifier
-         executor: tool           # deterministic T0: node bin/sp.mjs verify run
+         executor: tool           # deterministic T0: sp verify run
        - id: review-lenses
          executor: agent          # gathered read-only lenses with separate verdicts
          context: [contract, diff, receipt]

@@ -16,20 +16,20 @@ Coordinate multi-task, dependent-PR, or multi-owner programs using an acyclic de
 ## Conditional Steps
 1. **Preflight host capabilities (`sp route-preflight`, `E10`):** Probe local subagent, worktree, and forge capabilities before promising parallel fan-out:
    ```bash
-   node bin/sp.mjs route-preflight --prompt "<request>" --repo <dir> --json
+   sp route-preflight --prompt "<request>" --repo <dir> --json
    ```
    - If host lacks parallel subagents (`subagents_via_sp_cli: false` and no native host spawner), degrade transparently to sequential `Worker -> Verifier -> Reviewer` turns or return `BLOCKED` if parallel execution is mandatory (`E10`).
 2. **Frame program contract & vertical-slice DAG (`frame-task` + `design-architecture`):** Lock immutable `intent`, `non_goals[]`, and `endpoint` via [frame-task](../skills/frame-task/SKILL.md); decompose into independently verifiable vertical slices ([design-architecture](../skills/design-architecture/SKILL.md)) serialized in `.stackpowers/task-graph.json` ([task-graph.schema.json](../schemas/task-graph.schema.json)) and validated via `T0`:
    ```bash
-   node bin/sp.mjs graph validate --graph .stackpowers/task-graph.json --repo <dir> --json
+   sp graph validate --graph .stackpowers/task-graph.json --repo <dir> --json
    ```
    - **Check `E30`:** Replace repetitive `N`-file mechanical fan-out with 1 tested `T0` codemod task.
 3. **Prove one root slice end-to-end first:** Before fanning out across downstream tasks, complete 1 root slice through [execute-work](../skills/execute-work/SKILL.md), [design-verification](../skills/design-verification/SKILL.md), and [review-work](../skills/review-work/SKILL.md) to validate contracts and real-product verifiers (`E06`).
 4. **Dispatch ready queue with compiled briefs (`orchestrate-program`):** Follow [orchestrate-program](../skills/orchestrate-program/SKILL.md) to pull ready nodes (`sp task ready`), compile minimal bounded briefs (`sp context compile`, keeping transcripts out of worker context), assign isolated branches/worktrees (`E09`), and balance coding throughput against verifier/integration capacity.
 5. **Monitor side-effect liveness, Andon `hold`, Fresh Subagents & `ketchup` (`E08`, `E26`, `E27`):**
-   - Run `node bin/sp.mjs task check-stall --graph .stackpowers/task-graph.json --repo <dir> --ci <path> --json` (cross-checking physical git/receipt side-effects and `.stackpowers/runs/decisions.tsv`).
+   - Run `sp task check-stall --graph .stackpowers/task-graph.json --repo <dir> --ci <path> --json` (cross-checking physical git/receipt side-effects and `.stackpowers/runs/decisions.tsv`).
    - Prefer **Fresh Subagent by Default** (`sp context compile`) for fix/retry rounds instead of resuming noisy failed transcripts; require root-orchestrator countersign before widening contracts.
-   - Pull Andon cord `node bin/sp.mjs graph hold --graph .stackpowers/task-graph.json --reason "<text>" --json` on systemic breakage (`--release` to resume); propagate upstream changes via `sp graph invalidate --id <id>`; summarize status and **One-Way Doors** in `<100` words via `node bin/sp.mjs ketchup --repo <dir> --json`.
+   - Pull Andon cord `sp graph hold --graph .stackpowers/task-graph.json --reason "<text>" --json` on systemic breakage (`--release` to resume); propagate upstream changes via `sp graph invalidate --id <id>`; summarize status and **One-Way Doors** in `<100` words via `sp ketchup --repo <dir> --json`.
 6. **Integrate & finish at authorized endpoint (`finish-work` + `ship-pr-stack.md`):** Hand ready tasks or PR stacks to [finish-work](../skills/finish-work/SKILL.md) and [Ship PR Stack](ship-pr-stack.md), stopping strictly at `contract.endpoint` (`E13`).
 
 ## Scope & Non-Duplication Boundaries

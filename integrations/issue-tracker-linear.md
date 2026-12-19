@@ -16,7 +16,7 @@ Optional integration for work intake, ticket acceptance criteria retrieval, and 
 
 ## Honest `E10` Fallback Behavior
 
-- **Missing or unauthenticated tracker:** Track task decomposition, dependencies, ownership, and state transitions locally via `.stackpowers/task-graph.json` (`node bin/sp.mjs task` and `node bin/sp.mjs graph`), `.stackpowers/checkpoint.json` (`node bin/sp.mjs checkpoint`), and [Deferred Work Template](../templates/deferred-work.md).
+- **Missing or unauthenticated tracker:** Track task decomposition, dependencies, ownership, and state transitions locally via `.stackpowers/task-graph.json` (`sp task` and `sp graph`), `.stackpowers/checkpoint.json` (`sp checkpoint`), and [Deferred Work Template](../templates/deferred-work.md).
 - **No fabricated sync:** Never claim an issue was updated, closed, or approved in Linear/Jira when no authorized live tracker write executed (`E10`).
 
 ## Canonical References
