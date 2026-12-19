@@ -18,6 +18,8 @@ const SUPPORTED_PROTOCOL_VERSIONS = new Set(['2024-11-05', '2025-03-26', '2025-0
 // peer that never terminates a frame cannot grow the buffer until OOM.
 const MAX_FRAME_BYTES = 4 * 1024 * 1024;
 const MAX_HEADER_BYTES = 8 * 1024;
+const MAX_SKIP_BYTES = MAX_FRAME_BYTES * 4;
+const BODY_PEEK_LIMIT = 4096;
 const FRAME_TOO_LARGE = { code: -32600, message: `Invalid Request: frame exceeds ${MAX_FRAME_BYTES}-byte limit` };
 const SERVER_VERSION = (() => {
   try {
@@ -591,6 +593,30 @@ export async function handleMcpRequest(msg, ctx = {}) {
   return rpcError(id, -32601, `Method not found: ${method}`);
 }
 
+const HEADED_PREFIX_RE = /^content-(?:length|type)\s*:/i;
+
+function classifyPostHeaderChunk(buf) {
+  let start = 0;
+  while (start < buf.length && (buf[start] === 0x0d || buf[start] === 0x0a)) start++;
+  const trimmed = start > 0 ? buf.subarray(start) : buf;
+  if (trimmed.length === 0) return 'need-more';
+  const head = trimmed.subarray(0, 32).toString('utf8');
+  if (HEADED_PREFIX_RE.test(head)) return 'new-frame';
+  const nl = trimmed.indexOf(0x0a);
+  if (nl !== -1) {
+    try {
+      const parsed = JSON.parse(trimmed.subarray(0, nl).toString('utf8').trim());
+      if (isPlainObject(parsed) && parsed.jsonrpc === '2.0' && typeof parsed.method === 'string') return 'new-frame';
+    } catch { /* not a standalone JSON-RPC line */ }
+    return 'body';
+  }
+  if (trimmed.length >= BODY_PEEK_LIMIT) return 'body';
+  if (trimmed[0] === 0x7b) return 'need-more';
+  const lower = head.toLowerCase();
+  if ('content-length:'.startsWith(lower) || 'content-type:'.startsWith(lower)) return 'need-more';
+  return 'body';
+}
+
 function extractFrames(inputBuf) {
   let buf = inputBuf;
   const frames = [];
@@ -603,30 +629,45 @@ function extractFrames(inputBuf) {
     const nlIdx = buf.indexOf(0x0a);
     if (nlIdx === -1) break;
     const firstLine = buf.subarray(0, nlIdx).toString('utf8').replace(/\r$/, '');
-    if (/^content-(?:length|type)\s*:/i.test(firstLine)) {
+    if (HEADED_PREFIX_RE.test(firstLine)) {
       const crlfIdx = buf.indexOf('\r\n\r\n');
       const lfIdx = buf.indexOf('\n\n');
       const headerEnd = crlfIdx !== -1 && (lfIdx === -1 || crlfIdx < lfIdx) ? crlfIdx : lfIdx;
       const sepLen = headerEnd === crlfIdx && crlfIdx !== -1 ? 4 : 2;
-      if (headerEnd === -1) break;
+      if (headerEnd === -1) {
+        if (buf.length > MAX_HEADER_BYTES) {
+          frames.push({ raw: null, framing: 'content-length', error: FRAME_TOO_LARGE });
+          return { frames, remaining: Buffer.alloc(0), skipBytes: 0, skipBodyPeek: false, skipHeader: true, skipHeaderAtBol: false, tail: buf.subarray(nlIdx) };
+        }
+        break;
+      }
+      if (headerEnd > MAX_HEADER_BYTES) {
+        frames.push({ raw: null, framing: 'content-length', error: FRAME_TOO_LARGE });
+        buf = buf.subarray(headerEnd + sepLen);
+        continue;
+      }
 
       const match = buf.subarray(0, headerEnd).toString('utf8').match(/^content-length\s*:\s*(\d+)\s*$/im);
       const len = match ? Number.parseInt(match[1], 10) : -1;
-      if (!match || !Number.isFinite(len) || len < 0) {
+      if (!match || len < 0) {
         buf = buf.subarray(headerEnd + sepLen);
         frames.push({ raw: null, framing: 'content-length', parseError: 'Invalid Content-Length header' });
         continue;
       }
       const bodyStart = headerEnd + sepLen;
-      if (len > MAX_FRAME_BYTES) {
-        // Reject without buffering: discard the declared body as it streams in.
+      if (!Number.isSafeInteger(len) || len > MAX_FRAME_BYTES) {
         frames.push({ raw: null, framing: 'content-length', error: FRAME_TOO_LARGE });
+        // Absurdly huge declared lengths never enter discard mode so the session cannot be locked until EOF.
+        if (!Number.isSafeInteger(len) || len > MAX_SKIP_BYTES) {
+          buf = buf.subarray(bodyStart);
+          continue;
+        }
         const available = buf.length - bodyStart;
         if (available >= len) {
           buf = buf.subarray(bodyStart + len);
           continue;
         }
-        return { frames, remaining: Buffer.alloc(0), skipBytes: len - available };
+        return { frames, remaining: Buffer.alloc(0), skipBytes: len, skipBodyPeek: true, skipHeader: false, skipHeaderAtBol: false, tail: buf.subarray(bodyStart) };
       }
       if (buf.length < bodyStart + len) break;
       frames.push({ raw: buf.subarray(bodyStart, bodyStart + len).toString('utf8'), framing: 'content-length' });
@@ -641,7 +682,7 @@ function extractFrames(inputBuf) {
     const trimmed = firstLine.trim();
     if (trimmed) frames.push({ raw: trimmed, framing: 'ndjson' });
   }
-  return { frames, remaining: buf, skipBytes: 0 };
+  return { frames, remaining: buf, skipBytes: 0, skipBodyPeek: false, skipHeader: false, skipHeaderAtBol: false, tail: null };
 }
 
 function formatFrame(payload, framing) {
@@ -678,11 +719,104 @@ export function startMcpServer({ defaultRepoDir = process.cwd(), stdin = process
     stdout.on?.('error', onOutErr);
 
     let skipBytes = 0; // body bytes of a rejected Content-Length frame still to discard
+    let skipBodyPeek = false; // distinguish streamed oversized body from a new request with no prior body
+    let bodyPeekBuf = Buffer.alloc(0);
     let skipLine = false; // rest of a rejected NDJSON line still to discard
+    let skipHeader = false; // rest of a rejected overflowing header block still to discard
+    let skipHeaderAtBol = false;
+    let skipHeaderLineBuf = Buffer.alloc(0);
     stdin.on('data', (chunk) => {
       let piece = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
       while (piece.length > 0) {
+        if (skipHeader) {
+          if (!skipHeaderAtBol) {
+            const nl = piece.indexOf(0x0a);
+            if (nl === -1) return;
+            piece = piece.subarray(nl + 1);
+            skipHeaderAtBol = true;
+            continue;
+          }
+          const need = 64 - skipHeaderLineBuf.length;
+          const take = piece.subarray(0, need);
+          piece = piece.subarray(take.length);
+          skipHeaderLineBuf = skipHeaderLineBuf.length ? Buffer.concat([skipHeaderLineBuf, take]) : take;
+          if (skipHeaderLineBuf[0] === 0x0a) {
+            const rest = skipHeaderLineBuf.subarray(1);
+            skipHeaderLineBuf = Buffer.alloc(0);
+            skipHeader = false;
+            if (rest.length) piece = piece.length ? Buffer.concat([rest, piece]) : rest;
+            continue;
+          }
+          if (skipHeaderLineBuf[0] === 0x0d) {
+            if (skipHeaderLineBuf.length === 1) {
+              if (piece.length === 0) return;
+              continue;
+            }
+            if (skipHeaderLineBuf[1] === 0x0a) {
+              const rest = skipHeaderLineBuf.subarray(2);
+              skipHeaderLineBuf = Buffer.alloc(0);
+              skipHeader = false;
+              if (rest.length) piece = piece.length ? Buffer.concat([rest, piece]) : rest;
+              continue;
+            }
+          }
+          if (skipHeaderLineBuf[0] === 0x7b || skipHeaderLineBuf[0] === 0x5b) {
+            piece = piece.length ? Buffer.concat([skipHeaderLineBuf, piece]) : skipHeaderLineBuf;
+            skipHeaderLineBuf = Buffer.alloc(0);
+            skipHeader = false;
+            continue;
+          }
+          const headStr = skipHeaderLineBuf.toString('utf8');
+          const nl = skipHeaderLineBuf.indexOf(0x0a);
+          if (/^content-length\s*:/i.test(headStr)) {
+            piece = piece.length ? Buffer.concat([skipHeaderLineBuf, piece]) : skipHeaderLineBuf;
+            skipHeaderLineBuf = Buffer.alloc(0);
+            skipHeader = false;
+            continue;
+          }
+          if (/^[A-Za-z0-9-]+\s*:/.test(headStr)) {
+            if (nl !== -1) {
+              const rest = skipHeaderLineBuf.subarray(nl + 1);
+              skipHeaderLineBuf = Buffer.alloc(0);
+              if (rest.length) piece = piece.length ? Buffer.concat([rest, piece]) : rest;
+            } else {
+              skipHeaderLineBuf = Buffer.alloc(0);
+              skipHeaderAtBol = false;
+            }
+            continue;
+          }
+          if (nl !== -1 || skipHeaderLineBuf.length >= 32) {
+            piece = piece.length ? Buffer.concat([skipHeaderLineBuf, piece]) : skipHeaderLineBuf;
+            skipHeaderLineBuf = Buffer.alloc(0);
+            skipHeader = false;
+            continue;
+          }
+          if (piece.length === 0) return;
+          continue;
+        }
         if (skipBytes > 0) {
+          if (skipBodyPeek) {
+            const room = Math.min(BODY_PEEK_LIMIT - bodyPeekBuf.length, skipBytes);
+            const take = piece.subarray(0, room);
+            piece = piece.subarray(take.length);
+            bodyPeekBuf = bodyPeekBuf.length ? Buffer.concat([bodyPeekBuf, take]) : take;
+            const kind = classifyPostHeaderChunk(bodyPeekBuf);
+            if (kind === 'need-more') {
+              if (piece.length === 0) return;
+              continue;
+            }
+            if (kind === 'new-frame') {
+              piece = piece.length ? Buffer.concat([bodyPeekBuf, piece]) : bodyPeekBuf;
+              bodyPeekBuf = Buffer.alloc(0);
+              skipBodyPeek = false;
+              skipBytes = 0;
+              continue;
+            }
+            skipBytes = Math.max(0, skipBytes - bodyPeekBuf.length);
+            bodyPeekBuf = Buffer.alloc(0);
+            skipBodyPeek = false;
+            continue;
+          }
           const n = Math.min(skipBytes, piece.length);
           skipBytes -= n;
           piece = piece.subarray(n);
@@ -700,21 +834,49 @@ export function startMcpServer({ defaultRepoDir = process.cwd(), stdin = process
         piece = piece.subarray(take.length);
         const extracted = extractFrames(Buffer.concat([buffer, take]));
         buffer = extracted.remaining;
-        skipBytes = extracted.skipBytes;
         for (const frame of extracted.frames) enqueue(frame);
-        const headed = /^content-(?:length|type)\s*:/i.test(buffer.subarray(0, 32).toString('utf8'));
+        if (extracted.tail?.length) piece = piece.length ? Buffer.concat([extracted.tail, piece]) : extracted.tail;
+        if (extracted.skipHeader) {
+          skipHeader = true;
+          skipHeaderAtBol = extracted.skipHeaderAtBol;
+          continue;
+        }
+        if (extracted.skipBytes > 0) {
+          skipBytes = extracted.skipBytes;
+          skipBodyPeek = extracted.skipBodyPeek;
+          continue;
+        }
+        const headed = HEADED_PREFIX_RE.test(buffer.subarray(0, 32).toString('utf8'));
+        const headerComplete = headed && (buffer.indexOf('\r\n\r\n') !== -1 || buffer.indexOf('\n\n') !== -1);
+        if (headed && !headerComplete && buffer.length > MAX_HEADER_BYTES) {
+          enqueue({ raw: null, framing: 'content-length', error: FRAME_TOO_LARGE });
+          skipHeader = true;
+          skipHeaderAtBol = buffer[buffer.length - 1] === 0x0a;
+          buffer = Buffer.alloc(0);
+          continue;
+        }
         if (buffer.length > (headed ? MAX_FRAME_BYTES + MAX_HEADER_BYTES - 1 : MAX_FRAME_BYTES)) {
           enqueue({ raw: null, framing: headed ? 'content-length' : 'ndjson', error: FRAME_TOO_LARGE });
           buffer = Buffer.alloc(0);
-          skipLine = !headed;
+          if (headed) {
+            skipHeader = true;
+            skipHeaderAtBol = false;
+          } else {
+            skipLine = true;
+          }
         }
       }
     });
     stdin.on('end', () => {
+      if (skipBodyPeek && bodyPeekBuf.length > 0 && classifyPostHeaderChunk(bodyPeekBuf) === 'new-frame') {
+        buffer = buffer.length ? Buffer.concat([buffer, bodyPeekBuf]) : bodyPeekBuf;
+      }
+      bodyPeekBuf = Buffer.alloc(0);
+      skipHeaderLineBuf = Buffer.alloc(0);
       const tail = buffer.toString('utf8').trim();
       buffer = Buffer.alloc(0);
       if (tail) {
-        enqueue(/^content-(?:length|type)\s*:/i.test(tail)
+        enqueue(HEADED_PREFIX_RE.test(tail)
           ? { raw: null, framing: 'content-length', parseError: 'Incomplete Content-Length frame' }
           : { raw: tail, framing: 'ndjson' });
       }
