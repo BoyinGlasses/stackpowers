@@ -5,9 +5,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { validateBundle } from '../tools/lib/manifest-validator.mjs';
 import { routePreflight } from '../tools/lib/trigger-lint.mjs';
 import { checkFreshness, createReceipt, validateReceipt } from '../tools/lib/evidence.mjs';
-import { evaluateGate } from '../tools/lib/gate.mjs';
+import { evaluateGate, evaluateGateReceipts, loadReceiptSet } from '../tools/lib/gate.mjs';
 import { reviewScope } from '../tools/lib/scope-diff.mjs';
-import { checkVerifierDrift, runVerifier } from '../tools/lib/verifier-runner.mjs';
+import { checkVerifierDrift, runSurfaces, runVerifier } from '../tools/lib/verifier-runner.mjs';
 import { runFaultProbe } from '../tools/lib/fault-probe.mjs';
 import { checkStatechartPreservation } from '../tools/lib/statechart-check.mjs';
 import { runGardenAudit } from '../tools/lib/garden.mjs';
@@ -346,9 +346,9 @@ function usageText() {
     '  evidence create --contract-id <id> --verifier-id <id> --scenario <name> --command <cmd> --exit-status <n> --expected <text> --observed <text> --verdict <PASS|FAIL|INCONCLUSIVE|BLOCKED> --actor <name> [--contract <path>] [--contract-revision <n>] [--artifact-kind <kind>] [--artifact-identity <id>] [--verifier-revision <rev>] [--verifier-path <p>] [--properties <csv>] [--environment <text>] [--artifacts <csv>] [--repo <dir>] [--base-dir <dir>] [--out <path>] [--dry-run] [--json]',
     '  evidence validate --receipt <path> [--base-dir <dir>] [--json]',
     '  evidence check-freshness --receipt <path> [--contract <path>] [--repo <dir>] [--base-dir <dir>] [--head <sha>] [--verifier-path <p>] [--verifier-rev <rev>] [--json]',
-    '  gate evaluate --contract <path> --receipt <path> [--repo <dir>] [--head <sha>] [--diff <path>] [--diff-base <ref>] [--history <path>] [--verifier-path <p>] [--verifier-rev <rev>] [--approved-by <actor>] [--base-dir <dir>] [--json]',
+    '  gate evaluate --contract <path> (--receipt <path> | --receipts <dir|a,b>) [--repo <dir>] [--head <sha>] [--diff <path>] [--diff-base <ref>] [--history <path>] [--verifier-path <p>] [--verifier-rev <rev>] [--approved-by <actor>] [--base-dir <dir>] [--json]',
     '  scope review --contract <path> [--base <ref>] [--head <ref>] [--repo <dir>] [--diff <path>] [--json]',
-    '  verify run [--driver <path>] [--runtime <node|python|go|cargo|pwsh|sh|exec>] [--doctor <path>] [--cleanup <path>] [--negative-control <path>] [--contract <path>] [--feature-map <path>] [--repo <dir>] [--out <path>] [--actor <name>] [--scenario <name>] [--dry-run] [--json]',
+    '  verify run [--driver <path>] [--runtime <node|python|go|cargo|pwsh|sh|exec>] [--doctor <path>] [--cleanup <path>] [--negative-control <path>] [--contract <path>] [--feature-map <path>] [--repo <dir>] [--out <path>] [--surface <id|all>] [--run <id>] [--actor <name>] [--scenario <name>] [--dry-run] [--json]',
     '  verify fault-probe --driver <path> [--runtime <rt>] [--mode <auto|base-red|negative-control|hunk-revert>] [--route <route>] [--base <ref>] [--negative-control <path>] [--unauthorized-probe] [--contract <path>] [--repo <dir>] [--json]',
     '  verify check-drift --feature-map <path> [--receipt <path>] [--since <sha>] [--repo <dir>] [--json]',
     '  verify statechart-check --model <path> [--mermaid <path>] [--emit-mermaid <path>] [--replay-driver <path>] [--require-replay] [--repo <dir>] [--dry-run] [--json]',
@@ -817,9 +817,9 @@ async function main() {
         emit({ ok: false, error: `Unknown gate subcommand: ${sub || '(none)'}` }, jsonMode, [`Unknown gate subcommand: ${sub || '(none)'}`]);
         return 2;
       }
-      if (typeof flags.contract !== 'string' || typeof flags.receipt !== 'string') {
+      if (typeof flags.contract !== 'string' || (typeof flags.receipt !== 'string' && typeof flags.receipts !== 'string')) {
         const hint = 'node bin/sp.mjs gate evaluate --contract .stackpowers/contract.json --receipt .stackpowers/receipt.json --repo . --json';
-        emit({ ok: false, error: 'gate evaluate requires --contract <path> and --receipt <path>', hint }, jsonMode, [
+        emit({ ok: false, error: 'gate evaluate requires --contract <path> and --receipt <path> (or --receipts <dir|list>)', hint }, jsonMode, [
           'Error: --contract <path> and --receipt <path> are required',
           `Hint: ${hint}`,
         ]);
@@ -845,7 +845,8 @@ async function main() {
       }
       const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'gate evaluate');
       const contract = readJsonFile(flags.contract);
-      const receipt = readJsonFile(flags.receipt);
+      const receiptSet = typeof flags.receipts === 'string' ? loadReceiptSet(flags.receipts) : null;
+      const receipt = receiptSet ? null : readJsonFile(flags.receipt);
       const diffText = typeof flags.diff === 'string' ? fs.readFileSync(path.resolve(flags.diff), 'utf8') : null;
       const history = typeof flags.history === 'string' ? readJsonFile(flags.history) : null;
       if (flags.history !== undefined && !Array.isArray(history)) {
@@ -873,11 +874,12 @@ async function main() {
       const baseDir =
         typeof flags['base-dir'] === 'string'
           ? path.resolve(flags['base-dir'])
-          : repoDir || path.dirname(path.resolve(flags.receipt));
+          : repoDir || (receiptSet ? null : path.dirname(path.resolve(flags.receipt)));
 
-      const res = evaluateGate({
+      const res = (receiptSet ? evaluateGateReceipts : evaluateGate)({
         contract,
         receipt,
+        receipts: receiptSet,
         repoDir,
         headSha: typeof flags.head === 'string' ? flags.head : null,
         verifierPath: typeof flags['verifier-path'] === 'string' ? flags['verifier-path'] : null,
@@ -891,6 +893,8 @@ async function main() {
 
       emit(res, jsonMode, [
         `gate evaluate: verdict=${res.verdict} exit=${res.exitCode}${res.action_required ? ` action_required=${res.action_required}` : ''}`,
+        ...(res.uncovered_surfaces?.length ? [`  UNCOVERED ${res.uncovered_surfaces.join(', ')}`] : []),
+        ...(res.failed_surfaces?.length ? [`  FAILED ${res.failed_surfaces.join(', ')}`] : []),
         ...res.violations.map((v) => `  VIOLATION [${v.code}] ${v.message || v.detail || ''}`),
       ]);
       return res.exitCode;
@@ -983,9 +987,27 @@ async function main() {
         const outPath = requireNonEmptyFlag(flags, 'out', jsonMode, 'verify run');
         const actor = requireNonEmptyFlag(flags, 'actor', jsonMode, 'verify run') || 'verifier-runner';
         const scenario = requireNonEmptyFlag(flags, 'scenario', jsonMode, 'verify run');
+        const surface = requireNonEmptyFlag(flags, 'surface', jsonMode, 'verify run');
+        const runId = requireNonEmptyFlag(flags, 'run', jsonMode, 'verify run');
 
         const contract = contractArg ? readJsonFile(contractArg, repoDir) : null;
         const featureMap = featureMapArg ? readJsonFile(featureMapArg, repoDir) : null;
+
+        if (surface) {
+          if (!contract || driverPath || featureMap || outPath) {
+            emit({ ok: false, error: 'verify run --surface requires --contract and excludes --driver, --feature-map and --out' }, jsonMode, [
+              'Error: --surface reads drivers from contract.verification.surfaces[]',
+            ]);
+            return 2;
+          }
+          const sres = runSurfaces({ contract, surface, repoDir, runId, runtime, doctorPath, cleanupPath, negativeControlPath, actor, scenario, dryRun });
+          emit(sres, jsonMode, [
+            `verify run: verdict=${sres.verdict}${sres.run_id ? ` run=${sres.run_id}` : ''}`,
+            ...(sres.surfaces || []).map((s) => `  ${s.surface_id}: ${s.verdict}${s.receipt_path ? ` receipt=${s.receipt_path}` : ''}`),
+            ...(sres.error ? [`  ERROR: ${sres.error}`] : []),
+          ]);
+          return sres.exitCode;
+        }
 
         const res = runVerifier({
           driverPath,
