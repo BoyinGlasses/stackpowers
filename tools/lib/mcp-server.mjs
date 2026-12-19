@@ -7,6 +7,7 @@ import { runVerifierAsync } from './verifier-runner.mjs';
 import { reviewScope } from './scope-diff.mjs';
 import { evaluateGate } from './gate.mjs';
 import { findContractRepoRoot } from './contract-root.mjs';
+import { isReadOnlyContract, resolveAuthority } from './authority.mjs';
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const DEFAULT_CLI_PATH = path.resolve(PLUGIN_ROOT, 'bin', 'sp.mjs');
@@ -122,6 +123,29 @@ function contractRootFor(repoDir) {
 }
 
 const defaultContractPath = (repoDir) => path.join(contractRootFor(repoDir), '.stackpowers', 'contract.json');
+
+// E15: an active read-only contract forbids every write-producing tool. Fail closed
+// when the active contract cannot be located or parsed.
+function readOnlyDenial(repoDir, tool) {
+  const deny = (error, extra = {}) => ({ payload: { ok: false, verdict: 'BLOCKED', code: 'E15', tool, error, ...extra }, isError: true });
+  let root;
+  try {
+    root = findContractRepoRoot(repoDir);
+  } catch (err) {
+    return deny(`E15: cannot resolve the active contract (${err.message}); ${tool} denied.`);
+  }
+  if (!root) return null;
+  const file = path.join(root, '.stackpowers', 'contract.json');
+  const loaded = loadJsonStrict(file, 'Contract file');
+  if (!loaded.ok || !isPlainObject(loaded.data)) return deny(`E15: active contract is unreadable; ${tool} denied.`, { contract_path: file });
+  const contract = loaded.data;
+  if (contract.active === false || !isReadOnlyContract(contract)) return null;
+  return deny(`E15: Active contract "${contract.id || 'current'}" is read-only (endpoint=${contract.endpoint ?? 'none'}); ${tool} forbidden.`, {
+    contract_path: file,
+    contract_id: contract.id ?? null,
+    allowed_endpoint: resolveAuthority({ contract }).allowed_endpoint ?? null,
+  });
+}
 
 function inspectActiveContract(repoDir) {
   const file = defaultContractPath(repoDir);
@@ -292,6 +316,10 @@ const TOOL_HANDLERS = {
   async sp_init(args, ctx) {
     const repo = resolveRepoDir(args, ctx);
     if (!repo.ok) return { payload: repo, isError: true };
+    if (!args.dry_run) {
+      const denied = readOnlyDenial(repo.repoDir, 'sp_init');
+      if (denied) return denied;
+    }
     const payload = runInitRepo({ repoDir: repo.repoDir, dryRun: Boolean(args.dry_run) });
     return { payload, isError: !payload.ok };
   },
@@ -330,6 +358,8 @@ const TOOL_HANDLERS = {
   async sp_verify_run(args, ctx) {
     const repo = resolveRepoDir(args, ctx);
     if (!repo.ok) return { payload: repo, isError: true };
+    const denied = readOnlyDenial(repo.repoDir, 'sp_verify_run');
+    if (denied) return denied;
     let contract = null;
     const defaultContract = defaultContractPath(repo.repoDir);
     if (args.contract_path || fs.existsSync(defaultContract)) {
