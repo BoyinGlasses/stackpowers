@@ -379,7 +379,8 @@ export function buildUntrackedDiffs(repoRoot, existingDiff = '') {
     const norm = normalizePosix(relPath);
     if (!norm || existingFiles.has(norm)) continue;
     const absFile = path.join(repoRoot, norm);
-    if (!fs.existsSync(absFile) || !fs.statSync(absFile).isFile()) continue;
+    const st = fs.lstatSync(absFile, { throwIfNoEntry: false });
+    if (!st || !st.isFile()) continue;
     const buf = fs.readFileSync(absFile);
     const hdr = [`diff --git a/${norm} b/${norm}`, 'new file mode 100644', '--- /dev/null', `+++ b/${norm}`];
     if (buf.includes(0)) {
