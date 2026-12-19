@@ -3,9 +3,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { detectHostCapabilities } from './trigger-lint.mjs';
 import { generateKetchupBrief } from './ketchup.mjs';
-import { runVerifierAsync } from './verifier-runner.mjs';
+import { runSurfaces, runVerifierAsync } from './verifier-runner.mjs';
 import { reviewScope } from './scope-diff.mjs';
-import { evaluateGate } from './gate.mjs';
+import { evaluateGate, evaluateGateReceipts, loadReceiptSet } from './gate.mjs';
+import { reconcileCheckpoint, saveCheckpoint } from './checkpoint.mjs';
 import { findContractRepoRoot, findLatestReceiptPath } from './contract-root.mjs';
 import { isReadOnlyContract, resolveAuthority } from './authority.mjs';
 
@@ -30,44 +31,69 @@ const SERVER_VERSION = (() => {
 })();
 
 const strProp = (description) => ({ type: 'string', description });
-const toolDef = (name, description, properties) => ({
+const toolDef = (name, description, properties, annotations = {}) => ({
   name,
   description,
   inputSchema: { type: 'object', properties, additionalProperties: false },
+  annotations: {
+    readOnlyHint: Boolean(annotations.readOnlyHint),
+    destructiveHint: Boolean(annotations.destructiveHint),
+    idempotentHint: Boolean(annotations.idempotentHint),
+  },
 });
 
 export const MCP_TOOLS = Object.freeze([
   toolDef('sp_init', 'Initialize .stackpowers/ in a repository, idempotently update .gitignore for .stackpowers/runs/, and detect stacks.', {
     repo_dir: strProp('Target repository directory (defaults to server repo or cwd).'),
     dry_run: { type: 'boolean', description: 'Preview changes without mutating disk (default: false).' },
-  }),
+  }, { readOnlyHint: false, destructiveHint: false, idempotentHint: true }),
   toolDef('sp_doctor', 'Run unified Stackpowers runtime, git, CLI, host capability, and plugin hook health diagnostics.', {
     repo_dir: strProp('Target repository directory (defaults to server repo or cwd).'),
-  }),
+  }, { readOnlyHint: true, destructiveHint: false, idempotentHint: true }),
   toolDef('sp_contract_status', 'Read active .stackpowers/contract.json and run honest ketchup validated status against HEAD and receipts.', {
     repo_dir: strProp('Target repository directory (defaults to server repo or cwd).'),
-  }),
-  toolDef('sp_verify_run', 'Run a real-product verification driver asynchronously via runVerifierAsync and produce a 14-field receipt.', {
+  }, { readOnlyHint: true, destructiveHint: false, idempotentHint: true }),
+  toolDef('sp_verify_run', 'Run a real-product verification driver or declared surface(s) and produce 14-field receipt(s) with bounded log offloading.', {
     repo_dir: strProp('Target repository directory.'),
     contract_path: strProp('Contract JSON path (defaults to .stackpowers/contract.json if present).'),
-    out_path: strProp('Output path for the 14-field evidence receipt JSON.'),
+    out_path: strProp('Output path for the 14-field evidence receipt JSON (single-driver mode).'),
     driver_path: strProp('Verification driver script path.'),
+    surface: strProp('Declared verification surface id or "all" for claim-indexed multi-surface runs.'),
     feature_id: strProp('Feature ID from .stackpowers/feature-map.json to verify.'),
     actor: strProp('Actor recorded on the evidence receipt (default: verifier-runner).'),
-  }),
+  }, { readOnlyHint: false, destructiveHint: false, idempotentHint: false }),
   toolDef('sp_scope_review', 'Audit repository diff against contract scope for Missing/Extra/Misunderstood findings and blast radius.', {
     repo_dir: strProp('Target repository directory.'),
     contract_path: strProp('Contract JSON path (defaults to .stackpowers/contract.json).'),
     diff_base: strProp('Optional base git ref to diff against.'),
-  }),
-  toolDef('sp_gate_evaluate', 'Evaluate acceptance gate against task contract, 14-field evidence receipt, freshness, and diff weakening rules.', {
+  }, { readOnlyHint: true, destructiveHint: false, idempotentHint: true }),
+  toolDef('sp_gate_evaluate', 'Evaluate acceptance gate against task contract, 14-field receipt or multi-surface receipt set, freshness, and diff weakening rules.', {
     repo_dir: strProp('Target repository directory.'),
     contract_path: strProp('Contract JSON path (defaults to .stackpowers/contract.json).'),
     receipt_path: strProp('Evidence receipt JSON path (defaults to the latest receipt in .stackpowers/ or .stackpowers/runs/).'),
+    receipts: strProp('Multi-surface receipt directory or comma-separated receipt paths.'),
     diff_base: strProp('Optional base git ref for diff scope and weakening checks.'),
     history_path: strProp('Optional JSON array of prior attempts for the E03 premise-loop check.'),
     approved_by: strProp('Optional human approver for an authorized gate change (E05).'),
-  }),
+  }, { readOnlyHint: true, destructiveHint: false, idempotentHint: true }),
+  toolDef('sp_checkpoint_save', 'Save a validated 10-field handoff checkpoint bound to the active task and git state.', {
+    repo_dir: strProp('Target repository directory.'),
+    file_path: strProp('Checkpoint JSON path (defaults to .stackpowers/checkpoint.json inside repo_dir).'),
+    contract_path: strProp('Contract JSON path (defaults to .stackpowers/contract.json if present).'),
+    owner: strProp('Owner label recorded on the checkpoint.'),
+    stage: strProp('Checkpoint stage name.'),
+    next_step: strProp('Immediate next action for resuming sessions.'),
+    dry_run: { type: 'boolean', description: 'Preview checkpoint without writing to disk (default: false).' },
+  }, { readOnlyHint: false, destructiveHint: false, idempotentHint: false }),
+  toolDef('sp_checkpoint_reconcile', 'Reconcile a saved checkpoint against live git HEAD, dirty files, contract binding, and referenced artifacts.', {
+    repo_dir: strProp('Target repository directory.'),
+    file_path: strProp('Checkpoint JSON path (defaults to .stackpowers/checkpoint.json).'),
+    contract_path: strProp('Contract JSON path (defaults to .stackpowers/contract.json if present).'),
+    strict: { type: 'boolean', description: 'Treat warnings and missing referenced files as failures (default: false).' },
+  }, { readOnlyHint: true, destructiveHint: false, idempotentHint: true }),
+  toolDef('sp_ketchup', 'Generate a concise (<100-word) validated status brief with One-Way Doors against live git HEAD and receipts.', {
+    repo_dir: strProp('Target repository directory.'),
+  }, { readOnlyHint: true, destructiveHint: false, idempotentHint: true }),
 ]);
 
 const TOOL_MAP = new Map(MCP_TOOLS.map((t) => [t.name, t]));
@@ -499,6 +525,18 @@ const TOOL_HANDLERS = {
         return { payload: { ok: false, verdict: 'BLOCKED', error: `Feature map not found at ${defaultMap} and no driver_path provided` }, isError: true };
       }
     }
+    if (args.surface) {
+      if (!contract) {
+        return { payload: { ok: false, verdict: 'BLOCKED', code: 'E06_NO_CONTRACT', error: 'Multi-surface verification requires a contract with verification.surfaces.' }, isError: true };
+      }
+      const payload = runSurfaces({
+        contract,
+        surface: args.surface,
+        repoDir: repo.repoDir,
+        actor: args.actor || 'verifier-runner',
+      });
+      return { payload, isError: payload.exitCode === 2 };
+    }
     const contractDriver = typeof contract?.verification?.driver === 'string' && contract.verification.driver.trim() ? contract.verification.driver.trim() : null;
     const driverOpts = args.driver_path ? { driverPath: args.driver_path } : !featureMap ? contractDriverOptions(contractDriver) : {};
     if (driverOpts.error) return { payload: { ok: false, verdict: 'BLOCKED', code: 'E06_UNRESOLVED_DRIVER', error: driverOpts.error }, isError: true };
@@ -526,6 +564,33 @@ const TOOL_HANDLERS = {
     if (!repo.ok) return { payload: repo, isError: true };
     const c = loadJsonStrict(args.contract_path ? resolveInRepo(repo.repoDir, args.contract_path) : defaultContractPath(repo.repoDir), 'Contract file');
     if (!c.ok) return { payload: c, isError: true };
+    if (args.receipts) {
+      const resolvedSpec = args.receipts.split(',').map((p) => resolveInRepo(repo.repoDir, p.trim())).filter(Boolean).join(',');
+      let receiptSet;
+      try {
+        receiptSet = loadReceiptSet(resolvedSpec, repo.repoDir);
+      } catch (err) {
+        return { payload: { ok: false, verdict: 'BLOCKED', error: err?.message || String(err) }, isError: true };
+      }
+      let history = null;
+      if (args.history_path) {
+        const h = loadJsonStrict(resolveInRepo(repo.repoDir, args.history_path), 'History file');
+        if (!h.ok) return { payload: h, isError: true };
+        const err = historyError(h.data);
+        if (err) return { payload: { ok: false, verdict: 'BLOCKED', error: err }, isError: true };
+        history = h.data;
+      }
+      const payload = evaluateGateReceipts({
+        contract: c.data,
+        receipts: receiptSet,
+        repoDir: repo.repoDir,
+        diffBase: args.diff_base || null,
+        history,
+        baseDir: repo.repoDir,
+        gateChangeApprovedBy: args.approved_by || null,
+      });
+      return { payload, isError: false };
+    }
     const receiptPath = args.receipt_path
       ? resolveInRepo(repo.repoDir, args.receipt_path)
       : findLatestReceiptPath(repo.repoDir) || findLatestReceiptPath(contractRootFor(repo.repoDir));
@@ -552,6 +617,75 @@ const TOOL_HANDLERS = {
       gateChangeApprovedBy: args.approved_by || null,
     });
     return { payload: { ...payload, receipt_path: receiptPath }, isError: false };
+  },
+  async sp_checkpoint_save(args, ctx) {
+    const repo = resolveRepoDir(args, ctx);
+    if (!repo.ok) return { payload: repo, isError: true };
+    if (!args.dry_run) {
+      const denied = readOnlyDenial(repo.repoDir, 'sp_checkpoint_save');
+      if (denied) return denied;
+    }
+    let resolvedFile = null;
+    if (args.file_path) {
+      resolvedFile = resolveInRepo(repo.repoDir, args.file_path);
+      if (!isPathInsideDir(resolvedFile, repo.repoDir)) {
+        return {
+          payload: { ok: false, verdict: 'BLOCKED', code: 'E15', tool: 'sp_checkpoint_save', error: `E15: file_path must remain inside repository directory (${repo.repoDir}): ${args.file_path}` },
+          isError: true,
+        };
+      }
+      if (!args.dry_run) {
+        const outDenied = readOnlyDenial(path.dirname(resolvedFile), 'sp_checkpoint_save');
+        if (outDenied) return outDenied;
+      }
+    }
+    let contract = null;
+    const defaultContract = defaultContractPath(repo.repoDir);
+    if (args.contract_path || fs.existsSync(defaultContract)) {
+      const contractFile = args.contract_path ? resolveInRepo(repo.repoDir, args.contract_path) : defaultContract;
+      const loaded = loadJsonStrict(contractFile, 'Contract file');
+      if (!loaded.ok) return { payload: loaded, isError: true };
+      contract = loaded.data;
+      if (!args.dry_run) {
+        const contractDenied = denyReadOnlyContract(contract, 'sp_checkpoint_save', contractFile);
+        if (contractDenied) return contractDenied;
+      }
+    }
+    const payload = saveCheckpoint({
+      filePath: resolvedFile,
+      contract,
+      repoDir: repo.repoDir,
+      owner: args.owner || null,
+      stage: args.stage || null,
+      nextStep: args.next_step || null,
+      dryRun: Boolean(args.dry_run),
+    });
+    return { payload, isError: !payload.ok };
+  },
+  async sp_checkpoint_reconcile(args, ctx) {
+    const repo = resolveRepoDir(args, ctx);
+    if (!repo.ok) return { payload: repo, isError: true };
+    let contract = null;
+    const defaultContract = defaultContractPath(repo.repoDir);
+    if (args.contract_path || fs.existsSync(defaultContract)) {
+      const loaded = loadJsonStrict(args.contract_path ? resolveInRepo(repo.repoDir, args.contract_path) : defaultContract, 'Contract file');
+      if (!loaded.ok) return { payload: loaded, isError: true };
+      contract = loaded.data;
+    }
+    const payload = reconcileCheckpoint({
+      filePath: args.file_path ? resolveInRepo(repo.repoDir, args.file_path) : null,
+      repoDir: repo.repoDir,
+      contract,
+      baseDir: repo.repoDir,
+      strict: Boolean(args.strict),
+    });
+    return { payload, isError: payload.exitCode === 2 };
+  },
+  async sp_ketchup(args, ctx) {
+    const repo = resolveRepoDir(args, ctx);
+    if (!repo.ok) return { payload: repo, isError: true };
+    const payload = generateKetchupBrief({ repoDir: repo.repoDir });
+    return { payload, isError: !payload.ok };
   },
 };
 
