@@ -254,7 +254,8 @@ test('Item 1d: package.json files whitelist shrinks npm pack under 1MB without t
   const packed = JSON.parse(proc.stdout)[0];
   assert.ok(packed && Array.isArray(packed.files), 'Expected npm pack --dry-run --json array');
   assert.ok(packed.size < 1024 * 1024, `Expected packed tarball < 1MB, got ${packed.size} bytes`);
-  assert.ok(packed.entryCount < 200, `Expected < 200 packed files, got ${packed.entryCount}`);
+  // WP-600-01 split 5 monoliths into 45 <=600-LOC modules (214 packed files, <550 KB).
+  assert.ok(packed.entryCount < 250, `Expected < 250 packed files, got ${packed.entryCount}`);
 
   const paths = packed.files.map((f) => f.path);
   for (const forbiddenPrefix of ['tests/', 'fixtures/', 'evals/', 'dist/', 'planning/', '.github/']) {
