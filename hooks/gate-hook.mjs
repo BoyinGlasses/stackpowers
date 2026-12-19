@@ -682,7 +682,19 @@ function extractWrappedShellCommand(exe, rest) {
         continue;
       }
       if (/^-[a-zA-Z]*c$/.test(t)) {
-        return { inner: rest[j + 1] ?? '', opaque: false };
+        // Options may follow -c; the command string is the first operand.
+        let k = j + 1;
+        while (k < rest.length) {
+          const o = rest[k];
+          if (o === '--') {
+            k++;
+            break;
+          }
+          if (o === '-o' || o === '+o') k += 2;
+          else if (/^[-+][a-zA-Z]+$/.test(o)) k++;
+          else break;
+        }
+        return { inner: rest[k] ?? '', opaque: false };
       }
     }
     return null;
