@@ -132,7 +132,28 @@ function contractRootFor(repoDir) {
 const defaultContractPath = (repoDir) => path.join(contractRootFor(repoDir), '.stackpowers', 'contract.json');
 
 // E15: an active read-only contract forbids every write-producing tool. Fail closed
-// when the active contract cannot be located or parsed.
+// when the active contract cannot be located, parsed, or declares no endpoint/authority.
+function denyReadOnlyContract(contract, tool, contractPath = null) {
+  const deny = (error, extra = {}) => ({ payload: { ok: false, verdict: 'BLOCKED', code: 'E15', tool, error, ...extra }, isError: true });
+  if (!isPlainObject(contract)) {
+    return deny(`E15: active contract is unreadable; ${tool} denied.`, contractPath ? { contract_path: contractPath } : {});
+  }
+  if (contract.active === false) return null;
+  if (!contract.endpoint && !contract.authority) {
+    return deny(`E15: active contract "${contract.id || 'current'}" lacks endpoint/authority; ${tool} denied.`, {
+      ...(contractPath ? { contract_path: contractPath } : {}),
+      contract_id: contract.id ?? null,
+      allowed_endpoint: null,
+    });
+  }
+  if (!isReadOnlyContract(contract)) return null;
+  return deny(`E15: Active contract "${contract.id || 'current'}" is read-only (endpoint=${contract.endpoint ?? 'none'}); ${tool} forbidden.`, {
+    ...(contractPath ? { contract_path: contractPath } : {}),
+    contract_id: contract.id ?? null,
+    allowed_endpoint: resolveAuthority({ contract }).allowed_endpoint ?? null,
+  });
+}
+
 function readOnlyDenial(repoDir, tool) {
   const deny = (error, extra = {}) => ({ payload: { ok: false, verdict: 'BLOCKED', code: 'E15', tool, error, ...extra }, isError: true });
   let root;
@@ -145,13 +166,7 @@ function readOnlyDenial(repoDir, tool) {
   const file = path.join(root, '.stackpowers', 'contract.json');
   const loaded = loadJsonStrict(file, 'Contract file');
   if (!loaded.ok || !isPlainObject(loaded.data)) return deny(`E15: active contract is unreadable; ${tool} denied.`, { contract_path: file });
-  const contract = loaded.data;
-  if (contract.active === false || !isReadOnlyContract(contract)) return null;
-  return deny(`E15: Active contract "${contract.id || 'current'}" is read-only (endpoint=${contract.endpoint ?? 'none'}); ${tool} forbidden.`, {
-    contract_path: file,
-    contract_id: contract.id ?? null,
-    allowed_endpoint: resolveAuthority({ contract }).allowed_endpoint ?? null,
-  });
+  return denyReadOnlyContract(loaded.data, tool, file);
 }
 
 function inspectActiveContract(repoDir) {
