@@ -149,6 +149,11 @@
     },
     "owner": { "type": "string", "minLength": 1 },
     "task_id": { "type": "string", "minLength": 1 },
+    "base_sha": {
+      "description": "Commit the contract was created against; recorded once by contract init and preserved across revisions. Null outside a git repository.",
+      "type": ["string", "null"],
+      "minLength": 1
+    },
     "active": { "type": "boolean" },
     "gate_hook_mode": {
       "type": "string",
