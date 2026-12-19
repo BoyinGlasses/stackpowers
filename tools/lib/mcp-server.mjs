@@ -6,6 +6,7 @@ import { generateKetchupBrief } from './ketchup.mjs';
 import { runVerifierAsync } from './verifier-runner.mjs';
 import { reviewScope } from './scope-diff.mjs';
 import { evaluateGate } from './gate.mjs';
+import { findContractRepoRoot } from './contract-root.mjs';
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const DEFAULT_CLI_PATH = path.resolve(PLUGIN_ROOT, 'bin', 'sp.mjs');
@@ -111,8 +112,19 @@ function inspectHookFile(rootDir, relPath, parseJson = false) {
   }
 }
 
+// Linked worktrees inherit the main checkout's contract (same rule as hooks).
+function contractRootFor(repoDir) {
+  try {
+    return findContractRepoRoot(repoDir) || repoDir;
+  } catch {
+    return repoDir;
+  }
+}
+
+const defaultContractPath = (repoDir) => path.join(contractRootFor(repoDir), '.stackpowers', 'contract.json');
+
 function inspectActiveContract(repoDir) {
-  const file = path.join(repoDir, '.stackpowers', 'contract.json');
+  const file = defaultContractPath(repoDir);
   if (!fs.existsSync(file)) return { exists: false, active: false, id: null };
   try {
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -269,7 +281,7 @@ const TOOL_HANDLERS = {
   async sp_contract_status(args, ctx) {
     const repo = resolveRepoDir(args, ctx);
     if (!repo.ok) return { payload: repo, isError: true };
-    const contractPath = path.join(repo.repoDir, '.stackpowers', 'contract.json');
+    const contractPath = defaultContractPath(repo.repoDir);
     let contract = null;
     let contractError = null;
     if (fs.existsSync(contractPath)) {
@@ -296,7 +308,7 @@ const TOOL_HANDLERS = {
     const repo = resolveRepoDir(args, ctx);
     if (!repo.ok) return { payload: repo, isError: true };
     let contract = null;
-    const defaultContract = path.join(repo.repoDir, '.stackpowers', 'contract.json');
+    const defaultContract = defaultContractPath(repo.repoDir);
     if (args.contract_path || fs.existsSync(defaultContract)) {
       const loaded = loadJsonStrict(args.contract_path ? resolveInRepo(repo.repoDir, args.contract_path) : defaultContract, 'Contract file');
       if (!loaded.ok) return { payload: loaded, isError: true };
@@ -305,7 +317,7 @@ const TOOL_HANDLERS = {
     let featureMap = null;
     let featureMapPath = null;
     if (args.feature_id) {
-      const defaultMap = path.join(repo.repoDir, '.stackpowers', 'feature-map.json');
+      const defaultMap = path.join(contractRootFor(repo.repoDir), '.stackpowers', 'feature-map.json');
       if (fs.existsSync(defaultMap)) {
         const loadedMap = loadJsonStrict(defaultMap, 'Feature map');
         if (!loadedMap.ok) return { payload: loadedMap, isError: true };
@@ -333,14 +345,14 @@ const TOOL_HANDLERS = {
   async sp_scope_review(args, ctx) {
     const repo = resolveRepoDir(args, ctx);
     if (!repo.ok) return { payload: repo, isError: true };
-    const loaded = loadJsonStrict(resolveInRepo(repo.repoDir, args.contract_path, path.join('.stackpowers', 'contract.json')), 'Contract file');
+    const loaded = loadJsonStrict(args.contract_path ? resolveInRepo(repo.repoDir, args.contract_path) : defaultContractPath(repo.repoDir), 'Contract file');
     if (!loaded.ok) return { payload: loaded, isError: true };
     return { payload: reviewScope({ contract: loaded.data, repoDir: repo.repoDir, base: args.diff_base || null }), isError: false };
   },
   async sp_gate_evaluate(args, ctx) {
     const repo = resolveRepoDir(args, ctx);
     if (!repo.ok) return { payload: repo, isError: true };
-    const c = loadJsonStrict(resolveInRepo(repo.repoDir, args.contract_path, path.join('.stackpowers', 'contract.json')), 'Contract file');
+    const c = loadJsonStrict(args.contract_path ? resolveInRepo(repo.repoDir, args.contract_path) : defaultContractPath(repo.repoDir), 'Contract file');
     if (!c.ok) return { payload: c, isError: true };
     const r = loadJsonStrict(resolveInRepo(repo.repoDir, args.receipt_path, path.join('.stackpowers', 'receipt.json')), 'Receipt file');
     if (!r.ok) return { payload: r, isError: true };
