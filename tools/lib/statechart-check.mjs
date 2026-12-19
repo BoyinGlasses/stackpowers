@@ -532,6 +532,14 @@ export function checkStatechartPreservation({
       message: `Model has reachable invariant violation state "${badId}"`,
     });
   }
+  // analyzeReachabilityAndCounterexamples only reports reachable non-terminal states without exits.
+  for (const stuckId of analysis.deadlocks) {
+    soundnessViolations.push({
+      code: 'REACHABLE_DEADLOCK',
+      state: stuckId,
+      message: `Model has reachable non-terminal deadlock state "${stuckId}"`,
+    });
+  }
 
   let runtimeReplayed = Boolean(parsedModel.runtime_replayed);
   if (replayDriverPath) {
