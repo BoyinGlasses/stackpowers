@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { canonicalTrunkRef } from '../task-graph.mjs';
+import { canonicalTrunkRef } from '../graph/helpers.mjs';
 
 export const RECEIPT_REQUIRED_ENDPOINTS = new Set(['merge-ready', 'merged', 'deployed']);
 

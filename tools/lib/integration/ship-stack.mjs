@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolveGitHead } from '../evidence.mjs';
-import { inspectBaseInputs, normalizeWorktreeKey } from '../task-graph.mjs';
+import { normalizeWorktreeKey } from '../graph/helpers.mjs';
+import { inspectBaseInputs } from '../graph/schema-ops.mjs';
 import { endpointRank } from '../authority.mjs';
 import { isNonEmptyString, runGit } from './helpers.mjs';
 import { isIntraGraphBatchDriftOnly } from './rebase.mjs';
