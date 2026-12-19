@@ -8,6 +8,7 @@ import { reviewScope } from './scope-diff.mjs';
 import { evaluateGate } from './gate.mjs';
 import { findContractRepoRoot } from './contract-root.mjs';
 import { isReadOnlyContract, resolveAuthority } from './authority.mjs';
+import { findLatestReceiptPath } from '../../hooks/gate-hook.mjs';
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const DEFAULT_CLI_PATH = path.resolve(PLUGIN_ROOT, 'bin', 'sp.mjs');
@@ -57,8 +58,10 @@ export const MCP_TOOLS = Object.freeze([
   toolDef('sp_gate_evaluate', 'Evaluate acceptance gate against task contract, 14-field evidence receipt, freshness, and diff weakening rules.', {
     repo_dir: strProp('Target repository directory.'),
     contract_path: strProp('Contract JSON path (defaults to .stackpowers/contract.json).'),
-    receipt_path: strProp('Evidence receipt JSON path (defaults to .stackpowers/receipt.json).'),
+    receipt_path: strProp('Evidence receipt JSON path (defaults to the latest receipt in .stackpowers/ or .stackpowers/runs/).'),
     diff_base: strProp('Optional base git ref for diff scope and weakening checks.'),
+    history_path: strProp('Optional JSON array of prior attempts for the E03 premise-loop check.'),
+    approved_by: strProp('Optional human approver for an authorized gate change (E05).'),
   }),
 ]);
 
@@ -312,6 +315,25 @@ function validateToolArgs(tool, args) {
   return null;
 }
 
+// Same attempt-log rules as `sp gate evaluate --history`.
+function historyError(history) {
+  if (!Array.isArray(history)) return 'history_path requires a JSON array of attempts';
+  for (const [index, entry] of history.entries()) {
+    if (typeof entry?.premise !== 'string' || !entry.premise.trim() ||
+        (entry.gate !== undefined && (typeof entry.gate !== 'string' || !entry.gate.trim()))) {
+      return `history[${index}] requires a non-empty premise and optional gate name`;
+    }
+    const probe = entry.type === 'premise_test' || entry.attack_the_premise === true || entry.premise_tested === true;
+    if (entry.premise_holds !== undefined) {
+      if (!probe || typeof entry.premise_holds !== 'boolean') return `history[${index}] requires premise_holds to be a boolean on a premise test`;
+      if (entry.verdict === undefined) continue;
+      if (entry.verdict !== (entry.premise_holds ? 'PASS' : 'FAIL')) return `history[${index}] verdict conflicts with premise_holds`;
+    }
+    if (!['PASS', 'FAIL', 'BLOCKED', 'INCONCLUSIVE'].includes(entry.verdict)) return `history[${index}] requires PASS, FAIL, BLOCKED or INCONCLUSIVE`;
+  }
+  return null;
+}
+
 const TOOL_HANDLERS = {
   async sp_init(args, ctx) {
     const repo = resolveRepoDir(args, ctx);
@@ -409,9 +431,32 @@ const TOOL_HANDLERS = {
     if (!repo.ok) return { payload: repo, isError: true };
     const c = loadJsonStrict(args.contract_path ? resolveInRepo(repo.repoDir, args.contract_path) : defaultContractPath(repo.repoDir), 'Contract file');
     if (!c.ok) return { payload: c, isError: true };
-    const r = loadJsonStrict(resolveInRepo(repo.repoDir, args.receipt_path, path.join('.stackpowers', 'receipt.json')), 'Receipt file');
+    const receiptPath = args.receipt_path
+      ? resolveInRepo(repo.repoDir, args.receipt_path)
+      : findLatestReceiptPath(repo.repoDir) || findLatestReceiptPath(contractRootFor(repo.repoDir));
+    if (!receiptPath) {
+      return { payload: { ok: false, verdict: 'BLOCKED', error: `No receipt found under ${path.join(repo.repoDir, '.stackpowers')} or its runs/ directory; pass receipt_path` }, isError: true };
+    }
+    const r = loadJsonStrict(receiptPath, 'Receipt file');
     if (!r.ok) return { payload: r, isError: true };
-    return { payload: evaluateGate({ contract: c.data, receipt: r.data, repoDir: repo.repoDir, diffBase: args.diff_base || null, baseDir: repo.repoDir }), isError: false };
+    let history = null;
+    if (args.history_path) {
+      const h = loadJsonStrict(resolveInRepo(repo.repoDir, args.history_path), 'History file');
+      if (!h.ok) return { payload: h, isError: true };
+      const err = historyError(h.data);
+      if (err) return { payload: { ok: false, verdict: 'BLOCKED', error: err }, isError: true };
+      history = h.data;
+    }
+    const payload = evaluateGate({
+      contract: c.data,
+      receipt: r.data,
+      repoDir: repo.repoDir,
+      diffBase: args.diff_base || null,
+      history,
+      baseDir: repo.repoDir,
+      gateChangeApprovedBy: args.approved_by || null,
+    });
+    return { payload: { ...payload, receipt_path: receiptPath }, isError: false };
   },
 };
 
