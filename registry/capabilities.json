@@ -1957,6 +1957,28 @@
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
       "activation_cues": ["pilot-18", "evals/pilot-protocol.json", "blind grader", "pilot dry-run"]
+    },
+    {
+      "id": "pr-packet",
+      "kind": "tool",
+      "path": "tools/lib/pr-packet.mjs",
+      "routes": ["pr-finishing"],
+      "rigor_min": "verified",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["sp pr-packet", "sp ci-gate", "proof packet", "PR CI gate"]
+    },
+    {
+      "id": "trace-ledger",
+      "kind": "tool",
+      "path": "tools/lib/trace-ledger.mjs",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["sp trace summary", "trace.jsonl", "trajectory ledger"]
     }
   ]
 }
