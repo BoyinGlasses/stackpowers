@@ -25,13 +25,15 @@ export async function runSingleAttempt({
   capabilities = null,
   onProgress = null,
   outputSchema = null,
+  extraEnv = null,
 }) {
   const effectiveModel = modelOverride || actor.model || null;
 
   if (actor.harness === 'mock') {
     const startedAt = Date.now();
     if (typeof mockHandler === 'function') {
-      const res = await mockHandler({ actor, model: effectiveModel, cwd, briefPath, briefText });
+      const mockEnv = extraEnv && typeof extraEnv === 'object' ? { ...buildScrubbedChildEnv(actor.harness), ...extraEnv } : undefined;
+      const res = await mockHandler({ actor, model: effectiveModel, cwd, briefPath, briefText, ...(mockEnv ? { env: mockEnv } : {}) });
       const durationMs = typeof res?.duration_ms === 'number' ? res.duration_ms : Math.max(1, Date.now() - startedAt);
       return {
         ok: res?.status === 'ok',
@@ -97,7 +99,9 @@ export async function runSingleAttempt({
     };
   }
 
-  const env = buildScrubbedChildEnv(actor.harness);
+  const env = extraEnv && typeof extraEnv === 'object'
+    ? { ...buildScrubbedChildEnv(actor.harness), ...extraEnv }
+    : buildScrubbedChildEnv(actor.harness);
 
   const effectiveSchemaStr = serializeOutputSchema(outputSchema ?? actor.output_schema ?? actor.json_schema ?? null);
   const validEffort =
@@ -283,6 +287,7 @@ export async function executeDispatch({
   capabilities = null,
   shouldContinue = null,
   outputSchema = null,
+  extraEnv = null,
 } = {}) {
   const effectiveDispatchId =
     dispatchId || `dsp-${taskId}-a${attempt}-${crypto.randomBytes(4).toString('hex')}`;
@@ -352,6 +357,7 @@ export async function executeDispatch({
     capabilities,
     onProgress: makeLiveReporter(effectiveDispatchId, actor.model),
     outputSchema,
+    extraEnv,
   });
   finalizeLiveStatus(effectiveDispatchId, actor.model, primaryRes);
 
@@ -425,6 +431,7 @@ export async function executeDispatch({
       capabilities,
       onProgress: makeLiveReporter(fbDispatchId, actor.fallback_model, effectiveDispatchId),
       outputSchema,
+      extraEnv,
     });
     finalizeLiveStatus(fbDispatchId, actor.fallback_model, fbRes, effectiveDispatchId);
 
