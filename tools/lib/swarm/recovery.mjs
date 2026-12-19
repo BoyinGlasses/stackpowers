@@ -7,6 +7,7 @@ import { recordDispatchEvent } from '../dispatch.mjs';
 import { isNonEmptyString, runGit, validateGitBranchRef, validateTaskIdSlug } from './helpers.mjs';
 import { cleanupLinkedWorktreeDeps, linkWorktreeDependencies, resolveExternalWorktreePath } from './scope-fence.mjs';
 import { claimBlocked, inspectClaimLiveness, liveDocMatchesDispatch, ownsClaim, readLiveDocSafe, resolveGraphAndLedgerPaths } from './state.mjs';
+import { reclaimDeadRuntimeSlots } from './runtime-slots.mjs';
 
 export function recoverSwarmTask({
   repoDir,
@@ -62,6 +63,7 @@ export function recoverSwarmTask({
     };
   }
   if (!liveness.stale) {
+    const { reclaimed } = dryRun ? { reclaimed: [] } : reclaimDeadRuntimeSlots({ repoDir: absRepo, taskId });
     return {
       ok: true,
       exitCode: 0,
@@ -69,6 +71,7 @@ export function recoverSwarmTask({
       role: effectiveRole,
       recovered: false,
       state: node.state,
+      ...(reclaimed.length > 0 ? { reclaimed_slots: reclaimed } : {}),
     };
   }
 
@@ -164,6 +167,8 @@ export function recoverSwarmTask({
     },
   });
 
+  const { reclaimed } = reclaimDeadRuntimeSlots({ repoDir: absRepo });
+
   return {
     ok: true,
     exitCode: 0,
@@ -174,6 +179,7 @@ export function recoverSwarmTask({
     dead_pid: liveness.owner_pid,
     previous_state: recoveredFrom,
     state: targetState,
+    ...(reclaimed.length > 0 ? { reclaimed_slots: reclaimed } : {}),
   };
 }
 

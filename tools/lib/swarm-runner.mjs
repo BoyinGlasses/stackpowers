@@ -8,3 +8,4 @@ export { runSwarm, getSwarmStatus } from './swarm/scheduler.mjs';
 export { cancelSwarmTask, steerSwarmTask } from './swarm/control.mjs';
 export { retainWorkerEvidence, isStructuralOrDepShipBlocker, resolveShipStackFailure, mergeSwarm } from './swarm/merge-recovery.mjs';
 export { exploreSwarm } from './swarm/explore.mjs';
+export { allocateRuntimeSlot, releaseRuntimeSlot, reclaimDeadRuntimeSlots, buildRuntimeSlotEnv } from './swarm/runtime-slots.mjs';

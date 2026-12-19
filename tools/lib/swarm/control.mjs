@@ -5,6 +5,7 @@ import { isProcessAlive, readNdjsonSafe, sanitizeSecrets, updateJsonAtomicSync, 
 import { appendDecisionLog, transitionTask } from '../task-graph.mjs';
 import { isNonEmptyString, validateTaskIdSlug } from './helpers.mjs';
 import { resolveGraphAndLedgerPaths, claimBlocked, readLiveDocSafe, liveDocMatchesDispatch } from './state.mjs';
+import { releaseRuntimeSlot } from './runtime-slots.mjs';
 
 export function cancelSwarmTask({
   repoDir,
@@ -194,6 +195,7 @@ export function cancelSwarmTask({
   if (pidKilled) {
     killProcessTree(pidKilled);
   }
+  releaseRuntimeSlot({ repoDir: absRepo, taskId });
 
   return {
     ok: true,

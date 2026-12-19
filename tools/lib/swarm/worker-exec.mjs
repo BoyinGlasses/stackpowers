@@ -19,6 +19,7 @@ import { moveWorker } from './claims.mjs';
 import { recoverSwarmTask, prepareWorktreeLocked } from './recovery.mjs';
 import { buildWorkerBriefText } from './briefs.mjs';
 import { executeReviewerPath } from './review-parser.mjs';
+import { allocateRuntimeSlot, releaseRuntimeSlot } from './runtime-slots.mjs';
 
 export async function execSwarmTask({
   repoDir,
@@ -242,6 +243,14 @@ export async function execSwarmTask({
   }
   const readClaim = () => JSON.parse(fs.readFileSync(absGraph, 'utf8')).nodes.find((n) => n.id === taskId);
   if (!ownsClaim(readClaim(), claim)) return claimBlocked(taskId);
+  let runtimeSlot = null;
+  try {
+    runtimeSlot = allocateRuntimeSlot({ repoDir: absRepo, taskId, worktreePath: wtPath, pid: process.pid });
+  } catch (err) {
+    return preparationFailed(claimBlocked(taskId, err.message));
+  }
+  const slotEnv = runtimeSlot.env;
+  try {
   let dispatchRes;
   try {
     dispatchRes = await executeDispatch({
@@ -264,6 +273,7 @@ export async function execSwarmTask({
       dryRun: false,
       capabilities,
       shouldContinue: () => ownsClaim(readClaim(), claim),
+      extraEnv: slotEnv,
     });
   } catch (err) {
     moveWorker(claim, 'NEEDS_FIX', err?.message || 'Worker dispatch failed unexpectedly');
@@ -494,6 +504,7 @@ export async function execSwarmTask({
     actor: 't0-verifier',
     scenario: `swarm-${taskId}`,
     scrubEnv: true,
+    extraEnv: slotEnv,
   };
   const verifyRes =
     typeof verifierMod.runVerifierAsync === 'function'
@@ -563,4 +574,9 @@ export async function execSwarmTask({
     next_command: `${resolveSpCliCommand()} swarm exec --graph ${JSON.stringify(absGraph)} --task ${taskId} --role reviewer${reviewerSpec ? ` --reviewer ${JSON.stringify(reviewerSpec)}` : ''} --repo ${JSON.stringify(absRepo)} --json`,
     dispatch: dispatchRes,
   };
+  } finally {
+    if (runtimeSlot) {
+      releaseRuntimeSlot({ repoDir: absRepo, taskId, slot: runtimeSlot.slot });
+    }
+  }
 }
