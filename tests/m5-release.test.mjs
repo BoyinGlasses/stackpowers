@@ -433,7 +433,9 @@ test('release archives pin an exact checkout, survive extraction and checksum al
   }
 });
 
-test('archive-release --skip-verify-hosts builds all 7 archives and records sp-strict honestly', (t) => {
+test('archive-release --skip-verify-hosts builds all 7 archives and records sp-strict honestly', {
+  skip: process.platform === 'darwin' ? 'macOS stock tar lacks --mtime support' : false,
+}, (t) => {
   const tmp = makeTempDir(t, 'sp-m5-archive-skip-');
   const root = path.join(tmp, 'fixture');
   const out = path.join(tmp, 'publication');
