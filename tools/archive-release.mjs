@@ -44,14 +44,14 @@ function verifyExtracted(file, target, profile, version, expected) {
   }
 }
 
-function build(tmp, out, commit, version) {
+function build(tmp, out, commit, version, { verifyHosts = true } = {}) {
   // Only committed bytes: checkout-local files, ignored files and old dist/ never enter the source snapshot.
   const snapshot = path.join(tmp, 'source.tar');
   const source = path.join(tmp, 'source');
   fs.mkdirSync(source);
   git('archive', '--format=tar', '--output', snapshot, commit);
   execFileSync(tar, ['-xf', snapshot, '-C', source]);
-  const staged = packageRelease({ rootDir: source, outDir: path.join(tmp, 'staging'), version, verifyHosts: true });
+  const staged = packageRelease({ rootDir: source, outDir: path.join(tmp, 'staging'), version, verifyHosts });
   if (!staged.ok) throw new Error(staged.error);
   const published = path.join(tmp, 'assets');
   fs.mkdirSync(published);
@@ -93,17 +93,22 @@ function build(tmp, out, commit, version) {
 }
 
 function main() {
-  const { values: { commit, version, out } } = parseArgs({
-    options: { commit: { type: 'string' }, version: { type: 'string' }, out: { type: 'string' } },
+  const { values: { commit, version, out, 'skip-verify-hosts': skipVerifyHosts } } = parseArgs({
+    options: {
+      commit: { type: 'string' },
+      version: { type: 'string' },
+      out: { type: 'string' },
+      'skip-verify-hosts': { type: 'boolean', default: false },
+    },
   });
   if (!out || !commit || !version) {
-    throw new Error('Usage: node tools/archive-release.mjs --commit <sha> --version <x.y.z> --out <new-dir>');
+    throw new Error('Usage: node tools/archive-release.mjs --commit <sha> --version <x.y.z> --out <new-dir> [--skip-verify-hosts]');
   }
   if (fs.existsSync(out)) throw new Error('Release output already exists; choose a fresh directory');
   checkSource(commit, version);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-release-'));
   try {
-    build(tmp, out, commit, version);
+    build(tmp, out, commit, version, { verifyHosts: !skipVerifyHosts });
     console.log(`Verified seven archives for v${version} at ${commit} in ${out}`);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
