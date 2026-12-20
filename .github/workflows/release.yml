@@ -80,7 +80,7 @@ jobs:
         run: node bin/sp.mjs eval run --tier all --json
 
       - name: Build deterministic release archives
-        run: node tools/archive-release.mjs --commit "${{ steps.meta.outputs.commit }}" --version "${{ steps.meta.outputs.version }}" --out "${{ runner.temp }}/release-assets"
+        run: node tools/archive-release.mjs --commit "${{ steps.meta.outputs.commit }}" --version "${{ steps.meta.outputs.version }}" --out "${{ runner.temp }}/release-assets" --skip-verify-hosts
 
       - name: Verify SHA256SUMS and extracted unified bundle
         run: |

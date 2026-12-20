@@ -433,6 +433,36 @@ test('release archives pin an exact checkout, survive extraction and checksum al
   }
 });
 
+test('archive-release --skip-verify-hosts builds all 7 archives and records sp-strict honestly', {
+  skip: process.platform === 'darwin' ? 'macOS stock tar lacks --mtime support' : false,
+}, (t) => {
+  const tmp = makeTempDir(t, 'sp-m5-archive-skip-');
+  const root = path.join(tmp, 'fixture');
+  const out = path.join(tmp, 'publication');
+  copyBundleTree(root);
+  for (const item of ['evals', 'fixtures', '.gitattributes']) {
+    fs.cpSync(path.join(REPO_ROOT, item), path.join(root, item), { recursive: true });
+  }
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: 'pipe' }).trim();
+  git('init', '-q');
+  git('add', '--', '.');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'test: skip-verify-hosts fixture');
+  const commit = git('rev-parse', 'HEAD');
+  const { version } = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  const res = runNode(path.join(root, 'tools', 'archive-release.mjs'), [
+    '--out', out, '--commit', commit, '--version', version, '--skip-verify-hosts',
+  ], root);
+  assert.equal(res.status, 0, res.stderr + res.stdout);
+  const manifest = JSON.parse(fs.readFileSync(path.join(out, 'release-manifest.json'), 'utf8'));
+  assert.equal(manifest.source_commit, commit);
+  assert.equal(manifest.version, version);
+  assert.equal(manifest.liveSession, 'not-run');
+  assert.equal(Object.keys(manifest.archives).length, 7);
+  for (const info of Object.values(manifest.archives)) {
+    assert.equal(info.validator, 'sp-strict');
+  }
+});
+
 test('Negative control T2-F18-04: incomplete --root missing schemas/ and skills/using-stackpowers/ exits 1 without creating outDir', (t) => {
   const baseTmp = makeTempDir(t, 'sp-m5-neg-');
   const brokenRoot = path.join(baseTmp, 'broken-root');
