@@ -727,7 +727,9 @@ function inspectRepoContext(repoDir) {
 }
 
 function foldDiacritics(str) {
-  return String(str || '')
+  const s = String(str || '');
+  if (!/[^\x00-\x7f]/.test(s)) return s.toLowerCase();
+  return s
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/đ/g, 'd')
@@ -766,8 +768,6 @@ function getFastRouteRegexes() {
   };
   return cachedFastRouteRegexes;
 }
-
-getFastRouteRegexes();
 
 function getHeavyRouteRegexes() {
   if (cachedHeavyRouteRegexes) return cachedHeavyRouteRegexes;
@@ -1452,3 +1452,6 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
     notes,
   };
 }
+
+// Pre-compile fast-path regex bytecode at module load (zero I/O, no host probe).
+routePreflight({ prompt: 'fix a', repoDir: null, skipHostProbe: true });
