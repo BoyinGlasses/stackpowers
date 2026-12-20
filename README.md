@@ -188,6 +188,7 @@ For publication, use [the release checklist](docs/release-and-packaging.md#publi
 - [CLI Reference](docs/cli-reference.md): `sp` commands, key flags, exit codes, and JSON schemas.
 - [Host Compatibility](docs/host-compatibility.md) and [Cross-Host Adapter Matrix](adapters/MATRIX.md): live-tested vs manifest-and-hook-validated vs `unverified-live` capabilities and `E10` fallbacks.
 - [Release and Packaging](docs/release-and-packaging.md): unified and per-host bundling rules.
+- [Stability and SemVer](docs/stability-and-semver.md): frozen `1.x` CLI, schema, export, and hook contracts versus experimental surfaces.
 - [Optional Integrations](integrations/README.md): guides for GitHub/GitLab, Playwright, Linear, databases, code intelligence, docs, and observability.
 - [Changelog](CHANGELOG.md): release history starting at `0.1.0`.
 

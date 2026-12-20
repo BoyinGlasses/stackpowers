@@ -24,8 +24,8 @@ function checkSource(commit, version) {
   if (!/^[0-9a-f]{40}$/.test(commit) || git('rev-parse', 'HEAD') !== commit) {
     throw new Error('Expected --commit to match the full release HEAD');
   }
-  if (!/^\d+\.\d+\.\d+$/.test(version) || read(path.join(root, 'package.json')).version !== version) {
-    throw new Error('Expected a stable --version matching package.json');
+  if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/.test(version) || read(path.join(root, 'package.json')).version !== version) {
+    throw new Error('Expected a valid SemVer --version matching package.json');
   }
   if (git('status', '--porcelain', '--untracked-files=all')) throw new Error('Release checkout must be clean');
 }

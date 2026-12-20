@@ -1,0 +1,118 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'SemVer release version (without leading v, e.g. 1.0.0-rc.1)'
+        required: true
+        type: string
+      dry_run:
+        description: 'Verify and build archives without drafting a GitHub release'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  release-verify-and-draft:
+    name: Build, Verify, and Draft Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install libarchive-tools (bsdtar)
+        run: sudo apt-get update && sudo apt-get install -y libarchive-tools
+
+      - name: Configure Git identity
+        run: |
+          git config --global user.name "Stackpowers Release CI"
+          git config --global user.email "ci@stackpowers.local"
+
+      - name: Resolve version and commit
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" = "push" ]; then
+            VERSION="${REF_NAME#v}"
+            DRY_RUN="false"
+          else
+            VERSION="$INPUT_VERSION"
+            DRY_RUN="${INPUT_DRY_RUN:-true}"
+          fi
+          COMMIT="$(git rev-parse HEAD)"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+          echo "dry_run=$DRY_RUN" >> "$GITHUB_OUTPUT"
+          if echo "$VERSION" | grep -q '-'; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Validate plugin manifests strictly
+        run: node bin/sp.mjs validate --strict --json
+
+      - name: Enforce strict prose budget
+        run: node bin/sp.mjs eval ablate-prose --strict --json
+
+      - name: Run deterministic eval suite (E01-E33)
+        run: node bin/sp.mjs eval run --tier all --json
+
+      - name: Build deterministic release archives
+        run: node tools/archive-release.mjs --commit "${{ steps.meta.outputs.commit }}" --version "${{ steps.meta.outputs.version }}" --out "${{ runner.temp }}/release-assets"
+
+      - name: Verify SHA256SUMS and extracted unified bundle
+        run: |
+          set -euo pipefail
+          OUT="${{ runner.temp }}/release-assets"
+          cd "$OUT"
+          sha256sum -c SHA256SUMS.txt
+          EXT="${{ runner.temp }}/unified-extract"
+          mkdir -p "$EXT"
+          tar -xzf "stackpowers-v${{ steps.meta.outputs.version }}-unified.tar.gz" -C "$EXT"
+          node "$EXT/bin/sp.mjs" validate --root "$EXT" --strict --json
+
+      - name: Dry-run npm publish
+        run: npm publish --dry-run
+
+      - name: Create draft GitHub Release on tag push
+        if: github.event_name == 'push' && steps.meta.outputs.dry_run == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; skipping draft creation."
+            exit 0
+          fi
+          OUT="${{ runner.temp }}/release-assets"
+          ARGS=(release create "$TAG" "$OUT"/* --draft --verify-tag --title "Stackpowers $VERSION")
+          if [ "$PRERELEASE" = "true" ]; then
+            ARGS+=(--prerelease)
+          fi
+          ARGS+=(--generate-notes)
+          gh "${ARGS[@]}"

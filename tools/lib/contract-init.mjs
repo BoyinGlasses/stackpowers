@@ -9,6 +9,10 @@ import { routePreflight } from './trigger-lint.mjs';
 const HEX_SHA_RE = /^[0-9a-f]{40,64}$/i;
 const PLUGIN_SP_BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'sp.mjs');
 
+// Pre-warm OpenSSL SHA-256 and V8 Windows timezone init at module load (zero I/O).
+createHash('sha256').update('').digest('hex');
+new Date(0).toISOString();
+
 function canonicalRealPath(p) {
   const resolved = path.resolve(p);
   try {
@@ -512,7 +516,7 @@ export function initContract({
   }
 
   const resolvedRepo = repoDir ? path.resolve(repoDir) : null;
-  if (resolvedRepo && (!fs.existsSync(resolvedRepo) || !fs.statSync(resolvedRepo).isDirectory())) {
+  if (resolvedRepo && !fs.statSync(resolvedRepo, { throwIfNoEntry: false })?.isDirectory()) {
     return {
       ok: false,
       exitCode: 2,
