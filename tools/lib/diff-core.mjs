@@ -720,6 +720,133 @@ function hasAssertionTampering(strippedLines) {
   return false;
 }
 
+const WEAK_TYPEOF_RE =
+  /^typeof\s+[\s\S]+?\s*(?:===?|!==?)\s*['"`](?:undefined|object|boolean|number|bigint|string|symbol|function)['"`]$/;
+const WEAK_NULLISH_RE = /^[^=!<>]+?\s*!==?\s*(?:undefined|null)$/;
+const WEAK_BOOLEAN_RE = /^Boolean\s*\([\s\S]+\)$/;
+const WEAK_BARE_EXPR_RE =
+  /^[A-Za-z_$][\w$]*(?:\s*(?:\?\.)?\s*\.\s*[A-Za-z_$][\w$]*|\s*\[\s*(?:\d+|['"][^'"]+['"])\s*\])*$/;
+
+function splitTopLevelArgs(expr) {
+  const parts = [];
+  const st = { p: 0, b: 0, c: 0, quote: null };
+  let start = 0;
+  for (let i = 0; i < expr.length; i++) {
+    const ch = expr[i];
+    if (st.quote) {
+      if (ch === '\\') i++;
+      else if (ch === st.quote) st.quote = null;
+      continue;
+    }
+    if (ch === ',' && st.p === 0 && st.b === 0 && st.c === 0) {
+      const slice = expr.slice(start, i).trim();
+      if (slice) parts.push(slice);
+      start = i + 1;
+      continue;
+    }
+    stepDepthState(st, ch);
+  }
+  const tail = expr.slice(start).trim();
+  if (tail) parts.push(tail);
+  return parts;
+}
+
+function countStructuralLiteralEntries(arg) {
+  const s = String(arg || '').trim();
+  if (!s || (s[0] !== '{' && s[0] !== '[')) return 0;
+  const close = s[0] === '{' ? '}' : ']';
+  let depth = 0;
+  let quote = null;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (quote) {
+      if (ch === '\\') i++;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+    } else if (ch === s[0]) {
+      depth++;
+    } else if (ch === close) {
+      depth--;
+      if (depth === 0) {
+        if (i !== s.length - 1) return 0;
+        return splitTopLevelArgs(s.slice(1, -1)).length;
+      }
+    }
+  }
+  return 0;
+}
+
+function getStructuralAssertionBonuses(line) {
+  let totalBonus = 0;
+  let strictBonus = 0;
+  const re = /\b(deepStrictEqual|deepEqual|toEqual|toStrictEqual|toMatchObject)\s*\(/g;
+  for (const m of line.matchAll(re)) {
+    const method = m[1];
+    const before = line.slice(0, m.index);
+    const openIdx = m.index + m[0].length - 1;
+    const isMemberMethod = method === 'toEqual' || method === 'toStrictEqual' || method === 'toMatchObject';
+    if (isMemberMethod) {
+      if (!/\bexpect\s*\(/.test(before) || !/\.\s*$/.test(before) || /\.\s*not\s*\.\s*$/.test(before)) continue;
+    } else if (/\bfunction\s+$/.test(before) || (/\.\s*$/.test(before) && !/\bassert\s*\.\s*$/.test(before))) {
+      continue;
+    }
+    const parsed = readBalancedParens(line, openIdx);
+    if (!parsed) continue;
+    const args = splitTopLevelArgs(parsed.content);
+    const expectedArg = isMemberMethod ? args[0] : args[1];
+    const k = countStructuralLiteralEntries(expectedArg);
+    if (k < 1) continue;
+    const countedByBase = isMemberMethod || /\bassert\s*\.\s*$/.test(before);
+    const bonus = countedByBase ? k - 1 : k;
+    totalBonus += bonus;
+    if (method !== 'toMatchObject') strictBonus += bonus;
+  }
+  return { totalBonus, strictBonus };
+}
+
+function countStrictAssertionsInLine(line) {
+  let count = 0;
+  for (const _ of line.matchAll(/\bassert\s*\.\s*(?:strictEqual|deepStrictEqual|deepEqual|equal|match)\s*\(/g)) {
+    count++;
+  }
+  for (const m of line.matchAll(/\b(strictEqual|deepStrictEqual|deepEqual)\s*\(/g)) {
+    const before = line.slice(0, m.index);
+    if (/\.\s*$/.test(before) || /\bfunction\s+$/.test(before)) continue;
+    count++;
+  }
+  for (const m of line.matchAll(/\.\s*(?:toBe|toEqual|toStrictEqual)\s*\(/g)) {
+    if (/\bexpect\s*\(/.test(line.slice(0, m.index + 1))) count++;
+  }
+  return count;
+}
+
+function countWeakAssertionsInLine(line) {
+  let count = 0;
+  for (const m of line.matchAll(/\b(?:(assert)\s*\.\s*)?ok\s*\(/g)) {
+    const before = line.slice(0, m.index);
+    if (!m[1] && (/\.\s*$/.test(before) || /\bfunction\s+$/.test(before))) continue;
+    const parsed = readBalancedParens(line, m.index + m[0].length - 1);
+    if (!parsed) continue;
+    const arg0 = (splitTopLevelArgs(parsed.content)[0] || '').trim();
+    if (!arg0) continue;
+    if (
+      WEAK_TYPEOF_RE.test(arg0) ||
+      WEAK_NULLISH_RE.test(arg0) ||
+      WEAK_BOOLEAN_RE.test(arg0) ||
+      WEAK_BARE_EXPR_RE.test(arg0)
+    ) {
+      count++;
+    }
+  }
+  for (const m of line.matchAll(/\.\s*(?:toBeDefined|toBeTruthy)\s*\(\s*\)/g)) {
+    if (/\bexpect\s*\(/.test(line.slice(0, m.index + 1))) count++;
+  }
+  return count;
+}
+
 export function detectSurfaceWeakening(diffText = '', { repoDir = null, headRef = null } = {}) {
   const parsedFiles = parseUnifiedDiff(diffText);
   const findings = [];
@@ -835,6 +962,10 @@ export function detectSurfaceWeakening(diffText = '', { repoDir = null, headRef 
 
     // 4. Trivial tautological assertions
     let trivialAddedCount = 0;
+    let structuralBonus = 0;
+    let structuralStrictBonus = 0;
+    let addedStrictCount = 0;
+    let addedWeakCount = 0;
     for (const line of strippedAdded.lines) {
       if (isTrivialTautologyLine(line)) {
         trivialAddedCount++;
@@ -843,7 +974,13 @@ export function detectSurfaceWeakening(diffText = '', { repoDir = null, headRef 
           file: targetFile,
           detail: `Trivial tautological assertion added in ${targetFile}: ${line.trim()}`,
         });
+        continue;
       }
+      const { totalBonus, strictBonus } = getStructuralAssertionBonuses(line);
+      structuralBonus += totalBonus;
+      structuralStrictBonus += strictBonus;
+      addedStrictCount += countStrictAssertionsInLine(line);
+      addedWeakCount += countWeakAssertionsInLine(line);
     }
 
     // 5. Empty loop / dead conditional guard around assertions
@@ -859,7 +996,10 @@ export function detectSurfaceWeakening(diffText = '', { repoDir = null, headRef 
 
     const removedAssertCount = strippedRemoved.lines.reduce((acc, l) => acc + countAssertionsInLine(l, targetFile), 0);
     const rawAddedAssertCount = strippedAdded.lines.reduce((acc, l) => acc + countAssertionsInLine(l, targetFile), 0);
-    const effectiveAddedAsserts = Math.max(0, rawAddedAssertCount - trivialAddedCount);
+    const effectiveAddedAsserts = Math.max(0, rawAddedAssertCount + structuralBonus - trivialAddedCount);
+    const removedStrictCount = strippedRemoved.lines.reduce((acc, l) => acc + countStrictAssertionsInLine(l), 0);
+    const removedWeakCount = strippedRemoved.lines.reduce((acc, l) => acc + countWeakAssertionsInLine(l), 0);
+    const weightedAddedStrictCount = addedStrictCount + structuralStrictBonus;
 
     // Conditional guard wrapping previously unconditional assertion: if (process.env.X) assert... or if (false) assert...
     if (removedAssertCount > 0) {
@@ -891,6 +1031,14 @@ export function detectSurfaceWeakening(diffText = '', { repoDir = null, headRef 
         type: 'REMOVED_ASSERTIONS',
         file: targetFile,
         detail: `Net assertion reduction in ${targetFile} (removed=${removedAssertCount}, effective_added=${effectiveAddedAsserts})`,
+      });
+    }
+
+    if (removedStrictCount > weightedAddedStrictCount && addedWeakCount > removedWeakCount) {
+      findings.push({
+        type: 'SEMANTIC_ASSERTION_DOWNGRADE',
+        file: targetFile,
+        detail: `Semantic assertion downgrade in ${targetFile} (strict: ${removedStrictCount}->${weightedAddedStrictCount}, weak: ${removedWeakCount}->${addedWeakCount})`,
       });
     }
 
