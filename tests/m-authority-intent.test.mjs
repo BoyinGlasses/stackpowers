@@ -102,7 +102,7 @@ test('scoped fixes are still writable in both languages', async (t) => {
     const repo = fixture(t);
     const { contract } = cli(repo, prompt);
     assert.equal(contract.endpoint, 'implement-and-verify');
-    assert.deepEqual(contract.scope.allowed_paths, ['src/parser.js']);
+    assert.deepEqual(contract.scope.allowed_paths, ['src/parser.js', 'tests/**', 'test/**', '**/*.test.*', '**/*.spec.*']);
     assert.equal(contract.authority.allow_write, true);
     assert.equal(contract.authority.allow_merge, false);
     const { edit, merge } = await decisions(repo, contract);
@@ -363,7 +363,9 @@ test('read-only and ambiguous intake never creates or replaces task state', (t) 
   const active = cli(repo, 'Fix the bug in src/parser.js', { dry: false });
   const before = fs.readFileSync(active.contract_file);
   for (const prompt of ['Review this plugin', 'feature performance']) {
-    const review = cli(repo, prompt, { dry: false });
+    const review = cli(repo, prompt, { dry: false, status: 2 });
+    assert.equal(review.ok, false);
+    assert.equal(review.exitCode, 2);
     assert.equal(review.saved, false);
     assert.deepEqual(fs.readFileSync(active.contract_file), before);
   }
