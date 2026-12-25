@@ -13,8 +13,245 @@ export const DESTRUCTIVE_SHELL_EXE_RE = /^(?:rm|del|erase|rmdir|mv|move|remove-i
 export const COPY_SHELL_EXE_RE = /^(?:cp|copy|copy-item|install|ln|mklink|rsync)$/i;
 export const NON_PATH_ARG_EXES = new Set(['echo', 'printf', 'write-output', 'write-host', 'sp', 'git']);
 export const INLINE_CODE_EXES = new Set(['node', 'nodejs', 'deno', 'bun', 'python', 'python3', 'py', 'perl', 'ruby', 'php']);
+export const INLINE_CODE_VALUE_FLAGS = new Set(['-e', '--eval', '-p', '--print', '-c', '-r', '-E']);
+export const NON_PATH_INLINE_LITERALS = new Set([
+  'fs', 'node:fs', 'fs/promises', 'node:fs/promises', 'path', 'node:path', 'os', 'node:os',
+  'shutil', 'sys', 'io', 'utf8', 'utf-8', 'ascii', 'latin1', 'base64', 'hex',
+  'w', 'a', 'x', 'r', 'wb', 'ab', 'xb', 'rb', 'r+', 'w+', 'a+', '{}', '[]',
+]);
 export const INLINE_WRITE_API_RE =
-  /(?:write|append|rename|unlink|rmdir|rmSync|rmtree|\brm\b|copy|cpSync|truncate|replace|move|symlink|createWriteStream|dump|reviseContract|Set-Content|Out-File)|['"][wa]\+?['"]|['"]r\+['"]/i;
+  /(?:write(?:alltext|allbytes|filesync|file)?|append(?:filesync|file)?|rename(?:sync)?|unlink(?:sync)?|rmdir(?:sync)?|rmSync|rmtree|mkdir(?:sync)?|makedirs|\brm\b|copy(?:filesync|file)?|cpSync|truncate|replace|move|symlink|createWriteStream|dump|reviseContract|Set-Content|Out-File|fs\.promises\.(?:writeFile|appendFile|copyFile|rename|unlink|rm|mkdir))|['"][wax](?:b|\+|b\+|\+b)?['"]|['"]r\+b?['"]/i;
+const NULL_SINK_RE = /^(?:-|\/dev\/null|nul|\\\\\.\\nul)$/i;
+
+function urlBasename(rawUrl) {
+  if (typeof rawUrl !== 'string' || !/^[a-z][a-z0-9+.-]*:\/\//i.test(rawUrl.trim())) return null;
+  try {
+    const u = new URL(rawUrl.trim());
+    const base = path.posix.basename(u.pathname || '');
+    return base && base !== '/' && base !== '.' && base !== '..' ? base : null;
+  } catch {
+    return null;
+  }
+}
+
+function collectCurlFileRefs(rest, push) {
+  const valueFlags = new Set(['-H', '--header', '-d', '--data', '--data-raw', '--data-binary', '--data-urlencode',
+    '-X', '--request', '-u', '--user', '-A', '--user-agent', '-e', '--referer', '-b', '--cookie',
+    '-F', '--form', '--json', '-w', '--write-out', '-m', '--max-time', '--connect-timeout', '-D', '--dump-header',
+    '-c', '--cookie-jar', '-T', '--upload-file']);
+  let mutated = false;
+  let remoteName = false;
+  const urls = [];
+  const recordOutput = (val) => {
+    if (typeof val !== 'string' || !val.trim() || NULL_SINK_RE.test(val.trim())) return;
+    mutated = true;
+    push(val.trim(), true);
+  };
+  for (let i = 0; i < rest.length; i++) {
+    const tok = rest[i];
+    if (tok === '--') {
+      urls.push(...rest.slice(i + 1));
+      break;
+    }
+    const norm = normalizeFlagToken(tok);
+    if (norm === '-o' || norm === '--output') {
+      recordOutput(rest[++i]);
+      continue;
+    }
+    if (norm.startsWith('--output=')) {
+      recordOutput(norm.slice('--output='.length));
+      continue;
+    }
+    if (norm === '-O' || norm === '--remote-name' || norm === '--remote-name-all') {
+      mutated = true;
+      remoteName = true;
+      continue;
+    }
+    if (/^-[a-zA-Z]+$/.test(norm) && !norm.startsWith('--')) {
+      const chars = norm.slice(1);
+      const oIdx = chars.indexOf('o');
+      if (chars.includes('O')) {
+        mutated = true;
+        remoteName = true;
+      }
+      if (oIdx >= 0) {
+        const attached = chars.slice(oIdx + 1);
+        recordOutput(attached || rest[++i]);
+        continue;
+      }
+      if (valueFlags.has(`-${chars[chars.length - 1]}`) && chars.length >= 1) {
+        i++;
+      }
+      continue;
+    }
+    if (norm.startsWith('-o') && norm.length > 2 && !norm.startsWith('--')) {
+      recordOutput(norm.slice(2));
+      continue;
+    }
+    if (valueFlags.has(norm)) {
+      i++;
+      continue;
+    }
+    if (norm.startsWith('-')) continue;
+    urls.push(tok);
+  }
+  if (remoteName) {
+    for (const u of urls) {
+      const base = urlBasename(u);
+      if (base) push(base, true);
+    }
+  }
+  return mutated;
+}
+
+function collectWgetFileRefs(rest, push) {
+  const valueFlags = new Set(['-a', '--append-output', '-o', '--output-file', '--header', '--method',
+    '--post-data', '--post-file', '--body-data', '--body-file', '-U', '--user-agent', '-t', '--tries', '-T', '--timeout']);
+  let spider = false;
+  let outDoc = null;
+  let dirPrefix = null;
+  const urls = [];
+  for (let i = 0; i < rest.length; i++) {
+    const tok = rest[i];
+    if (tok === '--') {
+      urls.push(...rest.slice(i + 1));
+      break;
+    }
+    const norm = normalizeFlagToken(tok);
+    if (norm === '--spider') {
+      spider = true;
+      continue;
+    }
+    if (norm === '-O' || norm === '--output-document') {
+      outDoc = rest[++i] ?? '';
+      continue;
+    }
+    if (norm.startsWith('--output-document=')) {
+      outDoc = norm.slice('--output-document='.length);
+      continue;
+    }
+    if (norm === '-P' || norm === '--directory-prefix') {
+      dirPrefix = rest[++i] ?? null;
+      continue;
+    }
+    if (norm.startsWith('--directory-prefix=')) {
+      dirPrefix = norm.slice('--directory-prefix='.length);
+      continue;
+    }
+    if (norm.startsWith('-O') && norm.length > 2 && !norm.startsWith('--')) {
+      outDoc = norm.slice(2);
+      continue;
+    }
+    if (/^-[a-zA-Z]+$/.test(norm) && !norm.startsWith('--')) {
+      const chars = norm.slice(1);
+      const oIdx = chars.indexOf('O');
+      if (oIdx >= 0) {
+        const attached = chars.slice(oIdx + 1);
+        outDoc = attached || (rest[++i] ?? '');
+        continue;
+      }
+      if (valueFlags.has(`-${chars[chars.length - 1]}`)) i++;
+      continue;
+    }
+    if (valueFlags.has(norm)) {
+      i++;
+      continue;
+    }
+    if (norm.startsWith('-')) continue;
+    urls.push(tok);
+  }
+  if (outDoc !== null) {
+    if (!outDoc.trim() || NULL_SINK_RE.test(outDoc.trim())) return false;
+    push(outDoc.trim(), true);
+    return true;
+  }
+  if (spider || urls.length === 0) return false;
+  for (const u of urls) {
+    const base = urlBasename(u);
+    if (base) push(dirPrefix ? path.join(dirPrefix, base) : base, true);
+  }
+  return true;
+}
+
+function collectTarFileRefs(rest, push) {
+  let extract = false;
+  let targetDir = null;
+  let archive = null;
+  for (let i = 0; i < rest.length; i++) {
+    const norm = normalizeFlagToken(rest[i]);
+    if (norm === '--') break;
+    if (i === 0 && !norm.startsWith('-') && /^[a-z]+$/i.test(norm) && norm.includes('x')) {
+      extract = true;
+      continue;
+    }
+    if (norm === '-x' || norm === '--extract' || norm === '--get') {
+      extract = true;
+      continue;
+    }
+    if (norm === '-C' || norm === '--directory') {
+      targetDir = rest[++i] ?? null;
+      continue;
+    }
+    if (norm.startsWith('--directory=')) {
+      targetDir = norm.slice('--directory='.length);
+      continue;
+    }
+    if (norm === '-f' || norm === '--file') {
+      archive = rest[++i] ?? null;
+      continue;
+    }
+    if (norm.startsWith('--file=')) {
+      archive = norm.slice('--file='.length);
+      continue;
+    }
+    if (/^-[a-zA-Z]+$/.test(norm) && !norm.startsWith('--')) {
+      const chars = norm.slice(1);
+      if (chars.includes('x')) extract = true;
+      const fIdx = chars.indexOf('f');
+      if (fIdx >= 0) {
+        archive = chars.slice(fIdx + 1) || (rest[++i] ?? null);
+        continue;
+      }
+      const cIdx = chars.indexOf('C');
+      if (cIdx >= 0) {
+        targetDir = chars.slice(cIdx + 1) || (rest[++i] ?? null);
+      }
+      continue;
+    }
+    if (!norm.startsWith('-') && !archive) archive = rest[i];
+  }
+  if (archive) push(archive, false);
+  if (!extract) return false;
+  if (targetDir) push(targetDir, true);
+  return true;
+}
+
+function collectUnzipFileRefs(rest, push) {
+  let readOnly = false;
+  let targetDir = null;
+  const archives = [];
+  for (let i = 0; i < rest.length; i++) {
+    const norm = normalizeFlagToken(rest[i]);
+    if (norm === '--') {
+      archives.push(...rest.slice(i + 1));
+      break;
+    }
+    if (norm === '-d') {
+      targetDir = rest[++i] ?? null;
+      continue;
+    }
+    if (/^-(?:l|t|p|Z|v)$/.test(norm)) {
+      readOnly = true;
+      continue;
+    }
+    if (norm.startsWith('-')) continue;
+    archives.push(rest[i]);
+  }
+  if (archives[0]) push(archives[0], false);
+  if (readOnly || archives.length === 0) return false;
+  if (targetDir) push(targetDir, true);
+  return true;
+}
 export const GIT_FILE_WRITE_SUBCOMMANDS = new Set(['checkout', 'restore', 'rm', 'mv', 'reset', 'clean', 'apply']);
 export const SEARCH_EXES = new Set(['grep', 'egrep', 'fgrep', 'rg', 'ack', 'ag']);
 
@@ -102,12 +339,32 @@ export function collectSegmentFileRefs({ exe, rest, segDir, segMutating, fileRef
     push(target, true, false, { contractRevise: true });
     return true;
   }
+  if (exe === 'curl') return collectCurlFileRefs(rest, push);
+  if (exe === 'wget') return collectWgetFileRefs(rest, push);
+  if (exe === 'tar') return collectTarFileRefs(rest, push);
+  if (exe === 'unzip') return collectUnzipFileRefs(rest, push);
+  let inlineMutated = false;
+  const skipIndices = new Set();
+  if (exe.includes('::') && /::(?:writealltext|writeallbytes|appendalltext|appendalllines|writealllines|delete|move|copy)$/i.test(exe)) {
+    inlineMutated = true;
+  }
   if (INLINE_CODE_EXES.has(exe)) {
-    for (const tok of rest) {
+    for (let i = 0; i < rest.length; i++) {
+      const tok = rest[i];
+      const norm = normalizeFlagToken(tok);
+      if (INLINE_CODE_VALUE_FLAGS.has(norm) && i + 1 < rest.length) {
+        skipIndices.add(i + 1);
+      } else if (norm.startsWith('--eval=')) {
+        skipIndices.add(i);
+      }
       if (!/\s/.test(tok) && !/['"`]/.test(tok)) continue;
       const writes = INLINE_WRITE_API_RE.test(tok);
+      if (writes) inlineMutated = true;
       const folded = tok.replace(/(['"])((?:\\.|(?!\1)[^\\])*)\1\s*\+\s*(['"])((?:\\.|(?!\3)[^\\])*)\3/g, '$1$2$4$1');
-      for (const lit of inlineCodeLiterals(tok)) push(lit, writes);
+      for (const lit of inlineCodeLiterals(tok)) {
+        if (NON_PATH_INLINE_LITERALS.has(lit.toLowerCase())) continue;
+        push(lit, writes);
+      }
       if (writes && /\.stackpowers/.test(folded) && /contract\.json/.test(folded)) {
         push(path.join('.stackpowers', 'contract.json'), true);
       }
@@ -119,11 +376,12 @@ export function collectSegmentFileRefs({ exe, rest, segDir, segMutating, fileRef
   if (exe === 'find' && rest.some((t) => /^-(?:delete|exec|execdir)$/i.test(t))) {
     const targetDirs = rest.filter((t) => !t.startsWith('-') && t !== ';');
     for (const d of targetDirs) push(d, true, true);
-    return;
+    return true;
   }
-  if (NON_PATH_ARG_EXES.has(exe)) return;
+  if (NON_PATH_ARG_EXES.has(exe)) return inlineMutated;
   const positionals = [];
   for (let i = 0; i < rest.length; i++) {
+    if (skipIndices.has(i)) continue;
     const tok = rest[i];
     if (tok === '--') continue;
     if (exe === 'dd' && /^(?:if|of)=/.test(tok)) {
@@ -132,7 +390,7 @@ export function collectSegmentFileRefs({ exe, rest, segDir, segMutating, fileRef
     }
     if (tok.startsWith('-')) {
       const eq = tok.indexOf('=');
-      if (eq > 0) push(tok.slice(eq + 1), segMutating);
+      if (eq > 0) push(tok.slice(eq + 1), segMutating || inlineMutated);
       continue;
     }
     positionals.push({ tok, prev: rest[i - 1] || '' });
@@ -144,8 +402,9 @@ export function collectSegmentFileRefs({ exe, rest, segDir, segMutating, fileRef
     // Skip the pattern argument for grep/rg so `grep .env README.md` does not false-positive.
     if (isSearch && idx === 0 && positionals.length > 1) return;
     const isDest = idx === positionals.length - 1 || /^-(?:destination|target|t)$/i.test(prev) || prev === '--target-directory';
-    push(tok, isCopy ? isDest : segMutating, destructive);
+    push(tok, isCopy ? isDest : (segMutating || inlineMutated), destructive);
   });
+  return inlineMutated;
 }
 
 export function analyzeShellCommands(commandEntries, depth = 0) {
@@ -378,5 +637,8 @@ export function analyzeShellCommands(commandEntries, depth = 0) {
     }
   }
 
+  if (fileRefs.some((r) => r.write || r.destructive)) {
+    hasShellMutation = true;
+  }
   return { actions, candidateDirs: [...candidateDirs], hasShellMutation, fileRefs };
 }
