@@ -292,8 +292,9 @@ test('P0-6: SemVer gate rejects older/malformed prereleases and accepts >= curre
     ['invalid', false],
     ['', false],
     [PKG_VERSION, true],
-    ['1.0.0-rc.10', true],
+    ['1.0.0-rc.10', false],
     ['1.0.0', true],
+    ['1.0.1-rc.1', true],
     ['9.9.9', true],
   ]) {
     const pluginDir = path.join(tmp, `plug-${ver.replace(/[^a-zA-Z0-9.-]/g, '_') || 'empty'}`);
