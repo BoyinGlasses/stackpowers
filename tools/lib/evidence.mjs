@@ -273,12 +273,31 @@ function computeGitBlobSha256({ base, source, verifierRef, expectedDigest = null
   }
 }
 
+export function resolveGitTreeSha(repoDir, ref = 'HEAD') {
+  if (!repoDir || typeof ref !== 'string') return null;
+  const cleanRef = ref.trim();
+  if (!cleanRef || cleanRef.startsWith('-')) return null;
+  try {
+    const out = execFileSync('git', ['-C', path.resolve(repoDir), 'rev-parse', '--verify', '--quiet', `${cleanRef}^{tree}`], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 15000,
+      shell: false,
+    });
+    const sha = out.trim();
+    return /^[0-9a-f]{40,64}$/i.test(sha) ? sha : null;
+  } catch {
+    return null;
+  }
+}
+
 export function createReceipt({
   contractId,
   contractRevision = 1,
   contractIntentDigest,
   artifactKind = 'git-commit',
   artifactIdentity = null,
+  artifactTreeSha = null,
   repoDir = null,
   verifierId,
   verifierRevision = null,
@@ -296,6 +315,10 @@ export function createReceipt({
   equivalenceJustification = null,
 } = {}) {
   const resolvedIdentity = artifactIdentity || resolveGitHead(repoDir) || 'unknown';
+  const resolvedTreeSha =
+    artifactKind === 'git-commit'
+      ? (artifactTreeSha || (repoDir && /^[0-9a-f]{40,64}$/i.test(resolvedIdentity) ? resolveGitTreeSha(repoDir, resolvedIdentity) : null))
+      : null;
   const verifierFile = verifierPath ? path.resolve(repoDir || process.cwd(), verifierPath) : null;
   const resolvedVerifierRev =
     verifierRevision || (verifierFile ? computeFileSha256(verifierFile) : null) || '1';
@@ -309,6 +332,7 @@ export function createReceipt({
     artifact: {
       kind: artifactKind,
       identity: resolvedIdentity,
+      ...(resolvedTreeSha ? { tree_sha: resolvedTreeSha } : {}),
     },
     verifier: {
       id: verifierId,
