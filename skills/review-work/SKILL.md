@@ -39,5 +39,6 @@ Independent reviewers exclude owners and orchestrator. Return **one** terminal v
 ```
 
 ## References
+- Subagent briefs: [spec-reviewer-brief.md](references/spec-reviewer-brief.md) (Stage-1), [quality-reviewer-brief.md](references/quality-reviewer-brief.md) (Stage-2)
 - [route-review-only.md](../../playbooks/route-review-only.md), [regression-blast-radius.md](../../lenses/regression-blast-radius.md),
   [simplicity.md](../../lenses/simplicity.md), [policies.md](../../principles/policies.md), [contract.schema.json](../../schemas/contract.schema.json)
