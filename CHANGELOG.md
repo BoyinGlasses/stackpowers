@@ -2,6 +2,23 @@
 
 All notable changes to Stackpowers are documented in this file.
 
+## [1.1.0] - 2026-12-26
+
+Hard-Trusted Standalone minor release adding opt-in `verification.tree_equivalence`, concrete subagent delegation briefs, and enriched field-guide playbooks while preserving strict `always_loaded` (`<=75` lines) and tarball (`<550 KB`) budgets.
+
+### Verification & contract schema
+
+- **Opt-in `tree_equivalence`:** Added optional `verification.tree_equivalence` boolean property to `schemas/contract.schema.json` (required fields unchanged per `1.x` stability contract), wired `--tree-equivalence` into `sp contract init` and `docs/cli-reference.md`, and added `tests/m-v110-tree-equivalence.test.mjs`.
+
+### Cognitive depth & subagent delegation
+
+- **Subagent delegation brief references:** Added `skills/execute-work/references/implementer-brief.md` (`132` lines), `skills/review-work/references/spec-reviewer-brief.md` (`130` lines), and `skills/review-work/references/quality-reviewer-brief.md` (`143` lines) with concrete `<Good>`/`<Bad>` pairs, LLM rationalization counter-tables, and verification receipt standards, linked from `skills/execute-work/SKILL.md` (`46` lines) and `skills/review-work/SKILL.md` (`45` lines).
+- **Enriched core playbooks (`120–143` lines each):** Upgraded `test-driven-development`, `systematic-debugging`, `create-verifier`, `formal-verification`, `blast-radius`, `compare-solutions`, `figure-it-out`, and `bot-review-triage` into deep, actionable field guides with concrete decision tables, failure-mode examples, and anti-rationalization counters—all passing `sp eval ablate-prose --strict --json` (`0` candidates).
+
+### Rollback
+
+- Rollback target: `v1.0.2` (`59ae0da27ddc8a687adc25152148bc526b18a0ac`).
+
 ## [1.0.2] - 2026-12-25
 
 Verifier runner ergonomics, multi-line structural assertion parsing, `frame-task` flag alignment, and decomposition of the final five `>1,000`-LOC internal modules.
