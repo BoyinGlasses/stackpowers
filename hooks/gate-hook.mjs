@@ -5,7 +5,7 @@ import { isReadOnlyContract, isMergeAuthorized } from '../tools/lib/authority.mj
 import { findContractRepoRoot, loadTaskGraphSafe, findLatestReceiptPath } from '../tools/lib/contract-root.mjs';
 import {
   canonicalizePath, normPathKey, resolveTargetWorktreeRoot, resolveSpCliCommand,
-  extractHookCwd, resolveReceiptBaseDir, loadActiveContract, insideRoot,
+  extractHookCwd, resolveReceiptBaseDir, loadActiveContract, insideRoot, makeRelResolver,
 } from './lib/worktree-ctx.mjs';
 import {
   shouldBypassStopGate, writeAndExit, detectHost, parseEventFlag,
@@ -15,7 +15,7 @@ import { extractHookToolAndArgs, normalizePreToolUseTool } from './lib/patch-par
 import { parseContractRevise, analyzeShellCommands } from './lib/shell-analyzer.mjs';
 import {
   isMcpToolName, isMcpMergeToolName, isMcpFileWriteToolName, isMcpReadOnlyToolName,
-  isFileWriteToolName, extractTargetWritePaths, isFileReadToolName,
+  isOptionalPathMcpWriteToolName, isFileWriteToolName, extractTargetWritePaths, isFileReadToolName,
   extractTargetReadPaths, checkE33ContractTamper, checkE33SecretPaths,
 } from './lib/path-policy.mjs';
 import { isDagWaveBoundaryStopAllowed, evaluateDagWaveMerge } from './lib/dag-gate.mjs';
@@ -29,6 +29,57 @@ function buildVerifyRunHint(spCli, contract) {
   const rawDriver = typeof contract?.verification?.driver === 'string' ? contract.verification.driver.trim() : '';
   const driverFlag = rawDriver ? ` --driver ${JSON.stringify(rawDriver)}` : '';
   return `${spCli} verify run --contract .stackpowers/contract.json${driverFlag} --repo . --out .stackpowers/receipt.json --json`;
+}
+
+function matchesDeclaredBlockedDriver(receipt, contract, baseDir) {
+  const rawDriver = contract?.verification?.driver;
+  if (typeof rawDriver !== 'string' || !rawDriver.trim()) return true;
+  const declared = rawDriver.trim();
+  const cmd = typeof receipt?.command === 'string' ? receipt.command.trim() : '';
+  if (!cmd) return false;
+  const normToken = (tok) => String(tok || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
+  const samePath = (a, b) => {
+    if (!a || !b) return false;
+    const ra = path.resolve(baseDir, a);
+    const rb = path.resolve(baseDir, b);
+    return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
+  };
+  const scriptCmdRe = /^(node|python3?|go run|sh|pwsh)\s+((?!-)\S+)(?:\s+(.+))?$/;
+  const declInv = scriptCmdRe.exec(declared);
+  const obsInv = scriptCmdRe.exec(cmd);
+  const declNodeTest = /^node\s+--test\s+(.+)$/s.exec(declared)?.[1]?.trim() || null;
+  const obsNodeTest = /^node\s+--test\s+(.+)$/s.exec(cmd)?.[1]?.trim() || null;
+
+  if (declInv) {
+    if (!obsInv) return false;
+    if (declInv[1] !== obsInv[1]) return false;
+    if (normToken(declInv[2]) !== normToken(obsInv[2]) && !samePath(declInv[2], obsInv[2])) return false;
+    if ((declInv[3] || '').trim() !== (obsInv[3] || '').trim()) return false;
+    const recordedPath = typeof receipt?.verifier?.path === 'string' ? receipt.verifier.path.trim() : '';
+    if (recordedPath && !samePath(declInv[2], recordedPath)) return false;
+    return true;
+  }
+
+  if (declNodeTest) {
+    if (!obsNodeTest) return false;
+    if (normToken(declNodeTest) !== normToken(obsNodeTest) && !samePath(declNodeTest, obsNodeTest)) return false;
+    const recordedPath = typeof receipt?.verifier?.path === 'string' ? receipt.verifier.path.trim() : '';
+    if (recordedPath && !samePath(declNodeTest, recordedPath)) return false;
+    return true;
+  }
+
+  const isBarePolyglot = /^(?:pytest|vitest)$/.test(declared) && !fs.existsSync(path.resolve(baseDir, declared));
+  const isSingleFileDriver = !isBarePolyglot && (!/\s/.test(declared) || path.isAbsolute(declared));
+  if (isSingleFileDriver) {
+    const recordedPath = typeof receipt?.verifier?.path === 'string' ? receipt.verifier.path.trim() : '';
+    if (recordedPath && !samePath(declared, recordedPath)) return false;
+    if (cmd === declared || samePath(declared, cmd)) return true;
+    const invokedScript = obsInv?.[2] || obsNodeTest || /^(?:(?:go|exec)\s+)?((?!-)\S+)$/.exec(cmd)?.[1] || null;
+    if (!invokedScript) return false;
+    return normToken(declared) === normToken(invokedScript) || samePath(declared, invokedScript);
+  }
+
+  return cmd.replace(/\s+/g, ' ') === declared.replace(/\s+/g, ' ');
 }
 
 export async function evaluateGateHook({
@@ -105,13 +156,14 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
       }
     }
 
-    const isMcpTool = isMcpToolName(toolName);
-    const isMcpMergeTool = isMcpMergeToolName(toolName);
-    const isMcpWriteTool = isMcpFileWriteToolName(toolName);
-    const isMcpReadOnlyTool = isMcpReadOnlyToolName(toolName);
+    const isMcpTool = isMcpToolName(toolName, host);
+    const isMcpMergeTool = isMcpMergeToolName(toolName, host);
+    const isMcpWriteTool = isMcpFileWriteToolName(toolName, host);
+    const isMcpReadOnlyTool = isMcpReadOnlyToolName(toolName, host);
+    const isOptionalPathMcpWrite = isOptionalPathMcpWriteToolName(toolName, host);
     const hasNonReadOnlyMcp = isMcpTool && !isMcpReadOnlyTool;
     const isWriteTool = isFileWriteToolName(toolName) || isMcpWriteTool;
-    const isReadTool = !isWriteTool && !isMcpMergeTool && (isFileReadToolName(toolName) || isMcpReadOnlyTool);
+    const isReadTool = !isWriteTool && !isMcpMergeTool && (isFileReadToolName(toolName, host) || isMcpReadOnlyTool);
     const writeTargets = isWriteTool ? extractTargetWritePaths(args, entryCwd, toolName) : [];
     const readTargets = isReadTool ? extractTargetReadPaths(args, entryCwd, toolName) : [];
     // MultiEdit may share one outer file. Per-file lists must identify every target.
@@ -127,7 +179,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
     // needs a command and a file mutation needs an identifiable target.
     if ((!toolName && commandEntries.length === 0) ||
         (/^(?:bash|shell|powershell|run_command)$/i.test(toolName) && commandEntries.length === 0) ||
-        (isWriteTool && writeTargets.length === 0)) {
+        (isWriteTool && !isOptionalPathMcpWrite && writeTargets.length === 0)) {
       return invalidInput();
     }
 
@@ -147,6 +199,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
     if (baseContractHit) policies.set(baseContractHit.repoRoot, baseContractHit);
     const dirs = new Set([
       entryCwd,
+      ...(typeof args?.repo_dir === 'string' && args.repo_dir.trim() ? [path.resolve(entryCwd, args.repo_dir.trim())] : []),
       ...writeTargets.map(p => path.dirname(p)),
       ...readTargets.map(p => path.dirname(p)),
       ...shell.fileRefs.map(r => path.dirname(r.path)),
@@ -171,6 +224,30 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
       const mode = rawMode === 'warn' || policyMode(hit) === 'warn' ? 'warn' : 'block';
       const canonRepoRoot = canonicalizePath(repoRoot);
       const insideRoot = (targetKey, baseKey) => targetKey === baseKey || targetKey.startsWith(`${baseKey}${path.sep}`);
+      const relFor = makeRelResolver(repoRoot, canonicalizePath, resolveTargetWorktreeRoot, insideRoot);
+      // Explicit PreToolUse denials for `sp evidence create` and `sp contract close`,
+      // including under read-only contracts.
+      const blockedSpRef = shell.fileRefs.find(
+        (r) =>
+          (r.spBlockedKind === 'evidence-create' || r.spBlockedKind === 'contract-close') &&
+          (hit === baseContractHit || relFor(r.path).inRepo),
+      );
+      if (blockedSpRef) {
+        if (blockedSpRef.spBlockedKind === 'evidence-create') {
+          return formatHookVerdict({
+            host,
+            eventName,
+            mode,
+            reason: `E31/E33 (RECEIPT_FORGERY): Direct invocation of "sp evidence create" / createReceipt is forbidden while active contract "${contract.id || 'current'}" exists. Generate receipts only through verified execution ("sp verify run").`,
+          });
+        }
+        return formatHookVerdict({
+          host,
+          eventName,
+          mode,
+          reason: `E33 (CONTRACT_TAMPER): Direct invocation of "sp contract close" / closeContract is forbidden while active contract "${contract.id || 'current'}" exists. Contract closure must be executed out-of-band by the human owner outside agent tool calls.`,
+        });
+      }
       // E33: active contract anti-tamper runs before read-only/exempt checks;
       // defer synthetic git-reset refs under read-only contracts so E15 reports accurately.
       const e33FileRefs = isReadOnlyContract(contract)
@@ -399,13 +476,17 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
 
     // A handoff can pause only its own task, never count as proof. Prefer
     // the canonical JSON even when invalid: an older Markdown twin may linger.
+    const hasDeclaredDriver =
+      typeof contract?.verification?.driver === 'string' && contract.verification.driver.trim().length > 0;
     const { loadCheckpoint, matchesCheckpointTask, matchesReceiptTask, parseHandoffJson } =
       await import('../tools/lib/checkpoint.mjs');
     const cpPath = path.join(repoRoot, '.stackpowers', 'checkpoint.json');
     const loaded = loadCheckpoint({
       filePath: fs.existsSync(cpPath) ? cpPath : path.join(repoRoot, '.stackpowers', 'checkpoint.md'),
     });
-    if (loaded.valid && loaded.checkpoint.implementation_status.stage === 'blocked' &&
+    if (!hasDeclaredDriver &&
+        loaded.valid &&
+        loaded.checkpoint.implementation_status.stage === 'blocked' &&
         matchesCheckpointTask(loaded.checkpoint.goal_intent, contract)) {
       return allowPayload;
     }
@@ -439,18 +520,28 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
       });
     }
 
-    // An unavailable driver can itself be the blocker. Validate the record
-    // and task binding without requiring or granting PASS freshness.
+    // An unavailable driver can itself be the blocker. Validate the record,
+    // task binding, and declared verification.driver match without requiring PASS freshness.
     if (receipt?.verdict === 'BLOCKED') {
       const { validateReceipt } = await import('../tools/lib/evidence.mjs');
-      if (matchesReceiptTask(receipt, contract) &&
-          validateReceipt(receipt, { baseDir: resolveReceiptBaseDir(receiptPath, gateRepoDir) }).valid) {
-        return allowPayload;
+      const taskValid =
+        matchesReceiptTask(receipt, contract) &&
+        validateReceipt(receipt, { baseDir: resolveReceiptBaseDir(receiptPath, gateRepoDir) }).valid;
+      if (!taskValid) {
+        return formatHookVerdict({
+          host, eventName, mode,
+          reason: 'E07/E31: Record a valid BLOCKED receipt or checkpoint for the active task and contract revision.',
+        });
       }
-      return formatHookVerdict({
-        host, eventName, mode,
-        reason: 'E07/E31: Record a valid BLOCKED receipt or checkpoint for the active task and contract revision.',
-      });
+      if (!matchesDeclaredBlockedDriver(receipt, contract, gateRepoDir)) {
+        return formatHookVerdict({
+          host,
+          eventName,
+          mode,
+          reason: `E07/E31: BLOCKED receipt does not match declared verification.driver "${contract.verification.driver}" for active contract "${contract.id || 'current'}".`,
+        });
+      }
+      return allowPayload;
     }
 
     const { evaluateGate } = await import('../tools/lib/gate.mjs');
