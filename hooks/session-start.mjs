@@ -70,7 +70,9 @@ function isStackpowersPluginRoot(dir, host) {
 }
 
 export function resolvePluginRoot(host, env = process.env, fallback = DEFAULT_PLUGIN_ROOT) {
-  const candidates = host === 'agy' ? [env.AGY_PLUGIN_ROOT, env.PLUGIN_ROOT] : [env.CLAUDE_PLUGIN_ROOT];
+  const candidates = host === 'agy'
+    ? [env.STACKPOWERS_PLUGIN_ROOT, env.AGY_PLUGIN_ROOT, env.PLUGIN_ROOT]
+    : [env.STACKPOWERS_PLUGIN_ROOT, env.CLAUDE_PLUGIN_ROOT];
   for (const candidate of candidates) {
     if (isStackpowersPluginRoot(candidate, host)) return path.resolve(candidate.trim());
   }
