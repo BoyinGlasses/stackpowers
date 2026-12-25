@@ -7,6 +7,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createReceipt } from '../tools/lib/evidence.mjs';
 import { reconcileGraph, transitionTask } from '../tools/lib/task-graph.mjs';
+import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 
 const cli = fileURLToPath(new URL('../bin/sp.mjs', import.meta.url));
 
@@ -21,14 +22,16 @@ function candidate(t) {
     assert.equal(result.signal, null, result.stderr);
     return { exit: result.status, report: JSON.parse(result.stdout) };
   };
-  git('init', '-b', 'main');
-  git('config', 'user.name', 'Landing fixture');
-  git('config', 'user.email', 'test@stackpowers.local');
-  git('config', 'commit.gpgsign', 'false');
-  write('verify.mjs', "import assert from 'node:assert/strict';\nimport { value } from './value.mjs';\n" +
-    "assert.equal(value, 42);\nconsole.log('verified');\n");
-  git('add', 'verify.mjs');
-  git('commit', '-m', 'test: check the candidate');
+  cloneCachedGitRepo(repoDir, {
+    commitSeed: true,
+    commitMessage: 'test: check the candidate',
+    userName: 'Landing fixture',
+    userEmail: 'test@stackpowers.local',
+    files: {
+      'verify.mjs': "import assert from 'node:assert/strict';\nimport { value } from './value.mjs';\n" +
+        "assert.equal(value, 42);\nconsole.log('verified');\n",
+    },
+  });
   const base = git('rev-parse', 'HEAD');
   git('checkout', '-b', 'feature');
   write('value.mjs', 'export const value = 42;\n');
