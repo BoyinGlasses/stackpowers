@@ -8,7 +8,7 @@ import {
   getStructuralAssertionBonuses,
   countStrictAssertionsInLine,
   countWeakAssertionsInLine,
-} from './diff-weakening.mjs';
+} from './diff/weakening.mjs';
 
 export { isReadOnlyContract, resolveAuthority };
 
