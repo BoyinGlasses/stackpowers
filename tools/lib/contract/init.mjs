@@ -55,6 +55,7 @@ export function initContract({
   driver = null,
   rigor = null,
   saveReadonly = false,
+  treeEquivalence = false,
 } = {}) {
   const startedAt = performance.now();
   const cleanPrompt = String(prompt || '').trim();
@@ -70,6 +71,10 @@ export function initContract({
   }
 
   const failUsage = (error) => ({ ok: false, exitCode: 2, saved: false, error });
+
+  if (typeof treeEquivalence !== 'boolean') {
+    return failUsage('Invalid --tree-equivalence: value must be true or false');
+  }
 
   const explicitRoute = route == null ? null : String(route).trim();
   if (explicitRoute !== null && !VALID_ROUTES.includes(explicitRoute)) {
@@ -222,6 +227,7 @@ export function initContract({
       strategy: readOnly ? 'read-only-evidence' : 'cli',
       ...(explicitDriver ? { driver: explicitDriver } : {}),
       independent_required: effectiveRigor === 'engineered' || effectiveRigor === 'product-engineering',
+      ...(treeEquivalence ? { tree_equivalence: true } : {}),
     },
     scope: {
       rule: readOnly ? 'read-only (zero product writes)' : 'authorized paths only',

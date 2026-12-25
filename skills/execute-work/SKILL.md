@@ -29,7 +29,7 @@ Deliver minimal, authorized code changes cleanly using TDD cycles, causal root-c
   redundant layers ([subtract-before-add.md](../../principles/subtract-before-add.md)), prefer a tested `T0` codemod for mechanical multi-file transforms (`E30`),
   and preserve `E05` gate integrity.
 - **Isolation & Delegation (`git-worktrees`, `subagent-development`):** Use `git worktree` for branch/file isolation (note: a worktree isolates files only and is **not** an OS or security sandbox).
-  When delegating to a scoped subagent—only if the host genuinely supports subagents (`E10`)—pass an explicit brief (`contract.intent`, `non_goals[]`, `allowed_paths`, verification criteria, `<SUBAGENT-STOP>`).
+  When delegating to a scoped subagent—only if the host genuinely supports subagents (`E10`)—use [implementer-brief.md](references/implementer-brief.md) (`contract.intent`, `non_goals[]`, `allowed_paths`, verification criteria, `<SUBAGENT-STOP>`).
 
 ## Stop & Deferral Rules
 - Log unrelated out-of-scope bugs or cleanup ideas to `.stackpowers/deferred-work.md` ([deferred-work.md](../../templates/deferred-work.md), `E25`).
