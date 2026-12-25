@@ -29,7 +29,10 @@ test('Codex-only package runs native hook fixtures without Claude bootstrap', as
   const { hooks } = readJson(file);
   assert.deepEqual(Object.keys(hooks).sort(), ['PreToolUse', 'Stop']);
   const matcher = new RegExp(hooks.PreToolUse[0].matcher);
-  assert.ok(!matcher.test('Read') && !matcher.test('mcp__other__Read'));
+  for (const tool of ['Bash', 'apply_patch', 'Read', 'read_file', 'Grep', 'Glob', 'mcp__other__Read', 'mcp__github__merge_pull_request']) {
+    assert.ok(matcher.test(tool), `Expected Codex PreToolUse matcher to match ${tool}`);
+  }
+  assert.ok(!matcher.test('NotATool') && !matcher.test('ReadExtra'));
   const workspace = path.join(tmp, 'workspace');
   const state = path.join(workspace, '.stackpowers');
   fs.mkdirSync(state, { recursive: true });
