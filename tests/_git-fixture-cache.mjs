@@ -67,7 +67,7 @@ function patchGitConfig(repoDir, { userName, userEmail }) {
   } else {
     raw += '\n[core]\n\tautocrlf = false\n';
   }
-  raw += `\n[user]\n\tname = ${userName}\n\temail = ${userEmail}\n[commit]\n\tgpgsign = false\n`;
+  raw += `\n[user]\n\tname = ${userName}\n\temail = ${userEmail}\n[commit]\n\tgpgsign = false\n[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n`;
   fs.writeFileSync(cfgPath, raw, 'utf8');
 }
 
@@ -128,7 +128,7 @@ export function getCachedGitTemplatePath(opts = {}) {
     }
     execFileSync(
       'git',
-      ['commit', '-q', '--allow-empty', '-m', commitMessage],
+      ['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', 'commit', '-q', '--allow-empty', '-m', commitMessage],
       { cwd: dir, stdio: 'ignore' },
     );
   }
@@ -137,17 +137,23 @@ export function getCachedGitTemplatePath(opts = {}) {
   return dir;
 }
 
-function copyDirSync(src, dest) {
+function copyDirSync(src, dest, inGitDir = false) {
   fs.mkdirSync(dest, { recursive: true });
   for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+    if (inGitDir && entry.name.endsWith('.lock')) continue;
     const from = path.join(src, entry.name);
     const to = path.join(dest, entry.name);
     if (entry.isDirectory()) {
-      copyDirSync(from, to);
+      copyDirSync(from, to, inGitDir || entry.name === '.git');
     } else if (entry.isSymbolicLink()) {
       fs.symlinkSync(fs.readlinkSync(from), to);
     } else {
-      fs.copyFileSync(from, to);
+      try {
+        fs.copyFileSync(from, to);
+      } catch (err) {
+        if (inGitDir && err?.code === 'ENOENT' && entry.name.endsWith('.lock')) continue;
+        throw err;
+      }
     }
   }
 }

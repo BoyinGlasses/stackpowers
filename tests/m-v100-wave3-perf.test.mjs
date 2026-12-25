@@ -41,6 +41,8 @@ test('cloneCachedGitRepo creates isolated unborn repos with local git config and
   const cfg = execFileSync('git', ['config', '--list', '--local'], { cwd: a, encoding: 'utf8' });
   assert.match(cfg, /core\.autocrlf=false/);
   assert.match(cfg, /commit\.gpgsign=false/);
+  assert.match(cfg, /gc\.auto=0/);
+  assert.match(cfg, /maintenance\.auto=false/);
   assert.match(cfg, /user\.name=Stackpowers Test/);
   assert.match(cfg, /user\.email=test@stackpowers\.local/);
 });
