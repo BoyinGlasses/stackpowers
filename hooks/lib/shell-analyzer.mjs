@@ -20,7 +20,7 @@ export const NON_PATH_INLINE_LITERALS = new Set([
   'w', 'a', 'x', 'r', 'wb', 'ab', 'xb', 'rb', 'r+', 'w+', 'a+', '{}', '[]',
 ]);
 export const INLINE_WRITE_API_RE =
-  /(?:write(?:alltext|allbytes|filesync|file)?|append(?:filesync|file)?|rename(?:sync)?|unlink(?:sync)?|rmdir(?:sync)?|rmSync|rmtree|mkdir(?:sync)?|makedirs|\brm\b|copy(?:filesync|file)?|cpSync|truncate|replace|move|symlink|createWriteStream|dump|reviseContract|Set-Content|Out-File|fs\.promises\.(?:writeFile|appendFile|copyFile|rename|unlink|rm|mkdir))|['"][wax](?:b|\+|b\+|\+b)?['"]|['"]r\+b?['"]/i;
+  /(?:write(?:alltext|allbytes|filesync|file)?|append(?:filesync|file)?|rename(?:sync)?|unlink(?:sync)?|rmdir(?:sync)?|rmSync|rmtree|mkdir(?:sync)?|makedirs|\brm\b|copy(?:filesync|file)?|cpSync|truncate|replace|move|symlink|createWriteStream|dump|reviseContract|Set-Content|Out-File|fs\.promises\.(?:writeFile|appendFile|copyFile|rename|unlink|rm|mkdir))|open\s*\([^)]*['"](?:>>?|[wax])(?:b|\+|b\+|\+b)?['"]|['"][wax](?:b|\+|b\+|\+b)?['"]|['"]r\+b?['"]/i;
 const NULL_SINK_RE = /^(?:-|\/dev\/null|nul|\\\\\.\\nul)$/i;
 
 function urlBasename(rawUrl) {
@@ -67,7 +67,7 @@ function collectCurlFileRefs(rest, push) {
       remoteName = true;
       continue;
     }
-    if (/^-[a-zA-Z]+$/.test(norm) && !norm.startsWith('--')) {
+    if (norm.startsWith('-') && !norm.startsWith('--') && norm.length > 1) {
       const chars = norm.slice(1);
       const oIdx = chars.indexOf('o');
       if (chars.includes('O')) {
@@ -79,7 +79,7 @@ function collectCurlFileRefs(rest, push) {
         recordOutput(attached || rest[++i]);
         continue;
       }
-      if (valueFlags.has(`-${chars[chars.length - 1]}`) && chars.length >= 1) {
+      if (/^[a-zA-Z]+$/.test(chars) && valueFlags.has(`-${chars[chars.length - 1]}`)) {
         i++;
       }
       continue;
@@ -142,7 +142,7 @@ function collectWgetFileRefs(rest, push) {
       outDoc = norm.slice(2);
       continue;
     }
-    if (/^-[a-zA-Z]+$/.test(norm) && !norm.startsWith('--')) {
+    if (norm.startsWith('-') && !norm.startsWith('--') && norm.length > 1) {
       const chars = norm.slice(1);
       const oIdx = chars.indexOf('O');
       if (oIdx >= 0) {
@@ -150,7 +150,7 @@ function collectWgetFileRefs(rest, push) {
         outDoc = attached || (rest[++i] ?? '');
         continue;
       }
-      if (valueFlags.has(`-${chars[chars.length - 1]}`)) i++;
+      if (/^[a-zA-Z]+$/.test(chars) && valueFlags.has(`-${chars[chars.length - 1]}`)) i++;
       continue;
     }
     if (valueFlags.has(norm)) {
@@ -301,7 +301,10 @@ export const SELF_APPROVER_RE = /^(?:self|agent|assistant|bot|ai|auto|llm|claude
 export function parseContractRevise(exe, rest) {
   let args = rest;
   if (exe === 'node' || exe === 'nodejs' || exe === 'bun' || exe === 'deno') {
-    const scriptIdx = rest.findIndex((t) => !t.startsWith('-'));
+    let scriptIdx = rest.findIndex((t) => !t.startsWith('-'));
+    if (scriptIdx >= 0 && (exe === 'deno' || exe === 'bun') && rest[scriptIdx].toLowerCase() === 'run') {
+      scriptIdx = rest.findIndex((t, i) => i > scriptIdx && !t.startsWith('-'));
+    }
     if (scriptIdx < 0 || !/(?:^|[\\/])sp\.mjs$/i.test(rest[scriptIdx])) return null;
     args = rest.slice(scriptIdx + 1);
   } else if (exe !== 'sp') {
