@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import {
   splitShellSegments, tokenizeShellWords, unescapePosixToken, resolveCommandName, normalizeFlagToken,
@@ -286,21 +287,36 @@ export function analyzeShellCommands(commandEntries, depth = 0) {
           break;
         }
         const subArgs = subIdx >= 0 ? rest.slice(subIdx + 1) : [];
+        const ddIdx = subArgs.findIndex((t) => normalizeFlagToken(t) === '--');
+        const preDash = ddIdx >= 0 ? subArgs.slice(0, ddIdx) : subArgs;
+        const postDash = ddIdx >= 0 ? subArgs.slice(ddIdx + 1) : [];
         // Option values (-m "--abort", -o --dry-run) are never flags.
-        const { flags, positionals } = parseGitSubArgs(subArgs, GIT_SUB_VALUE_FLAGS[sub] || new Set());
-        for (const p of positionals) {
-          if (typeof p !== 'string' || !p.trim() || /\s/.test(p)) continue;
+        const { flags, positionals: prePositionals } = parseGitSubArgs(preDash, GIT_SUB_VALUE_FLAGS[sub] || new Set());
+        const positionals = [...prePositionals, ...postDash];
+        const isNonMutatingGit =
+          flags.has('--help') ||
+          flags.has('-h') ||
+          (sub === 'clean' && (flags.has('-n') || flags.has('--dry-run'))) ||
+          (sub === 'apply' && flags.has('--check'));
+        const isRefOrPathSub = sub === 'checkout' || sub === 'reset';
+        const pushGitPositional = (p, fromDashDash) => {
+          if (typeof p !== 'string' || !p.trim() || /\s/.test(p)) return;
           const rawPos = p.trim();
           const refPath = sub === 'show' && rawPos.includes(':') && !/^[A-Za-z]:[\\/]/.test(rawPos)
             ? rawPos.slice(rawPos.indexOf(':') + 1)
             : rawPos;
-          if (!refPath) continue;
+          if (!refPath) return;
+          const resolved = path.resolve(gitCwd, unescapeRefPath(refPath));
+          // Avoid treating branch/commit refs (e.g. `git checkout main`) as file writes.
+          if (isRefOrPathSub && !fromDashDash && !fs.existsSync(resolved)) return;
           fileRefs.push({
-            path: path.resolve(gitCwd, unescapeRefPath(refPath)),
-            write: GIT_FILE_WRITE_SUBCOMMANDS.has(sub),
-            destructive: sub === 'rm' || sub === 'mv' || sub === 'clean',
+            path: resolved,
+            write: !isNonMutatingGit && GIT_FILE_WRITE_SUBCOMMANDS.has(sub),
+            destructive: !isNonMutatingGit && (sub === 'rm' || sub === 'mv' || sub === 'clean'),
           });
-        }
+        };
+        for (const p of prePositionals) pushGitPositional(p, false);
+        for (const p of postDash) pushGitPositional(p, true);
         if (sub === 'reset' && flags.has('--hard')) {
           fileRefs.push({
             path: path.resolve(gitCwd, '.stackpowers', 'contract.json'),
