@@ -14,6 +14,7 @@ import {
 import { extractHookToolAndArgs, normalizePreToolUseTool } from './lib/patch-parser.mjs';
 import { parseContractRevise, analyzeShellCommands } from './lib/shell-analyzer.mjs';
 import {
+  isMcpToolName, isMcpMergeToolName, isMcpFileWriteToolName, isMcpReadOnlyToolName,
   isFileWriteToolName, extractTargetWritePaths, isFileReadToolName,
   extractTargetReadPaths, checkE33ContractTamper, checkE33SecretPaths,
 } from './lib/path-policy.mjs';
@@ -98,10 +99,15 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
       }
     }
 
-    const isWriteTool = isFileWriteToolName(toolName);
-    const isReadTool = !isWriteTool && isFileReadToolName(toolName);
+    const isMcpTool = isMcpToolName(toolName);
+    const isMcpMergeTool = isMcpMergeToolName(toolName);
+    const isMcpWriteTool = isMcpFileWriteToolName(toolName);
+    const isMcpReadOnlyTool = isMcpReadOnlyToolName(toolName);
+    const hasNonReadOnlyMcp = isMcpTool && !isMcpReadOnlyTool;
+    const isWriteTool = isFileWriteToolName(toolName) || isMcpWriteTool;
+    const isReadTool = !isWriteTool && !isMcpMergeTool && (isFileReadToolName(toolName) || isMcpReadOnlyTool);
     const writeTargets = isWriteTool ? extractTargetWritePaths(args, entryCwd, toolName) : [];
-    const readTargets = isReadTool ? extractTargetReadPaths(args, entryCwd) : [];
+    const readTargets = isReadTool ? extractTargetReadPaths(args, entryCwd, toolName) : [];
     // MultiEdit may share one outer file. Per-file lists must identify every target.
     const hasOuterWriteTarget = ['file_path', 'filePath', 'path', 'Path', 'TargetFile', 'target_file'].some(
       (k) => typeof args?.[k] === 'string' && args[k].trim().length > 0,
@@ -125,8 +131,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
     );
     const shell = analyzeShellCommands(commandEntries);
     const hasFileRefs = Array.isArray(shell.fileRefs) && shell.fileRefs.length > 0;
-    if (!baseContractHit && !mayHopDirectory && !isWriteTool && !isReadTool && !ambiguous && !hasFileRefs) return allowPayload;
-    if (!isWriteTool && !isReadTool && !shell.hasShellMutation && !hasFileRefs) return allowPayload;
+    if (!baseContractHit && !mayHopDirectory && !isWriteTool && !isReadTool && !ambiguous && !hasFileRefs && !hasNonReadOnlyMcp) return allowPayload;
+    if (!isWriteTool && !isReadTool && !shell.hasShellMutation && !hasFileRefs && !hasNonReadOnlyMcp) return allowPayload;
     if (ambiguous) return invalidInput(null);
 
     // Intersect the event, tool and destination ceilings. Only the operator's
@@ -179,9 +185,14 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
         });
         if (tamperVerdict) return tamperVerdict;
       }
+      const hasShellWriteRef = shell.fileRefs.some((r) => r.write || r.destructive);
       if (isReadOnlyContract(contract)) {
-        if (isWriteTool || shell.hasShellMutation) {
-          const operation = isWriteTool ? 'file modification via ' + toolName : 'mutating shell commands';
+        if (isWriteTool || shell.hasShellMutation || hasShellWriteRef || hasNonReadOnlyMcp) {
+          const operation = isWriteTool
+            ? 'file modification via ' + toolName
+            : hasNonReadOnlyMcp
+              ? 'non-read-only MCP tool ' + toolName
+              : 'mutating shell commands';
           return formatHookVerdict({
             host, eventName, mode,
             reason: `E15: Active contract "${contract.id || 'current'}" is read-only (endpoint=${contract.endpoint}); ${operation} forbidden.`,
@@ -190,7 +201,11 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
       }
 
       // E09 orchestrator-no-worker-code & single-agent scope enforcement (allowed_paths / denied_paths)
-      if (writeTargets.length > 0) {
+      const shellWriteTargets = shell.fileRefs
+        .filter((r) => (r.write || r.destructive) && !r.synthetic)
+        .map((r) => r.path);
+      const allWriteTargets = [...writeTargets, ...shellWriteTargets];
+      if (allWriteTargets.length > 0) {
         const activeGraph = loadTaskGraphSafe(repoRoot);
         const activeWorkerNodes = Array.isArray(activeGraph?.nodes)
           ? activeGraph.nodes.filter(
@@ -206,7 +221,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
           normPathKey(path.isAbsolute(n.worktree.trim()) ? n.worktree.trim() : path.resolve(repoRoot, n.worktree.trim())),
         );
         if (activeWorkerNodes.length > 0) {
-          const violatesOrchestratorBoundary = writeTargets.some((targetPath) => {
+          const violatesOrchestratorBoundary = allWriteTargets.some((targetPath) => {
             const canonTarget = canonicalizePath(targetPath);
             const tKey = process.platform === 'win32' ? canonTarget.toLowerCase() : canonTarget;
             if (!insideRoot(tKey, repoKey)) return false;
@@ -233,7 +248,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
           const { isExemptStatePath, pathMatchesAllowed } = await import('../tools/lib/diff-core.mjs');
           const allowedPaths = hasAllowedPaths ? contract.scope.allowed_paths : [];
           const normalizedDenied = deniedPaths.map((p) => p.replace(/^!/, '').trim()).filter(Boolean);
-          for (const targetPath of writeTargets) {
+          for (const targetPath of allWriteTargets) {
             const canonTarget = canonicalizePath(targetPath);
             const tKey = process.platform === 'win32' ? canonTarget.toLowerCase() : canonTarget;
             const canonScopeRoot = canonicalizePath(resolveTargetWorktreeRoot(path.dirname(targetPath), repoRoot));
@@ -285,7 +300,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
 
       // A receipt belongs only to its own workspace. Apply origin and tool
       // ceilings as well, without replaying an action against sibling roots.
-      for (const act of shell.actions) {
+      const mergeActions = isMcpMergeTool ? [{ kind: 'merge', source: toolName, dir: entryCwd, refs: [] }] : [];
+      for (const act of [...shell.actions, ...mergeActions]) {
         if (hit !== baseContractHit && repoRoot !== rootByDir.get(entryCwd) && repoRoot !== rootByDir.get(act.dir)) continue;
         const isMergeCmd = act.kind === 'merge';
         const isPushCmd = act.kind === 'push';
