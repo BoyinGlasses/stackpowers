@@ -24,7 +24,7 @@ test('E06: real CSV drivers prove only their own invocation in either map order'
     writeJson(map, { features: [{ id, driver }] });
     const spec = path.join(dir, id + '.json');
     writeJson(spec, { ...contract, id, verification: { ...contract.verification, driver: driver.command } });
-    const out = path.join(dir, id, 'receipt.json');
+    const out = path.join(dir, '.stackpowers', id, 'receipt.json');
     const context = ['--repo', dir, '--contract', spec, '--json'];
     const res = runSp(['verify', 'run', '--feature-map', map, '--out', out, ...context]);
     const good = variant === 'positive';
@@ -56,7 +56,7 @@ test('E06: real CSV drivers prove only their own invocation in either map order'
 
   for (const order of [features, [...features].reverse()]) {
     writeJson(map, { features: order });
-    const out = path.join(dir, 'combined.json');
+    const out = path.join(dir, '.stackpowers', 'combined.json');
     const res = runSp(['verify', 'run', '--repo', dir, '--feature-map', map, '--out', out, '--json']);
     assert.equal(res.status, 2, res.stderr || res.stdout);
     assert.equal(res.json.verdict, 'BLOCKED');
@@ -189,7 +189,7 @@ test('E06: a joined CSV argument cannot satisfy the split variant command at the
   const map = path.join(dir, 'map.json');
   const context = ['--repo', dir, '--contract', contract, '--json'];
   const run = (variant, args) => {
-    const out = path.join(dir, variant, 'receipt.json');
+    const out = path.join(dir, '.stackpowers', variant, 'receipt.json');
     writeJson(map, { features: [{ id: 'csv', driver: { command, args } }] });
     const result = runSp(['verify', 'run', '--feature-map', map, '--out', out, ...context]);
     const gate = runSp(['gate', 'evaluate', '--receipt', out, ...context]);

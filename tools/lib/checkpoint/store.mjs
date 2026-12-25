@@ -1,10 +1,144 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { findContractRepoRoot } from '../contract-root.mjs';
 import {
   VALID_VERDICTS, isNonEmptyString, isPlainObject, matchesCheckpointTask, matchesReceiptTask,
   normalizeStageInput, parseHandoffJson, probeGitState, validateCheckpoint,
 } from './validate.mjs';
 import { parseCheckpointMarkdown, serializeCheckpointMarkdown } from './markdown.mjs';
+
+const DEFAULT_SENSITIVE_EXAMPLE_RE = /^\.env\.(?:example|sample|template)$/i;
+const DEFAULT_SENSITIVE_BASENAME_RE = /^(?:\.env(?:\..+)?|.*\.pem|.*\.key|.*\.p12|.*\.pfx|id_(?:rsa|ed25519|ecdsa|dsa).*|\.npmrc|\.netrc)$/i;
+const DEFAULT_SENSITIVE_DIR_RE = /(?:^|\/)(?:\.ssh|\.aws)(?:\/|$)/i;
+
+function canonicalizeTargetPath(targetPath) {
+  const resolved = path.resolve(targetPath);
+  try {
+    return fs.realpathSync.native(resolved);
+  } catch {
+    const suffix = [];
+    let cursor = resolved;
+    while (true) {
+      const parent = path.dirname(cursor);
+      if (parent === cursor) return resolved;
+      suffix.push(path.basename(cursor));
+      cursor = parent;
+      try {
+        return path.join(fs.realpathSync.native(cursor), ...suffix.reverse());
+      } catch {
+        // walk up to nearest existing ancestor
+      }
+    }
+  }
+}
+
+function isWithinDir(targetPath, baseDir) {
+  const norm = (p) => (process.platform === 'win32' ? canonicalizeTargetPath(p).toLowerCase() : canonicalizeTargetPath(p));
+  const rel = path.relative(norm(baseDir), norm(targetPath));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
+function isStrictlyInsideDir(targetPath, baseDir) {
+  const norm = (p) => (process.platform === 'win32' ? canonicalizeTargetPath(p).toLowerCase() : canonicalizeTargetPath(p));
+  const rel = path.relative(norm(baseDir), norm(targetPath));
+  return Boolean(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+function isDefaultSensitivePath(targetPath) {
+  const norm = String(targetPath || '').replace(/\\/g, '/');
+  if (!norm) return false;
+  if (DEFAULT_SENSITIVE_DIR_RE.test(norm)) return true;
+  const base = norm.split('/').pop() || '';
+  if (DEFAULT_SENSITIVE_EXAMPLE_RE.test(base)) return false;
+  return DEFAULT_SENSITIVE_BASENAME_RE.test(base);
+}
+
+function isProtectedContractOrStateDir(targetPath) {
+  const norm = String(targetPath || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  if (!norm) return false;
+  return (
+    norm === '.stackpowers' ||
+    norm.endsWith('/.stackpowers') ||
+    norm === '.stackpowers/contract.json' ||
+    norm.endsWith('/.stackpowers/contract.json')
+  );
+}
+
+function hasActiveContractAt(dir) {
+  if (!dir) return false;
+  const contractFile = path.join(dir, '.stackpowers', 'contract.json');
+  try {
+    const st = fs.lstatSync(contractFile, { throwIfNoEntry: false });
+    if (!st || st.isSymbolicLink() || !st.isFile()) return false;
+    const parsed = JSON.parse(fs.readFileSync(contractFile, 'utf8'));
+    return Boolean(parsed && typeof parsed === 'object' && parsed.active !== false);
+  } catch {
+    return fs.existsSync(contractFile);
+  }
+}
+
+function checkCheckpointDestination(targetPath, repoDir) {
+  if (!targetPath) return null;
+  const lexicalAbs = path.resolve(targetPath);
+  const canonicalAbs = canonicalizeTargetPath(lexicalAbs);
+  const deny = (reason) => {
+    const message = `E33_OUT_PATH_FORBIDDEN: ${reason}`;
+    return {
+      ok: false,
+      valid: false,
+      saved: false,
+      exitCode: 2,
+      file: targetPath,
+      error: message,
+      errors: [{ code: 'E33_OUT_PATH_FORBIDDEN', message }],
+    };
+  };
+
+  for (const candidate of [lexicalAbs, canonicalAbs]) {
+    if (isProtectedContractOrStateDir(candidate)) {
+      return deny(`Refusing to overwrite protected contract or .stackpowers directory: ${targetPath}`);
+    }
+    if (isDefaultSensitivePath(candidate)) {
+      return deny(`Refusing to write checkpoint to sensitive path: ${targetPath}`);
+    }
+  }
+
+  const resolvedRepo = repoDir ? path.resolve(repoDir) : null;
+  let repoContractRoot = null;
+  if (resolvedRepo) {
+    try {
+      repoContractRoot = findContractRepoRoot(resolvedRepo);
+    } catch {
+      repoContractRoot = null;
+    }
+  }
+  let targetContractRoot = null;
+  try {
+    targetContractRoot = findContractRepoRoot(path.dirname(canonicalAbs));
+  } catch {
+    targetContractRoot = null;
+  }
+
+  const repoHasActiveContract = Boolean(repoContractRoot && hasActiveContractAt(repoContractRoot));
+  const targetHasActiveContract = Boolean(targetContractRoot && hasActiveContractAt(targetContractRoot));
+  const insideResolvedRepo = Boolean(
+    resolvedRepo && (isWithinDir(canonicalAbs, resolvedRepo) || isWithinDir(lexicalAbs, resolvedRepo)),
+  );
+
+  if (repoHasActiveContract || targetHasActiveContract || insideResolvedRepo) {
+    const allowedSpDirs = [];
+    if (resolvedRepo) allowedSpDirs.push(path.join(resolvedRepo, '.stackpowers'));
+    if (repoContractRoot) allowedSpDirs.push(path.join(repoContractRoot, '.stackpowers'));
+    if (!resolvedRepo && targetContractRoot) allowedSpDirs.push(path.join(targetContractRoot, '.stackpowers'));
+    const confined = allowedSpDirs.some((spDir) => isStrictlyInsideDir(canonicalAbs, spDir));
+    if (!confined) {
+      const anchor = repoContractRoot || resolvedRepo || targetContractRoot;
+      return deny(`Checkpoint destination must reside inside ${path.join(anchor, '.stackpowers')}: ${targetPath}`);
+    }
+  }
+
+  return null;
+}
 
 function discoverReceiptsInRepo(repoDir, contract) {
   const runsDir = path.join(path.resolve(repoDir), '.stackpowers', 'runs');
@@ -202,6 +336,10 @@ export function saveCheckpoint({
     : path.join(repoDir ? path.resolve(repoDir) : process.cwd(), '.stackpowers', 'checkpoint.json');
 
   const resolvedMdOut = mdOutPath ? path.resolve(repoDir || process.cwd(), mdOutPath) : null;
+  for (const destPath of [outAbs, resolvedMdOut]) {
+    const blocked = checkCheckpointDestination(destPath, repoDir);
+    if (blocked) return blocked;
+  }
   const refuse = (file, errors = []) => {
     const error = 'Checkpoint invalid or not bound to this task. Preserve it and use a new --file after review.';
     return {

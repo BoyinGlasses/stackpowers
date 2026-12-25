@@ -113,7 +113,7 @@ export function unescapePosixToken(tok) {
 export function resolveCommandName(tok) {
   if (!tok) return '';
   const norm = WINDOWS_PATH_PREFIX_RE.test(tok) || WINDOWS_EXE_PATH_RE.test(tok) ? tok : unescapePosixToken(tok);
-  return path.basename(norm).toLowerCase().replace(/\.exe$/, '');
+  return path.basename(norm).toLowerCase().replace(/\.(?:exe|cmd|bat)$/, '');
 }
 
 export function normalizeFlagToken(tok) {
@@ -244,6 +244,75 @@ export const GIT_MUTATING_SUBCOMMANDS = new Set([
   'mv',
   'pull',
 ]);
+
+export const PKG_MANAGER_MUTATING_SUBCOMMANDS = new Map([
+  ['npm', new Set(['install', 'i', 'ci', 'update', 'up', 'uninstall', 'remove', 'rm', 'add', 'link', 'publish'])],
+  ['pnpm', new Set(['add', 'install', 'i', 'remove', 'rm', 'update', 'up', 'link', 'publish'])],
+  ['yarn', new Set(['add', 'install', 'remove', 'upgrade', 'publish'])],
+  ['bun', new Set(['add', 'install', 'i', 'remove', 'rm', 'update'])],
+  ['pip', new Set(['install', 'uninstall'])],
+  ['pip3', new Set(['install', 'uninstall'])],
+  ['uv', new Set(['add', 'remove', 'sync'])],
+  ['cargo', new Set(['add', 'remove', 'install'])],
+  ['go', new Set(['get', 'install'])],
+]);
+
+const PKG_MANAGER_LEADING_VALUE_FLAGS = new Map([
+  ['npm', new Set(['--prefix', '-C', '--userconfig', '--cache', '--registry', '--workspace', '-w'])],
+  ['pnpm', new Set(['-C', '--dir', '--filter', '-F'])],
+  ['yarn', new Set(['--cwd'])],
+  ['bun', new Set(['--cwd', '--config', '-c'])],
+  ['pip', new Set(['--python', '--log', '--proxy', '--cert', '--client-cert', '--cache-dir', '-c'])],
+  ['pip3', new Set(['--python', '--log', '--proxy', '--cert', '--client-cert', '--cache-dir', '-c'])],
+  ['uv', new Set(['--directory', '--project', '--cache-dir', '--config-file', '--python', '-p'])],
+  ['cargo', new Set(['--manifest-path', '-C', '--config', '--target-dir'])],
+  ['go', new Set(['-C'])],
+]);
+
+export function isMutatingPackageManagerCommand(exe, rest) {
+  const subs = PKG_MANAGER_MUTATING_SUBCOMMANDS.get(exe);
+  if (!subs) {
+    if ((exe === 'python' || exe === 'python3' || exe === 'py') && Array.isArray(rest)) {
+      for (let i = 0; i < rest.length; i++) {
+        const t = normalizeFlagToken(rest[i]);
+        if (t === '-m' && rest[i + 1] && unescapePosixToken(rest[i + 1]).toLowerCase() === 'pip') {
+          return isMutatingPackageManagerCommand('pip', rest.slice(i + 2));
+        }
+        if (t === '-mpip') {
+          return isMutatingPackageManagerCommand('pip', rest.slice(i + 1));
+        }
+      }
+    }
+    return false;
+  }
+  if (!Array.isArray(rest) || rest.length === 0) return false;
+  if (rest.some((r) => {
+    const f = normalizeFlagToken(r);
+    return f === '--help' || f === '-h';
+  })) {
+    return false;
+  }
+  const valueFlags = PKG_MANAGER_LEADING_VALUE_FLAGS.get(exe) || new Set();
+  const positionals = [];
+  for (let i = 0; i < rest.length; i++) {
+    const t = normalizeFlagToken(rest[i]);
+    if (t === '--') break;
+    if (exe === 'cargo' && t.startsWith('+') && positionals.length === 0) continue;
+    if (t.startsWith('-')) {
+      if (!t.includes('=') && valueFlags.has(t)) i++;
+      continue;
+    }
+    positionals.push(unescapePosixToken(t).toLowerCase());
+    if (positionals.length >= 2) break;
+  }
+  const sub = positionals[0] || '';
+  if (!sub) return false;
+  if (subs.has(sub)) return true;
+  if (exe === 'uv' && sub === 'pip' && (positionals[1] === 'install' || positionals[1] === 'uninstall')) {
+    return true;
+  }
+  return false;
+}
 
 export const POSIX_WRAPPER_SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ash', 'ksh']);
 // Group braces and control keywords precede the command they run.
@@ -469,16 +538,52 @@ export function extractWrappedShellCommand(exe, rest) {
     return null;
   }
   if (exe === 'pwsh' || exe === 'powershell') {
+    const psValueFlags = new Set([
+      'executionpolicy', 'ep', 'windowstyle', 'w', 'workingdirectory', 'wd',
+      'configurationname', 'configurationfile', 'inputformat', 'if',
+      'outputformat', 'of', 'settingsfile', 'psconsolefile', 'custompipename',
+      'version', 'v',
+    ]);
+    const isPsValueFlag = (opt) =>
+      psValueFlags.has(opt) ||
+      (opt.length >= 2 && (
+        'executionpolicy'.startsWith(opt) ||
+        'windowstyle'.startsWith(opt) ||
+        'workingdirectory'.startsWith(opt) ||
+        'configurationname'.startsWith(opt) ||
+        'configurationfile'.startsWith(opt) ||
+        'inputformat'.startsWith(opt) ||
+        'outputformat'.startsWith(opt) ||
+        'settingsfile'.startsWith(opt) ||
+        'psconsolefile'.startsWith(opt) ||
+        'custompipename'.startsWith(opt)
+      ));
     for (let j = 0; j < rest.length; j++) {
       const t = normalizeFlagToken(rest[j]);
-      if (!t.startsWith('-') || t.length < 2) continue;
-      const opt = t.slice(1).toLowerCase();
+      if (t === '--') {
+        const tail = rest.slice(j + 1);
+        return tail.length > 0 ? { inner: tail.length === 1 ? tail[0] : tail.join(' '), opaque: false } : null;
+      }
+      if (!t.startsWith('-')) {
+        const tail = rest.slice(j);
+        return { inner: tail.length === 1 ? tail[0] : tail.join(' '), opaque: false };
+      }
+      if (t.length < 2) continue;
+      const rawOpt = t.slice(1);
+      const sepIdx = rawOpt.search(/[:=]/);
+      const opt = (sepIdx >= 0 ? rawOpt.slice(0, sepIdx) : rawOpt).toLowerCase();
       if (opt === 'ec' || 'encodedcommand'.startsWith(opt)) {
         return { inner: null, opaque: true };
       }
       if (opt === 'cmd' || opt === 'cwa' || 'commandwithargs'.startsWith(opt)) {
         const tail = rest.slice(j + 1);
         return { inner: tail.length === 1 ? tail[0] : tail.join(' '), opaque: false };
+      }
+      if (opt === 'f' || 'file'.startsWith(opt)) {
+        return null;
+      }
+      if (sepIdx < 0 && isPsValueFlag(opt)) {
+        j++;
       }
     }
     return null;

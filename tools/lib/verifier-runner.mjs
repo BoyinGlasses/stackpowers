@@ -121,6 +121,16 @@ const SHELL_META_RE = /["'`$;&|<>()\0\r\n]/;
 const RAW_SHELL_RE = /^(?:cmd|cmd\.exe|sh|bash|zsh|pwsh|pwsh\.exe|powershell|powershell\.exe)$/i;
 const INLINE_EVAL_FLAG_RE = /^(?:-e|--eval|-p|--print|-c|-command|-encodedcommand|-enc)(?:=|$)/i;
 const NPM_TEST_SCRIPT_RE = /^test(?:[:._-][A-Za-z0-9._-]*)?$/i;
+const URI_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]+:/;
+const POLYGLOT_URI_SCHEME_RE = /^(?:(?:data|file|https?|ftp|javascript|node):|[a-zA-Z][a-zA-Z0-9+.-]+:\/\/)/i;
+const SCRIPT_DRIVER_RUNTIMES = { node: 'node', python: 'python', python3: 'python', py: 'python', sh: 'sh', pwsh: 'pwsh' };
+const ALLOWED_DRIVER_PRE_FLAGS = {
+  node: NODE_BOOLEAN_FLAGS,
+  python: new Set(['-B', '-E', '-I', '-O', '-OO', '-s', '-S', '-u', '-v']),
+  go: new Set(['-race', '-v', '-x']),
+  sh: new Set(),
+  pwsh: new Set(),
+};
 
 // Split argv "node [flags] <script.mjs> [args]"; anything else stays as-is.
 function splitNodeCommand(tokens) {
@@ -133,7 +143,7 @@ function splitNodeCommand(tokens) {
   return { preArgs, script: rest[at], args: rest.slice(at + 1) };
 }
 
-function parseSafeCommandForm(tokens) {
+export function parseSafeCommandForm(tokens) {
   if (!Array.isArray(tokens) || tokens.length === 0) return null;
   const head = tokens[0];
   const base = path.basename(head).toLowerCase();
@@ -208,6 +218,81 @@ function parseSafeCommandForm(tokens) {
     return { kind: 'polyglot', runtime: 'go', bin: 'go', command: 'go', args: tokens.slice(1) };
   }
   return null;
+}
+
+// Canonical contract.verification.driver resolver shared by CLI and MCP.
+// Supports polyglot test commands (npm test/t/run test*, pytest, python -m pytest,
+// vitest, npx [--no-install] vitest, cargo test, go test) and direct script drivers
+// (node/python/go run/sh/pwsh), rejecting raw shells, eval flags, URIs, and shell meta.
+export function resolveContractDriverOptions(raw) {
+  if (!raw || typeof raw !== 'string') return {};
+  const trimmed = raw.trim();
+  if (!trimmed) return {};
+  if (URI_SCHEME_RE.test(trimmed)) {
+    return { error: `verification.driver must reference a local file, not a URI: ${trimmed}` };
+  }
+  if (SHELL_META_RE.test(trimmed)) {
+    return { error: `Unsupported verification.driver command: ${trimmed}` };
+  }
+  if (!/\s/.test(trimmed)) {
+    const single = parseSafeCommandForm([trimmed]);
+    if (single?.blocked) return { error: single.error };
+    if (single?.kind === 'polyglot') {
+      return { verifySpec: { command: single.command, args: single.args } };
+    }
+    return { driverPath: trimmed };
+  }
+  if (path.isAbsolute(trimmed)) return { driverPath: trimmed };
+
+  const tokens = trimmed.split(/\s+/);
+  const parsed = parseSafeCommandForm(tokens);
+  if (parsed?.kind === 'polyglot') {
+    if (tokens.some((tok) => POLYGLOT_URI_SCHEME_RE.test(tok))) {
+      return { error: `verification.driver must reference a local target, not a URI: ${trimmed}` };
+    }
+    return { verifySpec: { command: parsed.command, args: parsed.args } };
+  }
+  if (tokens.some((tok) => URI_SCHEME_RE.test(tok))) {
+    return { error: `verification.driver must reference a local script, not a URI: ${trimmed}` };
+  }
+  if (parsed?.kind === 'node-script') {
+    if (parsed.preArgs.length > 0) {
+      const badTrailing = parsed.args.find((arg) => arg.startsWith('-') && !NODE_BOOLEAN_FLAGS.has(arg));
+      if (badTrailing) return { error: `Unsupported verification.driver option "${badTrailing}": ${trimmed}` };
+      return { verifySpec: { command: tokens[0], args: tokens.slice(1) } };
+    }
+    return { driverPath: parsed.script, runtime: 'node', driverArgs: parsed.args };
+  }
+
+  const isShellScriptDriver =
+    (tokens[0] === 'sh' && tokens.length >= 2 && !tokens[1].startsWith('-') && /\.sh$/i.test(tokens[1])) ||
+    (tokens[0] === 'pwsh' && tokens.length >= 2 && !tokens[1].startsWith('-') && /\.ps1$/i.test(tokens[1]));
+  if (parsed?.blocked && !isShellScriptDriver) {
+    return { error: parsed.error };
+  }
+
+  const goRun = tokens[0] === 'go' && tokens[1] === 'run';
+  const runtime = goRun ? 'go' : SCRIPT_DRIVER_RUNTIMES[tokens[0]];
+  if (!runtime) {
+    return {
+      error: `Unsupported verification.driver command "${tokens[0]}" (expected polyglot test runner or node|python|go run|sh|pwsh script)`,
+    };
+  }
+  const rest = tokens.slice(goRun ? 2 : 1);
+  const firstArg = rest.findIndex((tok) => !tok.startsWith('-'));
+  if (firstArg === -1) return { error: `verification.driver names no script: ${trimmed}` };
+  const allowedPre = ALLOWED_DRIVER_PRE_FLAGS[runtime];
+  const preFlags = rest.slice(0, firstArg);
+  const badPre = preFlags.find((flag) => !allowedPre.has(flag));
+  if (badPre) return { error: `Unsupported verification.driver flag "${badPre}": ${trimmed}` };
+  const scriptTok = rest[firstArg];
+  const trailingArgs = rest.slice(firstArg + 1);
+  if (runtime === 'node' && preFlags.length > 0) {
+    const badTrailing = trailingArgs.find((arg) => arg.startsWith('-') && !allowedPre.has(arg));
+    if (badTrailing) return { error: `Unsupported verification.driver option "${badTrailing}": ${trimmed}` };
+  }
+  if (firstArg === 0) return { driverPath: scriptTok, runtime, driverArgs: trailingArgs };
+  return { verifySpec: { command: tokens[0], args: tokens.slice(1) } };
 }
 
 function findBinaryOnPath(name, env = process.env) {
@@ -431,6 +516,147 @@ function normalizePathKey(p) {
   const real = safeRealPath(p);
   if (!real) return null;
   return process.platform === 'win32' ? real.toLowerCase() : real;
+}
+
+const DEFAULT_SENSITIVE_EXAMPLE_RE = /^\.env\.(?:example|sample|template)$/i;
+const DEFAULT_SENSITIVE_BASENAME_RE = /^(?:\.env(?:\..+)?|.*\.pem|.*\.key|.*\.p12|.*\.pfx|id_(?:rsa|ed25519|ecdsa|dsa).*|\.npmrc|\.netrc)$/i;
+const DEFAULT_SENSITIVE_DIR_RE = /(?:^|\/)(?:\.ssh|\.aws)(?:\/|$)/i;
+
+function canonicalizeTargetPath(targetPath) {
+  const resolved = path.resolve(targetPath);
+  try {
+    return fs.realpathSync.native(resolved);
+  } catch {
+    const suffix = [];
+    let cursor = resolved;
+    while (true) {
+      const parent = path.dirname(cursor);
+      if (parent === cursor) return resolved;
+      suffix.push(path.basename(cursor));
+      cursor = parent;
+      try {
+        return path.join(fs.realpathSync.native(cursor), ...suffix.reverse());
+      } catch {
+        // walk up to nearest existing ancestor
+      }
+    }
+  }
+}
+
+function isStrictlyInsideDir(targetPath, baseDir) {
+  const norm = (p) => (process.platform === 'win32' ? canonicalizeTargetPath(p).toLowerCase() : canonicalizeTargetPath(p));
+  const rel = path.relative(norm(baseDir), norm(targetPath));
+  return Boolean(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+function isDefaultSensitivePath(targetPath) {
+  const norm = String(targetPath || '').replace(/\\/g, '/');
+  if (!norm) return false;
+  if (DEFAULT_SENSITIVE_DIR_RE.test(norm)) return true;
+  const base = norm.split('/').pop() || '';
+  if (DEFAULT_SENSITIVE_EXAMPLE_RE.test(base)) return false;
+  return DEFAULT_SENSITIVE_BASENAME_RE.test(base);
+}
+
+function isProtectedContractOrStateDir(targetPath) {
+  const norm = String(targetPath || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  if (!norm) return false;
+  return (
+    norm === '.stackpowers' ||
+    norm.endsWith('/.stackpowers') ||
+    norm === '.stackpowers/contract.json' ||
+    norm.endsWith('/.stackpowers/contract.json')
+  );
+}
+
+function hasActiveContractAt(dir) {
+  if (!dir) return false;
+  const contractFile = path.join(dir, '.stackpowers', 'contract.json');
+  try {
+    const st = fs.lstatSync(contractFile, { throwIfNoEntry: false });
+    if (!st || st.isSymbolicLink() || !st.isFile()) return false;
+    const parsed = JSON.parse(fs.readFileSync(contractFile, 'utf8'));
+    return Boolean(parsed && typeof parsed === 'object' && parsed.active !== false);
+  } catch {
+    return fs.existsSync(contractFile);
+  }
+}
+
+export function validateVerifierOutPath(outPath, { repoDir = null, contractPath = null } = {}) {
+  if (!outPath || typeof outPath !== 'string' || !outPath.trim()) return { ok: true };
+  const lexicalAbs = path.resolve(outPath);
+  const canonicalAbs = canonicalizeTargetPath(lexicalAbs);
+
+  for (const candidate of [lexicalAbs, canonicalAbs]) {
+    if (isProtectedContractOrStateDir(candidate)) {
+      return {
+        ok: false,
+        code: 'E33_OUT_PATH_FORBIDDEN',
+        error: `E33_OUT_PATH_FORBIDDEN: Refusing to overwrite protected contract or .stackpowers directory: ${outPath}`,
+      };
+    }
+    if (isDefaultSensitivePath(candidate)) {
+      return {
+        ok: false,
+        code: 'E33_OUT_PATH_FORBIDDEN',
+        error: `E33_OUT_PATH_FORBIDDEN: Refusing to write output to sensitive path: ${outPath}`,
+      };
+    }
+  }
+
+  if (contractPath && typeof contractPath === 'string' && contractPath.trim()) {
+    const canonContract = canonicalizeTargetPath(path.resolve(contractPath));
+    const k1 = process.platform === 'win32' ? canonicalAbs.toLowerCase() : canonicalAbs;
+    const k2 = process.platform === 'win32' ? canonContract.toLowerCase() : canonContract;
+    if (k1 === k2) {
+      return {
+        ok: false,
+        code: 'E33_OUT_PATH_FORBIDDEN',
+        error: `E33_OUT_PATH_FORBIDDEN: Refusing to overwrite contract file: ${outPath}`,
+      };
+    }
+  }
+
+  const resolvedRepo = repoDir ? path.resolve(repoDir) : null;
+  let repoContractRoot = null;
+  if (resolvedRepo) {
+    try {
+      repoContractRoot = findContractRepoRoot(resolvedRepo);
+    } catch {
+      repoContractRoot = null;
+    }
+  }
+  let targetContractRoot = null;
+  try {
+    targetContractRoot = findContractRepoRoot(path.dirname(canonicalAbs));
+  } catch {
+    targetContractRoot = null;
+  }
+
+  const repoHasActiveContract = Boolean(repoContractRoot && hasActiveContractAt(repoContractRoot));
+  const targetHasActiveContract = Boolean(targetContractRoot && hasActiveContractAt(targetContractRoot));
+  const insideResolvedRepo = Boolean(
+    resolvedRepo &&
+    (isWithinDir(canonicalAbs, resolvedRepo) || isWithinDir(lexicalAbs, resolvedRepo)),
+  );
+
+  if (repoHasActiveContract || targetHasActiveContract || insideResolvedRepo) {
+    const allowedSpDirs = [];
+    if (resolvedRepo) allowedSpDirs.push(path.join(resolvedRepo, '.stackpowers'));
+    if (repoContractRoot) allowedSpDirs.push(path.join(repoContractRoot, '.stackpowers'));
+    if (!resolvedRepo && targetContractRoot) allowedSpDirs.push(path.join(targetContractRoot, '.stackpowers'));
+    const confined = allowedSpDirs.some((spDir) => isStrictlyInsideDir(canonicalAbs, spDir));
+    if (!confined) {
+      const anchor = repoContractRoot || resolvedRepo || targetContractRoot;
+      return {
+        ok: false,
+        code: 'E33_OUT_PATH_FORBIDDEN',
+        error: `E33_OUT_PATH_FORBIDDEN: Output path must reside inside ${path.join(anchor, '.stackpowers')}: ${outPath}`,
+      };
+    }
+  }
+
+  return { ok: true, resolvedOutPath: lexicalAbs, canonicalOutPath: canonicalAbs };
 }
 
 function isWithinDir(targetPath, baseDir) {
@@ -834,6 +1060,21 @@ function prepareVerifierExecution({
     resolvedRepo = null;
   }
 
+  if (outPath) {
+    const outCheck = validateVerifierOutPath(outPath, { repoDir: resolvedRepo, contractPath });
+    if (!outCheck.ok) {
+      return {
+        earlyReturn: {
+          ok: false,
+          verdict: 'BLOCKED',
+          exitCode: 2,
+          code: outCheck.code,
+          error: outCheck.error,
+        },
+      };
+    }
+  }
+
   const childEnv = scrubEnv ? buildScrubbedEnv() : { ...process.env };
   delete childEnv.NODE_TEST_CONTEXT;
   delete childEnv.NODE_TEST_WORKER_ID;
@@ -906,6 +1147,7 @@ function prepareVerifierExecution({
       execCwd,
       childEnv,
       contract,
+      contractPath,
       featureMap,
       outPath,
       actor,
@@ -1140,6 +1382,16 @@ function finalizeVerifierExecution(ctx, driverOutcome, state, cleanupExitStatus)
   let resolvedOutPath = null;
   if (overallVerdict !== 'PASS' && state.excerpt) receipt.failure_excerpt = state.excerpt;
   if (ctx.outPath) {
+    const outCheck = validateVerifierOutPath(ctx.outPath, { repoDir: ctx.resolvedRepo, contractPath: ctx.contractPath });
+    if (!outCheck.ok) {
+      return {
+        ok: false,
+        verdict: 'BLOCKED',
+        exitCode: 2,
+        code: outCheck.code,
+        error: outCheck.error,
+      };
+    }
     resolvedOutPath = path.resolve(ctx.outPath);
     fs.mkdirSync(path.dirname(resolvedOutPath), { recursive: true });
     fs.writeFileSync(resolvedOutPath, `${JSON.stringify(receipt, null, 2)}\n`, 'utf8');

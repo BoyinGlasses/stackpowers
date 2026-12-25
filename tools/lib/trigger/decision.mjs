@@ -245,9 +245,9 @@ function directive(clause) {
 
 // Future consent cannot be represented by an unconditional grant in a contract.
 function awaitsApproval(text) {
-  const condSplitRe = /\b(?:after|once|when|if|until|pending|subject to|wait for|as soon as|sau khi|khi|neu|cho(?!\s+phep\b)|doi|chi khi)\s+/;
+  const condSplitRe = /\b(after|once|when|if|until|before|unless|pending|subject to|wait for|as soon as|sau khi|khi|neu|cho(?!\s+phep\b)|doi|chi khi)\s+/;
   const subSplitRe = /\s*(?:[,;]|\.(?=\s|$)|\b(?:and(?:\s+then)?|or|then|va|roi|sau\s+do)\b)\s*/;
-  const leadConnectorRe = /^(?:(?:also|only|once|when|after|until|then|still|first|finally|pending|even|if|va|roi|sau\s+do|chi|cung|phai|se|da|van|hay)\s+)+/;
+  const leadConnectorRe = /^(?:(?:also|only|once|when|after|until|before|unless|then|still|first|finally|pending|even|if|va|roi|sau\s+do|chi|cung|phai|se|da|van|hay)\s+)+/;
   const enSubject = '(?:i|we|you|they|he|she|someone|anyone|(?:a |an |the )?(?:human|user|owner|maintainer|reviewer|lead|author|admin|approver|team|stakeholder)s?)';
   const enAux = "(?:(?:'ve|'s)\\s+|\\s+(?:(?:have|has|is|are|will|can|may|must|should|to|do|does|did|get|gets|got|give|gives|gave|grant|grants|granted|receive|receives|received)\\s+)?)";
   const enMod = '(?:(?:also|already|explicit|explicitly|final|written|manual|human|finally|my|our|your|their)\\s+)*';
@@ -256,26 +256,43 @@ function awaitsApproval(text) {
   const enVerb = `(?:approv(?:e|es|ed)|confirm(?:s|ed)?|authoriz(?:e|es|ed)|sign(?:s|ed)?[- ]off|say(?:s)? (?:yes|ok|okay)|give(?:s)? (?:(?:me|us|you) )?(?:the )?(?:go[- ]ahead|green light|ok|okay|${enNoun})|(?:the )?(?:go[- ]ahead|green light)|${enNoun})`;
   const enActiveRe = new RegExp(`^${enSubject}${enAux}${enMod}${enVerb}\\b`);
   const enAcquireRe = /^(?:i|we|you|they)(?:'ve|\s+(?:have|has|get|gets|got|receive|receives|received))\s+/;
-  const enPossNounRe = new RegExp(`^(?:(?:my|our|your|their|explicit|human|final|(?:the |an? )?(?:human|owner|reviewer|maintainer|user|team|lead|admin|approver|stakeholder)(?:'s|s')?)\\s+)+${enNoun}${enNounFollow}`);
-  const enBareNounRe = new RegExp(`^(?:the\\s+)?${enNoun}${enNounFollow}`);
+  const enGerundAcquireRe = /^(?:getting|receiving|obtaining|having|securing)\s+/;
+  const enPossNounRe = new RegExp(`^(?:(?:my|our|your|their|explicit|human|final|[a-z][a-z0-9_-]{1,20}'s|(?:the |an? )?(?:human|owner|reviewer|maintainer|user|team|lead|admin|approver|stakeholder)(?:'s|s')?)\\s+)+${enNoun}${enNounFollow}`);
+  const enBareNounRe = new RegExp(`^(?:(?:the|an?)\\s+)?${enNoun}${enNounFollow}`);
   const enPassiveRe = /^(?:(?:(?:it(?:'s| is)|(?:(?:the|this|my|our|your) )?(?:pr|pull request|change|changes|patch|branch|review|reviews) (?:is|are|has been|have been)|is|are|has been|have been|be|been)\s+)?(?:approved|confirmed|authorized|signed[- ]off|given (?:(?:me|us|you) )?(?:the )?(?:go[- ]ahead|green light)|okayed|ok'd)|(?:(?:it|(?:(?:the|this|my|our|your) )?(?:pr|pull request|change|changes|patch|branch|review|reviews))\s+)?(?:gets?|get|got)\s+(?:approved|confirmed|authorized|signed[- ]off|(?:the )?(?:go[- ]ahead|green light)|okayed|ok'd))(?=$|\s+(?:by|from|first|before|in|on|for|to)\b)/;
-  const viSubject = '(?:anh|chi|em|minh|toi|ban|chu(?:\\s+du\\s+an|\\s+repo)?|nguoi\\s+(?:duyet|review|phu\\s+trach)|khach\\s+hang|maintainer|owner|reviewer|lead|team|sep|moi\\s+nguoi)';
-  const viVerb = '(?:duyet|phe\\s+duyet|xac\\s+nhan|dong\\s+y|cho\\s+phep|chap\\s+thuan|thong\\s+qua|bat\\s+den\\s+xanh|lgtm)';
+  const enObjSubject = `(?:${enSubject}|(?!(?:ci|build|tests?|lint|checks?|pipeline|suite|jobs?|server|db|database|it|this|that|there|errors?|failures?|conflicts?|merge|deploy)\\b)(?:(?:the|an?|my|our)\\s+)?(?:(?:tech\\s+)?lead|pm|po|manager|security|qa|[a-z][a-z0-9_-]{1,20}))`;
+  const enObjAux = "(?:(?:'s)\\s+|\\s+(?:(?:will|would|does|did|has|have|can|may|might|should|decides?\\s+to|wants?\\s+to)\\s+)?)";
+  const enObjVerb = '(?:objects?|blocks?|veto(?:es|ed|s)?|says?\\s+no|stops?|disapproves?|rejects?|pushes?\\s+back|raises?\\s+(?:an?\\s+)?objection)';
+  const enObjectionRe = new RegExp(`^${enObjSubject}${enObjAux}${enObjVerb}\\b`);
+  const viHonorific = '(?:anh|chi|sep|em|ban|co|chu|bac|ong|ba)';
+  const viRoleOrName = '(?:tech\\s+lead|pm|po|tl|qa|cto|ceo|lead|manager|owner|reviewer|maintainer|admin|[a-z][a-z0-9_-]{1,20})';
+  const viSubject = `(?:${viHonorific}(?:\\s+(?!(?:da|se|cung|duoc|phai|chinh|khong|chua|duyet|phe|xac|dong|cho|chap|thong|bat|lgtm|ok(?:ay)?)\\b)${viRoleOrName})?|minh|toi|chu(?:\\s+du\\s+an|\\s+repo)?|nguoi\\s+(?:duyet|review|phu\\s+trach)|khach\\s+hang|maintainer|owner|reviewer|tech\\s+lead|lead|team|pm|po|manager|moi\\s+nguoi)`;
+  const viVerb = '(?:duyet|phe\\s+duyet|xac\\s+nhan|dong\\s+y|cho\\s+phep|chap\\s+thuan|thong\\s+qua|bat\\s+den\\s+xanh|lgtm|ok(?:ay)?)';
   const viApprovalRe = new RegExp(`^(?:${viSubject}\\s+(?:(?:da|se|cung|duoc|phai|chinh\\s+thuc)\\s+)*${viVerb}|(?:(?:pr|pull request|ban va|nhanh|no|${viSubject})\\s+)?duoc\\s+(?:${viSubject}\\s+)?${viVerb}|(?:co\\s+)?(?:su\\s+)?(?:phe\\s+duyet|xac\\s+nhan|dong\\s+y|cho\\s+phep|chap\\s+thuan)(?:\\s+(?:cua|tu)\\s+${viSubject})?)\\b`);
 
-  return text.split(condSplitRe).slice(1).some((part) =>
-    part.split(subSplitRe).some((raw) => {
-      const sub = raw.trim().replace(leadConnectorRe, '');
+  const parts = text.split(condSplitRe);
+  for (let i = 1; i < parts.length; i += 2) {
+    const delim = parts[i];
+    const body = parts[i + 1] || '';
+    const matched = body.split(subSplitRe).some((raw) => {
+      const trimmed = raw.trim();
+      if (!trimmed) return false;
+      if (viApprovalRe.test(trimmed)) return true;
+      const sub = trimmed.replace(leadConnectorRe, '');
       if (!sub) return false;
-      const acquired = sub.replace(enAcquireRe, '');
+      const acquired = sub.replace(enAcquireRe, '').replace(enGerundAcquireRe, '');
       return (
         enActiveRe.test(sub) ||
         enPossNounRe.test(acquired) ||
         enBareNounRe.test(acquired) ||
         enPassiveRe.test(sub) ||
-        viApprovalRe.test(sub)
+        viApprovalRe.test(sub) ||
+        (delim === 'unless' && enObjectionRe.test(sub))
       );
-    }));
+    });
+    if (matched) return true;
+  }
+  return false;
 }
 
 export function requestDecision(text) {

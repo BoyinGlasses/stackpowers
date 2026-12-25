@@ -2,30 +2,68 @@ import path from 'node:path';
 import { makeRelResolver } from './worktree-ctx.mjs';
 import { formatHookVerdict } from './formatters.mjs';
 
-export function isMcpToolName(toolName) {
-  return /^mcp_+/i.test(String(toolName || '').trim());
+export function normalizeMcpToolName(toolName) {
+  return String(toolName || '')
+    .trim()
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+    .replace(/-/g, '_')
+    .toLowerCase();
 }
 
-export function isMcpMergeToolName(toolName) {
-  const name = String(toolName || '').trim();
-  return isMcpToolName(name) && /(?:^|_)(?:merge_pull_request|merge_mr|merge_pr|merge_branch|enable_auto_merge|auto_merge)$/i.test(name);
+const OPENCODE_BUILTIN_TOOLS = new Set([
+  'bash', 'shell', 'read', 'write', 'edit', 'patch', 'apply_patch',
+  'list', 'glob', 'grep', 'webfetch', 'web_fetch', 'websearch', 'web_search',
+  'todowrite', 'todoread', 'todo_write', 'todo_read',
+  'task', 'skill', 'question', 'batch', 'lsp',
+]);
+
+export function isMcpToolName(toolName, host = '') {
+  const raw = String(toolName || '').trim();
+  if (!raw) return false;
+  if (/^mcp_+/i.test(raw)) return true;
+  if (String(host || '').trim().toLowerCase() === 'opencode') {
+    const norm = normalizeMcpToolName(raw);
+    if (OPENCODE_BUILTIN_TOOLS.has(norm) || OPENCODE_BUILTIN_TOOLS.has(raw.toLowerCase())) {
+      return false;
+    }
+    return raw.includes('_') && /^[a-z0-9][a-z0-9.-]*_[a-z0-9._-]+$/i.test(raw);
+  }
+  return false;
 }
 
-export function isMcpFileWriteToolName(toolName) {
-  const name = String(toolName || '').trim();
-  return isMcpToolName(name) && /(?:^|_)(?:write_file|edit_file|apply_edits|create_or_update_file|delete_file|move_file|rename_file|patch|push_files|create_file|update_file|replace)$/i.test(name);
+export function isMcpMergeToolName(toolName, host = '') {
+  const norm = normalizeMcpToolName(toolName);
+  return isMcpToolName(toolName, host) && /(?:^|_)(?:merge_pull_request|merge_mr|merge_pr|merge_branch|enable_auto_merge|auto_merge)$/i.test(norm);
+}
+
+export function isMcpFileWriteToolName(toolName, host = '') {
+  const norm = normalizeMcpToolName(toolName);
+  return (
+    isMcpToolName(toolName, host) &&
+    /(?:^|_)(?:write_file|edit_file|apply_edits|create_or_update_file|delete_file|move_file|rename_file|patch|push_files|create_file|update_file|replace|sp_verify_run|sp_checkpoint_save|sp_init)$/i.test(
+      norm,
+    )
+  );
+}
+
+export function isOptionalPathMcpWriteToolName(toolName, host = '') {
+  const norm = normalizeMcpToolName(toolName);
+  return isMcpToolName(toolName, host) && /(?:^|_)(?:sp_verify_run|sp_checkpoint_save|sp_init)$/i.test(norm);
 }
 
 const MCP_MUTATING_VERB_RE =
   /(?:^|_)(?:create|update|delete|remove|write|edit|patch|put|post|send|close|reopen|assign|label|comment|approve|reject|dismiss|push|commit|release|deploy|publish|exec|run|shell|eval|spawn|kill|trigger|cancel|rerun|dispatch|reset|revert|apply|save|init|revise)(?:_|$)/i;
 const MCP_READ_ONLY_NAME_RE =
-  /(?:^|_)(?:read|get|list|search|grep|glob|outline|slice|batch_search|read_slices|quick_outline|find|inspect|cat|stat|view|show|fetch|query|directory_tree|sp_doctor|sp_contract_status|sp_scope_review|sp_gate_evaluate|codex_consult)(?:_|$)/i;
+  /(?:^|_)(?:read|get|list|search|grep|glob|outline|slice|batch_search|read_slices|quick_outline|find|inspect|cat|stat|view|show|fetch|query|directory_tree|sp_doctor|sp_contract_status|sp_scope_review|sp_gate_evaluate|sp_ketchup|sp_checkpoint_reconcile|codex_consult)(?:_|$)/i;
 
-export function isMcpReadOnlyToolName(toolName) {
-  const name = String(toolName || '').trim();
-  if (!isMcpToolName(name) || isMcpMergeToolName(name) || isMcpFileWriteToolName(name)) return false;
-  if (MCP_MUTATING_VERB_RE.test(name)) return false;
-  return MCP_READ_ONLY_NAME_RE.test(name);
+export function isMcpReadOnlyToolName(toolName, host = '') {
+  const norm = normalizeMcpToolName(toolName);
+  if (!isMcpToolName(toolName, host) || isMcpMergeToolName(toolName, host) || isMcpFileWriteToolName(toolName, host)) {
+    return false;
+  }
+  if (MCP_MUTATING_VERB_RE.test(norm)) return false;
+  return MCP_READ_ONLY_NAME_RE.test(norm);
 }
 
 export function isFileWriteToolName(toolName) {
@@ -37,25 +75,35 @@ export function isFileWriteToolName(toolName) {
   );
 }
 
-export const WRITE_PATH_KEYS = ['file_path', 'filePath', 'path', 'Path', 'TargetFile', 'target_file', 'notebook_path', 'notebookPath'];
+export const WRITE_PATH_KEYS = [
+  'file_path', 'filePath', 'path', 'Path', 'TargetFile', 'target_file',
+  'notebook_path', 'notebookPath', 'out_path', 'outPath', 'md_out_path', 'mdOutPath',
+];
 // move/rename/delete tools name both ends; every end must be scope-checked.
 // Edit tools reuse names like Target for replacement text, so scope these keys.
 export const MOVE_PATH_KEYS = ['source', 'Source', 'old_path', 'oldPath', 'destination', 'Destination', 'new_path', 'newPath', 'target'];
 
 export function extractTargetWritePaths(args, baseDir, toolName = '') {
   const paths = [];
-  const keys = /(?:^|_)(?:move_file|rename_file|delete_file|remove_file)$/i.test(toolName)
+  const normTool = normalizeMcpToolName(toolName);
+  const effectiveBase =
+    /(?:^|_)(?:sp_verify_run|sp_checkpoint_save|sp_init)$/i.test(normTool) &&
+    typeof args?.repo_dir === 'string' &&
+    args.repo_dir.trim()
+      ? path.resolve(baseDir, args.repo_dir.trim())
+      : baseDir;
+  const keys = /(?:^|_)(?:move_file|rename_file|delete_file|remove_file)$/i.test(normTool)
     ? [...WRITE_PATH_KEYS, ...MOVE_PATH_KEYS]
     : WRITE_PATH_KEYS;
   for (const key of keys) {
     if (typeof args?.[key] === 'string' && args[key].trim()) {
-      paths.push(path.resolve(baseDir, args[key].trim()));
+      paths.push(path.resolve(effectiveBase, args[key].trim()));
     }
   }
   if (Array.isArray(args?.edits)) {
     for (const item of args.edits) {
       if (typeof item?.path === 'string' && item.path.trim()) {
-        paths.push(path.resolve(baseDir, item.path.trim()));
+        paths.push(path.resolve(effectiveBase, item.path.trim()));
       }
     }
   }
@@ -63,7 +111,7 @@ export function extractTargetWritePaths(args, baseDir, toolName = '') {
     for (const item of args.files) {
       const raw = typeof item === 'string' ? item : (item?.path ?? item?.file_path ?? item?.filePath);
       if (typeof raw === 'string' && raw.trim()) {
-        paths.push(path.resolve(baseDir, raw.trim()));
+        paths.push(path.resolve(effectiveBase, raw.trim()));
       }
     }
   }
@@ -75,7 +123,7 @@ export const DEFAULT_SENSITIVE_BASENAME_RE = /^(?:\.env(?:\..+)?|.*\.pem|.*\.key
 export const DEFAULT_SENSITIVE_DIR_RE = /(?:^|\/)(?:\.ssh|\.aws)(?:\/|$)/i;
 
 const READ_TOOL_EXACT_RE =
-  /^(?:Read|read_file|view_file|Grep|Glob|grep_search|find_by_name|list_dir|view_file_outline|view_code_item|LS)$/i;
+  /^(?:Read|read_file|view_file|Grep|Glob|grep_search|find_by_name|list_dir|list|view_file_outline|view_code_item|LS)$/i;
 const MCP_READ_VERB_RE =
   /(?:^|_)(?:read|get|list|search|grep|glob|outline|slice|batch_search|read_slices|quick_outline|find|inspect|cat|stat|view|directory_tree)(?:_|$)/i;
 const READ_FLAT_KEYS = [
@@ -86,6 +134,85 @@ const SENSITIVE_HINT_RE =
   /(?:^|[\\/*])(?:\.env(?:[.*?_a-z0-9-]|$)|\.ssh(?:[\\/]|$)|\.aws(?:[\\/]|$)|id_(?:rsa|ed25519|ecdsa|dsa)[^\\/]*$|\.npmrc$|\.netrc$)|\.(?:pem|key|p12|pfx)(?:$|[\\/])/i;
 const WILDCARD_ENV_BASENAME_RE = /^(?:\*+\.env[*?]*|\.env[*?]+)$/i;
 const SEARCH_GLOB_TOOL_RE = /^(?:Glob|Grep|find_by_name|grep_search)$/i;
+const GLOB_PATTERN_TOOL_RE = /^(?:Glob|find_by_name)$/i;
+const SENSITIVE_GLOB_PROBES = [
+  '.env',
+  '.env.local',
+  '.env.production',
+  'secret.pem',
+  'secret.key',
+  'secret.p12',
+  'secret.pfx',
+  'id_rsa',
+  'id_ed25519',
+  'id_ecdsa',
+  'id_dsa',
+  '.npmrc',
+  '.netrc',
+  '.ssh',
+  '.aws',
+];
+
+function globSegmentToRegex(seg) {
+  let re = '^';
+  for (let i = 0; i < seg.length; i++) {
+    const ch = seg[i];
+    if (ch === '*') {
+      re += '[^/]*';
+    } else if (ch === '?') {
+      re += '[^/]';
+    } else if (ch === '{') {
+      const end = seg.indexOf('}', i + 1);
+      if (end > i + 1 && !seg.slice(i + 1, end).includes('{')) {
+        const alts = seg
+          .slice(i + 1, end)
+          .split(',')
+          .map((part) => part.replace(/[.+^$|()\\[\]]/g, '\\$&').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]'));
+        re += `(?:${alts.join('|')})`;
+        i = end;
+      } else {
+        re += '\\{';
+      }
+    } else if (ch === '[') {
+      const end = seg.indexOf(']', i + 1);
+      if (end > i + 1) {
+        let body = seg.slice(i + 1, end);
+        if (body.startsWith('!')) body = `^${body.slice(1)}`;
+        re += `[${body.replace(/\\/g, '\\\\')}]`;
+        i = end;
+      } else {
+        re += '\\[';
+      }
+    } else if (/[.+^$|()\\]/.test(ch)) {
+      re += `\\${ch}`;
+    } else {
+      re += ch;
+    }
+  }
+  re += '$';
+  try {
+    return new RegExp(re, 'i');
+  } catch {
+    return null;
+  }
+}
+
+function matchSensitiveProbeForGlobSegment(seg) {
+  if (!seg || seg === '*' || seg === '**' || seg === '*.*') return null;
+  if (!/[*?[{]/.test(seg)) return null;
+  const re = globSegmentToRegex(seg);
+  if (!re) return null;
+  for (const probe of SENSITIVE_GLOB_PROBES) {
+    if (re.test(probe)) return probe;
+  }
+  return null;
+}
+
+function stripGlobDirWildcards(dir) {
+  if (!dir) return '';
+  const parts = dir.split('/').filter((part) => part && part !== '**' && part !== '*');
+  return parts.join('/');
+}
 
 function normalizeFileUri(raw) {
   const s = String(raw || '').trim();
@@ -111,19 +238,42 @@ function stripLineRangeSuffix(raw) {
 function normalizeGlobOrPatternCandidate(raw) {
   const s = String(raw || '').trim().replace(/\\/g, '/');
   if (!s) return null;
-  const base = s.split('/').pop() || '';
+  const segments = s.split('/');
+  const base = segments[segments.length - 1] || '';
+  const rawDir = segments.length > 1 ? segments.slice(0, -1).join('/') : '';
+  const cleanDir = stripGlobDirWildcards(rawDir);
+
   if (WILDCARD_ENV_BASENAME_RE.test(base)) {
-    const dir = s.includes('/') ? s.slice(0, s.lastIndexOf('/')) : '';
-    return dir ? `${dir}/.env` : '.env';
+    return cleanDir ? `${cleanDir}/.env` : '.env';
+  }
+  // Check intermediate directory segments for sensitive dirs or globs targeting them.
+  for (let i = 0; i < segments.length - 1; i++) {
+    const seg = segments[i];
+    if (!seg) continue;
+    const lower = seg.toLowerCase();
+    if (lower === '.ssh' || lower === '.aws') {
+      const prefix = stripGlobDirWildcards(segments.slice(0, i).join('/'));
+      return prefix ? `${prefix}/${lower}` : lower;
+    }
+    const segProbe = matchSensitiveProbeForGlobSegment(seg);
+    if (segProbe === '.ssh' || segProbe === '.aws') {
+      const prefix = stripGlobDirWildcards(segments.slice(0, i).join('/'));
+      return prefix ? `${prefix}/${segProbe}` : segProbe;
+    }
+  }
+  const baseProbe = matchSensitiveProbeForGlobSegment(base);
+  if (baseProbe) {
+    return cleanDir ? `${cleanDir}/${baseProbe}` : baseProbe;
   }
   return s;
 }
 
-export function isFileReadToolName(toolName) {
+export function isFileReadToolName(toolName, host = '') {
   const name = String(toolName || '').trim();
   if (!name) return false;
   if (READ_TOOL_EXACT_RE.test(name)) return true;
-  if (/^mcp_+/i.test(name) && MCP_READ_VERB_RE.test(name)) return true;
+  const norm = normalizeMcpToolName(name);
+  if (isMcpToolName(name, host) && MCP_READ_VERB_RE.test(norm)) return true;
   return false;
 }
 
@@ -183,15 +333,27 @@ export function extractTargetReadPaths(args, entryCwd, toolName = '') {
     for (const q of args.queries) {
       if (!q || typeof q !== 'object') continue;
       pushStr(q.path ?? q.file_path ?? q.filePath);
-      pushGlob(q.glob);
-      pushPatternIfSensitive(q.pattern, q.type === 'glob');
+      pushGlob(q.glob ?? q.Glob);
+      pushGlob(q.include ?? q.Include);
+      if (Array.isArray(q.includes ?? q.Includes)) {
+        for (const inc of q.includes ?? q.Includes) pushGlob(inc);
+      }
+      pushPatternIfSensitive(q.pattern ?? q.Pattern, q.type === 'glob');
     }
   }
-  const isSearchGlobTool = !toolName || SEARCH_GLOB_TOOL_RE.test(String(toolName || '').trim());
+  const trimmedTool = String(toolName || '').trim();
+  const isSearchGlobTool = !trimmedTool || SEARCH_GLOB_TOOL_RE.test(trimmedTool);
   if (isSearchGlobTool) {
     pushGlob(args.glob ?? args.Glob);
     pushGlob(args.include ?? args.Include);
-    pushPatternIfSensitive(args.pattern ?? args.Pattern, false);
+    if (Array.isArray(args.includes ?? args.Includes)) {
+      for (const inc of args.includes ?? args.Includes) pushGlob(inc);
+    }
+    if (GLOB_PATTERN_TOOL_RE.test(trimmedTool)) {
+      pushGlob(args.pattern ?? args.Pattern);
+    } else {
+      pushPatternIfSensitive(args.pattern ?? args.Pattern, false);
+    }
   }
   return [...new Set(raw.filter(Boolean).map((p) => resolveReadTargetPath(entryCwd, p)))];
 }
