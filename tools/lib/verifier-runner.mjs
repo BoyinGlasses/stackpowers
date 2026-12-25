@@ -122,6 +122,7 @@ const RAW_SHELL_RE = /^(?:cmd|cmd\.exe|sh|bash|zsh|pwsh|pwsh\.exe|powershell|pow
 const INLINE_EVAL_FLAG_RE = /^(?:-e|--eval|-p|--print|-c|-command|-encodedcommand|-enc)(?:=|$)/i;
 const NPM_TEST_SCRIPT_RE = /^test(?:[:._-][A-Za-z0-9._-]*)?$/i;
 const URI_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]+:/;
+const POLYGLOT_URI_SCHEME_RE = /^(?:(?:data|file|https?|ftp|javascript|node):|[a-zA-Z][a-zA-Z0-9+.-]+:\/\/)/i;
 const SCRIPT_DRIVER_RUNTIMES = { node: 'node', python: 'python', python3: 'python', py: 'python', sh: 'sh', pwsh: 'pwsh' };
 const ALLOWED_DRIVER_PRE_FLAGS = {
   node: NODE_BOOLEAN_FLAGS,
@@ -244,13 +245,15 @@ export function resolveContractDriverOptions(raw) {
   if (path.isAbsolute(trimmed)) return { driverPath: trimmed };
 
   const tokens = trimmed.split(/\s+/);
-  if (tokens.some((tok) => URI_SCHEME_RE.test(tok))) {
-    return { error: `verification.driver must reference a local script, not a URI: ${trimmed}` };
-  }
-
   const parsed = parseSafeCommandForm(tokens);
   if (parsed?.kind === 'polyglot') {
+    if (tokens.some((tok) => POLYGLOT_URI_SCHEME_RE.test(tok))) {
+      return { error: `verification.driver must reference a local target, not a URI: ${trimmed}` };
+    }
     return { verifySpec: { command: parsed.command, args: parsed.args } };
+  }
+  if (tokens.some((tok) => URI_SCHEME_RE.test(tok))) {
+    return { error: `verification.driver must reference a local script, not a URI: ${trimmed}` };
   }
   if (parsed?.kind === 'node-script') {
     if (parsed.preArgs.length > 0) {
