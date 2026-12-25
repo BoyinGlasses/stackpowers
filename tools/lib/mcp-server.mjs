@@ -344,6 +344,85 @@ function isPathInsideDir(targetPath, baseDir) {
   return Boolean(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
+const DEFAULT_SENSITIVE_EXAMPLE_RE = /^\.env\.(?:example|sample|template)$/i;
+const DEFAULT_SENSITIVE_BASENAME_RE = /^(?:\.env(?:\..+)?|.*\.pem|.*\.key|.*\.p12|.*\.pfx|id_(?:rsa|ed25519|ecdsa|dsa).*|\.npmrc|\.netrc)$/i;
+const DEFAULT_SENSITIVE_DIR_RE = /(?:^|\/)(?:\.ssh|\.aws)(?:\/|$)/i;
+
+function isDefaultSensitiveTarget(targetPath) {
+  const norm = String(targetPath || '').replace(/\\/g, '/');
+  if (!norm) return false;
+  if (DEFAULT_SENSITIVE_DIR_RE.test(norm)) return true;
+  const base = norm.split('/').pop() || '';
+  if (DEFAULT_SENSITIVE_EXAMPLE_RE.test(base)) return false;
+  return DEFAULT_SENSITIVE_BASENAME_RE.test(base);
+}
+
+function isProtectedContractTarget(targetPath) {
+  const norm = String(targetPath || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  if (!norm) return false;
+  return (
+    norm === '.stackpowers' ||
+    norm.endsWith('/.stackpowers') ||
+    norm === '.stackpowers/contract.json' ||
+    norm.endsWith('/.stackpowers/contract.json')
+  );
+}
+
+function confineMcpOutputPath(rawPath, repoDir, toolName, label, { dryRun = false } = {}) {
+  const resolved = resolveInRepo(repoDir, rawPath);
+  const canonical = canonicalizePath(resolved);
+  for (const candidate of [resolved, canonical]) {
+    if (isProtectedContractTarget(candidate) || isDefaultSensitiveTarget(candidate)) {
+      return {
+        error: {
+          payload: {
+            ok: false,
+            verdict: 'BLOCKED',
+            code: 'E33',
+            tool: toolName,
+            error: `E33: ${label} cannot target .stackpowers/contract.json, .stackpowers directory, or sensitive path: ${rawPath}`,
+          },
+          isError: true,
+        },
+      };
+    }
+  }
+  if (!isPathInsideDir(resolved, repoDir)) {
+    return {
+      error: {
+        payload: {
+          ok: false,
+          verdict: 'BLOCKED',
+          code: 'E15',
+          tool: toolName,
+          error: `E15: ${label} must remain inside repository directory (${repoDir}): ${rawPath}`,
+        },
+        isError: true,
+      },
+    };
+  }
+  if (!dryRun) {
+    const outDenied = readOnlyDenial(path.dirname(resolved), toolName);
+    if (outDenied) return { error: outDenied };
+  }
+  const spDir = path.join(repoDir, '.stackpowers');
+  if (!isPathInsideDir(resolved, spDir)) {
+    return {
+      error: {
+        payload: {
+          ok: false,
+          verdict: 'BLOCKED',
+          code: 'E33',
+          tool: toolName,
+          error: `E33: ${label} must resolve inside ${spDir}: ${rawPath}`,
+        },
+        isError: true,
+      },
+    };
+  }
+  return { path: resolved };
+}
+
 function loadJsonStrict(filePath, label) {
   const st = fs.lstatSync(filePath, { throwIfNoEntry: false });
   if (!st) return { ok: false, error: `${label} not found: ${filePath}` };
@@ -436,21 +515,9 @@ const TOOL_HANDLERS = {
     if (denied) return denied;
     let resolvedOutPath = null;
     if (args.out_path) {
-      resolvedOutPath = resolveInRepo(repo.repoDir, args.out_path);
-      if (!isPathInsideDir(resolvedOutPath, repo.repoDir)) {
-        return {
-          payload: {
-            ok: false,
-            verdict: 'BLOCKED',
-            code: 'E15',
-            tool: 'sp_verify_run',
-            error: `E15: out_path must remain inside repository directory (${repo.repoDir}): ${args.out_path}`,
-          },
-          isError: true,
-        };
-      }
-      const outDenied = readOnlyDenial(path.dirname(resolvedOutPath), 'sp_verify_run');
-      if (outDenied) return outDenied;
+      const confined = confineMcpOutputPath(args.out_path, repo.repoDir, 'sp_verify_run', 'out_path');
+      if (confined.error) return confined.error;
+      resolvedOutPath = confined.path;
     }
     let contract = null;
     const defaultContract = defaultContractPath(repo.repoDir);
@@ -618,17 +685,11 @@ const TOOL_HANDLERS = {
     }
     let resolvedFile = null;
     if (args.file_path) {
-      resolvedFile = resolveInRepo(repo.repoDir, args.file_path);
-      if (!isPathInsideDir(resolvedFile, repo.repoDir)) {
-        return {
-          payload: { ok: false, verdict: 'BLOCKED', code: 'E15', tool: 'sp_checkpoint_save', error: `E15: file_path must remain inside repository directory (${repo.repoDir}): ${args.file_path}` },
-          isError: true,
-        };
-      }
-      if (!args.dry_run) {
-        const outDenied = readOnlyDenial(path.dirname(resolvedFile), 'sp_checkpoint_save');
-        if (outDenied) return outDenied;
-      }
+      const confined = confineMcpOutputPath(args.file_path, repo.repoDir, 'sp_checkpoint_save', 'file_path', {
+        dryRun: Boolean(args.dry_run),
+      });
+      if (confined.error) return confined.error;
+      resolvedFile = confined.path;
     }
     let contract = null;
     const defaultContract = defaultContractPath(repo.repoDir);
