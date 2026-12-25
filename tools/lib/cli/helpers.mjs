@@ -37,6 +37,7 @@ const BOOLEAN_FLAGS = new Set([
   'detect',
   'check',
   'save-readonly',
+  'tree-equivalence',
   'archive',
 ]);
 
@@ -339,7 +340,7 @@ export function usageText() {
     '  mcp [--repo <dir>] [--list-tools] [--json]',
     '  validate [--root <dir>] [--strict] [--json]',
     '  route-preflight --prompt <text> [--repo <dir>] [--root <dir>] [--host <name>] [--json]',
-    '  contract init --prompt <text> [--repo <dir>] [--id <id>] [--owner <name>] [--host <name>] [--out <path>] [--route <route>] [--endpoint <ep>] [--allow-paths <csv>] [--denied-paths <csv>] [--driver <cmd>] [--rigor <level>] [--save-readonly] [--dry-run] [--json]',
+    '  contract init --prompt <text> [--repo <dir>] [--id <id>] [--owner <name>] [--host <name>] [--out <path>] [--route <route>] [--endpoint <ep>] [--allow-paths <csv>] [--denied-paths <csv>] [--driver <cmd>] [--rigor <level>] [--save-readonly] [--tree-equivalence] [--dry-run] [--json]',
     '  contract revise --approved-by <actor> [--repo <dir>] [--contract <path>] [--goal <text>] [--endpoint <ep>] [--allow-write <bool>] [--allow-merge <bool>] [--allow-deploy <bool>] [--allowed-paths <csv>] [--denied-paths <csv>] [--reason <text>] [--dry-run] [--json]',
     '  contract close [--repo <dir>] [--contract <path>] [--receipt <path>] [--reason <text>] [--archive] [--force] [--dry-run] [--json]',
     '  evidence create --contract-id <id> --verifier-id <id> --scenario <name> --command <cmd> --exit-status <n> --expected <text> --observed <text> --verdict <PASS|FAIL|INCONCLUSIVE|BLOCKED> --actor <name> [--contract <path>] [--contract-revision <n>] [--artifact-kind <kind>] [--artifact-identity <id>] [--verifier-revision <rev>] [--verifier-path <p>] [--properties <csv>] [--environment <text>] [--artifacts <csv>] [--repo <dir>] [--base-dir <dir>] [--out <path>] [--dry-run] [--json]',
