@@ -9,6 +9,7 @@ import { closeContract, inferAllowedPaths, initContract } from '../tools/lib/con
 import { createReceipt } from '../tools/lib/evidence.mjs';
 import { routePreflight } from '../tools/lib/trigger-lint.mjs';
 import { evaluateGateHook } from '../hooks/gate-hook.mjs';
+import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SP_BIN = path.join(REPO_ROOT, 'bin', 'sp.mjs');
@@ -21,13 +22,13 @@ function makeTempDir(t, prefix = 'sp-v100-w2-cdx-') {
 
 function makeGitRepo(t) {
   const dir = makeTempDir(t, 'sp-v100-w2-git-');
-  execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'pipe' });
-  execFileSync('git', ['config', 'user.name', 'Tester'], { cwd: dir, stdio: 'pipe' });
-  execFileSync('git', ['config', 'user.email', 'tester@example.com'], { cwd: dir, stdio: 'pipe' });
-  execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: dir, stdio: 'pipe' });
-  fs.writeFileSync(path.join(dir, 'server.mjs'), 'export const ok = true;\n', 'utf8');
-  execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'pipe' });
-  execFileSync('git', ['commit', '-m', 'init'], { cwd: dir, stdio: 'pipe' });
+  cloneCachedGitRepo(dir, {
+    commitSeed: true,
+    commitMessage: 'init',
+    userName: 'Tester',
+    userEmail: 'tester@example.com',
+    files: { 'server.mjs': 'export const ok = true;\n' },
+  });
   return dir;
 }
 

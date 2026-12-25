@@ -36,6 +36,15 @@ Testing the helper directly shows the CLI builds CSV inline at `csv-export.mjs:1
 - `discard-false-premise-and-replan`: discard dependent edits and replan around CLI wiring.
 - A `PASS` `premise_test` clears only that lock without granting retries or bypassing a failing receipt.
 
+## Anti-Rationalization
+| Rationalization | Reality | Mechanical Counter |
+|---|---|---|
+| "Quick retry will pass" | Hides deterministic race or flake | Reproduce failing command + exit code (`E06`) |
+| "Patch symptom with guard" | Leaves corrupt state upstream (`E04`) | Trace caller to `file:line` root cause |
+| "Try one more tweak" | Same-premise looping wastes budget (`E03`) | `sp gate evaluate` locks after 2 fails |
+| "Unit test green = fixed" | Unit test may bypass failing path | Re-run original repro command on `HEAD` |
+| "Fix nearby bug too" | Expands blast radius silently (`E25`) | Log extra to `.stackpowers/deferred-work.md` |
+
 ## Exit & References
 - Root cause confirmed, repro + regression tests pass on `HEAD` (`E07`), fresh receipt ([evidence-receipt.schema.json](../schemas/evidence-receipt.schema.json)).
 - [design-verification](../skills/design-verification/SKILL.md), [review-work](../skills/review-work/SKILL.md)

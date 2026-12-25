@@ -32,6 +32,16 @@ Deliver requested features (`add`, `build`, `implement`, `create`) as context-si
    [deslop.md](deslop.md) (plus [blast-radius.md](blast-radius.md) / [security.md](../lenses/security.md) on API/auth, `E20`),
    and run `sp gate evaluate` (`E07`).
 
+## Socratic Framing: Fast-Exit vs Deep-Probe
+Ask one question per turn only when an answer changes the contract (`E18`). Stop immediately on Fast-Exit.
+
+| Mode | Trigger Condition | Action |
+|---|---|---|
+| **Fast-Exit** | Clear goal, bounded `allowed_paths`, reversible change, obvious oracle | State bounded assumption in 1 line, lock contract, proceed to proof/code |
+| **Deep-Probe** | Missing SLA/metric, auth/billing/data-loss blast radius, One-Way Door (`E13`), or contradictory constraints | Ask 1 discriminating question with concrete default + trade-off; halt writes until resolved |
+
+Probe order: (1) observable outcome & non-goal, (2) failure invariant / unauthorized case, (3) endpoint (`plan` vs `implement-and-verify` vs `merge-ready`).
+
 ## Exit & References
 - Real-product proof passes at `HEAD` (`E06`, `E07`), zero `Extra` scope (`E02`); defer extras to
   [deferred-work.md](../templates/deferred-work.md) (`E25`, `E29`). Stop at `contract.endpoint` (`E13`).

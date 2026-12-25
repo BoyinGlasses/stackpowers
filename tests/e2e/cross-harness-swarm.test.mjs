@@ -20,6 +20,7 @@ import {
 } from '../../tools/lib/swarm-runner.mjs';
 import { evaluateGateHook, findContractRepoRoot } from '../../hooks/gate-hook.mjs';
 import { holdGraph } from '../../tools/lib/task-graph.mjs';
+import { cloneCachedGitRepo } from '../_git-fixture-cache.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -35,35 +36,31 @@ function setupSwarmRepo({ endpoint = 'merged', allowMerge = true } = {}) {
   const repo = path.join(baseTmp, 'repo');
   const wtRoot = path.join(baseTmp, 'worktrees');
   const userProfile = path.join(baseTmp, 'user-profiles.json');
-  fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
-  fs.mkdirSync(path.join(repo, 'test'), { recursive: true });
+  cloneCachedGitRepo(repo, {
+    commitSeed: true,
+    commitMessage: 'init',
+    userName: 'dev',
+    userEmail: 'dev@local',
+    files: {
+      'package.json': JSON.stringify({ name: 'swarm-fixture', type: 'module' }, null, 2),
+      'src/a.mjs': 'export const a = 0;\n',
+      'src/b.mjs': 'export const b = 0;\n',
+      'src/c.mjs': 'export const c = 0;\n',
+      'test/check.mjs': [
+        "import assert from 'node:assert/strict';",
+        "import { a } from '../src/a.mjs';",
+        "import { b } from '../src/b.mjs';",
+        "import { c } from '../src/c.mjs';",
+        'const target = process.argv[2];',
+        "if (target === 'a') assert.equal(a, 1);",
+        "if (target === 'b') assert.equal(b, 2);",
+        "if (target === 'c') assert.equal(c, 3);",
+        "console.log(JSON.stringify({ verdict: 'PASS' }));",
+        '',
+      ].join('\n'),
+    },
+  });
   fs.mkdirSync(path.join(repo, '.stackpowers'), { recursive: true });
-
-  git(repo, ['init', '-q', '-b', 'main']);
-  git(repo, ['config', 'user.email', 'dev@local']);
-  git(repo, ['config', 'user.name', 'dev']);
-
-  fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: 'swarm-fixture', type: 'module' }, null, 2));
-  fs.writeFileSync(path.join(repo, 'src', 'a.mjs'), 'export const a = 0;\n');
-  fs.writeFileSync(path.join(repo, 'src', 'b.mjs'), 'export const b = 0;\n');
-  fs.writeFileSync(path.join(repo, 'src', 'c.mjs'), 'export const c = 0;\n');
-  fs.writeFileSync(
-    path.join(repo, 'test', 'check.mjs'),
-    [
-      "import assert from 'node:assert/strict';",
-      "import { a } from '../src/a.mjs';",
-      "import { b } from '../src/b.mjs';",
-      "import { c } from '../src/c.mjs';",
-      'const target = process.argv[2];',
-      "if (target === 'a') assert.equal(a, 1);",
-      "if (target === 'b') assert.equal(b, 2);",
-      "if (target === 'c') assert.equal(c, 3);",
-      "console.log(JSON.stringify({ verdict: 'PASS' }));",
-      '',
-    ].join('\n'),
-  );
-  git(repo, ['add', '.']);
-  git(repo, ['commit', '-q', '-m', 'init']);
 
   // Control-plane untracked files in main repo
   const contract = {

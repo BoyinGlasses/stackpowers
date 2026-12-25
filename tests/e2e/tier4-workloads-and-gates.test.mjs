@@ -46,7 +46,7 @@ function gitCommitAll(dir, message) {
   return gitHeadSha(dir);
 }
 
-describe('Tier 4 — Realistic Multi-Feature Workloads & Release Gates (E01–E32, Gates 1–10)', () => {
+describe('Tier 4 — Realistic Multi-Feature Workloads & Release Gates (E01–E32, Gates 1–10)', { concurrency: 3 }, () => {
   it('T4-01 M0–M2 Alpha Vertical Slice: CSV Search & Export controls and context-sensitive routing (E01, E02, E06, E28)', (t) => {
     // E01: Trivial edit stays at direct rigor
     const trivial = runSp(['route-preflight', '--prompt', 'Fix typo in README line 3', '--json']);

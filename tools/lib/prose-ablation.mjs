@@ -4,12 +4,32 @@ import path from 'node:path';
 
 const KNOWLEDGE_DIRS = ['rules', 'skills', 'playbooks', 'principles', 'lenses', 'roles', 'integrations'];
 
-const ABLATION_THRESHOLDS = {
+const ALWAYS_LOADED_THRESHOLDS = {
   max_lines: 75,
   max_estimated_tokens: 1200,
   max_bytes: 4800,
   max_line_length: 300,
 };
+
+const ON_DEMAND_THRESHOLDS = {
+  max_lines: 160,
+  max_estimated_tokens: 2600,
+  max_bytes: 10400,
+  max_line_length: 300,
+};
+
+export const PROSE_TIER_THRESHOLDS = {
+  always_loaded: ALWAYS_LOADED_THRESHOLDS,
+  on_demand: ON_DEMAND_THRESHOLDS,
+};
+
+export function classifyProseTier(relPath) {
+  const posix = String(relPath || '').replace(/\\/g, '/');
+  if (posix.startsWith('rules/') || /^skills\/[^/]+\/SKILL\.md$/i.test(posix)) {
+    return 'always_loaded';
+  }
+  return 'on_demand';
+}
 
 function measureMarkdownFile(filePath) {
   const content = fs.readFileSync(filePath, 'utf8');
@@ -96,20 +116,23 @@ export function runProseAblation({ rootDir = process.cwd(), outPath = null, dryR
         overlappingEnforcers.push({ rule: pat.id, t0_enforcer: pat.enforcer });
       }
     }
+    const tier = classifyProseTier(rel);
+    const tierLimits = PROSE_TIER_THRESHOLDS[tier];
     const reasons = [];
-    if (file.lines > ABLATION_THRESHOLDS.max_lines) reasons.push(`lines>${ABLATION_THRESHOLDS.max_lines}`);
-    if (estimatedTokens > ABLATION_THRESHOLDS.max_estimated_tokens) {
-      reasons.push(`estimated_tokens>${ABLATION_THRESHOLDS.max_estimated_tokens}`);
+    if (file.lines > tierLimits.max_lines) reasons.push(`lines>${tierLimits.max_lines}`);
+    if (estimatedTokens > tierLimits.max_estimated_tokens) {
+      reasons.push(`estimated_tokens>${tierLimits.max_estimated_tokens}`);
     }
-    if (file.bytes > ABLATION_THRESHOLDS.max_bytes) reasons.push(`bytes>${ABLATION_THRESHOLDS.max_bytes}`);
-    if (file.maxLineLength > ABLATION_THRESHOLDS.max_line_length) {
-      reasons.push(`max_line_length>${ABLATION_THRESHOLDS.max_line_length}`);
+    if (file.bytes > tierLimits.max_bytes) reasons.push(`bytes>${tierLimits.max_bytes}`);
+    if (file.maxLineLength > tierLimits.max_line_length) {
+      reasons.push(`max_line_length>${tierLimits.max_line_length}`);
     }
     if (overlappingEnforcers.length >= 3) reasons.push('t0_overlaps>=3');
 
     if (reasons.length > 0) {
       ablationCandidates.push({
         file: rel,
+        tier,
         lines: file.lines,
         bytes: file.bytes,
         estimated_tokens: estimatedTokens,
@@ -117,12 +140,12 @@ export function runProseAblation({ rootDir = process.cwd(), outPath = null, dryR
         reasons,
         t0_overlaps: overlappingEnforcers,
         recommendation:
-          file.maxLineLength > ABLATION_THRESHOLDS.max_line_length
-            ? 'Unpack dense >300-char lines and trim redundant prose; delegate mechanical checks to sp CLI / gate-hook'
-            : file.lines > ABLATION_THRESHOLDS.max_lines ||
-                estimatedTokens > ABLATION_THRESHOLDS.max_estimated_tokens ||
-                file.bytes > ABLATION_THRESHOLDS.max_bytes
-              ? 'Trim prose exceeding line/token/byte budget; delegate mechanical checks to sp CLI / gate-hook'
+          file.maxLineLength > tierLimits.max_line_length
+            ? `Unpack dense >${tierLimits.max_line_length}-char lines and trim redundant prose; delegate mechanical checks to sp CLI / gate-hook`
+            : file.lines > tierLimits.max_lines ||
+                estimatedTokens > tierLimits.max_estimated_tokens ||
+                file.bytes > tierLimits.max_bytes
+              ? `Trim ${tier} prose exceeding line/token/byte budget; delegate mechanical checks to sp CLI / gate-hook`
               : 'Candidate for /no-prose ablation: >=3 rules already mechanically enforced by T0 CLI & hooks',
       });
     }
@@ -172,7 +195,11 @@ export function runProseAblation({ rootDir = process.cwd(), outPath = null, dryR
     root: absRoot,
     scanned_directories: [...KNOWLEDGE_DIRS],
     directories: directoryBreakdown,
-    thresholds: { ...ABLATION_THRESHOLDS },
+    thresholds: { ...ALWAYS_LOADED_THRESHOLDS },
+    tier_thresholds: {
+      always_loaded: { ...ALWAYS_LOADED_THRESHOLDS },
+      on_demand: { ...ON_DEMAND_THRESHOLDS },
+    },
     arms,
     counterbalanced_schedule: [
       ['arm_a_full', 'arm_b_router_plus_t0', 'arm_c_minimal_rule'],

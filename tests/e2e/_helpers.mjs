@@ -4,6 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
+import { cloneCachedGitRepo } from '../_git-fixture-cache.mjs';
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -179,22 +180,18 @@ export function seedGateVerifier(dir, relative = 'verify/run-verify.mjs') {
 
 export function makeTempGitRepo(seedFn, opts = {}) {
   const dir = makeTempDir(opts.prefix || 'sp-e2e-repo-', opts);
-  let init = runCmd('git', ['init', '-b', 'main'], { cwd: dir });
-  if (init.status !== 0) {
-    init = runCmd('git', ['init'], { cwd: dir });
-    assert.equal(init.status, 0, `git init failed: ${init.stderr}`);
-    const sym = runCmd('git', ['symbolic-ref', 'HEAD', 'refs/heads/main'], { cwd: dir });
-    assert.equal(sym.status, 0, `git symbolic-ref failed: ${sym.stderr}`);
-  }
-  assert.equal(runCmd('git', ['config', 'user.name', 'Stackpowers E2E'], { cwd: dir }).status, 0);
-  assert.equal(runCmd('git', ['config', 'user.email', 'e2e@stackpowers.local'], { cwd: dir }).status, 0);
-  assert.equal(runCmd('git', ['config', 'commit.gpgsign', 'false'], { cwd: dir }).status, 0);
+  const useSeededEmpty = typeof seedFn !== 'function' && opts.initialCommit !== false;
+  cloneCachedGitRepo(dir, {
+    userName: 'Stackpowers E2E',
+    userEmail: 'e2e@stackpowers.local',
+    commitSeed: useSeededEmpty,
+  });
 
   if (typeof seedFn === 'function') {
     seedFn(dir);
   }
 
-  if (opts.initialCommit !== false) {
+  if (opts.initialCommit !== false && !useSeededEmpty) {
     const addRes = runCmd('git', ['add', '-A'], { cwd: dir });
     assert.equal(addRes.status, 0, `git add -A failed: ${addRes.stderr}`);
     const commitRes = runCmd('git', ['commit', '--allow-empty', '-m', 'chore: initial fixture'], { cwd: dir });

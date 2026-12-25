@@ -6,6 +6,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { mutateProductContent } from '../tools/lib/fault-probe.mjs';
+import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -35,9 +36,11 @@ function runSp(args, cwd = REPO_ROOT) {
 function makeTempGitRepo(t, setupFn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-m6-p0-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'ignore' });
-  execFileSync('git', ['config', 'user.email', 'dev@example.com'], { cwd: dir, stdio: 'ignore' });
-  execFileSync('git', ['config', 'user.name', 'Dev User'], { cwd: dir, stdio: 'ignore' });
+  cloneCachedGitRepo(dir, {
+    userName: 'Dev User',
+    userEmail: 'dev@example.com',
+    commitSeed: false,
+  });
   fs.mkdirSync(path.join(dir, '.stackpowers'), { recursive: true });
   setupFn(dir);
   execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'ignore' });

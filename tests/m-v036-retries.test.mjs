@@ -6,6 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { readNdjsonSafe } from '../tools/lib/store-lock.mjs';
 import { execSwarmTask, prepareSwarm, runSwarm } from '../tools/lib/swarm-runner.mjs';
+import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 
 function git(cwd, ...args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], shell: false }).trim();
@@ -24,26 +25,23 @@ function makeRetryFixture(t, {
   const repoDir = path.join(base, 'repo');
   const worktreeRoot = path.join(base, 'worktrees');
   const userProfilePath = path.join(base, 'user.json');
-  fs.mkdirSync(path.join(repoDir, 'src'), { recursive: true });
+  cloneCachedGitRepo(repoDir, {
+    commitSeed: true,
+    commitMessage: 'init',
+    userName: 'retry',
+    userEmail: 'retry@local',
+    files: {
+      'src/a.txt': '0\n',
+      'src/b.txt': '0\n',
+      'verify.mjs': [
+        "import { readFileSync } from 'node:fs';",
+        "const target = process.argv[2] || 'a';",
+        "if (readFileSync(`src/${target}.txt`, 'utf8').trim() !== 'ok') process.exit(1);",
+        "console.log(JSON.stringify({ verdict: 'PASS' }));",
+      ].join('\n'),
+    },
+  });
   fs.mkdirSync(path.join(repoDir, '.stackpowers'), { recursive: true });
-
-  git(repoDir, 'init', '-q', '-b', 'main');
-  git(repoDir, 'config', 'user.email', 'retry@local');
-  git(repoDir, 'config', 'user.name', 'retry');
-
-  fs.writeFileSync(path.join(repoDir, 'src', 'a.txt'), '0\n');
-  fs.writeFileSync(path.join(repoDir, 'src', 'b.txt'), '0\n');
-  fs.writeFileSync(
-    path.join(repoDir, 'verify.mjs'),
-    [
-      "import { readFileSync } from 'node:fs';",
-      "const target = process.argv[2] || 'a';",
-      "if (readFileSync(`src/${target}.txt`, 'utf8').trim() !== 'ok') process.exit(1);",
-      "console.log(JSON.stringify({ verdict: 'PASS' }));",
-    ].join('\n'),
-  );
-  git(repoDir, 'add', '.');
-  git(repoDir, 'commit', '-qm', 'init');
 
   const contractRef = '.stackpowers/contract.json';
   const contract = {

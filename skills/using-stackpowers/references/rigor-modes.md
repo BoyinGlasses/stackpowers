@@ -10,6 +10,15 @@
 | `orchestrated` | Multiple interdependent work units or branches | Task DAG (`task-graph.schema.json`), isolated branch/worktree owners, ready queue, 10-field checkpoints. |
 | `product-engineering` | High stakeholder ambiguity or multi-team traceability | Requirement IDs, requirement-to-proof traceability, convergence checks, multi-actor signoff. |
 
+## Anti-Rationalization
+| Rationalization | Reality | Mechanical Counter |
+|---|---|---|
+| "Just `direct`, faster" | Skips proof on risky changes (`E28`) | `sp route-preflight` sizes rigor from signals |
+| "Always use `engineered`" | Wastes tokens on trivial typos (`E01`) | Escalate only on measured risk/uncertainty |
+| "Treat `INCONCLUSIVE` ok" | Unproved claims ship defects (`E31`) | Only `PASS` satisfies `sp gate evaluate` |
+| "Review allows quick fix" | Violates read-only boundary (`E15`) | PreToolUse gate denies edits on `review` |
+| "Auto-advance to merge" | Crosses One-Way Door (`E13`) | Hard block without `allow_merge:true` |
+
 ## Escalation Rule
 Escalate rigor ONLY when material uncertainty, blast radius, or measured risk demands it. Never escalate purely out of habit or ceremonial completeness.
 

@@ -620,19 +620,25 @@ test('v0.3.11-6: prose-ablation scans all 7 knowledge dirs and defeats 900-char 
 
   // 2. 900-char single-line file (only 2 lines!) cannot Goodhart ablation_candidates_count to 0
   fs.writeFileSync(path.join(root, 'playbooks', 'packed.md'), `# Packed\n${'word '.repeat(180)}\n`, 'utf8');
-  // 3. Oversized >4800 byte / >1200 token file with <=75 short lines in integrations/ is also caught
+  // 3. Oversized >10400 byte / >2600 token file in on_demand integrations/ and >4800 byte / >1200 token file in always_loaded rules/
+  const hundredShortLines = Array.from({ length: 100 }, (_, i) => `Line ${i}: ${'x'.repeat(100)}`).join('\n') + '\n';
+  fs.writeFileSync(path.join(root, 'integrations', 'bloated.md'), hundredShortLines, 'utf8');
   const fiftyShortLines = Array.from({ length: 50 }, (_, i) => `Line ${i}: ${'x'.repeat(100)}`).join('\n') + '\n';
-  fs.writeFileSync(path.join(root, 'integrations', 'bloated.md'), fiftyShortLines, 'utf8');
+  fs.writeFileSync(path.join(root, 'rules', 'bloated.md'), fiftyShortLines, 'utf8');
 
   const flaggedRes = runProseAblation({ rootDir: root });
-  assert.equal(flaggedRes.ablation_candidates_count, 2, JSON.stringify(flaggedRes.ablation_candidates));
+  assert.equal(flaggedRes.ablation_candidates_count, 3, JSON.stringify(flaggedRes.ablation_candidates));
   const packedCand = flaggedRes.ablation_candidates.find((c) => c.file === 'playbooks/packed.md');
-  const bloatedCand = flaggedRes.ablation_candidates.find((c) => c.file === 'integrations/bloated.md');
+  const onDemandCand = flaggedRes.ablation_candidates.find((c) => c.file === 'integrations/bloated.md');
+  const alwaysCand = flaggedRes.ablation_candidates.find((c) => c.file === 'rules/bloated.md');
   assert.ok(packedCand && packedCand.max_line_length > 300);
   assert.ok(packedCand.reasons.includes('max_line_length>300'));
-  assert.ok(bloatedCand && bloatedCand.bytes > 4800 && bloatedCand.estimated_tokens > 1200);
-  assert.ok(bloatedCand.reasons.includes('bytes>4800'));
-  assert.ok(bloatedCand.reasons.includes('estimated_tokens>1200'));
+  assert.ok(onDemandCand && onDemandCand.tier === 'on_demand' && onDemandCand.bytes > 10400 && onDemandCand.estimated_tokens > 2600);
+  assert.ok(onDemandCand.reasons.includes('bytes>10400'));
+  assert.ok(onDemandCand.reasons.includes('estimated_tokens>2600'));
+  assert.ok(alwaysCand && alwaysCand.tier === 'always_loaded' && alwaysCand.bytes > 4800 && alwaysCand.estimated_tokens > 1200);
+  assert.ok(alwaysCand.reasons.includes('bytes>4800'));
+  assert.ok(alwaysCand.reasons.includes('estimated_tokens>1200'));
 });
 
 test('v0.3.11-7: perf-vet supports paired A-B-A-B delta median/IQR/sign-consistency while preserving unpaired compatibility', () => {

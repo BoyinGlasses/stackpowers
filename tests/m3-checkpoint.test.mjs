@@ -15,6 +15,7 @@ import {
   validateCheckpoint,
 } from '../tools/lib/checkpoint.mjs';
 import { routePreflight } from '../tools/lib/trigger-lint.mjs';
+import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -44,13 +45,17 @@ function runSp(args, cwd = REPO_ROOT) {
 function makeTempGitRepo(t, setupFn, prefix = 'sp-m3-cp-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'ignore' });
-  execFileSync('git', ['config', 'user.email', 'test@stackpowers.local'], { cwd: dir, stdio: 'ignore' });
-  execFileSync('git', ['config', 'user.name', 'Test Worker'], { cwd: dir, stdio: 'ignore' });
-  execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: dir, stdio: 'ignore' });
-  if (setupFn) setupFn(dir);
-  execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'ignore' });
-  execFileSync('git', ['commit', '--allow-empty', '-m', 'chore: init'], { cwd: dir, stdio: 'ignore' });
+  cloneCachedGitRepo(dir, {
+    userName: 'Test Worker',
+    userEmail: 'test@stackpowers.local',
+    commitSeed: !setupFn,
+    commitMessage: 'chore: init',
+  });
+  if (setupFn) {
+    setupFn(dir);
+    execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '--allow-empty', '-m', 'chore: init'], { cwd: dir, stdio: 'ignore' });
+  }
   return dir;
 }
 

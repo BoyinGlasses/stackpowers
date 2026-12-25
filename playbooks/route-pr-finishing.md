@@ -40,6 +40,15 @@ sp task transition --repo . --id <task> --to MERGED --trunk refs/heads/main --ci
 sp graph reconcile --repo . --json
 ```
 
+## Anti-Rationalization
+| Rationalization | Reality | Mechanical Counter |
+|---|---|---|
+| "Old receipt still good" | Rebase/fix changes `HEAD` SHA (`E07`) | `sp evidence check-freshness` rejects stale SHA |
+| "Bot nit — just silence" | High-risk threads hide real bugs (`E20`) | Triage `fix/dismiss/ask` with `file:line` proof |
+| "CI green locally = ship" | Remote checks or threads may fail (`E26`) | `sp integration check --pr` gates landing |
+| "Disjoint conflict, force" | Merging past authority violates `E13` | Stop at `merge-ready` unless `allow_merge:true` |
+| "Flake passed on rerun" | Masks nondeterminism | Surface `CI_FLAKE_RERUN_DETECTED` warning |
+
 ## References
 - [finish-work](../skills/finish-work/SKILL.md), [policies.md](../principles/policies.md),
   [deferred-work.md](../templates/deferred-work.md), [evidence-receipt.schema.json](../schemas/evidence-receipt.schema.json)

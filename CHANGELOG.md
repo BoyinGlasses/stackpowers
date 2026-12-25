@@ -2,6 +2,30 @@
 
 All notable changes to Stackpowers are documented in this file.
 
+## [1.0.0-rc.4] - 2026-12-25
+
+Two-tier prose budgets, deeper playbook matrices, executable statechart invariants, five-monolith decomposition, and Windows test performance release candidate.
+
+### Two-tier prose budget, cognitive depth, and executable statecharts
+
+- Upgraded `tools/lib/prose-ablation.mjs` to a two-tier prose budget: `always_loaded` (`rules/**`, `skills/*/SKILL.md`) keeps `<=75` lines / `<=1200` est tokens / `<=4800` bytes / `<=300` max line length; `on_demand` (`playbooks/**`, `skills/*/references/**`, `principles/**`, `lenses/**`, `roles/**`, `integrations/**`) allows `<=160` lines / `<=2600` est tokens / `<=10400` bytes / `<=300` max line length. Preserved frozen `thresholds` and added `tier_thresholds` + per-candidate `tier`.
+- Updated 10 existing on-demand playbooks and references in place (`+93` lines, `+3,105` gzipped bytes) with Anti-Rationalization tables (`test-driven-development`, `systematic-debugging`, `route-pr-finishing`, `rigor-modes`), Socratic Fast-Exit vs Deep-Probe framing (`route-feature`, `adaptive-router`), 2-Stage Subagent Review (`route-review-only`, `bot-review-triage`), `arena` Base+Graft matrix (`compare-solutions`), and phased migration decision table (`figure-it-out`).
+- Extended `tools/lib/statechart-check.mjs` (555 LOC, zero `eval`) with multi-initial reachability (`unreachable_states`), `deadlock_states`, `nondeterministic_guards`, `forbidden_transition_violations`, and declarative `traces[]` replay (`trace_results`, `trace_violations`).
+
+### Monolith decomposition (zero import cycles)
+
+- Split `bin/sp.mjs` into `tools/lib/cli/*.mjs` (6 modules, facade 69 LOC), `tools/lib/eval-runner.mjs` into `tools/lib/eval/*.mjs` (4 modules, facade 285 LOC), `tools/lib/checkpoint.mjs` into `tools/lib/checkpoint/*.mjs` (4 modules, facade 8 LOC), `tools/lib/diff-core.mjs` into `tools/lib/diff/*.mjs` (4 modules reusing `weakening.mjs`, facade 55 LOC), and `tools/lib/trigger-lint.mjs` into `tools/lib/trigger/*.mjs` (3 modules, facade 6 LOC). All 25 files are `<=560` LOC with 0 import cycles across `bin/`, `tools/lib/`, and `hooks/`.
+
+### Test suite performance
+
+- Added `tests/_git-fixture-cache.mjs` (cached template git repo cloned via `fs.cpSync`, reducing warm fixture setup from ~2.3s to ~13ms) and adopted it across `tests/e2e/_helpers.mjs` and 23 git-heavy test files.
+- Updated `tools/run-ci-tests.mjs` and `package.json` scripts to use safe bounded concurrency (`SP_TEST_CONCURRENCY`, default `min(4, max(2, floor(cpus/2)))`) with heavy-first ordering and full Node 20/22 compatibility.
+- Full Windows `npm test` (1,091 tests, 0 flakes across 2 consecutive runs) improved `2.45x` from ~20 min to `643.55s` (default concurrency=4) / `489.82s` (`SP_TEST_CONCURRENCY=8`). Reaching `<180s` on Windows remains bounded by real `git.exe` and `node.exe` subprocess spawns in `tools/lib/*` inside sequential integration files (`m-v037-merge-recovery.test.mjs` ~173s, `m-v037-dependency-inputs.test.mjs` ~132s).
+
+### Rollback
+
+- Rollback target: `v1.0.0-rc.3` (`846ba2179b1e4201b0e9f43852e7ca59ce25c976`).
+
 ## [1.0.0-rc.3] - 2026-12-25
 
 Contract DX, multilingual routing, polyglot verifier ergonomics, and assertion-weakening precision release candidate.

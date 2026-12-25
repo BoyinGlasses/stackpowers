@@ -7,6 +7,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { evaluateGateHook, findLatestReceiptPath } from '../hooks/gate-hook.mjs';
 import { createReceipt } from '../tools/lib/evidence.mjs';
+import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -22,9 +23,12 @@ function makeTempDir(t, prefix = 'sp-v021-hooks-') {
 
 function makeTempGitRepo(t, setupFn, branch = 'main') {
   const dir = makeTempDir(t, 'sp-v021-repo-');
-  execFileSync('git', ['init', '-b', branch], { cwd: dir, stdio: 'ignore' });
-  execFileSync('git', ['config', 'user.email', 'hooks@stackpowers.local'], { cwd: dir, stdio: 'ignore' });
-  execFileSync('git', ['config', 'user.name', 'Hooks Tester'], { cwd: dir, stdio: 'ignore' });
+  cloneCachedGitRepo(dir, {
+    branch,
+    userName: 'Hooks Tester',
+    userEmail: 'hooks@stackpowers.local',
+    commitSeed: false,
+  });
   fs.mkdirSync(path.join(dir, '.stackpowers'), { recursive: true });
   if (setupFn) setupFn(dir);
   execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'ignore' });

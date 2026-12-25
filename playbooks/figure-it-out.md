@@ -23,6 +23,15 @@ Tackle open-ended, cross-cutting, or unfamiliar migrations that do not fit a can
 - Architecture & decomposition guidance lives in `design-architecture` (`skills/design-architecture/SKILL.md`).
 - Log out-of-scope discoveries to `.stackpowers/deferred-work.md` ([deferred-work.md](../templates/deferred-work.md), `E25`).
 
+## Phased Migration Decision Table
+| Migration Signal | Phase Action | Keep Criterion | Revert / Escalate |
+|---|---|---|---|
+| Unknown invariant / runtime | Baseline + throwaway spike | Falsifiable probe passes on `T0` | Drop approach; replan (`E03`) |
+| Dual-path cutover | Additive slice behind boundary | Old & new parity + zero regression | Revert slice; keep old path |
+| Shim still has callers | Trace refs (`blast-radius`) | Zero callers left outside tests | Keep shim; migrate callers first |
+| Clean cutover verified | Delete shim + scratch plan (`E30`) | Fresh `HEAD` receipt `PASS` (`E07`) | Stop if `allow_merge:false` (`E13`) |
+| One-Way Door / schema drop | Pause before mutation (`E13`) | Explicit human signoff | Halt at `plan` endpoint |
+
 ## Exit Criteria & Evidence
 - Measured baseline + completed phase ledger showing kept/reverted outcomes and a fresh 14-field Evidence Receipt (`sp gate evaluate`, `E07`) on `HEAD`.
 - **Stop:** Terminate at authorized `contract.endpoint`.

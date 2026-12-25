@@ -17,6 +17,7 @@ import {
   validateTaskGraph,
 } from '../tools/lib/task-graph.mjs';
 import { createReceipt } from '../tools/lib/evidence.mjs';
+import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -58,13 +59,17 @@ function makeTempDir(t, prefix = 'sp-m4-tg-') {
 
 function makeTempGitRepo(t, setupFn, prefix = 'sp-m4-tg-git-') {
   const dir = makeTempDir(t, prefix);
-  execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'ignore' });
-  execFileSync('git', ['config', 'user.email', 'test@stackpowers.local'], { cwd: dir, stdio: 'ignore' });
-  execFileSync('git', ['config', 'user.name', 'Test Worker'], { cwd: dir, stdio: 'ignore' });
-  execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: dir, stdio: 'ignore' });
-  if (setupFn) setupFn(dir);
-  execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'ignore' });
-  execFileSync('git', ['commit', '--allow-empty', '-m', 'chore: init'], { cwd: dir, stdio: 'ignore' });
+  cloneCachedGitRepo(dir, {
+    userName: 'Test Worker',
+    userEmail: 'test@stackpowers.local',
+    commitSeed: !setupFn,
+    commitMessage: 'chore: init',
+  });
+  if (setupFn) {
+    setupFn(dir);
+    execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '--allow-empty', '-m', 'chore: init'], { cwd: dir, stdio: 'ignore' });
+  }
   return dir;
 }
 

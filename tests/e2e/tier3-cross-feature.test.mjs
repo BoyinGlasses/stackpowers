@@ -73,7 +73,7 @@ function gitCommitAll(dir, message) {
   return gitHeadSha(dir);
 }
 
-describe('Tier 3 — Pairwise Cross-Feature Integration Tests', () => {
+describe('Tier 3 — Pairwise Cross-Feature Integration Tests', { concurrency: 3 }, () => {
   it('T3-01 (F01 + F02) enforces read-only boundaries on investigation & review-only and maps routes to playbooks', () => {
     const p1 = 'Explain why CSV export quotes newlines';
     const p2 = 'Review this diff for regressions, do not edit code';

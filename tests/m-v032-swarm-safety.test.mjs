@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { evaluateWorkerScopeFence, execSwarmTask, mergeSwarm, prepareSwarm } from '../tools/lib/swarm-runner.mjs';
 import { reconcileGraph } from '../tools/lib/task-graph.mjs';
 import { executeDispatch, parseReviewVerdictFromText } from '../tools/lib/dispatch.mjs';
+import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 
 const approved = '{"verdict":"PASS","blockers":[],"summary":"Totals reconcile"}';
 const fenced = '```json\n' + approved + '\n```';
@@ -90,23 +91,25 @@ function fixture(t) {
   const base = scratch(t);
   const repoDir = path.join(base, 'repo');
   const control = path.join(repoDir, '.stackpowers');
+  cloneCachedGitRepo(repoDir, {
+    commitSeed: true,
+    commitMessage: 'init',
+    userName: 'fixture',
+    userEmail: 'fixture@local',
+    files: {
+      'src/total.txt': '0\n',
+      'src/tax.txt': '3\n',
+      'verify.mjs': [
+        "import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';",
+        "if (readFileSync('src/total.txt', 'utf8').trim() !== '42') process.exit(1);",
+        "mkdirSync('.stackpowers/runs', { recursive: true });",
+        "const file = '.stackpowers/runs/total-check.txt';",
+        "writeFileSync(file, 'Total: 42');",
+        'console.log(JSON.stringify({ verdict: "PASS", artifacts: [file] }));',
+      ].join('\n'),
+    },
+  });
   fs.mkdirSync(control, { recursive: true });
-  git(repoDir, 'init', '-q', '-b', 'main');
-  git(repoDir, 'config', 'user.email', 'fixture@local');
-  git(repoDir, 'config', 'user.name', 'fixture');
-  fs.mkdirSync(path.join(repoDir, 'src'));
-  fs.writeFileSync(path.join(repoDir, 'src/total.txt'), '0\n');
-  fs.writeFileSync(path.join(repoDir, 'src/tax.txt'), '3\n');
-  fs.writeFileSync(path.join(repoDir, 'verify.mjs'), [
-    "import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';",
-    "if (readFileSync('src/total.txt', 'utf8').trim() !== '42') process.exit(1);",
-    "mkdirSync('.stackpowers/runs', { recursive: true });",
-    "const file = '.stackpowers/runs/total-check.txt';",
-    "writeFileSync(file, 'Total: 42');",
-    'console.log(JSON.stringify({ verdict: "PASS", artifacts: [file] }));',
-  ].join('\n'));
-  git(repoDir, 'add', 'src', 'verify.mjs');
-  git(repoDir, 'commit', '-qm', 'init');
   const contract = {
     id: 'billing', revision: 1, intent: 'Update invoice total', goal: 'Set total to 42',
     endpoint: 'merged', authority: { allow_write: true, allow_merge: true, owner: 'coordinator' },

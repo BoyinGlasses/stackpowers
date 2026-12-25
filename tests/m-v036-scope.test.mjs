@@ -6,6 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { normalizePosix, pathMatchesAllowed } from '../tools/lib/diff-core.mjs';
 import { evaluateWorkerScopeFence, execSwarmTask, prepareSwarm } from '../tools/lib/swarm-runner.mjs';
+import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 
 function git(cwd, ...args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], shell: false }).trim();
@@ -27,23 +28,19 @@ function makeFixture(t, {
   t.after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
 
   const repoDir = path.join(base, 'repo');
-  fs.mkdirSync(path.join(repoDir, 'src', 'a'), { recursive: true });
-  fs.mkdirSync(path.join(repoDir, 'src', 'b'), { recursive: true });
+  cloneCachedGitRepo(repoDir, {
+    commitSeed: true,
+    commitMessage: 'init',
+    userName: 'scope',
+    userEmail: 'scope@local',
+    files: {
+      'src/a/alpha.txt': 'a0\n',
+      'src/b/beta.txt': 'b0\n',
+      'src/b/secret.txt': 's0\n',
+      'verify.mjs': "console.log(JSON.stringify({ verdict: 'PASS' }));\n",
+    },
+  });
   fs.mkdirSync(path.join(repoDir, '.stackpowers'), { recursive: true });
-
-  git(repoDir, 'init', '-q', '-b', 'main');
-  git(repoDir, 'config', 'user.email', 'scope@local');
-  git(repoDir, 'config', 'user.name', 'scope');
-
-  fs.writeFileSync(path.join(repoDir, 'src', 'a', 'alpha.txt'), 'a0\n');
-  fs.writeFileSync(path.join(repoDir, 'src', 'b', 'beta.txt'), 'b0\n');
-  fs.writeFileSync(path.join(repoDir, 'src', 'b', 'secret.txt'), 's0\n');
-  fs.writeFileSync(
-    path.join(repoDir, 'verify.mjs'),
-    "console.log(JSON.stringify({ verdict: 'PASS' }));\n",
-  );
-  git(repoDir, 'add', '.');
-  git(repoDir, 'commit', '-qm', 'init');
 
   const contract = {
     id: 'scope-036',

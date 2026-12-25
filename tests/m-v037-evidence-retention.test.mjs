@@ -18,6 +18,7 @@ import {
   copyFileAtomicExclSync,
   isCredentialArtifactPath,
 } from '../tools/lib/store-lock.mjs';
+import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 
 function git(cwd, ...args) {
   return execFileSync('git', args, {
@@ -34,41 +35,36 @@ function makeThreeSliceFixture(t, { graphId = 'p037-three-slice', cleanupWorktre
   const repoDir = path.join(baseTmp, 'repo');
   const wtRoot = path.join(baseTmp, 'worktrees');
   const userProfilePath = path.join(baseTmp, 'user-profiles.json');
-  fs.mkdirSync(path.join(repoDir, 'src'), { recursive: true });
-  fs.mkdirSync(path.join(repoDir, 'test'), { recursive: true });
+  cloneCachedGitRepo(repoDir, {
+    commitSeed: true,
+    commitMessage: 'init',
+    userName: 'dev',
+    userEmail: 'dev@local',
+    files: {
+      'package.json': JSON.stringify({ name: 'p037-fixture', type: 'module' }, null, 2),
+      'src/a.mjs': 'export const a = 0;\n',
+      'src/b.mjs': 'export const b = 0;\n',
+      'src/c.mjs': 'export const c = 0;\n',
+      'test/check.mjs': [
+        "import assert from 'node:assert/strict';",
+        "import fs from 'node:fs';",
+        "import path from 'node:path';",
+        "import { a } from '../src/a.mjs';",
+        "import { b } from '../src/b.mjs';",
+        "import { c } from '../src/c.mjs';",
+        'const target = process.argv[2];',
+        "if (target === 'a') assert.equal(a, 1);",
+        "if (target === 'b') assert.equal(b, 2);",
+        "if (target === 'c') assert.equal(c, 3);",
+        "const relArt = `.stackpowers/runs/extra/${target}/report.txt`;",
+        'fs.mkdirSync(path.dirname(relArt), { recursive: true });',
+        'fs.writeFileSync(relArt, `verified-${target}\\n`);',
+        'console.log(JSON.stringify({ verdict: "PASS", artifacts: [relArt] }));',
+        '',
+      ].join('\n'),
+    },
+  });
   fs.mkdirSync(path.join(repoDir, '.stackpowers'), { recursive: true });
-
-  git(repoDir, 'init', '-q', '-b', 'main');
-  git(repoDir, 'config', 'user.email', 'dev@local');
-  git(repoDir, 'config', 'user.name', 'dev');
-  git(repoDir, 'config', 'commit.gpgsign', 'false');
-
-  fs.writeFileSync(path.join(repoDir, 'package.json'), JSON.stringify({ name: 'p037-fixture', type: 'module' }, null, 2));
-  fs.writeFileSync(path.join(repoDir, 'src', 'a.mjs'), 'export const a = 0;\n');
-  fs.writeFileSync(path.join(repoDir, 'src', 'b.mjs'), 'export const b = 0;\n');
-  fs.writeFileSync(path.join(repoDir, 'src', 'c.mjs'), 'export const c = 0;\n');
-  fs.writeFileSync(
-    path.join(repoDir, 'test', 'check.mjs'),
-    [
-      "import assert from 'node:assert/strict';",
-      "import fs from 'node:fs';",
-      "import path from 'node:path';",
-      "import { a } from '../src/a.mjs';",
-      "import { b } from '../src/b.mjs';",
-      "import { c } from '../src/c.mjs';",
-      'const target = process.argv[2];',
-      "if (target === 'a') assert.equal(a, 1);",
-      "if (target === 'b') assert.equal(b, 2);",
-      "if (target === 'c') assert.equal(c, 3);",
-      "const relArt = `.stackpowers/runs/extra/${target}/report.txt`;",
-      'fs.mkdirSync(path.dirname(relArt), { recursive: true });',
-      'fs.writeFileSync(relArt, `verified-${target}\\n`);',
-      'console.log(JSON.stringify({ verdict: "PASS", artifacts: [relArt] }));',
-      '',
-    ].join('\n'),
-  );
-  git(repoDir, 'add', '.');
-  git(repoDir, 'commit', '-q', '-m', 'init');
 
   const contract = {
     id: `${graphId}-contract`,

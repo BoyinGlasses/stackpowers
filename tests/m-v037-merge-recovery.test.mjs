@@ -14,6 +14,7 @@ import {
 import { reconcileGraph, transitionTask } from '../tools/lib/task-graph.mjs';
 import { isMergedViaNonFirstParent, postMergeAudit } from '../tools/lib/integration.mjs';
 import { readNdjsonSafe } from '../tools/lib/store-lock.mjs';
+import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 
 function git(cwd, ...args) {
   return execFileSync('git', args, {
@@ -35,46 +36,41 @@ function makeRecoveryFixture(t, { graphId = 'r037-recovery', withInputDepsOnC = 
   const repoDir = path.join(baseTmp, 'repo');
   const wtRoot = path.join(baseTmp, 'worktrees');
   const userProfilePath = path.join(baseTmp, 'user-profiles.json');
-  fs.mkdirSync(path.join(repoDir, 'src'), { recursive: true });
-  fs.mkdirSync(path.join(repoDir, 'test'), { recursive: true });
+  cloneCachedGitRepo(repoDir, {
+    commitSeed: true,
+    commitMessage: 'init',
+    userName: 'dev',
+    userEmail: 'dev@local',
+    files: {
+      'package.json': JSON.stringify({ name: 'r037-fixture', type: 'module' }, null, 2),
+      'src/a.mjs': 'export const rate = 0;\n',
+      'src/b.mjs': 'export const tax = 0;\n',
+      'src/c.mjs': 'export const total = 0;\n',
+      'test/check.mjs': [
+        "import assert from 'node:assert/strict';",
+        "import fs from 'node:fs';",
+        "import path from 'node:path';",
+        "import { rate } from '../src/a.mjs';",
+        "import { tax } from '../src/b.mjs';",
+        "import { total } from '../src/c.mjs';",
+        'const mode = process.argv[2];',
+        "if (mode === 'a') assert.equal(rate, 10);",
+        "if (mode === 'b') assert.equal(tax, 2);",
+        "if (mode === 'c-flat') assert.equal(total, 12);",
+        "if (mode === 'c-integrated') {",
+        '  assert.equal(rate, 10);',
+        '  assert.equal(tax, 2);',
+        '  assert.equal(total, rate + tax);',
+        '}',
+        'const art = `.stackpowers/runs/reports/${mode}.txt`;',
+        'fs.mkdirSync(path.dirname(art), { recursive: true });',
+        'fs.writeFileSync(art, `ok:${mode}\\n`);',
+        'console.log(JSON.stringify({ verdict: "PASS", artifacts: [art] }));',
+        '',
+      ].join('\n'),
+    },
+  });
   fs.mkdirSync(path.join(repoDir, '.stackpowers'), { recursive: true });
-
-  git(repoDir, 'init', '-q', '-b', 'main');
-  git(repoDir, 'config', 'user.email', 'dev@local');
-  git(repoDir, 'config', 'user.name', 'dev');
-  git(repoDir, 'config', 'commit.gpgsign', 'false');
-
-  fs.writeFileSync(path.join(repoDir, 'package.json'), JSON.stringify({ name: 'r037-fixture', type: 'module' }, null, 2));
-  fs.writeFileSync(path.join(repoDir, 'src', 'a.mjs'), 'export const rate = 0;\n');
-  fs.writeFileSync(path.join(repoDir, 'src', 'b.mjs'), 'export const tax = 0;\n');
-  fs.writeFileSync(path.join(repoDir, 'src', 'c.mjs'), 'export const total = 0;\n');
-  fs.writeFileSync(
-    path.join(repoDir, 'test', 'check.mjs'),
-    [
-      "import assert from 'node:assert/strict';",
-      "import fs from 'node:fs';",
-      "import path from 'node:path';",
-      "import { rate } from '../src/a.mjs';",
-      "import { tax } from '../src/b.mjs';",
-      "import { total } from '../src/c.mjs';",
-      'const mode = process.argv[2];',
-      "if (mode === 'a') assert.equal(rate, 10);",
-      "if (mode === 'b') assert.equal(tax, 2);",
-      "if (mode === 'c-flat') assert.equal(total, 12);",
-      "if (mode === 'c-integrated') {",
-      '  assert.equal(rate, 10);',
-      '  assert.equal(tax, 2);',
-      '  assert.equal(total, rate + tax);',
-      '}',
-      'const art = `.stackpowers/runs/reports/${mode}.txt`;',
-      'fs.mkdirSync(path.dirname(art), { recursive: true });',
-      'fs.writeFileSync(art, `ok:${mode}\\n`);',
-      'console.log(JSON.stringify({ verdict: "PASS", artifacts: [art] }));',
-      '',
-    ].join('\n'),
-  );
-  git(repoDir, 'add', '.');
-  git(repoDir, 'commit', '-q', '-m', 'init');
 
   const contract = {
     id: `${graphId}-contract`,

@@ -29,6 +29,14 @@ Keep the feature goal fixed; let observed context change the proof:
 | Large database table with latency report | `engineered` | Representative workload baseline before optimization; avoid speculative Elasticsearch/Redis without evidence. |
 | Multi-tenant / permission-sensitive data | `engineered` | Explicit unauthorized-fixture negative test + blast-radius check across access boundaries. |
 
+## Socratic Framing: Fast-Exit vs Deep-Probe
+| Mode | Gate Signals | Prompt Rule |
+|---|---|---|
+| **Fast-Exit** | Reversible slice, clear endpoint, repo signals unambiguous | Record assumption inline; zero stalling questions |
+| **Deep-Probe** | Ambiguous intent, missing workload/SLA (`E18`), auth/data-loss (`E20`), or `allow_merge`/deploy (`E13`) | Ask 1 falsifiable question naming the default choice and affected gate |
+
+Never ask style/ceremony questions when `T0` inspection answers them (`sp route-preflight`, reading callers).
+
 ## Ambiguity & Missing Telemetry (`E18`, `E10`)
 - When a prompt asks to "make it fast" or "optimize" without a workload or target metric, do NOT invent an SLA or claim PASS. Clarify the target or measure a reproducible baseline first.
 - Use `sp route-preflight --prompt "<text>" [--repo <dir>] --json` to inspect recommendations. Validate them against the original instruction and active contract before acting; a keyword or repository signal cannot grant authority.

@@ -242,7 +242,7 @@ test('Item 1c: sp init and sp doctor onboard external polyglot repos idempotentl
 test('Item 1d: package.json files whitelist shrinks npm pack under 1MB without tests, fixtures, evals, or dist', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
   assert.ok(Array.isArray(pkg.files) && pkg.files.length >= 15, 'package.json must declare explicit files whitelist');
-  assert.equal(pkg.scripts['test:unit'], 'node --test --test-concurrency=2 tests/m*.test.mjs');
+  assert.equal(pkg.scripts['test:unit'], 'node tools/run-ci-tests.mjs --suite unit --no-skip-host-bin');
 
   const npm = resolveNpmCli();
   const proc = spawnSync(npm.command, [...npm.prefixArgs, 'pack', '--dry-run', '--json'], {
