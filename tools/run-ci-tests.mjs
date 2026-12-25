@@ -3,9 +3,24 @@
 // Expands explicit file lists (avoiding shell/glob drift across Node 20 Windows/macOS/Linux)
 // and skips only the 12 tests that require proprietary local `claude`/`agy` CLI binaries.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+
+const HEAVY_FIRST = [
+  path.join('tests', 'tier5-adversarial.test.mjs'),
+  path.join('tests', 'm-v036-retries.test.mjs'),
+  path.join('tests', 'm-v036-ownership.test.mjs'),
+  path.join('tests', 'm2-scope-diff.test.mjs'),
+  path.join('tests', 'm6-v021-dag-regressions.test.mjs'),
+  path.join('tests', 'm6-v021-hooks-regressions.test.mjs'),
+  path.join('tests', 'm-v032-swarm-safety.test.mjs'),
+  path.join('tests', 'm-v035-stack.test.mjs'),
+  path.join('tests', 'e2e', 'tier4-workloads-and-gates.test.mjs'),
+  path.join('tests', 'e2e', 'tier3-cross-feature.test.mjs'),
+];
+const HEAVY_RANK = new Map(HEAVY_FIRST.map((f, i) => [f, i]));
 
 const SKIP_HOST_BIN_NAMES = [
   'T1-F16-01',
@@ -25,25 +40,55 @@ const SKIP_HOST_BIN_NAMES = [
 export const SKIP_HOST_BIN_PATTERN = `^(${SKIP_HOST_BIN_NAMES.join('|')})`;
 export const INCLUDE_WITHOUT_HOST_BIN_PATTERN = `^(?!(?:${SKIP_HOST_BIN_NAMES.join('|')}))`;
 
+function sortHeavyFirst(files) {
+  return [...files].sort((a, b) => {
+    const ra = HEAVY_RANK.get(a) ?? Number.MAX_SAFE_INTEGER;
+    const rb = HEAVY_RANK.get(b) ?? Number.MAX_SAFE_INTEGER;
+    if (ra !== rb) return ra - rb;
+    return a.localeCompare(b);
+  });
+}
+
 function listSuiteFiles(suite, rootDir = process.cwd()) {
   const testsDir = path.join(rootDir, 'tests');
   if (suite === 'unit') {
-    return fs.readdirSync(testsDir)
-      .filter((f) => f.startsWith('m') && f.endsWith('.test.mjs'))
-      .sort()
-      .map((f) => path.join('tests', f));
+    return sortHeavyFirst(
+      fs.readdirSync(testsDir)
+        .filter((f) => f.startsWith('m') && f.endsWith('.test.mjs'))
+        .sort()
+        .map((f) => path.join('tests', f)),
+    );
   }
   if (suite === 'e2e') {
     const e2eDir = path.join(testsDir, 'e2e');
-    return fs.readdirSync(e2eDir)
-      .filter((f) => f.endsWith('.test.mjs'))
-      .sort()
-      .map((f) => path.join('tests', 'e2e', f));
+    return sortHeavyFirst(
+      fs.readdirSync(e2eDir)
+        .filter((f) => f.endsWith('.test.mjs'))
+        .sort()
+        .map((f) => path.join('tests', 'e2e', f)),
+    );
   }
   if (suite === 'tier5') {
     return [path.join('tests', 'tier5-adversarial.test.mjs')];
   }
-  throw new Error(`Unknown suite "${suite}" (expected unit|e2e|tier5)`);
+  if (suite === 'all') {
+    return sortHeavyFirst([
+      ...listSuiteFiles('tier5', rootDir),
+      ...listSuiteFiles('e2e', rootDir),
+      ...listSuiteFiles('unit', rootDir),
+    ]);
+  }
+  throw new Error(`Unknown suite "${suite}" (expected unit|e2e|tier5|all)`);
+}
+
+export function resolveTestConcurrency(env = process.env, cpuCount = os.cpus().length) {
+  const raw = env?.SP_TEST_CONCURRENCY;
+  if (raw !== undefined && raw !== null && String(raw).trim() !== '') {
+    const parsed = Number(raw);
+    if (Number.isInteger(parsed) && parsed >= 1) return parsed;
+  }
+  const cpus = Number.isFinite(cpuCount) && cpuCount > 0 ? cpuCount : 2;
+  return Math.min(4, Math.max(2, Math.floor(cpus / 2)));
 }
 
 function supportsSkipPattern(nodeVersion = process.versions.node) {
@@ -58,9 +103,15 @@ export function buildTestEnv(skipHostBin = true, baseEnv = process.env) {
   return env;
 }
 
-export function buildTestArgs(suite, { skipHostBin = true, nodeVersion = process.versions.node, rootDir = process.cwd() } = {}) {
+export function buildTestArgs(suite, {
+  skipHostBin = true,
+  nodeVersion = process.versions.node,
+  rootDir = process.cwd(),
+  env = process.env,
+  concurrency = resolveTestConcurrency(env),
+} = {}) {
   const files = listSuiteFiles(suite, rootDir);
-  const args = ['--test', '--test-concurrency=1'];
+  const args = ['--test', `--test-concurrency=${concurrency}`];
   if (skipHostBin && supportsSkipPattern(nodeVersion)) {
     args.push(`--test-skip-pattern=${SKIP_HOST_BIN_PATTERN}`);
   }
@@ -75,8 +126,8 @@ const isMain = Boolean(process.argv[1]) && realOrResolve(process.argv[1]) === re
 if (isMain) {
   const suiteArgIdx = process.argv.indexOf('--suite');
   const suite = suiteArgIdx >= 0 ? process.argv[suiteArgIdx + 1] : '';
-  if (!['unit', 'e2e', 'tier5'].includes(suite)) {
-    process.stderr.write('Usage: node tools/run-ci-tests.mjs --suite <unit|e2e|tier5> [--no-skip-host-bin]\n');
+  if (!['unit', 'e2e', 'tier5', 'all'].includes(suite)) {
+    process.stderr.write('Usage: node tools/run-ci-tests.mjs --suite <unit|e2e|tier5|all> [--no-skip-host-bin]\n');
     process.exit(2);
   }
   const skipHostBin = !process.argv.includes('--no-skip-host-bin');
