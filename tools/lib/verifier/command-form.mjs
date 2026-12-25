@@ -472,15 +472,30 @@ export function unwrapLocalBin(baseDir, binName) {
   return null;
 }
 
-export function resolvePolyglotInvocation(parsed, { baseDir, env }) {
-  if (parsed.bin === 'node') {
-    return {
-      ok: true,
-      runtime: 'node',
-      command: process.execPath,
-      args: parsed.args,
-    };
+const NODE_TEST_VAL_FLAGS = /^--(?:test-name-pattern|test-skip-pattern|test-reporter|test-reporter-destination|test-concurrency|test-shard|test-timeout)$/;
+function expandNodeTestDirArgs(args, baseDir) {
+  if (!baseDir || !args.includes('--test')) return args;
+  const out = [];
+  const collect = (dir, acc) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (ent.name === 'node_modules' || ent.name === '.git') continue;
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) collect(full, acc);
+      else if (ent.isFile() && /\.(?:test|spec)\.[cm]?js$|^test(?:[-_.].+)?\.[cm]?js$/i.test(ent.name)) acc.push(path.relative(baseDir, full).replace(/\\/g, '/'));
+    }
+  };
+  for (let i = 0; i < args.length; i++) {
+    const tok = args[i];
+    if (tok.startsWith('-')) { out.push(tok); if (NODE_TEST_VAL_FLAGS.test(tok) && i + 1 < args.length) out.push(args[++i]); continue; }
+    const abs = !/[*?[]/.test(tok) ? path.resolve(baseDir, tok) : null;
+    if (abs && fs.statSync(abs, { throwIfNoEntry: false })?.isDirectory()) { const files = []; collect(abs, files); if (files.length) { out.push(...files); continue; } }
+    out.push(tok);
   }
+  return out;
+}
+
+export function resolvePolyglotInvocation(parsed, { baseDir, env }) {
+  if (parsed.bin === 'node') return { ok: true, runtime: 'node', command: process.execPath, args: expandNodeTestDirArgs(parsed.args, baseDir) };
   if (parsed.localBin) {
     const local = unwrapLocalBin(baseDir, parsed.localBin);
     if (local) {
