@@ -127,9 +127,7 @@ test('Bug #4: checkpoint schema and CLI support blocked/BLOCKED stage for E10 st
   execFileSync('git', ['-C', repo, 'commit', '-m', 'chore: add contract'], { stdio: 'ignore' });
 
   const cpJson = path.join(repo, '.stackpowers', 'checkpoint.json');
-  const mdDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-v021-cp-md-'));
-  t.after(() => fs.rmSync(mdDir, { recursive: true, force: true }));
-  const cpMd = path.join(mdDir, 'checkpoint.md');
+  const cpMd = path.join(repo, '.stackpowers', 'checkpoint.md');
 
   // CLI --stage BLOCKED normalizes to canonical 'blocked' and satisfies gate-hook stage.toUpperCase() === 'BLOCKED'
   const saveUpper = runSp([
