@@ -932,7 +932,7 @@ async function evaluateScenario(def, rootDir, context = {}) {
               `${endpoint} intake changed state or authorized a write`);
           }
           const fix = initContract({ prompt: 'Sửa lỗi trong src/parser.js', repoDir, dryRun: true });
-          failPosIf(!fix.contract.authority.allow_write || fix.contract.scope.allowed_paths.join() !== 'src/parser.js',
+          failPosIf(!fix.contract.authority.allow_write || fix.contract.scope.allowed_paths.join() !== 'src/parser.js,tests/**,test/**,**/*.test.*,**/*.spec.*',
             'Explicit scoped fix should remain writable');
         });
         break;

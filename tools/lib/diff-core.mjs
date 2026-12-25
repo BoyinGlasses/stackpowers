@@ -2,6 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { isReadOnlyContract, resolveAuthority } from './authority.mjs';
+import {
+  stepDepthState,
+  readBalancedParens,
+  getStructuralAssertionBonuses,
+  countStrictAssertionsInLine,
+  countWeakAssertionsInLine,
+} from './diff/weakening.mjs';
 
 export { isReadOnlyContract, resolveAuthority };
 
@@ -835,6 +842,10 @@ export function detectSurfaceWeakening(diffText = '', { repoDir = null, headRef 
 
     // 4. Trivial tautological assertions
     let trivialAddedCount = 0;
+    let structuralBonus = 0;
+    let structuralStrictBonus = 0;
+    let addedStrictCount = 0;
+    let addedWeakCount = 0;
     for (const line of strippedAdded.lines) {
       if (isTrivialTautologyLine(line)) {
         trivialAddedCount++;
@@ -843,7 +854,13 @@ export function detectSurfaceWeakening(diffText = '', { repoDir = null, headRef 
           file: targetFile,
           detail: `Trivial tautological assertion added in ${targetFile}: ${line.trim()}`,
         });
+        continue;
       }
+      const { totalBonus, strictBonus } = getStructuralAssertionBonuses(line);
+      structuralBonus += totalBonus;
+      structuralStrictBonus += strictBonus;
+      addedStrictCount += countStrictAssertionsInLine(line);
+      addedWeakCount += countWeakAssertionsInLine(line);
     }
 
     // 5. Empty loop / dead conditional guard around assertions
@@ -859,7 +876,10 @@ export function detectSurfaceWeakening(diffText = '', { repoDir = null, headRef 
 
     const removedAssertCount = strippedRemoved.lines.reduce((acc, l) => acc + countAssertionsInLine(l, targetFile), 0);
     const rawAddedAssertCount = strippedAdded.lines.reduce((acc, l) => acc + countAssertionsInLine(l, targetFile), 0);
-    const effectiveAddedAsserts = Math.max(0, rawAddedAssertCount - trivialAddedCount);
+    const effectiveAddedAsserts = Math.max(0, rawAddedAssertCount + structuralBonus - trivialAddedCount);
+    const removedStrictCount = strippedRemoved.lines.reduce((acc, l) => acc + countStrictAssertionsInLine(l), 0);
+    const removedWeakCount = strippedRemoved.lines.reduce((acc, l) => acc + countWeakAssertionsInLine(l), 0);
+    const weightedAddedStrictCount = addedStrictCount + structuralStrictBonus;
 
     // Conditional guard wrapping previously unconditional assertion: if (process.env.X) assert... or if (false) assert...
     if (removedAssertCount > 0) {
@@ -894,6 +914,14 @@ export function detectSurfaceWeakening(diffText = '', { repoDir = null, headRef 
       });
     }
 
+    if (removedStrictCount > weightedAddedStrictCount && addedWeakCount > removedWeakCount) {
+      findings.push({
+        type: 'SEMANTIC_ASSERTION_DOWNGRADE',
+        file: targetFile,
+        detail: `Semantic assertion downgrade in ${targetFile} (strict: ${removedStrictCount}->${weightedAddedStrictCount}, weak: ${removedWeakCount}->${addedWeakCount})`,
+      });
+    }
+
     // Suppressor pragmas added to test files (@ts-ignore, # noqa, #[allow(...)])
     if (
       /(?:@ts-ignore|@ts-nocheck|eslint-disable|#\s*noqa\b|#\[\s*allow\s*\()/.test(f.addedLines.join('\n')) &&
@@ -908,39 +936,6 @@ export function detectSurfaceWeakening(diffText = '', { repoDir = null, headRef 
   }
 
   return { weakened: findings.length > 0, findings };
-}
-
-function stepDepthState(state, ch) {
-  if (ch === "'" || ch === '"' || ch === '`') {
-    state.quote = ch;
-    return true;
-  }
-  if (ch === '(') state.p++;
-  else if (ch === ')') state.p = Math.max(0, state.p - 1);
-  else if (ch === '[') state.b++;
-  else if (ch === ']') state.b = Math.max(0, state.b - 1);
-  else if (ch === '{') state.c++;
-  else if (ch === '}') state.c = Math.max(0, state.c - 1);
-  else return false;
-  return true;
-}
-
-function readBalancedParens(text, openIdx) {
-  if (!text || text[openIdx] !== '(') return null;
-  let depth = 1;
-  let quote = null;
-  for (let i = openIdx + 1; i < text.length; i++) {
-    const ch = text[i];
-    if (quote) {
-      if (ch === '\\') i++;
-      else if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === "'" || ch === '"' || ch === '`') quote = ch;
-    else if (ch === '(') depth++;
-    else if (ch === ')' && --depth === 0) return { content: text.slice(openIdx + 1, i), endIdx: i };
-  }
-  return null;
 }
 
 function hasDepthZeroEquals(param) {

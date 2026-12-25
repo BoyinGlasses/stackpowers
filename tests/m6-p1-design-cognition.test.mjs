@@ -57,7 +57,7 @@ test('Pillar 6: sp contract init generates 12-field schema-valid contract in <15
     for (const key of required12) {
       assert.ok(key in dryRes.contract, `Missing required contract field: ${key}`);
     }
-    assert.deepEqual(dryRes.contract.scope.allowed_paths, ['src/csv.mjs']);
+    assert.deepEqual(dryRes.contract.scope.allowed_paths, ['src/csv.mjs', 'tests/**', 'test/**', '**/*.test.*', '**/*.spec.*']);
     assert.equal(dryRes.contract.authority.allow_write, true);
     assert.equal(dryRes.contract.authority.allow_merge, false);
 

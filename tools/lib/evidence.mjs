@@ -273,12 +273,31 @@ function computeGitBlobSha256({ base, source, verifierRef, expectedDigest = null
   }
 }
 
+export function resolveGitTreeSha(repoDir, ref = 'HEAD') {
+  if (!repoDir || typeof ref !== 'string') return null;
+  const cleanRef = ref.trim();
+  if (!cleanRef || cleanRef.startsWith('-')) return null;
+  try {
+    const out = execFileSync('git', ['-C', path.resolve(repoDir), 'rev-parse', '--verify', '--quiet', `${cleanRef}^{tree}`], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 15000,
+      shell: false,
+    });
+    const sha = out.trim();
+    return /^[0-9a-f]{40,64}$/i.test(sha) ? sha : null;
+  } catch {
+    return null;
+  }
+}
+
 export function createReceipt({
   contractId,
   contractRevision = 1,
   contractIntentDigest,
   artifactKind = 'git-commit',
   artifactIdentity = null,
+  artifactTreeSha = null,
   repoDir = null,
   verifierId,
   verifierRevision = null,
@@ -296,6 +315,10 @@ export function createReceipt({
   equivalenceJustification = null,
 } = {}) {
   const resolvedIdentity = artifactIdentity || resolveGitHead(repoDir) || 'unknown';
+  const resolvedTreeSha =
+    artifactKind === 'git-commit'
+      ? (artifactTreeSha || (repoDir && /^[0-9a-f]{40,64}$/i.test(resolvedIdentity) ? resolveGitTreeSha(repoDir, resolvedIdentity) : null))
+      : null;
   const verifierFile = verifierPath ? path.resolve(repoDir || process.cwd(), verifierPath) : null;
   const resolvedVerifierRev =
     verifierRevision || (verifierFile ? computeFileSha256(verifierFile) : null) || '1';
@@ -309,6 +332,7 @@ export function createReceipt({
     artifact: {
       kind: artifactKind,
       identity: resolvedIdentity,
+      ...(resolvedTreeSha ? { tree_sha: resolvedTreeSha } : {}),
     },
     verifier: {
       id: verifierId,
@@ -607,7 +631,12 @@ function verifierMismatches({ receipt, contract, repoDir, verifierPath, verifier
     issues.push({ field: 'verifier.command', expected: driver, actual: receipt?.command, message: 'Cannot bind one verifier revision to an ambiguous test selection' });
     return issues;
   }
-  const file = testFile || invocation?.[2] || (declared && (!/\s/.test(declared) || path.isAbsolute(declared)) ? declared : null);
+  const isBarePolyglotCommand =
+    Boolean(declared && /^(?:pytest|vitest)$/.test(declared)) && !fs.existsSync(path.resolve(base, declared));
+  const file =
+    testFile ||
+    invocation?.[2] ||
+    (declared && !isBarePolyglotCommand && (!/\s/.test(declared) || path.isAbsolute(declared)) ? declared : null);
   // The digest authenticates the script, not the runtime or its arguments.
   // Normalize only a leading ./ (and Windows path separators) on the script; an empty argument list is binding.
   const normScriptToken = (tok) =>
@@ -722,6 +751,7 @@ export function checkFreshness({
   const isDirtyRepo = Boolean(gitState?.isGitRepo && gitState.dirty);
   const artifactKind = receipt?.artifact?.kind || 'git-commit';
   const artifactIdentity = receipt?.artifact?.identity ?? null;
+  let treeEquivalence = false;
 
   if (!isNonEmptyString(currentHead)) {
     if (artifactKind === 'git-commit' || (artifactKind === 'working-tree' && artifactIdentity?.startsWith?.('working-tree@'))) {
@@ -774,12 +804,26 @@ export function checkFreshness({
       }
     } else {
       if (artifactIdentity !== currentHead) {
-        mismatches.push({
-          field: 'artifact.identity',
-          expected: currentHead,
-          actual: artifactIdentity,
-          message: `Receipt artifact.identity (${artifactIdentity}) is stale vs HEAD (${currentHead})`,
-        });
+        const receiptTreeSha = receipt?.artifact?.tree_sha;
+        const treeEqEnabled = contract?.verification?.tree_equivalence === true;
+        const canCheckTree =
+          treeEqEnabled &&
+          artifactKind === 'git-commit' &&
+          !isDirtyRepo &&
+          Boolean(repoDir) &&
+          typeof receiptTreeSha === 'string' &&
+          /^[0-9a-f]{40,64}$/i.test(receiptTreeSha);
+        const currentTreeSha = canCheckTree ? resolveGitTreeSha(repoDir, currentHead) : null;
+        if (currentTreeSha && receiptTreeSha.toLowerCase() === currentTreeSha.toLowerCase()) {
+          treeEquivalence = true;
+        } else {
+          mismatches.push({
+            field: 'artifact.identity',
+            expected: currentHead,
+            actual: artifactIdentity,
+            message: `Receipt artifact.identity (${artifactIdentity}) is stale vs HEAD (${currentHead})`,
+          });
+        }
       }
       if (isDirtyRepo) {
         mismatches.push({
@@ -799,7 +843,7 @@ export function checkFreshness({
   }));
 
   if (mismatches.length === 0) {
-    return { fresh: true, justified: false, mismatches: [], code: null };
+    return { fresh: true, justified: false, ...(treeEquivalence ? { tree_equivalence: true } : {}), mismatches: [], code: null };
   }
 
   // Explicit equivalence justification may ONLY justify artifact.identity mismatch (e.g. docs-only commit per E24);

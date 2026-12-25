@@ -966,8 +966,8 @@ function directive(clause) {
   if (/^(?:orchestrate|coordinate)\s+\S/.test(clause)) return 'coordinate';
   if (/^(?:run (?:an? |the )?eval|evaluate (?:skill|agent|workflow)|benchmark skill|hillclimb)\b/.test(clause)) return 'evaluate';
   if (/^run\b.*\b(?:overnight|unattended|autonomous loop)\b/.test(clause)) return 'run';
-  if (/^(?:implement|add|build|create|them|tao|trien khai|xay dung)\s+\S/.test(clause)) return 'feature';
-  if (/^(?:fix|change|edit|refactor|write|update|patch|modify|remove|delete|repair|maintain|redesign|design|simplify|clean up|restructure|rename|extract|optimize|speed up|make(?! sure\b)|mechanical (?:codemod )?rename|sua|chinh sua|thay doi|cap nhat|toi uu|tang toc|xoa|viet code)\s+\S/.test(clause)) return 'edit';
+  if (/^(?:implement|add|build|create|them|tao|trien khai|xay dung|bo sung|khoi tao|tich hop|ket noi|lam(?!\s+(?:sao|the nao|gi|ro|on)\b))\s+\S/.test(clause)) return 'feature';
+  if (/^(?:fix|change|edit|refactor|write|update|patch|modify|remove|delete|repair|maintain|redesign|design|simplify|clean up|restructure|rename|extract|optimize|speed up|make(?! sure\b)|mechanical (?:codemod )?rename|sua(?: loi)?|chinh sua|thay doi|cap nhat|toi uu(?: hoa)?|tang toc|xoa|viet(?!\s+(?:gi|sao)\b)|tach|doi ten|cai tien|nang cap|xu ly|khac phuc|cau hinh|dong bo)\s+\S/.test(clause)) return 'edit';
   return null;
 }
 
@@ -1200,7 +1200,16 @@ function requestDecision(text) {
     else if (conflict) reason = 'E15/E13: Contradictory instructions; clarify the authorized action before changes.';
     else if (deploy && !merge) reason = 'E13: Deployment does not imply permission to merge. Clarify the integration boundary.';
     else if (!readEndpoint && !trailingExplanation && !hasReadOnlyProhibition && !noAction) reason = 'E15: No clear change request. Confirm the action and scope.';
-    return { endpoint, authority, reason };
+    return {
+      endpoint,
+      authority,
+      reason,
+      pendingApproval,
+      promptConflict: conflict,
+      readOnlyLimit: Boolean(readLimit || readEndpoint || trailingExplanation || noAction),
+      noAction,
+      neutral: Boolean(!readEndpoint && !trailingExplanation && !hasReadOnlyProhibition && !noAction && !pendingApproval && !conflict && !(deploy && !merge)),
+    };
   }
 
   let endpoint = 'implement-and-verify';
@@ -1209,6 +1218,34 @@ function requestDecision(text) {
   else if (prepare || actions.has('coordinate')) endpoint = 'merge-ready';
   else if (actions.has('evaluate')) endpoint = 'accepted';
   return { endpoint, authority, prepare, createsFeature: actions.has('feature') };
+}
+
+export function inspectPromptAuthority(prompt, repoDir = null) {
+  const text = String(prompt || '').trim();
+  if (!text || !/[\p{L}\p{N}]/u.test(text)) {
+    return {
+      endpoint: 'explain',
+      authority: { allow_write: false, allow_merge: false, allow_deploy: false },
+      reason: 'E15: Empty or non-lexical prompt.',
+      pendingApproval: false,
+      conflict: false,
+      readOnlyLimit: false,
+      noAction: false,
+      neutral: false,
+      active: false,
+    };
+  }
+  const base = requestDecision(text);
+  const bounded = boundToActiveContract(base, repoDir);
+  return {
+    ...bounded,
+    pendingApproval: Boolean(base.pendingApproval),
+    conflict: Boolean(base.promptConflict || bounded.conflict),
+    readOnlyLimit: Boolean(base.readOnlyLimit),
+    noAction: Boolean(base.noAction),
+    neutral: Boolean(base.neutral && !bounded.conflict),
+    active: Boolean(bounded.active),
+  };
 }
 
 // An existing contract is a limit, not a source of new grants. Lost or
@@ -1378,7 +1415,7 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
     route = 'performance';
     rigor = 'engineered';
   } else if (
-    /\b(refactor|simplify|clean\s+up|restructure|rename|extract)\b/.test(lower) &&
+    (/\b(refactor|simplify|clean\s+up|restructure|rename|extract)\b/.test(lower) &&
     (() => {
       const { NEGATED_REFACTOR_RE, BUG_FIX_LEAD_RE, ACTIVE_COORD_REFACTOR_RE } = getHeavyRouteRegexes();
       const refactorTestText = lower.replace(NEGATED_REFACTOR_RE, ' ');
@@ -1386,11 +1423,12 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
         return false;
       }
       return /\b(refactor|simplify|clean\s+up|restructure|rename|extract)\b/.test(refactorTestText);
-    })()
+    })()) ||
+    /\b(?:tach|doi\s+ten|tai\s+cau\s+truc)\b/.test(folded)
   ) {
     route = 'refactor';
-    rigor = /\b(typo|comment|rename|single|one-line|trivial)\b/.test(lower) ? 'direct' : 'verified';
-  } else if (/\b(fix|bug|broken|error|failing|regression|crash|typo|sua loi)\b/.test(folded)) {
+    rigor = /\b(typo|comment|rename|single|one-line|trivial)\b/.test(lower) || /\bdoi\s+ten\b/.test(folded) ? 'direct' : 'verified';
+  } else if (/\b(fix|bug|broken|error|failing|regression|crash|typo|sua loi|khac phuc|xu ly loi|sua bug)\b/.test(folded)) {
     route = 'bug-fix';
     rigor = /\b(typo|whitespace|comment|trivial|one-line)\b/.test(lower) ? 'direct' : 'verified';
   } else {
