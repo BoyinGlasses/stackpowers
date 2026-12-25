@@ -22,13 +22,13 @@ function writeMissingInputDriver(cwd) {
   ].join('\n'));
 }
 
-function fixture(t) {
+function fixture(t, { withDriver = true } = {}) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-stop-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   const file = name => path.join(cwd, '.stackpowers', name);
   fs.mkdirSync(file(''));
   const write = (name, value) => fs.writeFileSync(file(name), JSON.stringify(value));
-  const contract = { ...csv, verification: { strategy: 'cli', driver: 'verify.mjs' } };
+  const contract = { ...csv, verification: withDriver ? { strategy: 'cli', driver: 'verify.mjs' } : { strategy: 'cli' } };
   write('contract.json', contract);
   const event = (eventName = 'Stop', input = {}) => evaluateGateHook({ cwd, eventName, input, env: {} });
   const sp = (code, ...args) => {
@@ -40,7 +40,7 @@ function fixture(t) {
 }
 
 test('Stop accepts a bound blocked checkpoint, never a stale or incomplete handoff', async t => {
-  const { file, write, contract, event, sp } = fixture(t);
+  const { file, write, contract, event, sp } = fixture(t, { withDriver: false });
   const { checkpoint } = sp(0, 'checkpoint', 'save', '--stage', 'BLOCKED', '--md', '.stackpowers/checkpoint.md');
   assert.equal(checkpoint.implementation_status.stage, 'blocked');
   assert.equal(Object.hasOwn(checkpoint.goal_intent, 'task_id'), false);
@@ -103,7 +103,7 @@ test('a real BLOCKED verification may stop only its own task and never authorize
 });
 
 test('checkpoint save carries an explicit task ID across JSON and Markdown', async t => {
-  const { file, write, contract, event, sp } = fixture(t);
+  const { file, write, contract, event, sp } = fixture(t, { withDriver: false });
   write('contract.json', { ...contract, task_id: 'csv-T2' });
   const { checkpoint } = sp(0, 'checkpoint', 'save', '--stage', 'BLOCKED', '--md', '.stackpowers/checkpoint.md');
   assert.equal(checkpoint.goal_intent.task_id, 'csv-T2');
@@ -194,7 +194,7 @@ test('a new checkpoint does not rediscover receipts from the previous revision',
 });
 
 test('Stop rejects truncated or ambiguous Markdown and conflicting task labels', async t => {
-  const { file, write, event, sp } = fixture(t);
+  const { file, write, event, sp } = fixture(t, { withDriver: false });
   const { checkpoint } = sp(0, 'checkpoint', 'save', '--stage', 'BLOCKED', '--file', '.stackpowers/checkpoint.md');
   const markdown = fs.readFileSync(file('checkpoint.md'), 'utf8');
   assert.deepEqual(await event(), {});
@@ -254,7 +254,7 @@ test('an explicit checkpoint import cannot overwrite a different task', t => {
 });
 
 test('Stop rejects ambiguous JSON checkpoint bindings without confusing text or sibling objects', async t => {
-  const { file, write, contract, sp, event } = fixture(t);
+  const { file, write, contract, sp, event } = fixture(t, { withDriver: false });
   write('contract.json', { ...contract, task_id: 'csv-T2' });
   const { checkpoint: cp } = sp(0, 'checkpoint', 'save', '--stage', 'blocked',
     '--next-step', 'Read {"stage":"proposed"} then check input', '--md', '.stackpowers/checkpoint.md');
