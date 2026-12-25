@@ -1,44 +1,119 @@
 # Formal Verification Playbook
 
-Construct and calibrate bounded state, invariant, or access-control proofs for high-risk logic, maintaining model-to-code traceability and pairing with real-path runtime checks.
+Construct and calibrate bounded state, invariant, and access-control proofs for
+high-risk logic, maintaining model-to-code traceability and pairing formal models
+with real-path runtime replay.
 
-## Applicability & Skip Rules
-- **When:** High-risk state machines, concurrency/ordering invariants, financial/data integrity, or access-control boundaries (`engineered` or `product-engineering` rigor, `E20`).
-- **Minimum Rigor:** `engineered`.
-- **Skip when:** Routine CRUD, `direct` edits (`E01`), UI/layout changes, or read-only routes (`E15`).
+## When Formal Proofs Pay Off vs Skip (`E01`, `E20`)
+| Domain / Change | Apply Formal? | Rationale |
+|---|---|---|
+| State machines, workflow/DAG transitions | **Yes** | Catches deadlocks, unreachable states, and illegal jumps |
+| Auth, RBAC, permission escalation guards | **Yes** | Proves forbidden transitions cannot fire from any initial state |
+| Locking, concurrency, idempotency, retries | **Yes** | Exposes nondeterministic guards and race interleavings |
+| Billing, ledger, balance/quota invariants | **Yes** | Verifies conservation and non-negative invariants over traces |
+| Routine CRUD, UI/layout, `direct` edits (`E01`) | **Skip** | Cost exceeds risk; use TDD or [Create Verifier](create-verifier.md) |
+| Read-only routes (`review-only`, `E15`) | **Skip** | No model/code write authorized |
+
+**Minimum Rigor:** `engineered` (`engineered` or `product-engineering`).
 
 ## Roles & Authority
-- **Primary Roles:** [Verifier](../roles/verifier.md) and [Architect](../roles/architect.md) define model invariants and bounds; `T0` deterministic checker executes proofs (`E21`).
-- **Honesty Guard (`E10`, `E31`):** If a required prover/checker binary is missing locally, report `BLOCKED` or `INCONCLUSIVE`—never simulate formal proof or claim `PASS`.
+- **Primary Roles:** [Verifier](../roles/verifier.md) and [Architect](../roles/architect.md)
+  own invariants, bounds, and traceability; deterministic `T0` checkers execute proofs (`E21`).
+- **Honesty Guard (`E10`, `E31`):** When an external solver/prover (`TLA+`, `Z3`,
+  `Alloy`, `Lean 4`) or replay driver is missing locally, report `BLOCKED` or
+  `INCONCLUSIVE`—never simulate formal proof in prose or claim `PASS`.
 
-## Conditional Steps
-1. **Confirm formal proof justification:** Verify the risk justifies modeling (`E01`) and fix explicit `contract.invariants[]` ([contract.schema.json](../schemas/contract.schema.json)).
-2. **Extract states, transitions, and bounds:** Model legal states, failure transitions, and explicit scope assumptions ([Model the Domain](../principles/model-the-domain.md), `design-verification` at `skills/design-verification/SKILL.md`).
-3. **Establish model-to-code traceability (`E19`):** Map every model symbol/transition to real implementation `file:line` locations so future refactors surface model drift immediately.
-4. **Run deterministic checker & Mermaid preservation gate (`T0`, `sp verify statechart-check`, `E21`):** Execute the prover/model-checker and run `sp verify statechart-check --model <path> [--mermaid <path>] [--emit-mermaid <out>] [--replay-driver <path>] [--require-replay] --json`
-  to compile/verify a domain-language Mermaid `stateDiagram-v2`. Any diagram that hides an invariant violation, reachable deadlock, transition edge, or unproved
-  `sorry`/`admit`/custom `axiom` fails with `exit 2` (`PRESERVATION_VIOLATION`). **Warning:** omitting `--require-replay` (or passing `--dry-run`) returns `exit 0`
-  / `PASS` with `runtime_replayed: false` even when `runtime_replay_required: true`.
-5. **Run negative-property / mutation check (`E19`):** Prove an intentionally broken transition or weakened access guard violates the checked invariant (catching vacuous models, `E04`).
-6. **Replay shortest counterexamples on real runtime code (`E06`):** Whenever `counterexamples[]` is non-empty, require real-code replay by passing `--replay-driver <path> --require-replay`
-  (without `--dry-run`) to `sp verify statechart-check`. The checker passes the shortest traces in `SP_COUNTEREXAMPLES_JSON` to the runtime driver ([Create Verifier](create-verifier.md))
-  and exits `2` if `--require-replay` has no driver (`PRESERVATION_VIOLATION` / `COUNTEREXAMPLE_REPLAY_REQUIRED`), the driver file is missing (`BLOCKED`), or replay
-  fails (`COUNTEREXAMPLE_REPLAY_FAILED`).
-7. **Bind 14-field receipt (`E07`):** Emit [evidence-receipt.json](../templates/evidence-receipt.json) recording model bounds, prover artifact, and current `HEAD` SHA.
+## Executable Statechart Invariants (`sp verify statechart-check`)
+Run the built-in `T0` checker on JSON statecharts (or `.lean` / `.tla` models):
+```sh
+sp verify statechart-check --model <path> [--mermaid <path>] [--emit-mermaid <out>] \
+  [--replay-driver <path>] [--require-replay] --json
+```
+What `sp verify statechart-check` (`tools/lib/statechart-check.mjs`) enforces mechanically:
+- **Multi-initial reachability (`initials[]`):** Explores BFS reachability from every
+  declared entry state (plus `initial_context`) and flags unreachable states.
+- **Reachable deadlocks (`REACHABLE_DEADLOCK`):** Flags any reachable non-terminal
+  state with zero outgoing transitions and emits its shortest trace.
+- **Nondeterministic guards (`NONDETERMINISTIC_GUARD`):** Detects multiple unguarded
+  targets, unguarded/guarded overlaps, or duplicate identical guards on `(from, event)`.
+- **Forbidden transitions (`forbidden_transitions[]`):** Fails (`FORBIDDEN_TRANSITION`)
+  if any model edge matches a disallowed `(from, event, to, guard)` rule.
+- **Declarative `traces[]` replay:** Replays event sequences with safe declarative
+  guards (no `eval`), checking `invariants` at every step (`TRACE_INVARIANT_VIOLATION`,
+  `TRACE_TRANSITION_BLOCKED`, `TRACE_NONDETERMINISTIC_STEP`).
+- **Proof-hole & Mermaid preservation (`exit 2`):** Rejects `PRESERVATION_VIOLATION`
+  when a Mermaid `stateDiagram-v2` hides an invariant violation, reachable deadlock,
+  transition edge, or unproved `sorry`/`admit`/`OMITTED`/`AXIOM` hole.
 
-## Scope & Non-Duplication Boundaries
-- Canonical modeling & verification lifecycle lives in `design-architecture` (`skills/design-architecture/SKILL.md`) and `design-verification` (`skills/design-verification/SKILL.md`).
-- Evaluate model assumptions under [Verification Gap Lens](../lenses/verification-gap.md) and [Correctness Lens](../lenses/correctness.md) without inventing unrequested product scope (`E29`).
+## Workflow Steps
+1. **Justify scope & fix invariants:** Confirm high-risk payoff (`E01`) and pin
+   `contract.invariants[]` ([contract.schema.json](../schemas/contract.schema.json)).
+2. **Model states, guards & `code_ref` (`E19`):** Capture legal transitions, failure
+   edges, bounds ([Model the Domain](../principles/model-the-domain.md)), and map each
+   transition's `code_ref` to real `file:line` code so refactors surface drift immediately.
+3. **Run `T0` statechart & external prover checks (`E21`):** Run `sp verify statechart-check`
+   plus any installed external solver (`TLA+`, `Z3`, `Alloy`, `Lean 4`). If an external
+   prover required by the contract is absent, emit `BLOCKED` (`E10`)—never approximate it.
+4. **Negative-property / mutation calibration (`E19`, `E04`):** Intentionally break a
+   guard or add a forbidden edge and prove the checker returns `FAIL` (exit `1`),
+   ruling out vacuous invariants.
+5. **Replay counterexamples on real runtime code (`E06`):** Whenever `counterexamples[]`
+   is non-empty, pass `--replay-driver <path> --require-replay` (without `--dry-run`).
+   The checker passes shortest traces via `SP_COUNTEREXAMPLES_JSON` to the runtime driver
+   ([Create Verifier](create-verifier.md)) and exits `2` on missing driver (`BLOCKED`),
+   omitted driver (`COUNTEREXAMPLE_REPLAY_REQUIRED`), or failed replay
+   (`COUNTEREXAMPLE_REPLAY_FAILED`).
+   **Warning:** omitting `--require-replay` (or passing `--dry-run`) returns `exit 0` /
+   `PASS` with `runtime_replayed: false` even when `runtime_replay_required: true`.
+6. **Record fresh receipt (`E07`):** Emit [evidence-receipt.json](../templates/evidence-receipt.json)
+   capturing model bounds, checker output, replay status, and `HEAD`.
 
-## Exit Criteria & Evidence
-- Bounded invariants `PASS` on `T0` prover, negative-property mutation check `FAIL`s as expected (`E19`), model-to-code traceability is current, and any reachable
-  counterexamples are replayed with `--require-replay --replay-driver <path>` (`runtime_replayed: true`) rather than skipped (or explicit `BLOCKED`/`INCONCLUSIVE` if prover/driver is unavailable, `E10`).
-- **Stop:** Return formal receipt to `review-work` or `sp gate evaluate`.
+## `<Good>` vs `<Bad>` Invariant Specs
 
-## Canonical References
-- [Create Verifier](create-verifier.md), [Cross-Cutting Policies](../principles/policies.md)
-- [Model the Domain](../principles/model-the-domain.md), [Prove It Works](../principles/prove-it-works.md)
-- [Verification Gap Lens](../lenses/verification-gap.md), [Correctness Lens](../lenses/correctness.md)
-- [Verifier Role](../roles/verifier.md), [Architect Role](../roles/architect.md)
-- [Contract Schema](../schemas/contract.schema.json), [Evidence Receipt Template](../templates/evidence-receipt.json)
-- Canonical skills (M2.3+): `design-verification` (`skills/design-verification/SKILL.md`), `design-architecture` (`skills/design-architecture/SKILL.md`)
+### `<Good>`: Traceable, Bounded, Falsifiable Statechart Model
+```json
+{
+  "initials": ["Pending", "Retry"],
+  "initial_context": { "balance": 100, "role": "user" },
+  "states": [
+    { "id": "Pending" }, { "id": "Retry" },
+    { "id": "Charged", "terminal": true }, { "id": "Denied", "terminal": true }
+  ],
+  "transitions": [
+    { "from": "Pending", "to": "Charged", "event": "pay", "guard": "balance >= 20", "set": { "balance": 80 }, "code_ref": "src/billing.mjs:44" },
+    { "from": "Pending", "to": "Denied", "event": "pay", "guard": "balance < 20", "code_ref": "src/billing.mjs:51" },
+    { "from": "Retry", "to": "Charged", "event": "pay", "guard": "balance >= 20", "code_ref": "src/billing.mjs:44" }
+  ],
+  "forbidden_transitions": [{ "from": "Denied", "to": "Charged", "reason": "no post-denial charge" }],
+  "traces": [{ "name": "valid-pay", "events": ["pay"], "invariants": ["balance >= 0"] }]
+}
+```
+
+### `<Bad>`: Vacuous Model with Hidden Holes & No Replay
+```text
+- Single happy-path state chain with no forbidden_transitions[] or traces[].
+- Two unguarded edges from Pending on "pay" (nondeterministic conflict).
+- Leaves `sorry` / `PROOF OMITTED` in .lean/.tla and strips the warning from Mermaid.
+- Runs `--dry-run` or omits `--require-replay`, reporting PASS while `runtime_replayed: false`.
+```
+
+## Anti-Rationalization
+| Rationalization | Reality | Mechanical Counter |
+|---|---|---|
+| "Z3/TLA+ isn't installed; I verified by hand" | Mental simulation misses interleavings (`E10`) | Emit `BLOCKED` / `INCONCLUSIVE`; never claim `PASS` |
+| "Mermaid diagram looks cleaner without deadlock" | Hiding faults corrupts review artifacts | `sp verify statechart-check` fails `exit 2` (`PRESERVATION_VIOLATION`) |
+| "Model passed, skip runtime replay" | Model can drift from real production code (`E06`) | Pass `--replay-driver <path> --require-replay` |
+| "Leave `sorry` for later, logic is obvious" | Unproved holes invalidate the entire proof | Checker flags `UNPROVED_PROOF_HOLE` and exits non-zero |
+| "Model the whole CRUD app formally" | Bloats spec and slows delivery (`E01`) | Restrict formal models to high-risk state/auth/billing cores |
+| "Skip mutation check, spec compiled" | Tautological invariants pass broken designs (`E04`) | Break one guard and verify checker returns `FAIL` (`E19`) |
+| "Keep `code_ref` out to avoid churn" | Untracked refs let code silently diverge from model | Bind transitions to `file:line` and audit on refactor |
+| "Two transitions on same event are fine" | Overlapping guards cause ambiguous execution | Fix `NONDETERMINISTIC_GUARD` with disjoint predicates |
+
+## Exit Criteria & Canonical References
+- Bounded invariants `PASS` on `T0`, mutation check `FAIL`s as expected (`E19`),
+  `code_ref` traceability is current, counterexamples replay with `runtime_replayed: true`
+  (or explicit `BLOCKED`/`INCONCLUSIVE` when prover/driver is unavailable, `E10`).
+- **Stop:** Hand formal receipt to [review-work](../skills/review-work/SKILL.md) or `sp gate evaluate`.
+- [Create Verifier](create-verifier.md), [Model the Domain](../principles/model-the-domain.md), [Prove It Works](../principles/prove-it-works.md), [Policies](../principles/policies.md)
+- [Verification Gap Lens](../lenses/verification-gap.md), [Correctness Lens](../lenses/correctness.md), [Verifier](../roles/verifier.md), [Architect](../roles/architect.md)
+- [design-architecture](../skills/design-architecture/SKILL.md), [design-verification](../skills/design-verification/SKILL.md), [Contract Schema](../schemas/contract.schema.json)
