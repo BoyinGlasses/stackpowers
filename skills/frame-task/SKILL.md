@@ -23,13 +23,16 @@ Lock immutable `intent`, `goal`, `non_goals[]`, `invariants[]`, `acceptance[]`, 
    `sp context recall --git --symbol <fn> --json` (`[record]`, `[inference]`, `[unrecorded]`).
 3. **Ambiguity & contradictions (`E18`, `E28`):** Missing workload/target? Clarify or mark `"unavailable"` (never `0` or invented SLA).
    Mixed read-only + write/merge instructions -> `BLOCKED`.
-4. **Preview (`sp contract init`):** Run `sp contract init --prompt "<intent>" --repo . --dry-run --json`.
+4. **Preview / init (`sp contract init`):** Run `sp contract init --prompt "<intent>" --repo . --dry-run --json`.
+   Pass explicit `--route`, `--endpoint`, `--allow-paths`, `--denied-paths`, `--driver`, `--rigor`, and `--save-readonly`
+   when prompts are brief or non-English so contracts persist cleanly instead of returning `saved: false`.
    Verify `endpoint`, authority, `allowed_paths`, `non_goals[]`, and falsifiable `acceptance[]`.
    Never overwrite an existing contract (`E01`, `E02`, `E13`).
 5. **Validate (`requirement-validation`, `E16`):** Confirm every acceptance check is observable and matches `intent`.
 
-## Revise a known task (`E07`, `E16`)
-`sp contract init` only creates. Read stored `id` as-is; a different intent needs a new task.
+## Revise or close a known task (`E07`, `E16`)
+`sp contract init` only creates. `sp contract revise` and `sp contract close` are human out-of-band commands run on a real
+terminal (blocked in agent hooks). Read stored `id` as-is; a different intent needs a new task.
 For caller-assigned `--id`, keep both `id` and `intent_digest` and pass `--contract` to `verify run` / `evidence create`.
 1. Get owner approval, apply only the approved delta, bump `revision`, keep `intent` and `id` (`sp contract revise --approved-by <owner>`).
 2. Example: adding `--columns name,note,id` bumps `mini-app-csv-export` from `revision: 1` to `2` without mutating old receipts.

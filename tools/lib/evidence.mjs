@@ -626,13 +626,36 @@ function verifierMismatches({ receipt, contract, repoDir, verifierPath, verifier
   const explicit = isNonEmptyString(verifierPath) ? path.resolve(base, verifierPath) : null;
   const scriptCommand = /^(node|python3?|go run|sh|pwsh)\s+((?!-)\S+)(?:\s+(.+))?$/;
   const invocation = scriptCommand.exec(declared || '');
-  const testFile = /^node\s+--test\s+(.+)$/s.exec(declared || '')?.[1];
-  if (testFile && !/^(?!-)[\w./\\:-]+$/.test(testFile)) {
-    issues.push({ field: 'verifier.command', expected: driver, actual: receipt?.command, message: 'Cannot bind one verifier revision to an ambiguous test selection' });
-    return issues;
+  const nodeTestArgsRaw = /^node\s+--test\s+(.+)$/s.exec(declared || '')?.[1] || null;
+  const isSingleNodeTestFile = (arg) => {
+    if (!arg || !/^(?!-)[\w./\\:-]+$/.test(arg) || /[\\/]$/.test(arg)) return false;
+    if (/\.[cm]?js$/i.test(arg)) return true;
+    try {
+      return fs.statSync(path.resolve(base, arg)).isFile();
+    } catch {
+      return false;
+    }
+  };
+  const testFile = nodeTestArgsRaw && isSingleNodeTestFile(nodeTestArgsRaw) ? nodeTestArgsRaw : null;
+  const isNodeTestSuite = Boolean(nodeTestArgsRaw && !testFile);
+  if (isNodeTestSuite) {
+    const declaredTokens = declared.split(/\s+/);
+    const expectedSpecDigest = `sha256:${crypto
+      .createHash('sha256')
+      .update(JSON.stringify({ command: 'node', args: declaredTokens.slice(1) }))
+      .digest('hex')}`;
+    if (receipt?.verifier?.id !== 'verify-spec:node' || actual !== expectedSpecDigest) {
+      issues.push({
+        field: 'verifier.command',
+        expected: driver,
+        actual: receipt?.command,
+        message: 'Cannot bind one verifier revision to an ambiguous test selection',
+      });
+      return issues;
+    }
   }
   const isBarePolyglotCommand =
-    Boolean(declared && /^(?:pytest|vitest)$/.test(declared)) && !fs.existsSync(path.resolve(base, declared));
+    Boolean(declared && /^(?:pytest|vitest|jest)$/.test(declared)) && !fs.existsSync(path.resolve(base, declared));
   const file =
     testFile ||
     invocation?.[2] ||
