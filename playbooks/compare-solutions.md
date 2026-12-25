@@ -27,6 +27,18 @@ Evaluate 2–3 plausible candidate architectures or optimization strategies agai
 - Detailed architecture & evaluation mechanics live in `design-architecture` (`skills/design-architecture/SKILL.md`) and `review-work` (`skills/review-work/SKILL.md`).
 - Never retain losing speculative abstractions in the final diff (`E02`, `E29`).
 
+## `arena` Base+Graft Decision Matrix
+Score candidates blindly on identical invariants and workload before combining:
+
+| Criterion | Choose as **Base** | **Graft** from Sibling | Reject |
+|---|---|---|---|
+| Correctness / `E20` | 100% invariants pass on `T0` | Missing edge-case test or guard | Any failing invariant or auth gap |
+| Scope & Simplicity (`E02`) | Fewest owners, smallest diff | Self-contained 5-20 LOC fix | New layer/dep without measured gain |
+| Perf / Resource (`E18`) | Best measured median/p95 or tie | Hot-path micro-win with benchmark | Unmeasured claim or regression |
+| Rollback / Debt (`E30`) | Cleanest revert boundary | Explicit failure diagnostic | Sticky shim or dual source of truth |
+
+Re-run full `sp verify run` after grafting; delete losing branches and unmerged abstractions.
+
 ## Exit Criteria & Evidence
 - Reproducible side-by-side matrix anchored to identical invariants and workload, explicit `"unavailable"` markers for absent metrics (`E18`), and one selected implementation plan.
 - **Stop:** Proceed with winner to `design-verification` / `execute-work`, or stop at `plan` endpoint if requested.
