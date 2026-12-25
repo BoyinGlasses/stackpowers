@@ -31,6 +31,14 @@ Audit a diff, PR, or module (`review PR`, `audit diff`, `inspect changes`) stric
    classify findings as `blocker`, `suggestion`, or `deferred` with `file:line` evidence (`E31`).
 4. **Defer extras (`E25`):** Report unrelated notes in reply; do not create a file or promote suggestions to blockers.
 
+## 2-Stage Subagent Review
+Run two isolated passes so style feedback never masks contract violations (`E12`, `E21`):
+
+| Stage | Focus | Pass Gate | On Fail |
+|---|---|---|---|
+| **Stage 1: Spec Compliance** | Diff vs `contract.intent`, `acceptance[]`, `non_goals[]`, `allowed_paths` (`E02`), missing/weakened proof (`E05`, `E07`) | Every requirement satisfied; zero unauthorized edits | Stop & report `blocker`; skip Stage 2 polish |
+| **Stage 2: Code Quality** | Correctness, blast radius (`E20`), security, perf (`E18`), simplicity (`E17`) | No concrete defect in changed callers | Tag `blocker` / `suggestion` / `deferred` (`file:line`) |
+
 ## Exit & References
 - Grounded `## <Lens>` packet, zero modified files, stop at `review` (`E13`, `E15`).
 - [policies.md](../principles/policies.md), [deferred-work.md](../templates/deferred-work.md),
