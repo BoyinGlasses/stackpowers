@@ -6,6 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { seedGateVerifier } from './e2e/_helpers.mjs';
+import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 import { checkEvidenceReuseEligibility, routeBudget } from '../tools/lib/budget.mjs';
 import { checkFreshness, createReceipt, resolveContractOwners } from '../tools/lib/evidence.mjs';
 import { detectTestWeakening, evaluateGate } from '../tools/lib/gate.mjs';
@@ -62,9 +63,11 @@ function makeTempDir(t, prefix = 'sp-t5-') {
 
 function makeTempGitRepo(t, setupFn, prefix = 'sp-t5-repo-') {
   const dir = makeTempDir(t, prefix);
-  execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'ignore' });
-  execFileSync('git', ['config', 'user.email', 'test@stackpowers.local'], { cwd: dir, stdio: 'ignore' });
-  execFileSync('git', ['config', 'user.name', 'Tier5 Tester'], { cwd: dir, stdio: 'ignore' });
+  cloneCachedGitRepo(dir, {
+    userName: 'Tier5 Tester',
+    userEmail: 'test@stackpowers.local',
+    commitSeed: false,
+  });
   fs.mkdirSync(path.join(dir, '.stackpowers'), { recursive: true });
   if (setupFn) setupFn(dir);
   seedGateVerifier(dir);
