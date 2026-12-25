@@ -5,6 +5,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createReceipt, isIgnorableUntrackedStateLine, resolveGitHead, validateReceipt } from './evidence.mjs';
+import { findContractRepoRoot } from './contract-root.mjs';
 import { probeGitState } from './checkpoint.mjs';
 import { hasValidIntentBinding } from './contract-identity.mjs';
 import { normalizePosix, pathMatchesAllowed, resolveGitWorktreeRoot, verifyGitRef } from './diff-core.mjs';
@@ -163,6 +164,44 @@ function normalizePathKey(p) {
   return process.platform === 'win32' ? real.toLowerCase() : real;
 }
 
+function isWithinDir(targetPath, baseDir) {
+  const targetKey = normalizePathKey(targetPath);
+  const baseKey = normalizePathKey(baseDir);
+  if (!targetKey || !baseKey) return false;
+  return targetKey === baseKey || targetKey.startsWith(`${baseKey}${path.sep}`);
+}
+
+function hasGitOrContractMarker(dir) {
+  if (!dir) return false;
+  try {
+    return Boolean(
+      fs.statSync(path.join(dir, '.git'), { throwIfNoEntry: false }) ||
+      fs.lstatSync(path.join(dir, '.stackpowers', 'contract.json'), { throwIfNoEntry: false }),
+    );
+  } catch {
+    return false;
+  }
+}
+
+function inferRepoRoot(startDir) {
+  if (!startDir) return null;
+  const resolvedStart = path.resolve(startDir);
+  if (!fs.existsSync(resolvedStart)) return null;
+  let candidate = null;
+  try {
+    candidate = findContractRepoRoot(resolvedStart);
+  } catch {
+    candidate = null;
+  }
+  if (!candidate) {
+    candidate = resolveGitWorktreeRoot(resolvedStart);
+  }
+  if (!candidate || !fs.existsSync(candidate) || !hasGitOrContractMarker(candidate)) {
+    return null;
+  }
+  return path.resolve(candidate);
+}
+
 function readableControl(file, repo) {
   try {
     const target = fs.realpathSync(file);
@@ -270,6 +309,7 @@ function prepareVerifierExecution({
   cleanupPath = null,
   negativeControlPath = null,
   contract = null,
+  contractPath = null,
   featureMap = null,
   featureMapPath = null,
   repoDir = null,
@@ -287,8 +327,8 @@ function prepareVerifierExecution({
       earlyReturn: { ok: false, verdict: 'BLOCKED', exitCode: 2, error: 'Contract intent does not match its declared digest.' },
     };
   }
-  const resolvedRepo = repoDir ? path.resolve(repoDir) : null;
-  if (resolvedRepo && (!fs.existsSync(resolvedRepo) || !fs.statSync(resolvedRepo).isDirectory())) {
+  const explicitRepo = repoDir ? path.resolve(repoDir) : null;
+  if (explicitRepo && (!fs.existsSync(explicitRepo) || !fs.statSync(explicitRepo).isDirectory())) {
     return {
       earlyReturn: {
         ok: false,
@@ -299,7 +339,28 @@ function prepareVerifierExecution({
     };
   }
 
-  const baseResolveDir = resolvedRepo || process.cwd();
+  let inferredRepo = null;
+  let inferredSource = null;
+  if (!explicitRepo) {
+    if (typeof contractPath === 'string' && contractPath.trim()) {
+      inferredRepo = inferRepoRoot(path.dirname(path.resolve(contractPath.trim())));
+      inferredSource = 'contract';
+    } else if (typeof featureMapPath === 'string' && featureMapPath.trim()) {
+      inferredRepo = inferRepoRoot(path.dirname(path.resolve(featureMapPath.trim())));
+      inferredSource = 'feature-map';
+    } else if (typeof driverPath === 'string' && driverPath.trim() && path.isAbsolute(driverPath.trim())) {
+      inferredRepo = inferRepoRoot(path.dirname(path.resolve(driverPath.trim())));
+      inferredSource = 'driver';
+    } else {
+      inferredRepo = inferRepoRoot(process.cwd());
+      inferredSource = 'cwd';
+    }
+  }
+  let resolvedRepo = explicitRepo || inferredRepo;
+
+  const baseResolveDir =
+    explicitRepo ||
+    (inferredSource === 'contract' && inferredRepo ? inferredRepo : process.cwd());
   let preArgs = Array.isArray(inputPreArgs) ? inputPreArgs.map(String) : [];
   const commandForm = commandFormDriver({ verifySpec, driverPath, featureMap, featureMapPath, contract });
   const commandScript = commandForm && resolvePathAgainst(baseResolveDir, commandForm.script);
@@ -482,7 +543,19 @@ function prepareVerifierExecution({
     };
   }
 
-  const execCwd = resolvedRepo || (absDriver ? path.dirname(absDriver) : process.cwd());
+  const execCwd =
+    explicitRepo ||
+    (inferredRepo && isWithinDir(process.cwd(), inferredRepo)
+      ? process.cwd()
+      : inferredRepo && inferredSource === 'contract'
+        ? inferredRepo
+        : absDriver
+          ? path.dirname(absDriver)
+          : process.cwd());
+
+  if (!explicitRepo && resolvedRepo && !hasVerifySpec && absDriver && inferredSource === 'cwd' && !isWithinDir(absDriver, resolvedRepo)) {
+    resolvedRepo = null;
+  }
   const childEnv = scrubEnv ? buildScrubbedEnv() : { ...process.env };
   delete childEnv.NODE_TEST_CONTEXT;
   delete childEnv.NODE_TEST_WORKER_ID;
