@@ -28,6 +28,15 @@ Drive behavior-first implementation through minimal RED -> GREEN -> refactor cyc
 - Unrelated bugs exposed during TDD go to `.stackpowers/deferred-work.md` ([deferred-work.md](../templates/deferred-work.md), `E25`).
 - Reading principles never authorizes unrequested refactors outside contract scope (`E29`).
 
+## Anti-Rationalization
+| Rationalization | Reality | Mechanical Counter |
+|---|---|---|
+| "Too simple to fail" | Trivial edits hide boundary regressions | Run targeted `T0` RED test before code |
+| "Write tests after code" | Post-hoc tests mirror bugs, not intent | Confirm RED failure before GREEN patch |
+| "Mock the boundary" | Mocks hide broken CLI/DB/UI wiring (`E06`) | Run real-path verifier (`sp verify run`) |
+| "Skip/relax flaky assert" | Masks regressions (`E05`) | Gate rejects test weakening (`E05`) |
+| "Refactor while red" | Two moving parts mask the root fault | Keep GREEN first, then refactor + re-run |
+
 ## Exit Criteria & Evidence
 - Observable RED -> GREEN transition confirmed by `T0` runner, zero `E05` test-weakening violations, and fresh 14-field receipt ([evidence-receipt.schema.json](../schemas/evidence-receipt.schema.json)).
 - **Stop:** Hand verified slice to `review-work` (`skills/review-work/SKILL.md`) or `sp gate evaluate`.
