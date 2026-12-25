@@ -11,6 +11,7 @@ import { checkPremiseLoop, detectTestWeakening, evaluateGate } from '../tools/li
 import { reviewScope } from '../tools/lib/scope-diff.mjs';
 import { runVerifier } from '../tools/lib/verifier-runner.mjs';
 import { runEvals } from '../tools/lib/eval-runner.mjs';
+import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -20,13 +21,18 @@ const SP_CLI = path.join(REPO_ROOT, 'bin', 'sp.mjs');
 function makeTempGitRepo(t, setupFn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-m2-audit-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }));
-  execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'ignore' });
-  execFileSync('git', ['config', 'user.email', 'audit@stackpowers.test'], { cwd: dir, stdio: 'ignore' });
-  execFileSync('git', ['config', 'user.name', 'Audit Test'], { cwd: dir, stdio: 'ignore' });
+  cloneCachedGitRepo(dir, {
+    userName: 'Audit Test',
+    userEmail: 'audit@stackpowers.test',
+    commitSeed: !setupFn,
+    commitMessage: 'chore: init',
+  });
   fs.mkdirSync(path.join(dir, '.stackpowers', 'runs'), { recursive: true });
-  if (setupFn) setupFn(dir);
-  execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'ignore' });
-  execFileSync('git', ['commit', '--allow-empty', '-m', 'chore: init'], { cwd: dir, stdio: 'ignore' });
+  if (setupFn) {
+    setupFn(dir);
+    execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '--allow-empty', '-m', 'chore: init'], { cwd: dir, stdio: 'ignore' });
+  }
   return dir;
 }
 
