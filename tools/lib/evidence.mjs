@@ -805,7 +805,9 @@ export function checkFreshness({
     } else {
       if (artifactIdentity !== currentHead) {
         const receiptTreeSha = receipt?.artifact?.tree_sha;
+        const treeEqEnabled = contract?.verification?.tree_equivalence === true;
         const canCheckTree =
+          treeEqEnabled &&
           artifactKind === 'git-commit' &&
           !isDirtyRepo &&
           Boolean(repoDir) &&
