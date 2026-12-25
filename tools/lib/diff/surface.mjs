@@ -444,10 +444,9 @@ export function detectSurfaceWeakening(diffText = '', { repoDir = null, headRef 
 
     // 4. Trivial tautological assertions
     let trivialAddedCount = 0;
-    let structuralBonus = 0;
-    let structuralStrictBonus = 0;
     let addedStrictCount = 0;
     let addedWeakCount = 0;
+    const nonTrivialAddedLines = [];
     for (const line of strippedAdded.lines) {
       if (isTrivialTautologyLine(line)) {
         trivialAddedCount++;
@@ -458,12 +457,12 @@ export function detectSurfaceWeakening(diffText = '', { repoDir = null, headRef 
         });
         continue;
       }
-      const { totalBonus, strictBonus } = getStructuralAssertionBonuses(line);
-      structuralBonus += totalBonus;
-      structuralStrictBonus += strictBonus;
+      nonTrivialAddedLines.push(line);
       addedStrictCount += countStrictAssertionsInLine(line);
       addedWeakCount += countWeakAssertionsInLine(line);
     }
+    const { totalBonus: structuralBonus, strictBonus: structuralStrictBonus } =
+      getStructuralAssertionBonuses(nonTrivialAddedLines.join('\n'));
 
     // 5. Empty loop / dead conditional guard around assertions
     const emptyLoopRe =
