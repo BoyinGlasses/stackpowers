@@ -986,7 +986,7 @@ export function closeContract({
     const check = findQualifyingCloseReceipt(existing, targetContract, resolvedRepo, receiptPath);
     if (!check.ok) {
       return fail(
-        `Cannot close active writable contract ${existing.id}: ${check.reason} Supply a fresh PASS or valid BLOCKED receipt (or pass --force for human override).`,
+        `Cannot close active writable contract ${existing.id}: ${check.reason} Supply a fresh PASS or valid BLOCKED receipt.`,
       );
     }
     receiptEvidence = check.evidence;
