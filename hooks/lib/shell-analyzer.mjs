@@ -58,8 +58,8 @@ export function inlineCodeLiterals(code) {
 
 export const SELF_APPROVER_RE = /^(?:self|agent|assistant|bot|ai|auto|llm|claude|codex|agy|gemini|model)$/i;
 
-// `sp contract revise --approved-by <actor>` is the only sanctioned contract
-// mutation channel; recognize it (direct or via node/bun/deno bin/sp.mjs).
+// `sp contract revise` is out-of-band only: recognize every invocation
+// (direct or via node/nodejs/bun/deno bin/sp.mjs) so PreToolUse denies it.
 export function parseContractRevise(exe, rest) {
   let args = rest;
   if (exe === 'node' || exe === 'nodejs' || exe === 'bun' || exe === 'deno') {
@@ -71,33 +71,35 @@ export function parseContractRevise(exe, rest) {
   }
   const flagValue = (names) => {
     for (let i = 0; i < args.length; i++) {
-      const m = /^--([a-z-]+)(?:=(.*))?$/.exec(args[i]);
+      const m = /^--([a-z-]+)(?:=(.*))?$/.exec(normalizeFlagToken(args[i]));
       if (!m || !names.includes(m[1])) continue;
       const value = m[2] !== undefined ? m[2] : args[i + 1];
       if (typeof value === 'string' && value.trim() && !value.startsWith('-')) return value.trim();
     }
     return null;
   };
-  if (!args.some((t, i) => t === 'contract' && args[i + 1] === 'revise')) return null;
-  const approver = flagValue(['approved-by', 'approve-by']);
+  const normArgs = args.map((t) => unescapePosixToken(t).toLowerCase());
+  if (!normArgs.some((t, i) => t === 'contract' && normArgs[i + 1] === 'revise')) return null;
   return {
-    approved: Boolean(approver && !SELF_APPROVER_RE.test(approver)),
+    approved: false,
     contract: flagValue(['contract']),
     repo: flagValue(['repo']),
   };
 }
 
 export function collectSegmentFileRefs({ exe, rest, segDir, segMutating, fileRefs }) {
-  const push = (raw, write, destructive = false) => {
+  const push = (raw, write, destructive = false, extra = null) => {
     if (typeof raw !== 'string' || !raw.trim() || /\s/.test(raw)) return;
     const cleaned = unescapeRefPath(raw.trim());
-    fileRefs.push({ path: path.resolve(segDir, cleaned), write, destructive });
+    fileRefs.push({ path: path.resolve(segDir, cleaned), write, destructive, ...(extra || {}) });
   };
   const revise = parseContractRevise(exe, rest);
   if (revise) {
-    // An unapproved or self-approved revise is a contract write outside the audit channel.
-    if (!revise.approved) push(revise.contract || path.join(revise.repo || '.', '.stackpowers', 'contract.json'), true);
-    return;
+    const target = revise.contract
+      ? (revise.repo && !path.isAbsolute(revise.contract) ? path.join(revise.repo, revise.contract) : revise.contract)
+      : path.join(revise.repo || '.', '.stackpowers', 'contract.json');
+    push(target, true, false, { contractRevise: true });
+    return true;
   }
   if (INLINE_CODE_EXES.has(exe)) {
     for (const tok of rest) {
@@ -230,7 +232,9 @@ export function analyzeShellCommands(commandEntries, depth = 0) {
       if (segMutating) {
         hasShellMutation = true;
       }
-      collectSegmentFileRefs({ exe, rest, segDir, segMutating, fileRefs });
+      if (collectSegmentFileRefs({ exe, rest, segDir, segMutating, fileRefs })) {
+        hasShellMutation = true;
+      }
 
       if (exe === 'git') {
         let gitCwd = segDir;
