@@ -2,6 +2,24 @@
 
 All notable changes to Stackpowers are documented in this file.
 
+## [1.0.2] - 2026-12-25
+
+Verifier runner ergonomics, multi-line structural assertion parsing, `frame-task` flag alignment, and decomposition of the final five `>1,000`-LOC internal modules.
+
+### Verifier DX & diff accuracy
+
+- **Expanded safe test runners (CLI & MCP):** Extended `parseSafeCommandForm` and `resolveContractDriverOptions` to support bare/directory/multi-file `node --test`, `pnpm test`/`pnpm t`/`pnpm run test*`, `yarn test`/`yarn run test*`, `bun test`, `deno test`, `npx [--no-install] jest`/`jest`, `npx [--no-install] playwright test`/`playwright test`, and `uv run pytest`, while continuing to block inline eval/preload flags and shell metacharacters. Updated `verifierMismatches` in `tools/lib/evidence.mjs` for clean suite freshness binding.
+- **Multi-line structural assertion bonus:** Updated `detectSurfaceWeakening` in `tools/lib/diff/surface.mjs` to evaluate `getStructuralAssertionBonuses` over the full multi-line added block (`strippedAdded.text`), preventing false-positive `REMOVED_ASSERTIONS` on Prettier-formatted multi-line `assert.deepStrictEqual` and `expect(...).toEqual` calls.
+- **`frame-task` skill alignment:** Updated `skills/frame-task/SKILL.md` (`46` lines, within the `<=75`-line `always_loaded` budget) to document `--route`, `--endpoint`, `--allow-paths`, `--denied-paths`, `--driver`, `--rigor`, and `--save-readonly` on `sp contract init` and clarify that `sp contract revise` / `sp contract close` are human out-of-band terminal commands.
+
+### Final 5-monolith decomposition (zero import cycles)
+
+- Split `tools/lib/verifier-runner.mjs` -> `tools/lib/verifier/*.mjs` (7 submodules, barrel 21 LOC), `tools/lib/mcp-server.mjs` -> `tools/lib/mcp/*.mjs` (5 submodules, barrel 4 LOC), `tools/lib/fault-probe.mjs` -> `tools/lib/fault-probe/*.mjs` (4 submodules, barrel 8 LOC), `tools/lib/contract-init.mjs` -> `tools/lib/contract/*.mjs` (4 submodules, barrel 4 LOC), and `tools/lib/manifest-validator.mjs` -> `tools/lib/manifest/*.mjs` (5 submodules, barrel 2 LOC). Every refactored file is `<=600` LOC with `0` import cycles across `bin/`, `tools/lib/`, and `hooks/`.
+
+### Rollback
+
+- Rollback target: `v1.0.1` (`85c87133933653376af06c08ad7e42d322b542db`).
+
 ## [1.0.1] - 2026-12-25
 
 Security and trust-core hardening release closing 29 red-team bypasses and synchronizing MCP and cross-host hook enforcement.
