@@ -121,6 +121,15 @@ const SHELL_META_RE = /["'`$;&|<>()\0\r\n]/;
 const RAW_SHELL_RE = /^(?:cmd|cmd\.exe|sh|bash|zsh|pwsh|pwsh\.exe|powershell|powershell\.exe)$/i;
 const INLINE_EVAL_FLAG_RE = /^(?:-e|--eval|-p|--print|-c|-command|-encodedcommand|-enc)(?:=|$)/i;
 const NPM_TEST_SCRIPT_RE = /^test(?:[:._-][A-Za-z0-9._-]*)?$/i;
+const URI_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]+:/;
+const SCRIPT_DRIVER_RUNTIMES = { node: 'node', python: 'python', python3: 'python', py: 'python', sh: 'sh', pwsh: 'pwsh' };
+const ALLOWED_DRIVER_PRE_FLAGS = {
+  node: NODE_BOOLEAN_FLAGS,
+  python: new Set(['-B', '-E', '-I', '-O', '-OO', '-s', '-S', '-u', '-v']),
+  go: new Set(['-race', '-v', '-x']),
+  sh: new Set(),
+  pwsh: new Set(),
+};
 
 // Split argv "node [flags] <script.mjs> [args]"; anything else stays as-is.
 function splitNodeCommand(tokens) {
@@ -133,7 +142,7 @@ function splitNodeCommand(tokens) {
   return { preArgs, script: rest[at], args: rest.slice(at + 1) };
 }
 
-function parseSafeCommandForm(tokens) {
+export function parseSafeCommandForm(tokens) {
   if (!Array.isArray(tokens) || tokens.length === 0) return null;
   const head = tokens[0];
   const base = path.basename(head).toLowerCase();
@@ -208,6 +217,79 @@ function parseSafeCommandForm(tokens) {
     return { kind: 'polyglot', runtime: 'go', bin: 'go', command: 'go', args: tokens.slice(1) };
   }
   return null;
+}
+
+// Canonical contract.verification.driver resolver shared by CLI and MCP.
+// Supports polyglot test commands (npm test/t/run test*, pytest, python -m pytest,
+// vitest, npx [--no-install] vitest, cargo test, go test) and direct script drivers
+// (node/python/go run/sh/pwsh), rejecting raw shells, eval flags, URIs, and shell meta.
+export function resolveContractDriverOptions(raw) {
+  if (!raw || typeof raw !== 'string') return {};
+  const trimmed = raw.trim();
+  if (!trimmed) return {};
+  if (URI_SCHEME_RE.test(trimmed)) {
+    return { error: `verification.driver must reference a local file, not a URI: ${trimmed}` };
+  }
+  if (SHELL_META_RE.test(trimmed)) {
+    return { error: `Unsupported verification.driver command: ${trimmed}` };
+  }
+  if (!/\s/.test(trimmed)) {
+    const single = parseSafeCommandForm([trimmed]);
+    if (single?.blocked) return { error: single.error };
+    if (single?.kind === 'polyglot') {
+      return { verifySpec: { command: single.command, args: single.args } };
+    }
+    return { driverPath: trimmed };
+  }
+  if (path.isAbsolute(trimmed)) return { driverPath: trimmed };
+
+  const tokens = trimmed.split(/\s+/);
+  if (tokens.some((tok) => URI_SCHEME_RE.test(tok))) {
+    return { error: `verification.driver must reference a local script, not a URI: ${trimmed}` };
+  }
+
+  const parsed = parseSafeCommandForm(tokens);
+  if (parsed?.kind === 'polyglot') {
+    return { verifySpec: { command: parsed.command, args: parsed.args } };
+  }
+  if (parsed?.kind === 'node-script') {
+    if (parsed.preArgs.length > 0) {
+      const badTrailing = parsed.args.find((arg) => arg.startsWith('-') && !NODE_BOOLEAN_FLAGS.has(arg));
+      if (badTrailing) return { error: `Unsupported verification.driver option "${badTrailing}": ${trimmed}` };
+      return { verifySpec: { command: tokens[0], args: tokens.slice(1) } };
+    }
+    return { driverPath: parsed.script, runtime: 'node', driverArgs: parsed.args };
+  }
+
+  const isShellScriptDriver =
+    (tokens[0] === 'sh' && tokens.length >= 2 && !tokens[1].startsWith('-') && /\.sh$/i.test(tokens[1])) ||
+    (tokens[0] === 'pwsh' && tokens.length >= 2 && !tokens[1].startsWith('-') && /\.ps1$/i.test(tokens[1]));
+  if (parsed?.blocked && !isShellScriptDriver) {
+    return { error: parsed.error };
+  }
+
+  const goRun = tokens[0] === 'go' && tokens[1] === 'run';
+  const runtime = goRun ? 'go' : SCRIPT_DRIVER_RUNTIMES[tokens[0]];
+  if (!runtime) {
+    return {
+      error: `Unsupported verification.driver command "${tokens[0]}" (expected polyglot test runner or node|python|go run|sh|pwsh script)`,
+    };
+  }
+  const rest = tokens.slice(goRun ? 2 : 1);
+  const firstArg = rest.findIndex((tok) => !tok.startsWith('-'));
+  if (firstArg === -1) return { error: `verification.driver names no script: ${trimmed}` };
+  const allowedPre = ALLOWED_DRIVER_PRE_FLAGS[runtime];
+  const preFlags = rest.slice(0, firstArg);
+  const badPre = preFlags.find((flag) => !allowedPre.has(flag));
+  if (badPre) return { error: `Unsupported verification.driver flag "${badPre}": ${trimmed}` };
+  const scriptTok = rest[firstArg];
+  const trailingArgs = rest.slice(firstArg + 1);
+  if (runtime === 'node' && preFlags.length > 0) {
+    const badTrailing = trailingArgs.find((arg) => arg.startsWith('-') && !allowedPre.has(arg));
+    if (badTrailing) return { error: `Unsupported verification.driver option "${badTrailing}": ${trimmed}` };
+  }
+  if (firstArg === 0) return { driverPath: scriptTok, runtime, driverArgs: trailingArgs };
+  return { verifySpec: { command: tokens[0], args: tokens.slice(1) } };
 }
 
 function findBinaryOnPath(name, env = process.env) {
