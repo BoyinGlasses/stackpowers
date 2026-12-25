@@ -183,6 +183,8 @@ export const GIT_SUB_VALUE_FLAGS = {
   stash: new Set(['-m', '--message', '--pathspec-from-file']),
   clean: new Set(['-e', '--exclude']),
   apply: new Set(['--exclude', '--include', '--directory', '--whitespace']),
+  checkout: new Set(['-b', '-B', '--orphan', '--conflict', '--pathspec-from-file']),
+  restore: new Set(['-s', '--source', '--pathspec-from-file']),
 };
 
 // Split git subcommand argv into flags and operands. Short clusters (-am)

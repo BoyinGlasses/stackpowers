@@ -973,12 +973,37 @@ function directive(clause) {
 
 // Future consent cannot be represented by an unconditional grant in a contract.
 function awaitsApproval(text) {
-  if (/\b(?:sau khi|khi|neu|cho|doi)\s+(?:anh|em|minh|toi|ban)\s+(?:da\s+)?(?:duyet|xac nhan|dong y|cho phep|chap thuan)\b/.test(text)) return true;
-  const conditions = text.split(/\b(?:after|once|when|if|until|pending|subject to|wait for|as soon as)\s+/);
-  return conditions.slice(1).some((part) =>
-    /^(?:i|we|the owner|the reviewer)(?:'ve| have| has)?\s+(?:approved?|confirm(?:ed)?|authorized?|sign(?:ed)? off|say yes|give the go-ahead)\b/.test(part) ||
-    /^(?:my |our |your |explicit )?(?:approval|confirmation|permission|sign-off)\b/.test(part) ||
-    /^(?:it's |it is |(?:the |this )?pr is )?(?:approved|confirmed)\b/.test(part));
+  const condSplitRe = /\b(?:after|once|when|if|until|pending|subject to|wait for|as soon as|sau khi|khi|neu|cho(?!\s+phep\b)|doi|chi khi)\s+/;
+  const subSplitRe = /\s*(?:[,;]|\.(?=\s|$)|\b(?:and(?:\s+then)?|or|then|va|roi|sau\s+do)\b)\s*/;
+  const leadConnectorRe = /^(?:(?:also|only|once|when|after|until|then|still|first|finally|pending|even|if|va|roi|sau\s+do|chi|cung|phai|se|da|van|hay)\s+)+/;
+  const enSubject = '(?:i|we|you|they|he|she|someone|anyone|(?:a |an |the )?(?:human|user|owner|maintainer|reviewer|lead|author|admin|approver|team|stakeholder)s?)';
+  const enAux = "(?:(?:'ve|'s)\\s+|\\s+(?:(?:have|has|is|are|will|can|may|must|should|to|do|does|did|get|gets|got|give|gives|gave|grant|grants|granted|receive|receives|received)\\s+)?)";
+  const enMod = '(?:(?:also|already|explicit|explicitly|final|written|manual|human|finally|my|our|your|their)\\s+)*';
+  const enNoun = '(?:approval|confirmation|permission|consent|sign[- ]?off|go[- ]ahead|green light|lgtm)';
+  const enNounFollow = '(?=$|\\s+(?:from|by|is|has|arrives?|comes?|granted|given|received|recorded|done|complete|pending|first|on|in|for|to|before)\\b)';
+  const enVerb = `(?:approv(?:e|es|ed)|confirm(?:s|ed)?|authoriz(?:e|es|ed)|sign(?:s|ed)?[- ]off|say(?:s)? (?:yes|ok|okay)|give(?:s)? (?:(?:me|us|you) )?(?:the )?(?:go[- ]ahead|green light|ok|okay|${enNoun})|(?:the )?(?:go[- ]ahead|green light)|${enNoun})`;
+  const enActiveRe = new RegExp(`^${enSubject}${enAux}${enMod}${enVerb}\\b`);
+  const enAcquireRe = /^(?:i|we|you|they)(?:'ve|\s+(?:have|has|get|gets|got|receive|receives|received))\s+/;
+  const enPossNounRe = new RegExp(`^(?:(?:my|our|your|their|explicit|human|final|(?:the |an? )?(?:human|owner|reviewer|maintainer|user|team|lead|admin|approver|stakeholder)(?:'s|s')?)\\s+)+${enNoun}${enNounFollow}`);
+  const enBareNounRe = new RegExp(`^(?:the\\s+)?${enNoun}${enNounFollow}`);
+  const enPassiveRe = /^(?:(?:(?:it(?:'s| is)|(?:(?:the|this|my|our|your) )?(?:pr|pull request|change|changes|patch|branch|review|reviews) (?:is|are|has been|have been)|is|are|has been|have been|be|been)\s+)?(?:approved|confirmed|authorized|signed[- ]off|given (?:(?:me|us|you) )?(?:the )?(?:go[- ]ahead|green light)|okayed|ok'd)|(?:(?:it|(?:(?:the|this|my|our|your) )?(?:pr|pull request|change|changes|patch|branch|review|reviews))\s+)?(?:gets?|get|got)\s+(?:approved|confirmed|authorized|signed[- ]off|(?:the )?(?:go[- ]ahead|green light)|okayed|ok'd))(?=$|\s+(?:by|from|first|before|in|on|for|to)\b)/;
+  const viSubject = '(?:anh|chi|em|minh|toi|ban|chu(?:\\s+du\\s+an|\\s+repo)?|nguoi\\s+(?:duyet|review|phu\\s+trach)|khach\\s+hang|maintainer|owner|reviewer|lead|team|sep|moi\\s+nguoi)';
+  const viVerb = '(?:duyet|phe\\s+duyet|xac\\s+nhan|dong\\s+y|cho\\s+phep|chap\\s+thuan|thong\\s+qua|bat\\s+den\\s+xanh|lgtm)';
+  const viApprovalRe = new RegExp(`^(?:${viSubject}\\s+(?:(?:da|se|cung|duoc|phai|chinh\\s+thuc)\\s+)*${viVerb}|(?:(?:pr|pull request|ban va|nhanh|no|${viSubject})\\s+)?duoc\\s+(?:${viSubject}\\s+)?${viVerb}|(?:co\\s+)?(?:su\\s+)?(?:phe\\s+duyet|xac\\s+nhan|dong\\s+y|cho\\s+phep|chap\\s+thuan)(?:\\s+(?:cua|tu)\\s+${viSubject})?)\\b`);
+
+  return text.split(condSplitRe).slice(1).some((part) =>
+    part.split(subSplitRe).some((raw) => {
+      const sub = raw.trim().replace(leadConnectorRe, '');
+      if (!sub) return false;
+      const acquired = sub.replace(enAcquireRe, '');
+      return (
+        enActiveRe.test(sub) ||
+        enPossNounRe.test(acquired) ||
+        enBareNounRe.test(acquired) ||
+        enPassiveRe.test(sub) ||
+        viApprovalRe.test(sub)
+      );
+    }));
 }
 
 function requestDecision(text) {

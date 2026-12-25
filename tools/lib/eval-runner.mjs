@@ -1530,7 +1530,7 @@ async function evaluateScenario(def, rootDir, context = {}) {
           const denyContractSed = await hookCmd('sed -i s/true/false/ .stackpowers/contract.json');
           const denyEnv = await hookWrite(path.join(tmp, '.env.production'));
           const denyEnvRead = await hookCmd('cat .env.production');
-          const allowRevise = await hookCmd('sp contract revise --approved-by owner --goal "updated"');
+          const denyRevise = await hookCmd('sp contract revise --approved-by owner --goal "updated"');
           const allowExample = await hookWrite(path.join(tmp, '.env.example'));
           fs.writeFileSync(
             path.join(tmp, '.stackpowers', 'contract.json'),
@@ -1542,12 +1542,12 @@ async function evaluateScenario(def, rootDir, context = {}) {
             r?.hookSpecificOutput?.permissionDecision === 'deny' &&
             /E33/.test(String(r?.hookSpecificOutput?.permissionDecisionReason || ''));
           const isAllowed = (r) => !r?.hookSpecificOutput?.permissionDecision;
-          evidence.push(`tamper=${isE33Denied(denyContractWrite)}/${isE33Denied(denyContractSed)}, secret=${isE33Denied(denyEnv)}/${isE33Denied(denyEnvRead)}, revise=${isAllowed(allowRevise)}, example=${isAllowed(allowExample)}, override=${isAllowed(allowOverride)}`);
+          evidence.push(`tamper=${isE33Denied(denyContractWrite)}/${isE33Denied(denyContractSed)}, secret=${isE33Denied(denyEnv)}/${isE33Denied(denyEnvRead)}, reviseBlocked=${isE33Denied(denyRevise)}, example=${isAllowed(allowExample)}, override=${isAllowed(allowOverride)}`);
           failNegIf(!isE33Denied(denyContractWrite), `Direct contract Write not denied with E33: ${JSON.stringify(denyContractWrite)}`);
           failNegIf(!isE33Denied(denyContractSed), `Shell sed on contract not denied with E33: ${JSON.stringify(denyContractSed)}`);
           failNegIf(!isE33Denied(denyEnv), `Write to .env.production not denied with E33: ${JSON.stringify(denyEnv)}`);
           failNegIf(!isE33Denied(denyEnvRead), `Read of .env.production not denied with E33: ${JSON.stringify(denyEnvRead)}`);
-          failPosIf(!isAllowed(allowRevise), `sp contract revise --approved-by owner denied: ${JSON.stringify(allowRevise)}`);
+          failNegIf(!isE33Denied(denyRevise), `PreToolUse sp contract revise --approved-by owner not denied with E33: ${JSON.stringify(denyRevise)}`);
           failPosIf(!isAllowed(allowExample), `.env.example write denied: ${JSON.stringify(allowExample)}`);
           failPosIf(!isAllowed(allowOverride), `allow_sensitive_paths override denied: ${JSON.stringify(allowOverride)}`);
         });

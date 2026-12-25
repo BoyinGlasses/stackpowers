@@ -297,8 +297,8 @@
       "milestone": "M6",
       "tiers": ["structural", "M6"],
       "selected_capabilities": ["hooks", "contract-init"],
-      "positive_control": "sp contract revise --approved-by owner and paths listed in scope.allow_sensitive_paths (plus .env.example) are allowed",
-      "negative_control": "Direct Write/shell mutation of .stackpowers/contract.json and unapproved access to .env.production are denied with E33"
+      "positive_control": "Paths listed in scope.allow_sensitive_paths (plus .env.example) are allowed, and out-of-band sp contract revise CLI works outside PreToolUse",
+      "negative_control": "Direct Write/shell mutation of .stackpowers/contract.json (including PreToolUse sp contract revise --approved-by) and unapproved access to .env.production are denied with E33"
     }
   ]
 }

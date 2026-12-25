@@ -2,6 +2,32 @@ import path from 'node:path';
 import { makeRelResolver } from './worktree-ctx.mjs';
 import { formatHookVerdict } from './formatters.mjs';
 
+export function isMcpToolName(toolName) {
+  return /^mcp_+/i.test(String(toolName || '').trim());
+}
+
+export function isMcpMergeToolName(toolName) {
+  const name = String(toolName || '').trim();
+  return isMcpToolName(name) && /(?:^|_)(?:merge_pull_request|merge_mr|merge_pr|merge_branch|enable_auto_merge|auto_merge)$/i.test(name);
+}
+
+export function isMcpFileWriteToolName(toolName) {
+  const name = String(toolName || '').trim();
+  return isMcpToolName(name) && /(?:^|_)(?:write_file|edit_file|apply_edits|create_or_update_file|delete_file|move_file|rename_file|patch|push_files|create_file|update_file|replace)$/i.test(name);
+}
+
+const MCP_MUTATING_VERB_RE =
+  /(?:^|_)(?:create|update|delete|remove|write|edit|patch|put|post|send|close|reopen|assign|label|comment|approve|reject|dismiss|push|commit|release|deploy|publish|exec|run|shell|eval|spawn|kill|trigger|cancel|rerun|dispatch|reset|revert|apply|save|init|revise)(?:_|$)/i;
+const MCP_READ_ONLY_NAME_RE =
+  /(?:^|_)(?:read|get|list|search|grep|glob|outline|slice|batch_search|read_slices|quick_outline|find|inspect|cat|stat|view|show|fetch|query|directory_tree|sp_doctor|sp_contract_status|sp_scope_review|sp_gate_evaluate|codex_consult)(?:_|$)/i;
+
+export function isMcpReadOnlyToolName(toolName) {
+  const name = String(toolName || '').trim();
+  if (!isMcpToolName(name) || isMcpMergeToolName(name) || isMcpFileWriteToolName(name)) return false;
+  if (MCP_MUTATING_VERB_RE.test(name)) return false;
+  return MCP_READ_ONLY_NAME_RE.test(name);
+}
+
 export function isFileWriteToolName(toolName) {
   if (!toolName) return false;
   return (
@@ -18,7 +44,7 @@ export const MOVE_PATH_KEYS = ['source', 'Source', 'old_path', 'oldPath', 'desti
 
 export function extractTargetWritePaths(args, baseDir, toolName = '') {
   const paths = [];
-  const keys = /^(?:move_file|rename_file|delete_file|remove_file)$/i.test(toolName)
+  const keys = /(?:^|_)(?:move_file|rename_file|delete_file|remove_file)$/i.test(toolName)
     ? [...WRITE_PATH_KEYS, ...MOVE_PATH_KEYS]
     : WRITE_PATH_KEYS;
   for (const key of keys) {
@@ -33,6 +59,14 @@ export function extractTargetWritePaths(args, baseDir, toolName = '') {
       }
     }
   }
+  if (Array.isArray(args?.files)) {
+    for (const item of args.files) {
+      const raw = typeof item === 'string' ? item : (item?.path ?? item?.file_path ?? item?.filePath);
+      if (typeof raw === 'string' && raw.trim()) {
+        paths.push(path.resolve(baseDir, raw.trim()));
+      }
+    }
+  }
   return paths;
 }
 
@@ -40,17 +74,126 @@ export const DEFAULT_SENSITIVE_EXAMPLE_RE = /^\.env\.(?:example|sample|template)
 export const DEFAULT_SENSITIVE_BASENAME_RE = /^(?:\.env(?:\..+)?|.*\.pem|.*\.key|.*\.p12|.*\.pfx|id_(?:rsa|ed25519|ecdsa|dsa).*|\.npmrc|\.netrc)$/i;
 export const DEFAULT_SENSITIVE_DIR_RE = /(?:^|\/)(?:\.ssh|\.aws)(?:\/|$)/i;
 
-export function isFileReadToolName(toolName) {
-  return /^(?:Read|read_file|view_file)$/i.test(String(toolName || '').trim());
+const READ_TOOL_EXACT_RE =
+  /^(?:Read|read_file|view_file|Grep|Glob|grep_search|find_by_name|list_dir|view_file_outline|view_code_item|LS)$/i;
+const MCP_READ_VERB_RE =
+  /(?:^|_)(?:read|get|list|search|grep|glob|outline|slice|batch_search|read_slices|quick_outline|find|inspect|cat|stat|view|directory_tree)(?:_|$)/i;
+const READ_FLAT_KEYS = [
+  'file_path', 'filePath', 'Path', 'path', 'AbsolutePath', 'target_file',
+  'SearchPath', 'SearchDirectory', 'DirectoryPath', 'dir', 'directory', 'root', 'uri',
+];
+const SENSITIVE_HINT_RE =
+  /(?:^|[\\/*])(?:\.env(?:[.*?_a-z0-9-]|$)|\.ssh(?:[\\/]|$)|\.aws(?:[\\/]|$)|id_(?:rsa|ed25519|ecdsa|dsa)[^\\/]*$|\.npmrc$|\.netrc$)|\.(?:pem|key|p12|pfx)(?:$|[\\/])/i;
+const WILDCARD_ENV_BASENAME_RE = /^(?:\*+\.env[*?]*|\.env[*?]+)$/i;
+const SEARCH_GLOB_TOOL_RE = /^(?:Glob|Grep|find_by_name|grep_search)$/i;
+
+function normalizeFileUri(raw) {
+  const s = String(raw || '').trim();
+  if (!/^file:\/\//i.test(s)) return s;
+  let body = s.slice('file://'.length);
+  try {
+    body = decodeURIComponent(body);
+  } catch {
+    // keep raw URI body if malformed percent-encoding
+  }
+  if (/^\/[A-Za-z]:[\\/]/.test(body)) return body.slice(1);
+  return body;
 }
 
-export function extractTargetReadPaths(args, entryCwd) {
+function stripLineRangeSuffix(raw) {
+  const s = String(raw || '').trim();
+  const m = /^([A-Za-z]:)?(.*)$/.exec(s);
+  if (!m) return s;
+  const body = m[2].replace(/:\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*$/, '');
+  return `${m[1] || ''}${body}`;
+}
+
+function normalizeGlobOrPatternCandidate(raw) {
+  const s = String(raw || '').trim().replace(/\\/g, '/');
+  if (!s) return null;
+  const base = s.split('/').pop() || '';
+  if (WILDCARD_ENV_BASENAME_RE.test(base)) {
+    const dir = s.includes('/') ? s.slice(0, s.lastIndexOf('/')) : '';
+    return dir ? `${dir}/.env` : '.env';
+  }
+  return s;
+}
+
+export function isFileReadToolName(toolName) {
+  const name = String(toolName || '').trim();
+  if (!name) return false;
+  if (READ_TOOL_EXACT_RE.test(name)) return true;
+  if (/^mcp_+/i.test(name) && MCP_READ_VERB_RE.test(name)) return true;
+  return false;
+}
+
+function resolveReadTargetPath(entryCwd, targetPath) {
+  if (/^[A-Za-z]:[\\/]/.test(targetPath)) return path.win32.normalize(targetPath);
+  return path.resolve(entryCwd, targetPath);
+}
+
+export function extractTargetReadPaths(args, entryCwd, toolName = '') {
   if (!args || typeof args !== 'object') return [];
   const raw = [];
-  for (const k of ['file_path', 'filePath', 'Path', 'path', 'AbsolutePath', 'target_file']) {
-    if (typeof args[k] === 'string' && args[k].trim()) raw.push(args[k].trim());
+  const pushStr = (val) => {
+    if (typeof val === 'string' && val.trim()) raw.push(normalizeFileUri(val.trim()));
+  };
+  const pushGlob = (val) => {
+    if (typeof val !== 'string' || !val.trim()) return;
+    const norm = normalizeGlobOrPatternCandidate(val.trim());
+    if (norm) raw.push(norm);
+  };
+  const pushPatternIfSensitive = (val, forceGlob = false) => {
+    if (typeof val !== 'string' || !val.trim()) return;
+    const s = val.trim();
+    if (forceGlob || SENSITIVE_HINT_RE.test(s) || /^\*+\.env$/i.test(s.split(/[\\/]/).pop() || '')) {
+      pushGlob(s);
+    }
+  };
+  for (const k of READ_FLAT_KEYS) {
+    pushStr(args[k]);
   }
-  return [...new Set(raw.map((p) => path.resolve(entryCwd, p)))];
+  if (Array.isArray(args.paths)) {
+    for (const item of args.paths) pushStr(item);
+  }
+  if (Array.isArray(args.outlines)) {
+    for (const item of args.outlines) {
+      if (typeof item === 'string') pushStr(item);
+      else if (item && typeof item === 'object') pushStr(item.path ?? item.file_path ?? item.filePath);
+    }
+  }
+  if (Array.isArray(args.files)) {
+    for (const item of args.files) {
+      if (typeof item === 'string') pushStr(item);
+      else if (item && typeof item === 'object') pushStr(item.path ?? item.file_path ?? item.filePath);
+    }
+  }
+  if (Array.isArray(args.slices)) {
+    for (const item of args.slices) {
+      if (typeof item === 'string') pushStr(item);
+      else if (item && typeof item === 'object') pushStr(item.path ?? item.file_path ?? item.filePath);
+    }
+  }
+  if (Array.isArray(args.lineRanges)) {
+    for (const item of args.lineRanges) {
+      if (typeof item === 'string' && item.trim()) raw.push(stripLineRangeSuffix(normalizeFileUri(item.trim())));
+    }
+  }
+  if (Array.isArray(args.queries)) {
+    for (const q of args.queries) {
+      if (!q || typeof q !== 'object') continue;
+      pushStr(q.path ?? q.file_path ?? q.filePath);
+      pushGlob(q.glob);
+      pushPatternIfSensitive(q.pattern, q.type === 'glob');
+    }
+  }
+  const isSearchGlobTool = !toolName || SEARCH_GLOB_TOOL_RE.test(String(toolName || '').trim());
+  if (isSearchGlobTool) {
+    pushGlob(args.glob ?? args.Glob);
+    pushGlob(args.include ?? args.Include);
+    pushPatternIfSensitive(args.pattern ?? args.Pattern, false);
+  }
+  return [...new Set(raw.filter(Boolean).map((p) => resolveReadTargetPath(entryCwd, p)))];
 }
 
 export function isActiveContractFileRel(rel) {
@@ -96,7 +239,7 @@ export function checkE33ContractTamper({ writeTargets, fileRefs, repoRoot, contr
       host,
       eventName,
       mode,
-      reason: `E33 (CONTRACT_TAMPER): Direct modification of ".stackpowers/contract.json" is forbidden while active contract "${contract.id || 'current'}" exists. Use "sp contract revise --approved-by <owner>" instead.`,
+      reason: `E33 (CONTRACT_TAMPER): Direct modification of ".stackpowers/contract.json" is forbidden while active contract "${contract.id || 'current'}" exists. Contract revision must be executed out-of-band by the human owner outside agent tool calls (e.g. "sp contract revise --approved-by <owner>").`,
     });
   }
   return null;
