@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { renderPrePushHook } from '../tools/lib/git-hooks.mjs';
+import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 
 const SP_BIN = path.resolve('bin/sp.mjs');
 
@@ -16,16 +17,17 @@ function initRepoWithRemote(t) {
   fs.mkdirSync(remote, { recursive: true });
   fs.mkdirSync(repo, { recursive: true });
   execFileSync('git', ['init', '--bare', remote], { stdio: 'pipe' });
-  execFileSync('git', ['init', '-b', 'main'], { cwd: repo, stdio: 'pipe' });
-  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repo, stdio: 'pipe' });
-  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo, stdio: 'pipe' });
+  cloneCachedGitRepo(repo, {
+    commitSeed: true,
+    commitMessage: 'init',
+    userName: 'Test',
+    userEmail: 'test@example.com',
+    files: {
+      'src/a.mjs': 'export const a = 1;\n',
+      'verify/ok.mjs': "process.stdout.write(JSON.stringify({ verdict: 'PASS', observed: 'ok' }));\n",
+    },
+  });
   execFileSync('git', ['remote', 'add', 'origin', remote], { cwd: repo, stdio: 'pipe' });
-  fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
-  fs.mkdirSync(path.join(repo, 'verify'), { recursive: true });
-  fs.writeFileSync(path.join(repo, 'src', 'a.mjs'), 'export const a = 1;\n', 'utf8');
-  fs.writeFileSync(path.join(repo, 'verify', 'ok.mjs'), "process.stdout.write(JSON.stringify({ verdict: 'PASS', observed: 'ok' }));\n", 'utf8');
-  execFileSync('git', ['add', '.'], { cwd: repo, stdio: 'pipe' });
-  execFileSync('git', ['commit', '-m', 'init'], { cwd: repo, stdio: 'pipe' });
   return { base, remote, repo };
 }
 
