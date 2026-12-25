@@ -14,7 +14,7 @@ import { checkStatechartPreservation } from '../tools/lib/statechart-check.mjs';
 import { runGardenAudit } from '../tools/lib/garden.mjs';
 import { loadCheckpoint, reconcileCheckpoint, saveCheckpoint } from '../tools/lib/checkpoint.mjs';
 import { compileBrief, packContextAnchor, recallContext, recallGitHistory } from '../tools/lib/context-compiler.mjs';
-import { initContract, loadContract, reviseContract } from '../tools/lib/contract-init.mjs';
+import { closeContract, initContract, loadContract, reviseContract } from '../tools/lib/contract-init.mjs';
 import { hasValidIntentBinding } from '../tools/lib/contract-identity.mjs';
 import { vetPerfBenchmark } from '../tools/lib/perf-vet.mjs';
 import { generateBudgetReport, routeBudget } from '../tools/lib/budget.mjs';
@@ -90,11 +90,24 @@ const BOOLEAN_FLAGS = new Set([
   'force',
   'detect',
   'check',
+  'save-readonly',
+  'archive',
 ]);
+
+const REPEATABLE_FLAGS = new Set(['allow-paths', 'denied-paths']);
 
 function parseArgs(argv) {
   const positionals = [];
   const flags = {};
+  const setFlag = (key, val) => {
+    if (REPEATABLE_FLAGS.has(key) && typeof val === 'string') {
+      if (Array.isArray(flags[key])) flags[key].push(val);
+      else if (typeof flags[key] === 'string') flags[key] = [flags[key], val];
+      else flags[key] = val;
+    } else {
+      flags[key] = val;
+    }
+  };
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i];
     if (token === '--') {
@@ -108,7 +121,7 @@ function parseArgs(argv) {
         const value = token.slice(eqIdx + 1);
         // --json=false / --dry-run=0 switch a boolean flag off; unknown values stay strings.
         const bool = BOOLEAN_FLAGS.has(key) ? parseBooleanFlag(value) : null;
-        flags[key] = bool === null ? value : bool;
+        setFlag(key, bool === null ? value : bool);
       } else {
         const key = token.slice(2);
         if (BOOLEAN_FLAGS.has(key)) {
@@ -116,7 +129,7 @@ function parseArgs(argv) {
         } else {
           const next = argv[i + 1];
           if (next !== undefined && !next.startsWith('--')) {
-            flags[key] = next;
+            setFlag(key, next);
             i++;
           } else {
             flags[key] = true;
@@ -301,8 +314,10 @@ const COMMAND_EXAMPLES = {
   ],
   contract: [
     'sp contract init --prompt "Fix CSV escaping bug" --repo . --json',
-    'sp contract init --prompt "Add search endpoint" --dry-run --json',
+    'sp contract init --prompt "Add search endpoint" --route feature --allow-paths src/,tests/ --driver "node --test" --dry-run --json',
+    'sp contract init --prompt "Review auth flow" --save-readonly --repo . --json',
     'sp contract revise --repo . --allowed-paths src/,tests/ --approved-by alice --reason "Add tests dir" --dry-run --json',
+    'sp contract close --repo . --reason "Verified and merged" --archive --json',
   ],
   perf: [
     'sp perf vet --report .stackpowers/perf-report.json --json',
@@ -378,8 +393,9 @@ function usageText() {
     '  mcp [--repo <dir>] [--list-tools] [--json]',
     '  validate [--root <dir>] [--strict] [--json]',
     '  route-preflight --prompt <text> [--repo <dir>] [--root <dir>] [--host <name>] [--json]',
-    '  contract init --prompt <text> [--repo <dir>] [--id <id>] [--owner <name>] [--host <name>] [--out <path>] [--dry-run] [--json]',
+    '  contract init --prompt <text> [--repo <dir>] [--id <id>] [--owner <name>] [--host <name>] [--out <path>] [--route <route>] [--endpoint <ep>] [--allow-paths <csv>] [--denied-paths <csv>] [--driver <cmd>] [--rigor <level>] [--save-readonly] [--dry-run] [--json]',
     '  contract revise --approved-by <actor> [--repo <dir>] [--contract <path>] [--goal <text>] [--endpoint <ep>] [--allow-write <bool>] [--allow-merge <bool>] [--allow-deploy <bool>] [--allowed-paths <csv>] [--denied-paths <csv>] [--reason <text>] [--dry-run] [--json]',
+    '  contract close [--repo <dir>] [--contract <path>] [--receipt <path>] [--reason <text>] [--archive] [--force] [--dry-run] [--json]',
     '  evidence create --contract-id <id> --verifier-id <id> --scenario <name> --command <cmd> --exit-status <n> --expected <text> --observed <text> --verdict <PASS|FAIL|INCONCLUSIVE|BLOCKED> --actor <name> [--contract <path>] [--contract-revision <n>] [--artifact-kind <kind>] [--artifact-identity <id>] [--verifier-revision <rev>] [--verifier-path <p>] [--properties <csv>] [--environment <text>] [--artifacts <csv>] [--repo <dir>] [--base-dir <dir>] [--out <path>] [--dry-run] [--json]',
     '  evidence validate --receipt <path> [--base-dir <dir>] [--json]',
     '  evidence check-freshness --receipt <path> [--contract <path>] [--repo <dir>] [--base-dir <dir>] [--head <sha>] [--verifier-path <p>] [--verifier-rev <rev>] [--json]',
@@ -726,12 +742,33 @@ async function main() {
     if (cmd === 'contract') {
       if (flags.help) return emitCommandHelp('contract', jsonMode);
       if (sub === 'revise') return reviseContractCommand(flags, jsonMode, dryRun);
+      if (sub === 'close') {
+        const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'contract close');
+        const contractPath = requireNonEmptyFlag(flags, 'contract', jsonMode, 'contract close');
+        const receiptPath = requireNonEmptyFlag(flags, 'receipt', jsonMode, 'contract close');
+        const reason = requireNonEmptyFlag(flags, 'reason', jsonMode, 'contract close');
+        const res = closeContract({
+          repoDir,
+          contractPath,
+          receiptPath,
+          reason,
+          archive: Boolean(flags.archive),
+          force: Boolean(flags.force),
+          dryRun,
+        });
+        emit(res, jsonMode, [
+          res.ok
+            ? `contract close: id=${res.contract.id} active=false${res.close_reason ? ` reason="${res.close_reason}"` : ''}${res.archive_file ? ` archive=${res.archive_file}` : ''}${res.dry_run ? ' (dry-run)' : ` file=${res.contract_file}`}`
+            : `Error: ${res.error}`,
+        ]);
+        return res.exitCode;
+      }
       if (!sub || sub !== 'init') {
         const hint = 'node bin/sp.mjs contract init --prompt "<task description>" --repo . --json';
         emit(
-          { ok: false, error: `contract requires subcommand "init" or "revise" (got "${sub || '(none)'}")`, hint },
+          { ok: false, error: `contract requires subcommand "init", "revise", or "close" (got "${sub || '(none)'}")`, hint },
           jsonMode,
-          ['Error: contract requires subcommand "init" or "revise"', `Hint: ${hint}`],
+          ['Error: contract requires subcommand "init", "revise", or "close"', `Hint: ${hint}`],
         );
         return 2;
       }
@@ -743,11 +780,30 @@ async function main() {
         ]);
         return 2;
       }
+      const requirePathListFlag = (flagName) => {
+        const raw = flags[flagName];
+        if (raw === undefined) return null;
+        const items = Array.isArray(raw) ? raw : [raw];
+        if (items.some((v) => typeof v !== 'string' || !v.trim())) {
+          emit({ ok: false, error: `contract init --${flagName} requires a non-empty value` }, jsonMode, [
+            `Error: --${flagName} requires a non-empty value`,
+          ]);
+          throw new ReportedUsageError();
+        }
+        return items.map((v) => v.trim());
+      };
       const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'contract init');
       const host = requireNonEmptyFlag(flags, 'host', jsonMode, 'contract init');
       const id = requireNonEmptyFlag(flags, 'id', jsonMode, 'contract init');
       const owner = requireNonEmptyFlag(flags, 'owner', jsonMode, 'contract init') || 'worker-1';
       const outPath = requireNonEmptyFlag(flags, 'out', jsonMode, 'contract init');
+      const route = requireNonEmptyFlag(flags, 'route', jsonMode, 'contract init');
+      const endpoint = requireNonEmptyFlag(flags, 'endpoint', jsonMode, 'contract init');
+      const allowPaths = requirePathListFlag('allow-paths');
+      const deniedPaths = requirePathListFlag('denied-paths');
+      const driver = requireNonEmptyFlag(flags, 'driver', jsonMode, 'contract init');
+      const rigor = requireNonEmptyFlag(flags, 'rigor', jsonMode, 'contract init');
+      const saveReadonly = Boolean(flags['save-readonly']);
       const res = initContract({
         prompt: flags.prompt,
         repoDir,
@@ -756,6 +812,13 @@ async function main() {
         owner,
         outPath,
         dryRun,
+        route,
+        endpoint,
+        allowPaths,
+        deniedPaths,
+        driver,
+        rigor,
+        saveReadonly,
       });
       emit(res, jsonMode, [
         res.ok
