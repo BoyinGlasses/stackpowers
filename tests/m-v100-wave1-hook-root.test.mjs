@@ -285,6 +285,10 @@ test('P0-6: SemVer gate rejects older/malformed prereleases and accepts >= curre
   const agy = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'hooks.json'), 'utf8'))['stackpowers-session-start'];
   const ssScript = extractAgyScript(agy.SessionStart[0].command);
 
+  const [maj, min, pat] = PKG_VERSION.split('+')[0].split('-')[0].split('.').map(Number);
+  const nextPatchPre = `${maj}.${min}.${pat + 1}-rc.1`;
+  const curPre = `${maj}.${min}.${pat}-rc.10`;
+
   for (const [ver, shouldAllow] of [
     ['0.3.10', false],
     ['1.0.0-alpha.1', false],
@@ -292,9 +296,8 @@ test('P0-6: SemVer gate rejects older/malformed prereleases and accepts >= curre
     ['invalid', false],
     ['', false],
     [PKG_VERSION, true],
-    ['1.0.0-rc.10', false],
-    ['1.0.0', true],
-    ['1.0.1-rc.1', true],
+    [curPre, false],
+    [nextPatchPre, true],
     ['9.9.9', true],
   ]) {
     const pluginDir = path.join(tmp, `plug-${ver.replace(/[^a-zA-Z0-9.-]/g, '_') || 'empty'}`);
