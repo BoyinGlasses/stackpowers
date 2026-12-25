@@ -17,6 +17,7 @@ import {
 } from '../tools/lib/contract-init.mjs';
 import { createReceipt, isIgnorableUntrackedStateLine, probeRepoCleanliness } from '../tools/lib/evidence.mjs';
 import { probeGitState } from '../tools/lib/checkpoint.mjs';
+import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -38,13 +39,17 @@ function git(dir, args) {
 
 function makeTempGitRepo(t, setupFn, prefix = 'sp-v0311-git-') {
   const dir = makeTempDir(t, prefix);
-  git(dir, ['init', '-b', 'main']);
-  git(dir, ['config', 'user.email', 'soundness@stackpowers.local']);
-  git(dir, ['config', 'user.name', 'Soundness Tester']);
-  git(dir, ['config', 'commit.gpgsign', 'false']);
-  if (setupFn) setupFn(dir);
-  git(dir, ['add', '-A']);
-  git(dir, ['commit', '--allow-empty', '-m', 'chore: baseline']);
+  cloneCachedGitRepo(dir, {
+    userName: 'Soundness Tester',
+    userEmail: 'soundness@stackpowers.local',
+    commitSeed: !setupFn,
+    commitMessage: 'chore: baseline',
+  });
+  if (setupFn) {
+    setupFn(dir);
+    git(dir, ['add', '-A']);
+    git(dir, ['commit', '--allow-empty', '-m', 'chore: baseline']);
+  }
   return dir;
 }
 
