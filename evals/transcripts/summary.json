@@ -1,14 +1,73 @@
 {
-  "recorded_at": "2026-12-19T00:00:00.000Z",
-  "framework_revision": "pending-rc-soak",
+  "recorded_at": "2026-12-25T09:21:24.000Z",
+  "framework_revision": "1e39243e7ae2547d8dab5e392b8e4258bf547203",
+  "release_version": "1.0.0",
   "status": "unverified-live",
-  "reason": "live_host_paid_spend_and_auth_pending_rc_soak",
-  "note": "No host is relabeled live-tested without a fresh isolated transcript at the release candidate SHA. Prior stale transcripts remain purged; paid live runs await explicit spend authorization and isolated auth.",
+  "reason": "live_host_paid_spend_not_authorized",
+  "note": "No host is relabeled live-tested without a fresh isolated LLM transcript at the release SHA. Paid live runs remain unexecuted (telemetry unavailable). Deterministic WP-100-04 multi-repo soak and strict bundle validation are recorded separately under wp_100_04_dogfood.",
+  "wp_100_04_dogfood": {
+    "recorded_at": "2026-12-25T09:21:24.000Z",
+    "base_sha": "1e39243e7ae2547d8dab5e392b8e4258bf547203",
+    "kind": "deterministic_multi_repo_soak",
+    "live_llm_executed": false,
+    "repos": [
+      {
+        "name": "mini-app-csv",
+        "base_sha": "21bc00e5ef90",
+        "head_sha": "3f23757ee0b4",
+        "driver": "node --test test/unit.test.mjs",
+        "contract_init": "PASS",
+        "red_tdd_exit_code": 1,
+        "pre_tool_hooks": "12/12 PASS (agy, claude, codex: E33 secret read, E33 contract revise, benign read allow, E09 out-of-scope shell write)",
+        "stop_hooks": "6/6 PASS (3/3 blocked before verify, 3/3 allowed after verify)",
+        "verify_run": "PASS (git-commit, tree_sha=ad1898ac80b5)",
+        "gate_evaluate": "PASS",
+        "pr_packet": "PASS",
+        "ci_gate": "PASS (using *.receipt.json naming)",
+        "contract_close": "PASS (active=false)"
+      },
+      {
+        "name": "mini-app-search",
+        "base_sha": "38b8ee438af7",
+        "head_sha": "fa04efe6bf36",
+        "driver": "node verify.mjs --mode fixed --json",
+        "contract_init": "PASS",
+        "red_tdd_exit_code": 1,
+        "pre_tool_hooks": "12/12 PASS (agy, claude, codex: E33 secret read, E33 contract revise, benign read allow, E09 out-of-scope shell write)",
+        "stop_hooks": "6/6 PASS (3/3 blocked before verify, 3/3 allowed after verify)",
+        "verify_run": "PASS (git-commit, tree_sha=3008dfb6b015)",
+        "gate_evaluate": "PASS",
+        "pr_packet": "PASS",
+        "ci_gate": "PASS (using *.receipt.json naming)",
+        "contract_close": "PASS (active=false)"
+      }
+    ],
+    "note_ci_gate_dir_scan": "sp ci-gate --receipts <dir> scans *.receipt.json only (non-matching JSON filename in <dir> yields E31_INVALID_OBJECT).",
+    "validators": {
+      "repo_root_claude_strict": { "exit_code": 0, "findings": 0 },
+      "repo_root_agy_strict": { "exit_code": 1, "errors": 0, "warnings": 1, "note": "expected co-hosted hooks/hooks.json warning" },
+      "package_release_verify_hosts": {
+        "exit_code": 0,
+        "version": "1.0.0",
+        "claude": { "ok": true, "validator": "claude", "findingsCount": 0, "fileCount": 224, "liveSession": "not-run" },
+        "agy": { "ok": true, "validator": "agy", "findingsCount": 0, "fileCount": 225, "liveSession": "not-run" },
+        "codex": { "ok": true, "validator": "codex-manifest-check", "fileCount": 223, "liveSession": "not-run" },
+        "opencode": { "ok": true, "validator": "node-esm-import", "status": "structural-import-only", "fileCount": 222, "liveSession": "not-run" },
+        "cursor": { "ok": true, "validator": "cursor-static-manifest-check", "status": "static-packaged-unverified-live", "fileCount": 214, "liveSession": "not-run" }
+      }
+    },
+    "metrics": {
+      "tokens_in": "unavailable",
+      "tokens_out": "unavailable",
+      "cost_usd": "unavailable",
+      "duration_ms": "unavailable"
+    }
+  },
   "hosts": {
     "codex": {
       "status": "unverified-live",
       "verdict": "BLOCKED",
-      "reason": "live_host_paid_spend_and_auth_pending_rc_soak",
+      "reason": "live_host_paid_spend_not_authorized",
       "exit_code": null,
       "timed_out": false,
       "duration_ms": "unavailable",
@@ -20,7 +79,7 @@
     "agy": {
       "status": "unverified-live",
       "verdict": "BLOCKED",
-      "reason": "live_host_paid_spend_and_auth_pending_rc_soak",
+      "reason": "live_host_paid_spend_not_authorized",
       "exit_code": null,
       "timed_out": false,
       "duration_ms": "unavailable",
@@ -32,7 +91,7 @@
     "claude": {
       "status": "unverified-live",
       "verdict": "BLOCKED",
-      "reason": "live_host_paid_spend_and_auth_pending_rc_soak",
+      "reason": "live_host_paid_spend_not_authorized",
       "exit_code": null,
       "timed_out": false,
       "duration_ms": "unavailable",
@@ -44,7 +103,7 @@
     "opencode": {
       "status": "unverified-live",
       "verdict": "BLOCKED",
-      "reason": "live_host_paid_spend_and_auth_pending_rc_soak",
+      "reason": "live_host_paid_spend_not_authorized",
       "exit_code": null,
       "timed_out": false,
       "duration_ms": "unavailable",
