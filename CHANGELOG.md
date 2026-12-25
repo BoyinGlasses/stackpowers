@@ -2,6 +2,28 @@
 
 All notable changes to Stackpowers are documented in this file.
 
+## [1.0.1] - 2026-12-25
+
+Security and trust-core hardening release closing 29 red-team bypasses and synchronizing MCP and cross-host hook enforcement.
+
+### Trust-core & hook security
+
+- **Receipt forgery & Stop hardening (`E31`, `E33`):** Blocked agent `PreToolUse` calls to `sp evidence create` and `sp contract close` across direct `sp`, `node --conditions ... bin/sp.mjs`, `bun`, `deno`, `npx`, `npm exec`, `pnpm dlx`, `bunx`, inline `createReceipt`/`closeContract`, and positional PowerShell invocations; stripped the `--force` override hint from `closeContract()`. Bound `Stop` `BLOCKED` receipts and `stage: "blocked"` checkpoints to the declared `contract.verification.driver`.
+- **Output confinement (`E33`, `E09`):** Confined `verify run --out`, `checkpoint save --file`/`--md`, and MCP `sp_verify_run`/`sp_checkpoint_save` outputs strictly inside `.stackpowers/`, refusing `.stackpowers/contract.json`, default sensitive paths, and out-of-scope files in both hooks and runtime modules.
+- **Read-Only & secret search guards (`E15`, `E33`):** Marked package-manager mutating commands (`npm install`, `pnpm add`, `yarn add`, `bun add`, `pip install`, `cargo add`, `go get`, `uv add`) as mutating under Read-Only contracts; blocked wildcard dotfile/secret globs (`.e*`, `.*`, `*.p*`, `*.k*`, `*id_rsa*`, `*id_ed25519*`) and unfiltered `rg -uu`/`rg --hidden`/`grep -r` over unallowed `.env`/secret files.
+- **Claude hook SemVer floor:** Added minimum SemVer floor (`1.0.1`) and fail-closed active-contract protection to `hooks/hooks.json`.
+
+### MCP, OpenCode & approval routing
+
+- **MCP polyglot driver parity:** Unified `sp_verify_run` in `tools/lib/mcp-server.mjs` with the shared polyglot contract driver resolver (`npm test`, `pytest`, `vitest`, `cargo test`, `go test`) from `tools/lib/verifier-runner.mjs`.
+- **MCP & OpenCode classification:** Normalized `camelCase` and `kebab-case` MCP tool names before classification, added `sp_ketchup` and `sp_checkpoint_reconcile` to Read-Only MCP allowlists, added OpenCode `list` to read tools, and classified OpenCode non-prefixed `<client>_<tool>` MCP names.
+- **Approval detection (`E13`):** Expanded `awaitsApproval` in `tools/lib/trigger/decision.mjs` for Vietnamese honorific/role phrases (`"anh lead duyệt"`, `"chị PM xác nhận"`, `"sếp Huy đồng ý"`), English gerunds (`"after getting LGTM from Alice"`), and `"unless <subject> objects/blocks"` clauses.
+- **Regression suite:** Added `tests/m-v101-redteam-hardening.test.mjs` covering all 29 security and cross-host vectors.
+
+### Rollback
+
+- Rollback target: `v1.0.0` (`ab552a42d66d408ae51a7e14ee62b95ffd0987ca`).
+
 ## [1.0.0] - 2026-12-25
 
 General availability release consolidating Waves 1–4 (`1.0.0-rc.1` through `1.0.0`) with manifest/hook alignment and deterministic multi-repo qualification.
