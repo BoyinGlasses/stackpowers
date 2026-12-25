@@ -26,6 +26,16 @@ Triage automated review bot comments and adversarial reviewer claims using execu
 - Core review lenses live in `review-work` (`skills/review-work/SKILL.md`); PR loop mechanics live in `finish-work` (`skills/finish-work/SKILL.md`).
 - Never weaken tests (`E05`) or expand scope (`E29`) just to appease a bot thread.
 
+## 2-Stage Subagent Review
+Triage each thread/subagent claim in strict order before patching (`E02`, `E12`):
+
+| Stage | Question | Outcome |
+|---|---|---|
+| **Stage 1: Spec Compliance** | Does the claim prove a real contract, `acceptance[]`, invariant, or `E20` safety defect? | Verified -> `fix`; unproven/non-goal -> `dismiss` (with `file:line`) or `ask` |
+| **Stage 2: Code Quality** | Does it catch concrete complexity, coupling, or perf debt inside `allowed_paths`? | High-signal -> `fix`; nit/out-of-scope -> `dismiss` or defer (`E25`) |
+
+Never run Stage 2 rewrites to appease a bot while Stage 1 spec blockers remain open.
+
 ## Exit Criteria & Evidence
 - Every review comment triaged with evidence (`fix` verified by fresh `HEAD` receipt `E07`, `dismiss` backed by `file:line`/repro proof, `ask` escalated cleanly).
 
