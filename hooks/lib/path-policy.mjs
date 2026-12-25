@@ -2,6 +2,32 @@ import path from 'node:path';
 import { makeRelResolver } from './worktree-ctx.mjs';
 import { formatHookVerdict } from './formatters.mjs';
 
+export function isMcpToolName(toolName) {
+  return /^mcp_+/i.test(String(toolName || '').trim());
+}
+
+export function isMcpMergeToolName(toolName) {
+  const name = String(toolName || '').trim();
+  return isMcpToolName(name) && /(?:^|_)(?:merge_pull_request|merge_mr|merge_pr|merge_branch|enable_auto_merge|auto_merge)$/i.test(name);
+}
+
+export function isMcpFileWriteToolName(toolName) {
+  const name = String(toolName || '').trim();
+  return isMcpToolName(name) && /(?:^|_)(?:write_file|edit_file|apply_edits|create_or_update_file|delete_file|move_file|rename_file|patch|push_files|create_file|update_file|replace)$/i.test(name);
+}
+
+const MCP_MUTATING_VERB_RE =
+  /(?:^|_)(?:create|update|delete|remove|write|edit|patch|put|post|send|close|reopen|assign|label|comment|approve|reject|dismiss|push|commit|release|deploy|publish|exec|run|shell|eval|spawn|kill|trigger|cancel|rerun|dispatch|reset|revert|apply|save|init|revise)(?:_|$)/i;
+const MCP_READ_ONLY_NAME_RE =
+  /(?:^|_)(?:read|get|list|search|grep|glob|outline|slice|batch_search|read_slices|quick_outline|find|inspect|cat|stat|view|show|fetch|query|directory_tree|sp_doctor|sp_contract_status|sp_scope_review|sp_gate_evaluate|codex_consult)(?:_|$)/i;
+
+export function isMcpReadOnlyToolName(toolName) {
+  const name = String(toolName || '').trim();
+  if (!isMcpToolName(name) || isMcpMergeToolName(name) || isMcpFileWriteToolName(name)) return false;
+  if (MCP_MUTATING_VERB_RE.test(name)) return false;
+  return MCP_READ_ONLY_NAME_RE.test(name);
+}
+
 export function isFileWriteToolName(toolName) {
   if (!toolName) return false;
   return (
@@ -18,7 +44,7 @@ export const MOVE_PATH_KEYS = ['source', 'Source', 'old_path', 'oldPath', 'desti
 
 export function extractTargetWritePaths(args, baseDir, toolName = '') {
   const paths = [];
-  const keys = /^(?:move_file|rename_file|delete_file|remove_file)$/i.test(toolName)
+  const keys = /(?:^|_)(?:move_file|rename_file|delete_file|remove_file)$/i.test(toolName)
     ? [...WRITE_PATH_KEYS, ...MOVE_PATH_KEYS]
     : WRITE_PATH_KEYS;
   for (const key of keys) {
@@ -30,6 +56,14 @@ export function extractTargetWritePaths(args, baseDir, toolName = '') {
     for (const item of args.edits) {
       if (typeof item?.path === 'string' && item.path.trim()) {
         paths.push(path.resolve(baseDir, item.path.trim()));
+      }
+    }
+  }
+  if (Array.isArray(args?.files)) {
+    for (const item of args.files) {
+      const raw = typeof item === 'string' ? item : (item?.path ?? item?.file_path ?? item?.filePath);
+      if (typeof raw === 'string' && raw.trim()) {
+        paths.push(path.resolve(baseDir, raw.trim()));
       }
     }
   }
