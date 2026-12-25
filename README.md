@@ -63,7 +63,7 @@ node bin/sp.mjs route-preflight --prompt "Fix CSV quoting bug in export CLI" --j
 
 ### Optional Stdio MCP Server (`sp mcp`)
 
-Any MCP-capable host (Cursor, Claude Code, Antigravity, Codex, OpenCode) can invoke the 6 deterministic `T0` tools (`sp_init`, `sp_doctor`, `sp_contract_status`, `sp_verify_run`, `sp_scope_review`, `sp_gate_evaluate`) over stdio with zero dependencies and no background daemon. Inspect the tool catalog with `node bin/sp.mjs mcp --list-tools --json`, or configure `.mcp.json`:
+Any MCP-capable host (Cursor, Claude Code, Antigravity, Codex, OpenCode) can invoke 9 deterministic `T0` tools over stdio with zero dependencies and no background daemon: 6 core tools (`sp_init`, `sp_doctor`, `sp_contract_status`, `sp_verify_run`, `sp_scope_review`, `sp_gate_evaluate`) and 3 experimental tools (`sp_checkpoint_save`, `sp_checkpoint_reconcile`, `sp_ketchup`). Inspect the tool catalog with `node bin/sp.mjs mcp --list-tools --json`, or configure `.mcp.json`:
 
 ```json
 {
