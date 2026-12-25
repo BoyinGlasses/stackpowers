@@ -10,6 +10,7 @@ import { probeGitState } from './checkpoint.mjs';
 import { hasValidIntentBinding } from './contract-identity.mjs';
 import { normalizePosix, pathMatchesAllowed, resolveGitWorktreeRoot, verifyGitRef } from './diff-core.mjs';
 import { resolveRuntimeInvocation } from './fault-probe.mjs';
+import { resolveDirectExecutableFromShim } from './trigger-lint.mjs';
 import { sanitizeSecrets } from './store-lock.mjs';
 import { storeBlob, tailExcerpt } from './blob-store.mjs';
 import { appendTraceEvent } from './trace-ledger.mjs';
@@ -56,6 +57,7 @@ function interpretChildResult(res) {
       status: res.status ?? 2,
       parsedJson: null,
       detail: res.error.message,
+      errorCode: res.error.code || null,
     };
   }
 
@@ -115,6 +117,11 @@ const NODE_BOOLEAN_FLAGS = new Set([
   '--experimental-vm-modules', '--no-warnings', '--trace-warnings',
 ]);
 
+const SHELL_META_RE = /["'`$;&|<>()\0\r\n]/;
+const RAW_SHELL_RE = /^(?:cmd|cmd\.exe|sh|bash|zsh|pwsh|pwsh\.exe|powershell|powershell\.exe)$/i;
+const INLINE_EVAL_FLAG_RE = /^(?:-e|--eval|-p|--print|-c|-command|-encodedcommand|-enc)(?:=|$)/i;
+const NPM_TEST_SCRIPT_RE = /^test(?:[:._-][A-Za-z0-9._-]*)?$/i;
+
 // Split argv "node [flags] <script.mjs> [args]"; anything else stays as-is.
 function splitNodeCommand(tokens) {
   if (tokens[0] !== 'node') return null;
@@ -126,18 +133,280 @@ function splitNodeCommand(tokens) {
   return { preArgs, script: rest[at], args: rest.slice(at + 1) };
 }
 
-// Command-form drivers ("node --test tests/x.test.mjs") arrive as a verifySpec
-// or, with no other driver source, as the contract's verification.driver.
-function commandFormDriver({ verifySpec, driverPath, featureMap, featureMapPath, contract }) {
+function parseSafeCommandForm(tokens) {
+  if (!Array.isArray(tokens) || tokens.length === 0) return null;
+  const head = tokens[0];
+  const base = path.basename(head).toLowerCase();
+  if (RAW_SHELL_RE.test(base)) {
+    return {
+      blocked: true,
+      code: 'E15_SHELL_VERIFIER_FORBIDDEN',
+      error: `Command-form verifier forbids raw shell interpreter "${head}"; specify direct executable + args`,
+    };
+  }
+  const nodeCmd = splitNodeCommand(tokens);
+  if (nodeCmd) return { kind: 'node-script', ...nodeCmd };
+  if (head === 'node') {
+    if (tokens.slice(1).some((t) => INLINE_EVAL_FLAG_RE.test(t))) {
+      return {
+        blocked: true,
+        code: 'E15_SHELL_VERIFIER_FORBIDDEN',
+        error: 'Command-form verifier forbids inline node evaluation flags (-e/--eval/-p/--print)',
+      };
+    }
+    return null;
+  }
+  if (head === 'npm') {
+    if (tokens[1] === 'test' || tokens[1] === 't') {
+      return { kind: 'polyglot', runtime: 'npm', bin: 'npm', command: 'npm', args: tokens.slice(1) };
+    }
+    if (tokens[1] === 'run' && NPM_TEST_SCRIPT_RE.test(tokens[2] || '')) {
+      return { kind: 'polyglot', runtime: 'npm', bin: 'npm', command: 'npm', args: tokens.slice(1) };
+    }
+    return {
+      blocked: true,
+      code: 'E15_SHELL_VERIFIER_FORBIDDEN',
+      error: 'Command-form npm verifier only allows "npm test", "npm t", or "npm run test..."',
+    };
+  }
+  if (head === 'npx') {
+    if (tokens[1] === 'vitest') {
+      return { kind: 'polyglot', runtime: 'vitest', bin: 'npx', command: 'npx', npxFlags: [], vitestArgs: tokens.slice(2), args: tokens.slice(1) };
+    }
+    if (tokens[1] === '--no-install' && tokens[2] === 'vitest') {
+      return { kind: 'polyglot', runtime: 'vitest', bin: 'npx', command: 'npx', npxFlags: ['--no-install'], vitestArgs: tokens.slice(3), args: tokens.slice(1) };
+    }
+    return {
+      blocked: true,
+      code: 'E15_SHELL_VERIFIER_FORBIDDEN',
+      error: 'Command-form npx verifier only allows "npx [--no-install] vitest ..."',
+    };
+  }
+  if (head === 'vitest') {
+    return { kind: 'polyglot', runtime: 'vitest', bin: 'vitest', command: 'vitest', args: tokens.slice(1) };
+  }
+  if (head === 'pytest') {
+    return { kind: 'polyglot', runtime: 'pytest', bin: 'pytest', command: 'pytest', args: tokens.slice(1) };
+  }
+  if (/^(?:python|python3|py)$/.test(head)) {
+    if (tokens[1] === '-m' && tokens[2] === 'pytest') {
+      return { kind: 'polyglot', runtime: 'python', bin: head, command: head, args: tokens.slice(1) };
+    }
+    if (tokens.slice(1).some((t) => INLINE_EVAL_FLAG_RE.test(t))) {
+      return {
+        blocked: true,
+        code: 'E15_SHELL_VERIFIER_FORBIDDEN',
+        error: `Command-form verifier forbids inline ${head} evaluation flags`,
+      };
+    }
+    return null;
+  }
+  if (head === 'cargo' && tokens[1] === 'test') {
+    return { kind: 'polyglot', runtime: 'cargo', bin: 'cargo', command: 'cargo', args: tokens.slice(1) };
+  }
+  if (head === 'go' && tokens[1] === 'test') {
+    return { kind: 'polyglot', runtime: 'go', bin: 'go', command: 'go', args: tokens.slice(1) };
+  }
+  return null;
+}
+
+function findBinaryOnPath(name, env = process.env) {
+  const pathVal = env?.PATH ?? env?.Path ?? '';
+  if (!pathVal) return null;
+  const dirs = String(pathVal)
+    .split(path.delimiter)
+    .map((d) => d.trim().replace(/^"(.*)"$/, '$1'))
+    .filter(Boolean);
+  if (dirs.length === 0) return null;
+
+  if (process.platform === 'win32') {
+    const rawPathext = env?.PATHEXT ?? env?.Pathext ?? '.COM;.EXE;.BAT;.CMD';
+    const pathext = String(rawPathext)
+      .split(';')
+      .map((ext) => ext.trim())
+      .filter(Boolean)
+      .map((ext) => (ext.startsWith('.') ? ext : `.${ext}`));
+    for (const dir of dirs) {
+      let names;
+      try {
+        names = fs.readdirSync(dir);
+      } catch {
+        continue;
+      }
+      const lowerMap = new Map();
+      for (const n of names) {
+        const lower = n.toLowerCase();
+        if (!lowerMap.has(lower)) lowerMap.set(lower, n);
+      }
+      for (const ext of pathext) {
+        const match = lowerMap.get(`${name}${ext}`.toLowerCase());
+        if (!match) continue;
+        const candidate = path.join(dir, match);
+        try {
+          if (fs.statSync(candidate).isFile()) return candidate;
+        } catch {
+          // ignore inaccessible entry
+        }
+      }
+    }
+    return null;
+  }
+
+  for (const dir of dirs) {
+    const candidate = path.join(dir, name);
+    try {
+      if (!fs.statSync(candidate).isFile()) continue;
+      fs.accessSync(candidate, fs.constants.X_OK);
+      return candidate;
+    } catch {
+      // ignore missing or non-executable entry
+    }
+  }
+  return null;
+}
+
+function unwrapNpmCliFromBin(binPath, cliName) {
+  const binDir = path.dirname(binPath);
+  for (const candidate of [
+    path.join(binDir, 'node_modules', 'npm', 'bin', `${cliName}-cli.js`),
+    path.join(binDir, '..', 'lib', 'node_modules', 'npm', 'bin', `${cliName}-cli.js`),
+  ]) {
+    try {
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        return { command: process.execPath, prefixArgs: [candidate], direct: true };
+      }
+    } catch {
+      // ignore unreadable candidate
+    }
+  }
+  return null;
+}
+
+function unwrapLocalVitest(baseDir) {
+  if (!baseDir) return null;
+  const binName = process.platform === 'win32' ? 'vitest.cmd' : 'vitest';
+  const localBin = path.join(baseDir, 'node_modules', '.bin', binName);
+  try {
+    if (fs.existsSync(localBin) && fs.statSync(localBin).isFile()) {
+      if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(localBin)) {
+        const unwrapped = resolveDirectExecutableFromShim(localBin);
+        if (unwrapped) return unwrapped;
+      } else {
+        fs.accessSync(localBin, fs.constants.X_OK);
+        return { command: localBin, prefixArgs: [], direct: true };
+      }
+    }
+  } catch {
+    // fall through to package entry
+  }
+  const entry = path.join(baseDir, 'node_modules', 'vitest', 'vitest.mjs');
+  try {
+    if (fs.existsSync(entry) && fs.statSync(entry).isFile()) {
+      return { command: process.execPath, prefixArgs: [entry], direct: true };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function resolvePolyglotInvocation(parsed, { baseDir, env }) {
+  if (parsed.bin === 'npx') {
+    const localVitest = unwrapLocalVitest(baseDir);
+    if (localVitest) {
+      const vitestIdx = parsed.npxFlags.length + 1;
+      return {
+        ok: true,
+        runtime: parsed.runtime,
+        command: localVitest.command,
+        args: [...localVitest.prefixArgs, ...parsed.args.slice(vitestIdx)],
+      };
+    }
+  }
+  if (parsed.bin === 'vitest') {
+    const localVitest = unwrapLocalVitest(baseDir);
+    if (localVitest) {
+      return {
+        ok: true,
+        runtime: parsed.runtime,
+        command: localVitest.command,
+        args: [...localVitest.prefixArgs, ...parsed.args],
+      };
+    }
+  }
+
+  const binPath = findBinaryOnPath(parsed.bin, env);
+  if (!binPath) {
+    return {
+      ok: false,
+      runtime: parsed.runtime,
+      error: `Runtime "${parsed.bin}" unavailable on PATH (E10)`,
+    };
+  }
+
+  if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(binPath)) {
+    const direct =
+      resolveDirectExecutableFromShim(binPath) ||
+      (parsed.bin === 'npm' || parsed.bin === 'npx' ? unwrapNpmCliFromBin(binPath, parsed.bin) : null);
+    if (!direct) {
+      return {
+        ok: false,
+        runtime: parsed.runtime,
+        error: `Unable to unwrap Windows shim for "${parsed.bin}" without shell (E10)`,
+      };
+    }
+    return {
+      ok: true,
+      runtime: parsed.runtime,
+      command: direct.command,
+      args: [...direct.prefixArgs, ...parsed.args],
+    };
+  }
+
+  return {
+    ok: true,
+    runtime: parsed.runtime,
+    command: binPath,
+    args: parsed.args,
+  };
+}
+
+// Command-form drivers ("node --test tests/x.test.mjs", "npm test", "pytest -q", etc.)
+// arrive as a verifySpec, explicit --driver command string, or contract.verification.driver.
+function commandFormDriver({ verifySpec, driverPath, driverIsExistingFile, featureMap, featureMapPath, contract }) {
   if (featureMap !== null || featureMapPath) return null;
   if (verifySpec && typeof verifySpec === 'object' && typeof verifySpec.command === 'string' && verifySpec.command.trim()) {
     const args = Array.isArray(verifySpec.args) ? verifySpec.args.map(String) : [];
-    return splitNodeCommand([verifySpec.command.trim(), ...args]);
+    return parseSafeCommandForm([verifySpec.command.trim(), ...args]);
+  }
+  if (typeof driverPath === 'string' && driverPath.trim() && !driverIsExistingFile) {
+    const raw = driverPath.trim();
+    const isCommandCandidate = /\s/.test(raw) || /^(?:pytest|vitest)$/.test(raw) || SHELL_META_RE.test(raw);
+    if (isCommandCandidate) {
+      if (SHELL_META_RE.test(raw)) {
+        return {
+          blocked: true,
+          code: 'E15_SHELL_VERIFIER_FORBIDDEN',
+          error: `Command-form verifier contains forbidden shell metacharacters: "${raw}"`,
+        };
+      }
+      return parseSafeCommandForm(raw.split(/\s+/));
+    }
+    return null;
   }
   if (driverPath) return null;
   const declared = contract?.verification?.driver;
-  if (typeof declared !== 'string' || /["'`$;&|<>()\0]/.test(declared)) return null;
-  return splitNodeCommand(declared.trim().split(/\s+/));
+  if (typeof declared !== 'string' || !declared.trim()) return null;
+  const trimmed = declared.trim();
+  if (SHELL_META_RE.test(trimmed)) {
+    return {
+      blocked: true,
+      code: 'E15_SHELL_VERIFIER_FORBIDDEN',
+      error: `Declared verification.driver contains forbidden shell metacharacters: "${trimmed}"`,
+    };
+  }
+  if (!/\s/.test(trimmed) && !/^(?:pytest|vitest)$/.test(trimmed)) return null;
+  return parseSafeCommandForm(trimmed.split(/\s+/));
 }
 
 function resolvePathAgainst(baseDir, inputPath) {
@@ -362,15 +631,46 @@ function prepareVerifierExecution({
     explicitRepo ||
     (inferredSource === 'contract' && inferredRepo ? inferredRepo : process.cwd());
   let preArgs = Array.isArray(inputPreArgs) ? inputPreArgs.map(String) : [];
-  const commandForm = commandFormDriver({ verifySpec, driverPath, featureMap, featureMapPath, contract });
-  const commandScript = commandForm && resolvePathAgainst(baseResolveDir, commandForm.script);
-  if (commandScript && (!runtime || runtime === 'node') && fs.existsSync(commandScript) && fs.statSync(commandScript).isFile()) {
-    // Run the script as a driver so the receipt binds its file digest, not a spec digest.
-    verifySpec = null;
-    driverPath = commandForm.script;
-    runtime = 'node';
-    preArgs = [...commandForm.preArgs, ...preArgs];
-    driverArgs = [...commandForm.args, ...(Array.isArray(driverArgs) ? driverArgs : [])];
+  const driverCandidateFile = typeof driverPath === 'string' && driverPath.trim() ? resolvePathAgainst(baseResolveDir, driverPath) : null;
+  const driverIsExistingFile = Boolean(driverCandidateFile && fs.existsSync(driverCandidateFile) && fs.statSync(driverCandidateFile).isFile());
+  const commandForm = commandFormDriver({ verifySpec, driverPath, driverIsExistingFile, featureMap, featureMapPath, contract });
+  if (commandForm?.blocked) {
+    return {
+      earlyReturn: {
+        ok: false,
+        verdict: 'BLOCKED',
+        exitCode: 2,
+        code: commandForm.code,
+        driver: typeof driverPath === 'string' && driverPath.trim() ? driverPath.trim() : contract?.verification?.driver || null,
+        error: commandForm.error,
+      },
+    };
+  }
+  let polyglotCommand = null;
+  if (commandForm?.kind === 'node-script') {
+    const commandScript = resolvePathAgainst(baseResolveDir, commandForm.script);
+    if (commandScript && (!runtime || runtime === 'node') && fs.existsSync(commandScript) && fs.statSync(commandScript).isFile()) {
+      // Run the script as a driver so the receipt binds its file digest, not a spec digest.
+      verifySpec = null;
+      driverPath = commandForm.script;
+      runtime = 'node';
+      preArgs = [...commandForm.preArgs, ...preArgs];
+      driverArgs = [...commandForm.args, ...(Array.isArray(driverArgs) ? driverArgs : [])];
+    } else if (typeof driverPath === 'string' && /\s/.test(driverPath.trim())) {
+      return {
+        earlyReturn: {
+          ok: false,
+          verdict: 'BLOCKED',
+          exitCode: 2,
+          driver: commandForm.script,
+          error: `Driver file not found: ${commandForm.script}`,
+        },
+      };
+    }
+  } else if (commandForm?.kind === 'polyglot') {
+    polyglotCommand = commandForm;
+    verifySpec = { command: commandForm.command, args: commandForm.args };
+    driverPath = null;
   }
   const hasVerifySpec = Boolean(verifySpec && typeof verifySpec === 'object' && typeof verifySpec.command === 'string' && verifySpec.command.trim());
   const features = Array.isArray(featureMap?.features) ? featureMap.features : [];
@@ -520,29 +820,6 @@ function prepareVerifierExecution({
     }
   }
 
-  const posInv = hasVerifySpec
-    ? {
-        ok: true,
-        runtime: 'verify-spec',
-        command: effectiveDriverArg === 'node' ? process.execPath : effectiveDriverArg,
-        args: baseExtraArgs,
-      }
-    : resolveRuntimeInvocation(absDriver, { runtime: effectiveRuntime, preArgs, extraArgs: baseExtraArgs });
-  if (!posInv.ok) {
-    return {
-      earlyReturn: {
-        ok: false,
-        verdict: 'BLOCKED',
-        exitCode: 2,
-        phase: 'runtime-probe',
-        code: 'E10_RUNTIME_UNAVAILABLE',
-        runtime: posInv.runtime,
-        driver: effectiveDriverArg,
-        error: posInv.error,
-      },
-    };
-  }
-
   const execCwd =
     explicitRepo ||
     (inferredRepo && isWithinDir(process.cwd(), inferredRepo)
@@ -556,11 +833,37 @@ function prepareVerifierExecution({
   if (!explicitRepo && resolvedRepo && !hasVerifySpec && absDriver && inferredSource === 'cwd' && !isWithinDir(absDriver, resolvedRepo)) {
     resolvedRepo = null;
   }
+
   const childEnv = scrubEnv ? buildScrubbedEnv() : { ...process.env };
   delete childEnv.NODE_TEST_CONTEXT;
   delete childEnv.NODE_TEST_WORKER_ID;
   if (extraEnv && typeof extraEnv === 'object') {
     Object.assign(childEnv, extraEnv);
+  }
+
+  const posInv = polyglotCommand
+    ? resolvePolyglotInvocation({ ...polyglotCommand, args: baseExtraArgs }, { baseDir: execCwd, env: childEnv })
+    : hasVerifySpec
+      ? {
+          ok: true,
+          runtime: 'verify-spec',
+          command: effectiveDriverArg === 'node' ? process.execPath : effectiveDriverArg,
+          args: baseExtraArgs,
+        }
+      : resolveRuntimeInvocation(absDriver, { runtime: effectiveRuntime, preArgs, extraArgs: baseExtraArgs });
+  if (!posInv.ok) {
+    return {
+      earlyReturn: {
+        ok: false,
+        verdict: 'BLOCKED',
+        exitCode: 2,
+        phase: 'runtime-probe',
+        code: 'E10_RUNTIME_UNAVAILABLE',
+        runtime: posInv.runtime,
+        driver: effectiveDriverArg,
+        error: posInv.error,
+      },
+    };
   }
 
   if (dryRun) {
@@ -866,6 +1169,9 @@ function finalizeVerifierExecution(ctx, driverOutcome, state, cleanupExitStatus)
     cleanup_exit_status: cleanupExitStatus,
     artifacts_survived_cleanup: deletedByCleanup.length === 0,
     ...(survivalError ? { code: 'E31_ARTIFACT_DELETED_BY_CLEANUP', error: survivalError } : {}),
+    ...(!survivalError && (driverOutcome.errorCode === 'ENOENT' || driverOutcome.errorCode === 'EACCES')
+      ? { code: 'E10_RUNTIME_UNAVAILABLE', error: driverOutcome.detail }
+      : {}),
     negative_control: ctx.negativeControlPath || null,
     negative_control_caught: state.negativeControlCaught,
     receipt,
