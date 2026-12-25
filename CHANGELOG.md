@@ -2,6 +2,28 @@
 
 All notable changes to Stackpowers are documented in this file.
 
+## [1.0.0-rc.2] - 2026-12-25
+
+Trust-core hook hardening release candidate: closes all seven audited `PreToolUse` guardrail, approval-parsing, and plugin-root hijacking gaps.
+
+### `PreToolUse` guardrails and shell analysis
+
+- Blocked all `sp contract revise` invocations (direct, via Node/Bun/Deno, or wrapped) inside agent `PreToolUse` checks regardless of `--approved-by` (`E33`); contract privilege revisions remain available out-of-band in human interactive terminals.
+- Treated inline runtime writes (`node -e`, `python3 -c`, `perl`, `deno`, `bun`, PowerShell writers) and CLI file-output flags (`curl -o/-O`, `wget`, `tar -x`, `unzip`, `tee`) as mutating operations under read-only contracts (`E15`).
+- Routed mutating and destructive `shell.fileRefs` through `E09` orchestrator-no-worker-code and `allowed_paths`/`denied_paths` scope checks while skipping pure git branch/ref tokens so `git checkout` and `git reset` keep working.
+- Detected REST/GraphQL forge merge calls (`gh api`, `glab api`, `curl`, `wget`, `xh`, `http`, `invoke-restmethod`, `invoke-webrequest`) as `kind: 'merge'` (`E13`) and classified third-party MCP merge, write, and non-read-only tools across Claude, Antigravity, and Codex.
+
+### Secret-read fencing, approval parsing, and plugin root resolution
+
+- Expanded `PreToolUse` matchers in `hooks/hooks.json`, `hooks.json`, and `hooks/codex-hooks.json` to cover file read/search tools and general `mcp__*`/`mcp_*` calls, paired with deep nested-argument path extraction (`paths[]`, `outlines[]`, `slices[].path`, `lineRanges[]`, `queries[]`, `files[]`, `glob`/`include`/`pattern`) in `hooks/lib/path-policy.mjs` (`E33`).
+- Updated `awaitsApproval` in `tools/lib/trigger-lint.mjs` to inspect coordinated sub-clauses inside conditional tails (English and Vietnamese) so compound deferred approvals never produce an immediate `allow_merge: true` grant.
+- Prepended `STACKPOWERS_PLUGIN_ROOT` and added minimum-version SemVer checks in `hooks.json` and `hooks/codex-hooks.json` (verified dynamically by `tools/lib/manifest-validator.mjs`) so older global installs cannot hijack newer sessions.
+- Added regression suites in `tests/m-v100-wave1-hooks-security.test.mjs`, `tests/m-v100-wave1-awaits-approval.test.mjs`, and `tests/m-v100-wave1-hook-root.test.mjs`.
+
+### Rollback
+
+- Rollback target: `v1.0.0-rc.1` (`23d3a5a61b56df6dd7c5a9d8208a00d1d46390b3`).
+
 ## [1.0.0-rc.1] - 2026-12-19
 
 First `1.x` release candidate: frozen `1.x` stability and SemVer contract with `package.json` `exports` map, honest multi-host qualification audit, and tag-triggered draft release pipeline.
