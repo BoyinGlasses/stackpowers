@@ -631,7 +631,12 @@ function verifierMismatches({ receipt, contract, repoDir, verifierPath, verifier
     issues.push({ field: 'verifier.command', expected: driver, actual: receipt?.command, message: 'Cannot bind one verifier revision to an ambiguous test selection' });
     return issues;
   }
-  const file = testFile || invocation?.[2] || (declared && (!/\s/.test(declared) || path.isAbsolute(declared)) ? declared : null);
+  const isBarePolyglotCommand =
+    Boolean(declared && /^(?:pytest|vitest)$/.test(declared)) && !fs.existsSync(path.resolve(base, declared));
+  const file =
+    testFile ||
+    invocation?.[2] ||
+    (declared && !isBarePolyglotCommand && (!/\s/.test(declared) || path.isAbsolute(declared)) ? declared : null);
   // The digest authenticates the script, not the runtime or its arguments.
   // Normalize only a leading ./ (and Windows path separators) on the script; an empty argument list is binding.
   const normScriptToken = (tok) =>
