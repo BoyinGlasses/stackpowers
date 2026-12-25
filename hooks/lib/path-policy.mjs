@@ -96,7 +96,7 @@ export function checkE33ContractTamper({ writeTargets, fileRefs, repoRoot, contr
       host,
       eventName,
       mode,
-      reason: `E33 (CONTRACT_TAMPER): Direct modification of ".stackpowers/contract.json" is forbidden while active contract "${contract.id || 'current'}" exists. Use "sp contract revise --approved-by <owner>" instead.`,
+      reason: `E33 (CONTRACT_TAMPER): Direct modification of ".stackpowers/contract.json" is forbidden while active contract "${contract.id || 'current'}" exists. Contract revision must be executed out-of-band by the human owner outside agent tool calls (e.g. "sp contract revise --approved-by <owner>").`,
     });
   }
   return null;
