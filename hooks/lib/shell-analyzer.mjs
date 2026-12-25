@@ -5,7 +5,9 @@ import {
   GIT_VALUE_GLOBAL_FLAGS, extractGitMergeRefs, GIT_SUB_VALUE_FLAGS, parseGitSubArgs,
   MUTATING_SHELL_EXE_RE, GIT_MUTATING_SUBCOMMANDS, MAX_WRAPPER_DEPTH, hasOutputFileRedirect,
   hasInPlaceEditFlag, skipCommandPrefixes, extractWrappedShellCommand, extractCommandSubstitutions,
+  isMutatingPackageManagerCommand,
 } from './shell-tokens.mjs';
+import { isDefaultSensitiveRel } from './path-policy.mjs';
 
 // E33: file operands a segment touches, so protected paths (the active
 // contract, secret files) can be fenced. Over-approximates on purpose.
@@ -20,7 +22,7 @@ export const NON_PATH_INLINE_LITERALS = new Set([
   'w', 'a', 'x', 'r', 'wb', 'ab', 'xb', 'rb', 'r+', 'w+', 'a+', '{}', '[]',
 ]);
 export const INLINE_WRITE_API_RE =
-  /(?:write(?:alltext|allbytes|filesync|file)?|append(?:filesync|file)?|rename(?:sync)?|unlink(?:sync)?|rmdir(?:sync)?|rmSync|rmtree|mkdir(?:sync)?|makedirs|\brm\b|copy(?:filesync|file)?|cpSync|truncate|replace|move|symlink|createWriteStream|dump|reviseContract|Set-Content|Out-File|fs\.promises\.(?:writeFile|appendFile|copyFile|rename|unlink|rm|mkdir))|open\s*\([^)]*['"](?:>>?|[wax])(?:b|\+|b\+|\+b)?['"]|['"][wax](?:b|\+|b\+|\+b)?['"]|['"]r\+b?['"]/i;
+  /(?:write(?:alltext|allbytes|filesync|file)?|append(?:filesync|file)?|rename(?:sync)?|unlink(?:sync)?|rmdir(?:sync)?|rmSync|rmtree|mkdir(?:sync)?|makedirs|\brm\b|copy(?:filesync|file)?|cpSync|truncate|replace|move|symlink|createWriteStream|dump|reviseContract|createReceipt|closeContract|Set-Content|Out-File|fs\.promises\.(?:writeFile|appendFile|copyFile|rename|unlink|rm|mkdir))|open\s*\([^)]*['"](?:>>?|[wax])(?:b|\+|b\+|\+b)?['"]|['"][wax](?:b|\+|b\+|\+b)?['"]|['"]r\+b?['"]/i;
 const NULL_SINK_RE = /^(?:-|\/dev\/null|nul|\\\\\.\\nul)$/i;
 
 function urlBasename(rawUrl) {
@@ -296,36 +298,290 @@ export function inlineCodeLiterals(code) {
 
 export const SELF_APPROVER_RE = /^(?:self|agent|assistant|bot|ai|auto|llm|claude|codex|agy|gemini|model)$/i;
 
-// `sp contract revise` is out-of-band only: recognize every invocation
-// (direct or via node/nodejs/bun/deno bin/sp.mjs) so PreToolUse denies it.
-export function parseContractRevise(exe, rest) {
-  let args = rest;
+const NODE_RUNTIME_VALUE_FLAGS = new Set([
+  '-r', '--require', '--import', '--loader', '--experimental-loader', '--conditions', '-C',
+  '--env-file', '--env-file-if-exists', '--input-type', '--redirect-warnings', '--diagnostic-dir',
+  '--cpu-prof-dir', '--heap-prof-dir', '--config', '-c', '--preload', '--inspect', '--inspect-brk',
+  '--title', '--max-old-space-size', '--openssl-config', '--icu-data-dir',
+  '--heapsnapshot-near-heap-limit', '--test-name-pattern', '--test-reporter',
+  '--test-reporter-destination', '--test-shard',
+]);
+const NODE_INLINE_EVAL_FLAGS = new Set(['-e', '--eval', '-p', '--print']);
+const PKG_RUNNER_VALUE_FLAGS = new Set(['-p', '--package', '-c', '--call', '--shell', '--prefix', '--cwd', '--config', '--dir', '-C', '-F', '--filter', '-w', '--workspace', '--userconfig', '--cache', '--registry']);
+const SP_VALUE_FLAGS = new Set([
+  '--contract', '--repo', '--out', '--file', '--md-out', '--md', '--in', '--driver',
+  '--approved-by', '--goal', '--intent', '--stage', '--next-step', '--verdict', '--actor',
+  '--scenario', '--expected', '--observed', '--command', '--exit-status', '--id', '--prompt',
+  '--endpoint', '--rigor', '--route', '--allow-paths', '--denied-paths', '--owner',
+]);
+const SEARCH_VALUE_FLAGS = new Set([
+  '-e', '--regexp', '-f', '--file', '-g', '--glob', '--iglob', '-t', '--type', '-T', '--type-not',
+  '-m', '--max-count', '-A', '-B', '-C', '--after-context', '--before-context', '--context',
+  '--color', '--colors', '--encoding', '-E', '--engine', '-j', '--threads', '--max-depth', '-d',
+  '--max-filesize', '--include', '--exclude', '--exclude-dir', '--label', '--binary-files', '-D',
+  '--devices', '--directories',
+]);
+const SECRET_SCAN_SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', '.stackpowers']);
+
+function isSpBinToken(raw) {
+  const tok = unescapePosixToken(String(raw || '').trim()).toLowerCase();
+  return tok === 'sp' || tok === 'stackpowers' || /^stackpowers@/.test(tok) || /(?:^|[\\/])sp\.mjs$/i.test(tok);
+}
+
+function extractSpCliArgs(exe, rest) {
+  if (!Array.isArray(rest)) return null;
+  if (exe === 'sp') return rest;
+
   if (exe === 'node' || exe === 'nodejs' || exe === 'bun' || exe === 'deno') {
-    let scriptIdx = rest.findIndex((t) => !t.startsWith('-'));
-    if (scriptIdx >= 0 && (exe === 'deno' || exe === 'bun') && rest[scriptIdx].toLowerCase() === 'run') {
-      scriptIdx = rest.findIndex((t, i) => i > scriptIdx && !t.startsWith('-'));
+    for (let i = 0; i < rest.length; i++) {
+      const t = normalizeFlagToken(rest[i]);
+      if (t === '--') {
+        if (rest[i + 1] && /(?:^|[\\/])sp\.mjs$/i.test(unescapePosixToken(rest[i + 1]))) {
+          return rest.slice(i + 2);
+        }
+        return null;
+      }
+      if (NODE_INLINE_EVAL_FLAGS.has(t) || /^--(?:eval|print)=/.test(t)) return null;
+      if (t.startsWith('-')) {
+        if (!t.includes('=') && NODE_RUNTIME_VALUE_FLAGS.has(t)) i++;
+        continue;
+      }
+      const lower = unescapePosixToken(t).toLowerCase();
+      if ((exe === 'deno' || exe === 'bun') && lower === 'run') continue;
+      if (exe === 'deno' && lower === 'eval') return null;
+      if (/(?:^|[\\/])sp\.mjs$/i.test(unescapePosixToken(rest[i]))) {
+        return rest.slice(i + 1);
+      }
+      // Fallback: an unknown runtime value flag may have preceded sp.mjs.
+      for (let j = i + 1; j < rest.length; j++) {
+        const prev = normalizeFlagToken(rest[j - 1]);
+        if (NODE_INLINE_EVAL_FLAGS.has(prev)) break;
+        if (/(?:^|[\\/])sp\.mjs$/i.test(unescapePosixToken(rest[j]))) {
+          return rest.slice(j + 1);
+        }
+      }
+      return null;
     }
-    if (scriptIdx < 0 || !/(?:^|[\\/])sp\.mjs$/i.test(rest[scriptIdx])) return null;
-    args = rest.slice(scriptIdx + 1);
-  } else if (exe !== 'sp') {
     return null;
   }
-  const flagValue = (names) => {
+
+  if (exe === 'npx' || exe === 'bunx') {
+    for (let i = 0; i < rest.length; i++) {
+      const t = normalizeFlagToken(rest[i]);
+      if (t === '--') {
+        if (rest[i + 1] && isSpBinToken(rest[i + 1])) return rest.slice(i + 2);
+        return null;
+      }
+      if (t.startsWith('-')) {
+        if (!t.includes('=') && PKG_RUNNER_VALUE_FLAGS.has(t)) i++;
+        continue;
+      }
+      return isSpBinToken(rest[i]) ? rest.slice(i + 1) : null;
+    }
+    return null;
+  }
+
+  if (exe === 'npm' || exe === 'pnpm' || exe === 'yarn') {
+    let subIdx = -1;
+    let sub = '';
+    for (let i = 0; i < rest.length; i++) {
+      const t = normalizeFlagToken(rest[i]);
+      if (t === '--') break;
+      if (t.startsWith('-')) {
+        if (!t.includes('=') && PKG_RUNNER_VALUE_FLAGS.has(t)) i++;
+        continue;
+      }
+      sub = unescapePosixToken(t).toLowerCase();
+      subIdx = i;
+      break;
+    }
+    const isExecSub =
+      (exe === 'npm' && (sub === 'exec' || sub === 'x')) ||
+      ((exe === 'pnpm' || exe === 'yarn') && (sub === 'dlx' || sub === 'exec'));
+    if (!isExecSub || subIdx < 0) return null;
+    for (let i = subIdx + 1; i < rest.length; i++) {
+      const t = normalizeFlagToken(rest[i]);
+      if (t === '--') {
+        if (rest[i + 1] && isSpBinToken(rest[i + 1])) return rest.slice(i + 2);
+        return null;
+      }
+      if (t.startsWith('-')) {
+        if (!t.includes('=') && PKG_RUNNER_VALUE_FLAGS.has(t)) i++;
+        continue;
+      }
+      return isSpBinToken(rest[i]) ? rest.slice(i + 1) : null;
+    }
+    return null;
+  }
+
+  return null;
+}
+
+// Inspect direct and wrapped `sp` CLI invocations (node/nodejs/bun/deno/npx/npm exec/pnpm dlx|exec/yarn dlx|exec/bunx).
+export function inspectSpCliCommand(exe, rest) {
+  const args = extractSpCliArgs(exe, rest);
+  if (!args || args.length === 0) return null;
+  const flagValues = (names) => {
+    const out = [];
     for (let i = 0; i < args.length; i++) {
       const m = /^--([a-z-]+)(?:=(.*))?$/.exec(normalizeFlagToken(args[i]));
       if (!m || !names.includes(m[1])) continue;
       const value = m[2] !== undefined ? m[2] : args[i + 1];
-      if (typeof value === 'string' && value.trim() && !value.startsWith('-')) return value.trim();
+      if (typeof value === 'string' && value.trim() && (m[2] !== undefined || !value.startsWith('-'))) {
+        out.push(value.trim());
+      }
     }
-    return null;
+    return out;
   };
+  const positionals = [];
+  for (let i = 0; i < args.length; i++) {
+    const raw = normalizeFlagToken(args[i]);
+    if (raw === '--') break;
+    if (raw.startsWith('-')) {
+      if (!raw.includes('=') && SP_VALUE_FLAGS.has(raw.toLowerCase())) i++;
+      continue;
+    }
+    positionals.push(unescapePosixToken(raw).toLowerCase());
+    if (positionals.length >= 2) break;
+  }
   const normArgs = args.map((t) => unescapePosixToken(t).toLowerCase());
-  if (!normArgs.some((t, i) => t === 'contract' && normArgs[i + 1] === 'revise')) return null;
+  const hasPair = (a, b) =>
+    (positionals[0] === a && positionals[1] === b) ||
+    normArgs.some((t, i) => t === a && normArgs[i + 1] === b);
+  const contract = flagValues(['contract'])[0] || null;
+  const repo = flagValues(['repo'])[0] || null;
+
+  if (hasPair('contract', 'revise')) {
+    return { kind: 'contract-revise', contract, repo };
+  }
+  if (hasPair('contract', 'close')) {
+    return { kind: 'contract-close', contract, repo };
+  }
+  if (hasPair('evidence', 'create')) {
+    return { kind: 'evidence-create', out: flagValues(['out', 'file'])[0] || null, contract, repo };
+  }
+  if (hasPair('verify', 'run')) {
+    return { kind: 'verify-run', outPaths: flagValues(['out', 'file', 'md-out', 'md']), contract, repo };
+  }
+  if (hasPair('checkpoint', 'save')) {
+    return { kind: 'checkpoint-save', outPaths: flagValues(['out', 'file', 'md-out', 'md']), contract, repo };
+  }
+  return null;
+}
+
+// `sp contract revise` is out-of-band only: recognize every invocation
+// (direct or via runtime/package wrappers) so PreToolUse denies it.
+export function parseContractRevise(exe, rest) {
+  const sp = inspectSpCliCommand(exe, rest);
+  if (!sp || sp.kind !== 'contract-revise') return null;
   return {
     approved: false,
-    contract: flagValue(['contract']),
-    repo: flagValue(['repo']),
+    contract: sp.contract,
+    repo: sp.repo,
   };
+}
+
+function isUnfilteredSecretSearch(exe, rest) {
+  if (!SEARCH_EXES.has(exe) || !Array.isArray(rest)) return false;
+  for (const raw of rest) {
+    const t = normalizeFlagToken(raw);
+    if (t === '--') break;
+    if (!t.startsWith('-') || t === '-') continue;
+    const lower = t.toLowerCase();
+    if (exe === 'rg') {
+      if (lower === '--hidden' || lower === '--no-ignore' || lower === '--no-ignore-vcs' || lower === '--unrestricted' || t === '-.') {
+        return true;
+      }
+      if (!t.startsWith('--') && /^-[a-zA-Z.]+$/.test(t) && (t.includes('u') || t.includes('.'))) {
+        return true;
+      }
+    } else if (exe === 'grep' || exe === 'egrep' || exe === 'fgrep') {
+      if (lower === '--recursive' || lower === '--dereference-recursive') return true;
+      if (!t.startsWith('--') && /^-[a-zA-Z]+$/.test(t) && (t.includes('r') || t.includes('R'))) {
+        return true;
+      }
+    } else if (exe === 'ack' || exe === 'ag') {
+      if (lower === '--hidden' || lower === '--unrestricted' || lower === '--all-types' || lower === '--recursive') {
+        return true;
+      }
+      if (!t.startsWith('--') && /^-[a-zA-Z]+$/.test(t) && /[uarR]/.test(t)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function collectSensitiveFilesInDir(dirAbs, push) {
+  let visited = 0;
+  let hits = 0;
+  const MAX_ENTRIES = 400;
+  const MAX_DEPTH = 3;
+  const MAX_HITS = 20;
+  const walk = (curDir, relPrefix, depth) => {
+    if (visited >= MAX_ENTRIES || hits >= MAX_HITS || depth > MAX_DEPTH) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(curDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (visited >= MAX_ENTRIES || hits >= MAX_HITS) return;
+      visited++;
+      const name = entry.name;
+      if (entry.isDirectory() && SECRET_SCAN_SKIP_DIRS.has(name)) continue;
+      const rel = relPrefix ? `${relPrefix}/${name}` : name;
+      const full = path.join(curDir, name);
+      if (isDefaultSensitiveRel(rel)) {
+        push(full, false, false);
+        hits++;
+        continue;
+      }
+      if (entry.isDirectory() && depth < MAX_DEPTH) {
+        walk(full, rel, depth + 1);
+      }
+    }
+  };
+  walk(dirAbs, '', 0);
+}
+
+function collectUnfilteredSearchSecretRefs(exe, rest, segDir, push) {
+  if (!isUnfilteredSecretSearch(exe, rest)) return;
+  let hasExplicitPattern = false;
+  const positionals = [];
+  for (let i = 0; i < rest.length; i++) {
+    const t = normalizeFlagToken(rest[i]);
+    if (t === '--') {
+      positionals.push(...rest.slice(i + 1));
+      break;
+    }
+    if (t.startsWith('-') && t !== '-') {
+      const eq = t.indexOf('=');
+      const flag = eq > 0 ? t.slice(0, eq) : t;
+      if (flag === '-e' || flag === '--regexp' || flag === '-f' || flag === '--file') {
+        hasExplicitPattern = true;
+      }
+      if (eq < 0 && SEARCH_VALUE_FLAGS.has(flag)) {
+        i++;
+      }
+      continue;
+    }
+    positionals.push(rest[i]);
+  }
+  const targets = hasExplicitPattern ? positionals : positionals.slice(1);
+  const dirs = targets.length > 0 ? targets : ['.'];
+  for (const target of dirs) {
+    if (typeof target !== 'string' || !target.trim() || /\s/.test(target)) continue;
+    const resolved = path.resolve(segDir, unescapeRefPath(target.trim()));
+    try {
+      if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
+        collectSensitiveFilesInDir(resolved, push);
+      }
+    } catch {
+      // ignore unreadable dirs
+    }
+  }
 }
 
 export function collectSegmentFileRefs({ exe, rest, segDir, segMutating, fileRefs }) {
@@ -334,13 +590,32 @@ export function collectSegmentFileRefs({ exe, rest, segDir, segMutating, fileRef
     const cleaned = unescapeRefPath(raw.trim());
     fileRefs.push({ path: path.resolve(segDir, cleaned), write, destructive, ...(extra || {}) });
   };
-  const revise = parseContractRevise(exe, rest);
-  if (revise) {
-    const target = revise.contract
-      ? (revise.repo && !path.isAbsolute(revise.contract) ? path.join(revise.repo, revise.contract) : revise.contract)
-      : path.join(revise.repo || '.', '.stackpowers', 'contract.json');
-    push(target, true, false, { contractRevise: true });
-    return true;
+  const spCmd = inspectSpCliCommand(exe, rest);
+  if (spCmd) {
+    if (spCmd.kind === 'contract-revise' || spCmd.kind === 'contract-close') {
+      const target = spCmd.contract
+        ? (spCmd.repo && !path.isAbsolute(spCmd.contract) ? path.join(spCmd.repo, spCmd.contract) : spCmd.contract)
+        : path.join(spCmd.repo || '.', '.stackpowers', 'contract.json');
+      push(target, true, false, {
+        ...(spCmd.kind === 'contract-revise' ? { contractRevise: true } : {}),
+        spBlockedKind: spCmd.kind,
+      });
+      return true;
+    }
+    if (spCmd.kind === 'evidence-create') {
+      const target = spCmd.out
+        ? (spCmd.repo && !path.isAbsolute(spCmd.out) ? path.join(spCmd.repo, spCmd.out) : spCmd.out)
+        : path.join(spCmd.repo || '.', '.stackpowers', 'receipt.json');
+      push(target, true, false, { spBlockedKind: 'evidence-create' });
+      return true;
+    }
+    if (spCmd.kind === 'verify-run' || spCmd.kind === 'checkpoint-save') {
+      for (const outPath of spCmd.outPaths) {
+        const target = spCmd.repo && !path.isAbsolute(outPath) ? path.join(spCmd.repo, outPath) : outPath;
+        push(target, true, false);
+      }
+      return spCmd.outPaths.length > 0;
+    }
   }
   if (exe === 'curl') return collectCurlFileRefs(rest, push);
   if (exe === 'wget') return collectWgetFileRefs(rest, push);
@@ -367,6 +642,15 @@ export function collectSegmentFileRefs({ exe, rest, segDir, segMutating, fileRef
       for (const lit of inlineCodeLiterals(tok)) {
         if (NON_PATH_INLINE_LITERALS.has(lit.toLowerCase())) continue;
         push(lit, writes);
+      }
+      if (/\bcreateReceipt\b/.test(folded)) {
+        push(path.join('.stackpowers', 'receipt.json'), true, false, { spBlockedKind: 'evidence-create' });
+      }
+      if (/\bcloseContract\b/.test(folded)) {
+        push(path.join('.stackpowers', 'contract.json'), true, false, { spBlockedKind: 'contract-close' });
+      }
+      if (/\breviseContract\b/.test(folded)) {
+        push(path.join('.stackpowers', 'contract.json'), true, false, { contractRevise: true, spBlockedKind: 'contract-revise' });
       }
       if (writes && /\.stackpowers/.test(folded) && /contract\.json/.test(folded)) {
         push(path.join('.stackpowers', 'contract.json'), true);
@@ -399,6 +683,9 @@ export function collectSegmentFileRefs({ exe, rest, segDir, segMutating, fileRef
     positionals.push({ tok, prev: rest[i - 1] || '' });
   }
   const isSearch = SEARCH_EXES.has(exe);
+  if (isSearch) {
+    collectUnfilteredSearchSecretRefs(exe, rest, segDir, push);
+  }
   const isCopy = COPY_SHELL_EXE_RE.test(exe);
   const destructive = DESTRUCTIVE_SHELL_EXE_RE.test(exe);
   positionals.forEach(({ tok, prev }, idx) => {
@@ -592,6 +879,7 @@ export function analyzeShellCommands(commandEntries, depth = 0) {
 
       const segMutating =
         MUTATING_SHELL_EXE_RE.test(exe) ||
+        isMutatingPackageManagerCommand(exe, rest) ||
         (exe === 'sed' && hasInPlaceEditFlag(rest, true)) ||
         (exe === 'perl' && hasInPlaceEditFlag(rest, false));
       if (segMutating) {
