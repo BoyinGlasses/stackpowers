@@ -179,11 +179,14 @@ export const StackpowersPlugin = async ({ client, directory } = {}) => {
     },
 
     'tool.execute.before': async (input, output) => {
+      const toolName = typeof input?.tool === 'string'
+        ? input.tool
+        : (input?.tool?.name ?? input?.tool?.id ?? input?.name);
       const res = await evaluateGateHook({
         cwd: effectiveDir,
         eventName: 'PreToolUse',
         input: {
-          tool: input?.tool,
+          tool: toolName,
           args: output?.args ?? input?.args ?? input,
         },
         host: 'opencode',
@@ -319,11 +322,14 @@ async function setup(ctx) {
     const effectiveDir = ctx?.location?.directory ?? ctx?.directory ?? process.cwd();
     try {
       await ctx.tool.hook('execute.before', async (event) => {
+        const toolName = typeof event?.tool === 'string'
+          ? event.tool
+          : (event?.tool?.name ?? event?.tool?.id ?? event?.name);
         const res = await evaluateGateHook({
           cwd: effectiveDir,
           eventName: 'PreToolUse',
           input: {
-            tool: event?.tool,
+            tool: toolName,
             args: event?.input ?? event?.args ?? event,
           },
           host: 'opencode',
