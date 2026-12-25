@@ -2,6 +2,33 @@
 
 All notable changes to Stackpowers are documented in this file.
 
+## [1.0.0-rc.3] - 2026-12-25
+
+Contract DX, multilingual routing, polyglot verifier ergonomics, and assertion-weakening precision release candidate.
+
+### Contract CLI, Vietnamese routing, and path inference
+
+- Added explicit structured flags (`--route`, `--endpoint`, `--allow-paths`, `--denied-paths`, `--driver`, `--rigor`, `--save-readonly`) to `sp contract init` while preserving authority-ceiling checks (`awaitsApproval`, read-only prohibitions, and contradictory instructions).
+- Broadened Vietnamese/Vietlish action verbs in `tools/lib/trigger-lint.mjs` while preserving all read-only and prohibition safeguards.
+- Enforced `exitCode: 2` when `sp contract init` runs without `--dry-run` while an active contract already exists (preventing stale-contract reuse), enabled persisting explicit read-only contracts (`--save-readonly` or explicit read-only `--endpoint`), and added `sp contract close` (`--repo`, `--contract`, `--reason`, `--archive`, `--force`).
+- Updated `inferAllowedPaths` to recognize root-level code/config filenames (such as `server.mjs` and `client.mjs`) and automatically append TDD test globs (`tests/**`, `test/**`, `**/*.test.*`, `**/*.spec.*`) on product coding routes when inferred from the prompt.
+
+### Verifier inference, polyglot drivers, and freshness
+
+- Inferred git repo root in `tools/lib/verifier-runner.mjs` when `--repo` is omitted so clean git repositories record `git-commit` receipts instead of `working-tree`.
+- Supported safe shell-free command-form polyglot drivers (`node --test`, `npm test`, `npx vitest`, `vitest`, `pytest`, `python -m pytest`, `cargo test`, `go test`) via both `--driver` and `contract.verification.driver`, rejecting shell metacharacters and returning `BLOCKED` (`E10_RUNTIME_UNAVAILABLE`) when runtimes are absent.
+- Recorded optional `artifact.tree_sha` on `git-commit` receipts and enabled clean `HEAD^{tree}` equivalence when opted in via `contract.verification.tree_equivalence: true` (preserving strict commit-SHA checks by default).
+- Updated `PreToolUse` and `Stop` hook receipt hints to include `--repo .` and `--driver` when configured.
+
+### Weakening detection and documentation sync
+
+- Upgraded `detectSurfaceWeakening` in `tools/lib/diff-core.mjs` to weight structural equality assertions (`deepStrictEqual`, `deepEqual`, `toEqual`, `toStrictEqual`, `toMatchObject`) by literal entry count and catch `SEMANTIC_ASSERTION_DOWNGRADE` replacements (e.g., `strictEqual` downgraded to `typeof`/`toBeDefined`/`toBeTruthy`).
+- Synced `README.md` stdio MCP catalog description to the 9 deterministic `T0` tools (6 core + 3 experimental).
+
+### Rollback
+
+- Rollback target: `v1.0.0-rc.2` (`7bcfba9c79e70e2ba6a7ff934458e2bd0c22f7ff`).
+
 ## [1.0.0-rc.2] - 2026-12-25
 
 Trust-core hook hardening release candidate: closes all seven audited `PreToolUse` guardrail, approval-parsing, and plugin-root hijacking gaps.
