@@ -37,7 +37,7 @@ From a source checkout, run `node --test tests/m-v032-host-hooks.test.mjs tests/
 
 - **Baseline evaluation (`sp eval baseline`):** Runs a deterministic `T0` guardrail ablation comparing plain `node --test` (`baseline_unit_only`) against Stackpowers CLI checks. Upstream frameworks (`superpowers` and `pstack`) remain `not-executed` until controlled live LLM A/B trials run.
 - **Orchestration & shipping (`sp graph`, `sp task`, `sp integration`):** Currently verified via deterministic `T0` CLI tests and local git repositories. Live multi-subagent host sessions and remote GitHub/GitLab forge PR/CI integration remain unverified in the offline environment.
-- **Live host transcripts (`evals/transcripts/summary.json`):** Prior `481c5a6` transcripts were purged and status reset to `unverified-live` / `BLOCKED`. A fresh isolated rerun with valid credentials (`--setting-sources ""` for Claude; clean commit before receipt for Codex) is required at the release candidate SHA before claiming `live-tested`.
+- **Live host transcripts (`evals/transcripts/summary.json`):** Prior `481c5a6` transcripts remain purged (`unverified-live` / `BLOCKED`, telemetry `"unavailable"`); paid live-LLM sessions await explicit spend authorization. On `2026-12-25` (base `1e39243e7ae2`), `1.0.0` deterministic `WP-100-04` soak passed across `mini-app-csv` and `mini-app-search` (36/36 `agy`/`claude`/`codex` hook checks + full `contract`/`verify`/`gate`/`pr-packet`/`ci-gate`/`close` loop) and `package-release.mjs --version 1.0.0 --verify-hosts` passed all 5 bundles (`liveSession: "not-run"`).
 
 ## Cross-Platform & Windows Determinism
 

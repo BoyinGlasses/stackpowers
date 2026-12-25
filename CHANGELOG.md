@@ -2,6 +2,27 @@
 
 All notable changes to Stackpowers are documented in this file.
 
+## [1.0.0] - 2026-12-25
+
+General availability release consolidating Waves 1–4 (`1.0.0-rc.1` through `1.0.0`) with manifest/hook alignment and deterministic multi-repo qualification.
+
+### Summary of Waves 1–4
+
+- **Freeze & release pipeline (`rc.1`):** Added `docs/stability-and-semver.md`, `package.json` `exports` map, API freeze tests, honest host status relabeling, and `.github/workflows/release.yml`.
+- **Hook security & approval hardening (`rc.2`):** Blocked `sp contract revise` (`E33`), inline/CLI writes under read-only contracts (`E15`), out-of-scope shell refs (`E09`), REST/GraphQL/MCP merges (`E13`), nested secret reads (`E33`), compound conditional approvals, and stale plugin hijacking via `STACKPOWERS_PLUGIN_ROOT` + SemVer checks.
+- **Contract & verifier DX (`rc.3`):** Added structured `sp contract init` flags, Vietnamese routing verbs, `sp contract close`, root/TDD path inference, safe polyglot drivers, `artifact.tree_sha`, and structural weakening detection.
+- **Intelligence, decomposition & test perf (`rc.4`):** Introduced two-tier prose budgets, deeper on-demand playbooks, executable statechart invariants, 5-monolith split (0 cycles), and cached git fixtures (`2.45x` faster Windows `npm test`).
+
+### `WP-100-04` qualification (2026-12-25, base `1e39243e7ae2`)
+
+- **Executed deterministic soak:** `mini-app-csv` and `mini-app-search` temp clones passed `contract init`, red-TDD check, 36/36 `agy`/`claude`/`codex` `PreToolUse` (`E33`/`E09`/allow) and `Stop` checks, `verify run` (`git-commit` + `tree_sha`), `gate evaluate`, `pr-packet`, `ci-gate` (`*.receipt.json`), and `contract close` (`active: false`).
+- **Validators:** `claude plugin validate --profile directory --strict --json .` passed (0 findings); `package-release.mjs --version 1.0.0 --verify-hosts` passed all 5 staged bundles (`claude`/`agy` strict 0 findings; repo-root `agy --strict` exits 1 with 1 expected co-hosted `hooks/hooks.json` warning).
+- **Unverified / `BLOCKED` (`E10`):** Paid live-LLM sessions (`codex`, `agy`, `claude`, `opencode`) remain `unverified-live` / `BLOCKED` (`live_host_paid_spend_not_authorized`); telemetry stays literal `"unavailable"`. Note: `ci-gate --receipts <dir>` scans `*.receipt.json` only.
+
+### Rollback
+
+- Rollback target: `v1.0.0-rc.4` (`1e39243e7ae2547d8dab5e392b8e4258bf547203`).
+
 ## [1.0.0-rc.4] - 2026-12-25
 
 Two-tier prose budgets, deeper playbook matrices, executable statechart invariants, five-monolith decomposition, and Windows test performance release candidate.
