@@ -66,6 +66,10 @@
             "driver": { "type": "string" },
             "independent_required": { "type": "boolean" },
             "require_ci": { "type": "boolean" },
+            "tree_equivalence": {
+              "description": "When true, clean git-commit receipts whose artifact.tree_sha matches HEAD^{tree} satisfy commit-SHA freshness across metadata-only commits or amends while still enforcing clean working tree, contract_revision, and verifier.revision.",
+              "type": "boolean"
+            },
             "surfaces": {
               "description": "Claim-indexed verification surfaces; each gets its own receipt and all must pass on one artifact and revision.",
               "type": "array",
