@@ -25,6 +25,12 @@ export {
   extractHookToolAndArgs, parseContractRevise, analyzeShellCommands, formatAllowVerdict,
 };
 
+function buildVerifyRunHint(spCli, contract) {
+  const rawDriver = typeof contract?.verification?.driver === 'string' ? contract.verification.driver.trim() : '';
+  const driverFlag = rawDriver ? ` --driver ${JSON.stringify(rawDriver)}` : '';
+  return `${spCli} verify run --contract .stackpowers/contract.json${driverFlag} --repo . --out .stackpowers/receipt.json --json`;
+}
+
 export async function evaluateGateHook({
   cwd,
   eventName = 'Stop',
@@ -337,11 +343,12 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
         const receiptPath = findLatestReceiptPath(gateRepoDir) || (gateRepoDir !== repoRoot ? findLatestReceiptPath(repoRoot) : null);
         if (!receiptPath) {
           const spCli = resolveSpCliCommand(repoRoot, env);
+          const verifyCmd = buildVerifyRunHint(spCli, contract);
           return formatHookVerdict({
             host,
             eventName,
             mode,
-            reason: `E07/E31: Missing evidence receipt for active contract "${contract.id}". Run "${spCli} verify run --contract .stackpowers/contract.json --out .stackpowers/receipt.json --json" before ${isMergeCmd ? 'merging' : 'pushing'}.`,
+            reason: `E07/E31: Missing evidence receipt for active contract "${contract.id}". Run "${verifyCmd}" before ${isMergeCmd ? 'merging' : 'pushing'}.`,
           });
         }
 
@@ -366,11 +373,12 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
         if (gateRes.verdict !== 'PASS') {
           const codes = (gateRes.violations || []).map((v) => v.code).join(', ') || gateRes.verdict;
           const spCli = resolveSpCliCommand(repoRoot, env);
+          const verifyCmd = buildVerifyRunHint(spCli, contract);
           return formatHookVerdict({
             host,
             eventName,
             mode,
-            reason: `Gate evaluation ${gateRes.verdict} (${codes}) on active contract "${contract.id}". Re-verify current HEAD via "${spCli} gate evaluate --contract .stackpowers/contract.json --receipt ${path.relative(gateRepoDir, receiptPath).replace(/\\/g, '/')} --repo . --json".`,
+            reason: `Gate evaluation ${gateRes.verdict} (${codes}) on active contract "${contract.id}". Re-verify current HEAD via "${verifyCmd}" and evaluate with "${spCli} gate evaluate --contract .stackpowers/contract.json --receipt ${path.relative(gateRepoDir, receiptPath).replace(/\\/g, '/')} --repo . --json".`,
           });
         }
       }
@@ -410,11 +418,12 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
     const receiptPath = findLatestReceiptPath(gateRepoDir) || (gateRepoDir !== repoRoot ? findLatestReceiptPath(repoRoot) : null);
     if (!receiptPath) {
       const spCli = resolveSpCliCommand(repoRoot, env);
+      const verifyCmd = buildVerifyRunHint(spCli, contract);
       return formatHookVerdict({
         host,
         eventName,
         mode,
-        reason: `Active contract "${contract.id}" (endpoint=${contract.endpoint}) has no evidence receipt. Run "${spCli} verify run --contract .stackpowers/contract.json --out .stackpowers/receipt.json --json" or record an honest BLOCKED receipt before stopping.`,
+        reason: `Active contract "${contract.id}" (endpoint=${contract.endpoint}) has no evidence receipt. Run "${verifyCmd}" or record an honest BLOCKED receipt before stopping.`,
       });
     }
 
@@ -453,11 +462,13 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
     });
     if (gateRes.verdict !== 'PASS') {
       const codes = (gateRes.violations || []).map((v) => v.code).join(', ') || gateRes.verdict;
+      const spCli = resolveSpCliCommand(repoRoot, env);
+      const verifyCmd = buildVerifyRunHint(spCli, contract);
       return formatHookVerdict({
         host,
         eventName,
         mode,
-        reason: `Cannot close active contract "${contract.id}" with ${gateRes.verdict} gate (${codes}). Re-run verification on fresh HEAD or emit an honest BLOCKED receipt.`,
+        reason: `Cannot close active contract "${contract.id}" with ${gateRes.verdict} gate (${codes}). Re-run verification on fresh HEAD via "${verifyCmd}" or emit an honest BLOCKED receipt.`,
       });
     }
     return allowPayload;
