@@ -76,7 +76,9 @@ assert.equal(fs.readFileSync('change', 'utf8').trim(), 'candidate');
     repoDir: repo, contract, driverPath: 'verify.mjs', outPath: path.join(repo, '.stackpowers', 'receipt.json'),
   });
   assert.equal(verified.verdict, 'PASS', verified.error);
-  assert.deepEqual(verified.receipt.artifact, { kind: 'git-commit', identity: head });
+  assert.equal(verified.receipt.artifact.kind, 'git-commit');
+  assert.equal(verified.receipt.artifact.identity, head);
+  assert.match(verified.receipt.artifact.tree_sha || '', /^[0-9a-f]{40}$/);
   const opts = { repoDir: repo, contract, mergeSha: head, ciData: { status: 'pass', checks: ['unit'], head_sha: head } };
   for (const check of [checkIntegration, postMergeAudit]) {
     const control = check({ ...opts, receipt: verified.receipt });
