@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { extractDeclaredIdentifiers, isExemptStatePath } from '../tools/lib/diff-core.mjs';
 import { runFaultProbe } from '../tools/lib/fault-probe.mjs';
 import { reviewScope } from '../tools/lib/scope-diff.mjs';
+import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -38,12 +39,17 @@ function runSp(args, cwd = REPO_ROOT) {
 function makeTempGitRepo(t, setupFn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-v021-diff-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'ignore' });
-  execFileSync('git', ['config', 'user.email', 'test@stackpowers.local'], { cwd: dir, stdio: 'ignore' });
-  execFileSync('git', ['config', 'user.name', 'Diff Regression Tester'], { cwd: dir, stdio: 'ignore' });
-  if (setupFn) setupFn(dir);
-  execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'ignore' });
-  execFileSync('git', ['commit', '-m', 'chore: baseline'], { cwd: dir, stdio: 'ignore' });
+  cloneCachedGitRepo(dir, {
+    userName: 'Diff Regression Tester',
+    userEmail: 'test@stackpowers.local',
+    commitSeed: !setupFn,
+    commitMessage: 'chore: baseline',
+  });
+  if (setupFn) {
+    setupFn(dir);
+    execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'chore: baseline'], { cwd: dir, stdio: 'ignore' });
+  }
   return dir;
 }
 
