@@ -127,6 +127,11 @@ export function isFileReadToolName(toolName) {
   return false;
 }
 
+function resolveReadTargetPath(entryCwd, targetPath) {
+  if (/^[A-Za-z]:[\\/]/.test(targetPath)) return path.win32.normalize(targetPath);
+  return path.resolve(entryCwd, targetPath);
+}
+
 export function extractTargetReadPaths(args, entryCwd, toolName = '') {
   if (!args || typeof args !== 'object') return [];
   const raw = [];
@@ -188,7 +193,7 @@ export function extractTargetReadPaths(args, entryCwd, toolName = '') {
     pushGlob(args.include ?? args.Include);
     pushPatternIfSensitive(args.pattern ?? args.Pattern, false);
   }
-  return [...new Set(raw.filter(Boolean).map((p) => path.resolve(entryCwd, p)))];
+  return [...new Set(raw.filter(Boolean).map((p) => resolveReadTargetPath(entryCwd, p)))];
 }
 
 export function isActiveContractFileRel(rel) {
