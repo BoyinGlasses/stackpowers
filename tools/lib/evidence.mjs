@@ -746,6 +746,7 @@ export function checkFreshness({
   const isDirtyRepo = Boolean(gitState?.isGitRepo && gitState.dirty);
   const artifactKind = receipt?.artifact?.kind || 'git-commit';
   const artifactIdentity = receipt?.artifact?.identity ?? null;
+  let treeEquivalence = false;
 
   if (!isNonEmptyString(currentHead)) {
     if (artifactKind === 'git-commit' || (artifactKind === 'working-tree' && artifactIdentity?.startsWith?.('working-tree@'))) {
@@ -798,12 +799,24 @@ export function checkFreshness({
       }
     } else {
       if (artifactIdentity !== currentHead) {
-        mismatches.push({
-          field: 'artifact.identity',
-          expected: currentHead,
-          actual: artifactIdentity,
-          message: `Receipt artifact.identity (${artifactIdentity}) is stale vs HEAD (${currentHead})`,
-        });
+        const receiptTreeSha = receipt?.artifact?.tree_sha;
+        const canCheckTree =
+          artifactKind === 'git-commit' &&
+          !isDirtyRepo &&
+          Boolean(repoDir) &&
+          typeof receiptTreeSha === 'string' &&
+          /^[0-9a-f]{40,64}$/i.test(receiptTreeSha);
+        const currentTreeSha = canCheckTree ? resolveGitTreeSha(repoDir, currentHead) : null;
+        if (currentTreeSha && receiptTreeSha.toLowerCase() === currentTreeSha.toLowerCase()) {
+          treeEquivalence = true;
+        } else {
+          mismatches.push({
+            field: 'artifact.identity',
+            expected: currentHead,
+            actual: artifactIdentity,
+            message: `Receipt artifact.identity (${artifactIdentity}) is stale vs HEAD (${currentHead})`,
+          });
+        }
       }
       if (isDirtyRepo) {
         mismatches.push({
@@ -823,7 +836,7 @@ export function checkFreshness({
   }));
 
   if (mismatches.length === 0) {
-    return { fresh: true, justified: false, mismatches: [], code: null };
+    return { fresh: true, justified: false, ...(treeEquivalence ? { tree_equivalence: true } : {}), mismatches: [], code: null };
   }
 
   // Explicit equivalence justification may ONLY justify artifact.identity mismatch (e.g. docs-only commit per E24);
