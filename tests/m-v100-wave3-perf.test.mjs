@@ -129,7 +129,8 @@ test('buildTestArgs honors SP_TEST_CONCURRENCY, supports all suite, and preserve
   assert.equal(args22[0], '--test');
   assert.equal(args22[1], '--test-concurrency=3');
   assert.equal(args22[2], `--test-skip-pattern=${SKIP_HOST_BIN_PATTERN}`);
-  assert.equal(args22[3], path.join('tests', 'tier5-adversarial.test.mjs'));
+  assert.equal(args22[3], path.join('tests', 'm-v037-merge-recovery.test.mjs'));
+  assert.ok(args22.slice(3, 10).includes(path.join('tests', 'tier5-adversarial.test.mjs')));
   assert.ok(args22.some((a) => a.startsWith(path.join('tests', 'e2e') + path.sep)));
   assert.ok(args22.some((a) => a === path.join('tests', 'm-v100-wave3-perf.test.mjs')));
 
