@@ -16,6 +16,7 @@ import {
 import { createReceipt } from '../tools/lib/evidence.mjs';
 import { checkIntegration, resolveAuthority } from '../tools/lib/integration.mjs';
 import { computeReadyQueue, reconcileGraph, transitionTask, validateTaskGraph } from '../tools/lib/task-graph.mjs';
+import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -40,17 +41,17 @@ function runSp(args, cwd = REPO_ROOT) {
 function makeTempGitRepo(t, prefix = 'sp-v021-dag-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'ignore' });
-  execFileSync('git', ['config', 'user.email', 'test@stackpowers.local'], { cwd: dir, stdio: 'ignore' });
-  execFileSync('git', ['config', 'user.name', 'DAG Regression Tester'], { cwd: dir, stdio: 'ignore' });
-  execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: dir, stdio: 'ignore' });
-  fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+  cloneCachedGitRepo(dir, {
+    commitSeed: true,
+    commitMessage: 'chore: init',
+    userName: 'DAG Regression Tester',
+    userEmail: 'test@stackpowers.local',
+    files: {
+      'src/base.mjs': 'export const base = 1;\n',
+      'verify/run.mjs': "import assert from 'node:assert/strict';\nimport { base } from '../src/base.mjs';\nassert.ok(base > 0);\n",
+    },
+  });
   fs.mkdirSync(path.join(dir, '.stackpowers', 'runs'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'src', 'base.mjs'), 'export const base = 1;\n', 'utf8');
-  fs.mkdirSync(path.join(dir, 'verify'));
-  fs.writeFileSync(path.join(dir, 'verify', 'run.mjs'), "import assert from 'node:assert/strict';\nimport { base } from '../src/base.mjs';\nassert.ok(base > 0);\n");
-  execFileSync('git', ['add', 'src/base.mjs', 'verify/run.mjs'], { cwd: dir, stdio: 'ignore' });
-  execFileSync('git', ['commit', '-m', 'chore: init'], { cwd: dir, stdio: 'ignore' });
   return dir;
 }
 
