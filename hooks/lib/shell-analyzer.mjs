@@ -407,6 +407,108 @@ export function collectSegmentFileRefs({ exe, rest, segDir, segMutating, fileRef
   return inlineMutated;
 }
 
+const REMOTE_MERGE_EXES = new Set([
+  'gh', 'glab', 'curl', 'wget', 'xh', 'http', 'invoke-restmethod', 'invoke-webrequest', 'irm', 'iwr',
+]);
+const MERGE_API_URL_RE = /(?:^|\/)(?:pulls\/\d+\/merge|merge_requests\/\d+\/merge|merges)(?:$|[/?#])/i;
+const GRAPHQL_URL_RE = /\/graphql(?:$|[/?#])/i;
+const GRAPHQL_MERGE_MUTATION_RE = /\b(?:mergePullRequest|enablePullRequestAutoMerge)\b/;
+const WRITE_HTTP_METHOD_RE = /^(?:PUT|POST|PATCH)$/i;
+const READ_HTTP_METHOD_RE = /^(?:GET|HEAD)$/i;
+
+function isRemoteMergeApiCall(exe, rest) {
+  if (!REMOTE_MERGE_EXES.has(exe)) return false;
+  const joined = rest.join(' ');
+  const isGh = exe === 'gh' || exe === 'glab';
+  const nonFlags = [];
+  if (isGh) {
+    const ghValueFlags = new Set([
+      '-R', '--repo', '--hostname', '-X', '--method', '-f', '-F', '--field', '--raw-field',
+      '-H', '--header', '--input', '--jq', '-q', '-t', '--template', '--cache', '--preview',
+    ]);
+    for (let j = 0; j < rest.length; j++) {
+      const t = normalizeFlagToken(rest[j]);
+      if (ghValueFlags.has(t) && rest[j + 1]) {
+        j++;
+        continue;
+      }
+      if (t.startsWith('-')) continue;
+      nonFlags.push(unescapePosixToken(t).toLowerCase());
+      if (nonFlags.length >= 2) break;
+    }
+    if ((nonFlags[0] === 'api' && nonFlags[1] === 'graphql') || rest.some((t) => GRAPHQL_URL_RE.test(t))) {
+      if (GRAPHQL_MERGE_MUTATION_RE.test(joined)) return true;
+    }
+  } else if (rest.some((t) => GRAPHQL_URL_RE.test(t)) && GRAPHQL_MERGE_MUTATION_RE.test(joined)) {
+    return true;
+  }
+
+  const hasMergeEndpoint = rest.some((t) => {
+    if (isGh && nonFlags[0] === 'api') return MERGE_API_URL_RE.test(t);
+    return /^https?:\/\//i.test(t) && MERGE_API_URL_RE.test(t);
+  });
+  if (!hasMergeEndpoint) return false;
+
+  let method = null;
+  let hasData = false;
+  for (let i = 0; i < rest.length; i++) {
+    const norm = normalizeFlagToken(rest[i]);
+    const lower = norm.toLowerCase();
+    if (isGh) {
+      if ((norm === '-X' || lower === '--method') && rest[i + 1]) {
+        method = rest[++i];
+      } else if (lower.startsWith('--method=')) {
+        method = norm.slice('--method='.length);
+      } else if (/^-[a-zA-Z]*X([A-Za-z]+)$/.test(norm)) {
+        method = norm.replace(/^-[a-zA-Z]*X/, '');
+      } else if (norm === '-f' || norm === '-F' || lower === '--field' || lower === '--raw-field' || lower === '--input' ||
+                 lower.startsWith('--field=') || lower.startsWith('--raw-field=') || lower.startsWith('--input=')) {
+        hasData = true;
+      }
+      continue;
+    }
+    if (exe === 'curl') {
+      if ((norm === '-X' || lower === '--request') && rest[i + 1]) {
+        method = rest[++i];
+      } else if (lower.startsWith('--request=')) {
+        method = norm.slice('--request='.length);
+      } else if (/^-[a-zA-Z]*X([A-Za-z]+)$/.test(norm)) {
+        method = norm.replace(/^-[a-zA-Z]*X/, '');
+      } else if (/^(?:-d|--data|--data-raw|--data-binary|--data-urlencode|--json|-F|--form|-T|--upload-file)(?:=|$)/.test(norm)) {
+        hasData = true;
+      }
+      continue;
+    }
+    if (exe === 'wget') {
+      if (lower === '--method' && rest[i + 1]) {
+        method = rest[++i];
+      } else if (lower.startsWith('--method=')) {
+        method = norm.slice('--method='.length);
+      } else if (/^--(?:post-data|post-file|body-data|body-file)(?:=|$)/.test(lower)) {
+        hasData = true;
+      }
+      continue;
+    }
+    if (exe === 'xh' || exe === 'http') {
+      if (!method && /^(?:GET|HEAD|POST|PUT|PATCH|DELETE)$/i.test(norm)) {
+        method = norm;
+      } else if (!norm.startsWith('-') && !/^https?:\/\//i.test(norm) && /^[A-Za-z_][A-Za-z0-9_-]*:?=/.test(norm)) {
+        hasData = true;
+      }
+      continue;
+    }
+    if (lower === '-method' && rest[i + 1]) {
+      method = rest[++i];
+    } else if (lower.startsWith('-method:')) {
+      method = norm.slice('-method:'.length);
+    } else if (/^-(?:body|infile)$/i.test(norm)) {
+      hasData = true;
+    }
+  }
+  if (method) return WRITE_HTTP_METHOD_RE.test(method);
+  return hasData && !READ_HTTP_METHOD_RE.test(method || '');
+}
+
 export function analyzeShellCommands(commandEntries, depth = 0) {
   const actions = [];
   const candidateDirs = new Set();
@@ -632,7 +734,12 @@ export function analyzeShellCommands(commandEntries, depth = 0) {
             (exe === 'glab' && nonFlags[0] === 'mr' && nonFlags[1] === 'merge')) {
           actions.push({ kind: 'merge', source: exe, dir: segDir, refs: [] });
           hasShellMutation = true;
+          continue;
         }
+      }
+      if (isRemoteMergeApiCall(exe, rest)) {
+        actions.push({ kind: 'merge', source: exe, dir: segDir, refs: [] });
+        hasShellMutation = true;
       }
     }
   }
