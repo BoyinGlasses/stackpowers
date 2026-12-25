@@ -43,10 +43,10 @@
     "tools/"
   ],
   "scripts": {
-    "test": "node --test --test-concurrency=1 tests/m*.test.mjs tests/e2e/*.test.mjs tests/tier5-adversarial.test.mjs",
-    "test:unit": "node --test --test-concurrency=2 tests/m*.test.mjs",
-    "test:e2e": "node --test tests/e2e/*.test.mjs",
-    "test:tier5": "node --test tests/tier5-adversarial.test.mjs",
+    "test": "node tools/run-ci-tests.mjs --suite all --no-skip-host-bin",
+    "test:unit": "node tools/run-ci-tests.mjs --suite unit --no-skip-host-bin",
+    "test:e2e": "node tools/run-ci-tests.mjs --suite e2e --no-skip-host-bin",
+    "test:tier5": "node tools/run-ci-tests.mjs --suite tier5 --no-skip-host-bin",
     "validate": "node bin/sp.mjs validate --strict"
   },
   "engines": {

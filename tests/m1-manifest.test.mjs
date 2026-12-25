@@ -416,10 +416,10 @@ test('P1-4 / P1-5 / P2-5: LICENSE, OpenCode plugin MIT attribution, package.json
   assert.match(opencodePlugin, /MIT License/);
 
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.scripts.test, 'node --test --test-concurrency=1 tests/m*.test.mjs tests/e2e/*.test.mjs tests/tier5-adversarial.test.mjs');
-  assert.equal(pkg.scripts['test:unit'], 'node --test --test-concurrency=2 tests/m*.test.mjs');
-  assert.equal(pkg.scripts['test:e2e'], 'node --test tests/e2e/*.test.mjs');
-  assert.equal(pkg.scripts['test:tier5'], 'node --test tests/tier5-adversarial.test.mjs');
+  assert.equal(pkg.scripts.test, 'node tools/run-ci-tests.mjs --suite all --no-skip-host-bin');
+  assert.equal(pkg.scripts['test:unit'], 'node tools/run-ci-tests.mjs --suite unit --no-skip-host-bin');
+  assert.equal(pkg.scripts['test:e2e'], 'node tools/run-ci-tests.mjs --suite e2e --no-skip-host-bin');
+  assert.equal(pkg.scripts['test:tier5'], 'node tools/run-ci-tests.mjs --suite tier5 --no-skip-host-bin');
 
   const gitattrs = fs.readFileSync(path.join(REPO_ROOT, '.gitattributes'), 'utf8');
   assert.equal(gitattrs.includes('\r'), false, '.gitattributes must use LF line endings');
