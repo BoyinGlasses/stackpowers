@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { evaluateGateHook } from '../hooks/gate-hook.mjs';
 import { createReceipt } from '../tools/lib/evidence.mjs';
 import openCodePlugin, { StackpowersPlugin } from '../.opencode/plugins/stackpowers.js';
+import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -18,9 +19,11 @@ const GATE_HOOK = path.join(REPO_ROOT, 'hooks', 'gate-hook.mjs');
 function makeTempGitRepo(t, setupFn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-m6-m2-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'ignore' });
-  execFileSync('git', ['config', 'user.email', 'dev@example.com'], { cwd: dir, stdio: 'ignore' });
-  execFileSync('git', ['config', 'user.name', 'Dev User'], { cwd: dir, stdio: 'ignore' });
+  cloneCachedGitRepo(dir, {
+    userName: 'Dev User',
+    userEmail: 'dev@example.com',
+    commitSeed: false,
+  });
   setupFn(dir);
   execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'ignore' });
   execFileSync('git', ['commit', '-m', 'chore: baseline'], { cwd: dir, stdio: 'ignore' });
