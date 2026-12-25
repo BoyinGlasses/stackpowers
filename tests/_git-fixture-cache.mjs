@@ -137,14 +137,28 @@ export function getCachedGitTemplatePath(opts = {}) {
   return dir;
 }
 
+function copyDirSync(src, dest) {
+  fs.mkdirSync(dest, { recursive: true });
+  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+    const from = path.join(src, entry.name);
+    const to = path.join(dest, entry.name);
+    if (entry.isDirectory()) {
+      copyDirSync(from, to);
+    } else if (entry.isSymbolicLink()) {
+      fs.symlinkSync(fs.readlinkSync(from), to);
+    } else {
+      fs.copyFileSync(from, to);
+    }
+  }
+}
+
 export function cloneCachedGitRepo(destDir, opts = {}) {
   const branch = opts.branch || DEFAULT_BRANCH;
   const commitSeed = Boolean(opts.commitSeed);
   const files = opts.files || null;
   const tplDir = getCachedGitTemplatePath(opts);
 
-  fs.mkdirSync(destDir, { recursive: true });
-  fs.cpSync(tplDir, destDir, { recursive: true });
+  copyDirSync(tplDir, destDir);
 
   if (!commitSeed && branch !== DEFAULT_BRANCH) {
     fs.writeFileSync(path.join(destDir, '.git', 'HEAD'), `ref: refs/heads/${branch}\n`, 'utf8');
