@@ -40,6 +40,7 @@ import {
   runSwarm,
 } from '../tools/lib/swarm-runner.mjs';
 import { createReceipt } from '../tools/lib/evidence.mjs';
+import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 
 function makeScratch(t, prefix = 'sp-v0311-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -73,25 +74,23 @@ function makeSwarmRepoFixture(t, { nodes, requireCi = false, maxInfraRetries = 2
   const base = makeScratch(t, 'sp-v0311-swarm-');
   const repoDir = path.join(base, 'repo');
   const controlDir = path.join(repoDir, '.stackpowers');
+  cloneCachedGitRepo(repoDir, {
+    commitSeed: true,
+    commitMessage: 'init',
+    userName: 'Test User',
+    userEmail: 'test@local',
+    files: {
+      'src/base.txt': '0\n',
+      'verify.mjs': [
+        "import { mkdirSync, writeFileSync } from 'node:fs';",
+        "mkdirSync('.stackpowers/runs', { recursive: true });",
+        "const art = '.stackpowers/runs/check.txt';",
+        "writeFileSync(art, 'PASS\\n', 'utf8');",
+        'console.log(JSON.stringify({ verdict: "PASS", artifacts: [art] }));',
+      ].join('\n'),
+    },
+  });
   fs.mkdirSync(controlDir, { recursive: true });
-  git(repoDir, 'init', '-q', '-b', 'main');
-  git(repoDir, 'config', 'user.email', 'test@local');
-  git(repoDir, 'config', 'user.name', 'Test User');
-  fs.mkdirSync(path.join(repoDir, 'src'), { recursive: true });
-  fs.writeFileSync(path.join(repoDir, 'src', 'base.txt'), '0\n', 'utf8');
-  fs.writeFileSync(
-    path.join(repoDir, 'verify.mjs'),
-    [
-      "import { mkdirSync, writeFileSync } from 'node:fs';",
-      "mkdirSync('.stackpowers/runs', { recursive: true });",
-      "const art = '.stackpowers/runs/check.txt';",
-      "writeFileSync(art, 'PASS\\n', 'utf8');",
-      'console.log(JSON.stringify({ verdict: "PASS", artifacts: [art] }));',
-    ].join('\n'),
-    'utf8',
-  );
-  git(repoDir, 'add', 'src', 'verify.mjs');
-  git(repoDir, 'commit', '-qm', 'init');
 
   const contractRef = '.stackpowers/contract.json';
   const contract = {
