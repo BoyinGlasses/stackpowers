@@ -121,14 +121,22 @@ test('E33: direct tool and shell mutations of active .stackpowers/contract.json 
   }
 });
 
-test('E33: sp contract revise --approved-by is allowed, bumps revision, and records prior_hash', async (t) => {
+test('E33: PreToolUse blocks sp contract revise --approved-by while direct out-of-band CLI still bumps revision and records prior_hash', async (t) => {
   const dir = makeRepo(t, activeContract());
   const contractFile = path.join(dir, '.stackpowers', 'contract.json');
   const priorBytes = fs.readFileSync(contractFile);
   const expectedPriorHash = crypto.createHash('sha256').update(priorBytes).digest('hex');
 
-  assert.ok(isAllowed(await callBash(dir, 'sp contract revise --approved-by owner --goal "updated goal"')));
-  assert.ok(isAllowed(await callBash(dir, `node "${SP_BIN}" contract revise --approved-by owner --goal "updated goal"`)));
+  for (const cmd of [
+    'sp contract revise --approved-by owner --goal "updated goal"',
+    `node "${SP_BIN}" contract revise --approved-by owner --goal "updated goal"`,
+    `bun "${SP_BIN}" contract revise --approved-by owner --goal "updated goal"`,
+    `deno run "${SP_BIN}" contract revise --approved-by owner --goal "updated goal"`,
+  ]) {
+    const res = await callBash(dir, cmd);
+    assert.ok(isE33Denied(res), `${cmd}: ${JSON.stringify(res)}`);
+    assert.match(res.hookSpecificOutput.permissionDecisionReason, /CONTRACT_TAMPER/);
+  }
 
   const out = execFileSync(process.execPath, [SP_BIN, 'contract', 'revise', '--repo', dir, '--approved-by', 'owner', '--goal', 'updated goal', '--json'], { encoding: 'utf8' });
   const parsed = JSON.parse(out);
