@@ -289,6 +289,13 @@ export async function handleCoreCommand({ cmd, sub, flags, jsonMode, dryRun, cli
       const driver = requireNonEmptyFlag(flags, 'driver', jsonMode, 'contract init');
       const rigor = requireNonEmptyFlag(flags, 'rigor', jsonMode, 'contract init');
       const saveReadonly = Boolean(flags['save-readonly']);
+      const treeEquivalence = parseBooleanFlag(flags['tree-equivalence'], false);
+      if (treeEquivalence === null) {
+        emit({ ok: false, exitCode: 2, saved: false, error: 'contract init --tree-equivalence must be true or false' }, jsonMode, [
+          'Error: --tree-equivalence must be true or false',
+        ]);
+        return 2;
+      }
       const res = initContract({
         prompt: flags.prompt,
         repoDir,
@@ -304,6 +311,7 @@ export async function handleCoreCommand({ cmd, sub, flags, jsonMode, dryRun, cli
         driver,
         rigor,
         saveReadonly,
+        treeEquivalence,
       });
       emit(res, jsonMode, [
         res.ok
