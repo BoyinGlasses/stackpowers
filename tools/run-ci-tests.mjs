@@ -9,16 +9,22 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const HEAVY_FIRST = [
+  path.join('tests', 'm-v037-merge-recovery.test.mjs'),
+  path.join('tests', 'm-v037-dependency-inputs.test.mjs'),
+  path.join('tests', 'm-v035-stack.test.mjs'),
+  path.join('tests', 'm-v032-swarm-safety.test.mjs'),
   path.join('tests', 'tier5-adversarial.test.mjs'),
+  path.join('tests', 'e2e', 'tier4-workloads-and-gates.test.mjs'),
+  path.join('tests', 'e2e', 'tier3-cross-feature.test.mjs'),
+  path.join('tests', 'm-v037-evidence-retention.test.mjs'),
+  path.join('tests', 'm-v035-landing.test.mjs'),
   path.join('tests', 'm-v036-retries.test.mjs'),
   path.join('tests', 'm-v036-ownership.test.mjs'),
   path.join('tests', 'm2-scope-diff.test.mjs'),
   path.join('tests', 'm6-v021-dag-regressions.test.mjs'),
   path.join('tests', 'm6-v021-hooks-regressions.test.mjs'),
-  path.join('tests', 'm-v032-swarm-safety.test.mjs'),
-  path.join('tests', 'm-v035-stack.test.mjs'),
-  path.join('tests', 'e2e', 'tier4-workloads-and-gates.test.mjs'),
-  path.join('tests', 'e2e', 'tier3-cross-feature.test.mjs'),
+  path.join('tests', 'm-codex-hooks.test.mjs'),
+  path.join('tests', 'e2e', 'cross-harness-swarm.test.mjs'),
 ];
 const HEAVY_RANK = new Map(HEAVY_FIRST.map((f, i) => [f, i]));
 
