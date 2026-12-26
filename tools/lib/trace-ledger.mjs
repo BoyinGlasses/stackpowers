@@ -5,3 +5,4 @@ export {
   readTraceEvents,
   summarizeTrace,
 } from './trace/ledger.mjs';
+export { diagnoseTrace, formatDiagnoseLines } from './trace/diagnose.mjs';
