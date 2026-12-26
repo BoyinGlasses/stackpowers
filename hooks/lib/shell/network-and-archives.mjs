@@ -241,3 +241,147 @@ export function isRemoteMergeApiCall(exe, rest) {
   if (method) return WRITE_HTTP_METHOD_RE.test(method);
   return hasData && !READ_HTTP_METHOD_RE.test(method || '');
 }
+
+function stripPsQuotes(val) {
+  const s = String(val || '').trim();
+  if (s.length >= 2 && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))) {
+    return s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+export function splitPsFlagToken(tok) {
+  const norm = normalizeFlagToken(tok);
+  if (!norm || !norm.startsWith('-') || norm.startsWith('--')) return null;
+  const colon = norm.indexOf(':');
+  const hasColon = colon > 1 && !(colon === 2 && /^[\\/]$/.test(norm[3] || '')) && !/^-[a-zA-Z][A-Za-z]:[\\/]/.test(norm);
+  if (hasColon) {
+    return { flag: norm.slice(0, colon).toLowerCase(), attached: stripPsQuotes(norm.slice(colon + 1)) };
+  }
+  return { flag: norm.toLowerCase(), attached: null };
+}
+
+export function matchPsParam(flag, canonical, minPrefix) {
+  if (typeof flag !== 'string' || !flag.startsWith('-') || flag.startsWith('--')) return false;
+  const name = flag.slice(1).toLowerCase();
+  return name.length >= minPrefix.length && name.startsWith(minPrefix) && canonical.startsWith(name);
+}
+
+export const isPsPathFlag = (f) => matchPsParam(f, 'path', 'pa') || matchPsParam(f, 'literalpath', 'lit');
+export const isPsDestFlag = (f) => matchPsParam(f, 'destinationpath', 'dest');
+export const isPsOutFileFlag = (f) => matchPsParam(f, 'outfile', 'outf');
+export const isPsFilePathFlag = (f) => matchPsParam(f, 'filepath', 'fi');
+
+function pushPsItems(raw, write, push) {
+  const cleaned = stripPsQuotes(raw);
+  if (!cleaned) return;
+  const items = cleaned.includes(',') ? cleaned.split(',').map((s) => stripPsQuotes(s)).filter(Boolean) : [cleaned];
+  for (const item of items) push(item, write);
+}
+
+export function collectPsWebFileRefs(rest, push) {
+  let mutated = false;
+  for (let i = 0; i < rest.length; i++) {
+    const parsed = splitPsFlagToken(rest[i]);
+    if (!parsed) continue;
+    const { flag, attached } = parsed;
+    if (isPsOutFileFlag(flag)) {
+      const val = attached !== null ? attached : stripPsQuotes(rest[++i] ?? '');
+      if (val && !NULL_SINK_RE.test(val)) {
+        push(val, true);
+        mutated = true;
+      }
+      continue;
+    }
+    if (matchPsParam(flag, 'infile', 'inf')) {
+      const val = attached !== null ? attached : stripPsQuotes(rest[++i] ?? '');
+      if (val && !NULL_SINK_RE.test(val)) push(val, false);
+    }
+  }
+  return mutated;
+}
+
+export function collectPsExpandArchiveRefs(rest, push) {
+  let hasPath = false;
+  let dest = null;
+  const positionals = [];
+  for (let i = 0; i < rest.length; i++) {
+    if (rest[i] === '--') { positionals.push(...rest.slice(i + 1)); break; }
+    const parsed = splitPsFlagToken(rest[i]);
+    if (parsed) {
+      const { flag, attached } = parsed;
+      if (isPsPathFlag(flag)) {
+        hasPath = true;
+        pushPsItems(attached !== null ? attached : (rest[++i] ?? ''), false, push);
+      } else if (isPsDestFlag(flag)) {
+        dest = attached !== null ? attached : stripPsQuotes(rest[++i] ?? '');
+      }
+      continue;
+    }
+    if (rest[i].startsWith('-')) continue;
+    positionals.push(rest[i]);
+  }
+  let p = 0;
+  if (!hasPath && positionals[p]) pushPsItems(positionals[p++], false, push);
+  if (!dest && positionals[p]) dest = stripPsQuotes(positionals[p++]);
+  push(dest || '.', true, false, { archiveExtract: true });
+  return true;
+}
+
+export function collectPsCompressArchiveRefs(rest, push) {
+  let hasPath = false;
+  let dest = null;
+  const positionals = [];
+  for (let i = 0; i < rest.length; i++) {
+    if (rest[i] === '--') { positionals.push(...rest.slice(i + 1)); break; }
+    const parsed = splitPsFlagToken(rest[i]);
+    if (parsed) {
+      const { flag, attached } = parsed;
+      if (isPsPathFlag(flag)) {
+        hasPath = true;
+        pushPsItems(attached !== null ? attached : (rest[++i] ?? ''), false, push);
+      } else if (isPsDestFlag(flag)) {
+        dest = attached !== null ? attached : stripPsQuotes(rest[++i] ?? '');
+      } else if (matchPsParam(flag, 'compressionlevel', 'comp') && attached === null) {
+        i++;
+      }
+      continue;
+    }
+    if (rest[i].startsWith('-')) continue;
+    positionals.push(rest[i]);
+  }
+  let p = 0;
+  if (!hasPath && positionals[p]) pushPsItems(positionals[p++], false, push);
+  if (!dest && positionals[p]) dest = stripPsQuotes(positionals[p++]);
+  if (dest && !NULL_SINK_RE.test(dest)) push(dest, true);
+  return true;
+}
+
+export function collectPsTeeFileRefs(rest, push) {
+  for (let i = 0; i < rest.length; i++) {
+    if (rest[i] === '--') {
+      for (const tok of rest.slice(i + 1)) push(stripPsQuotes(tok), true);
+      break;
+    }
+    const parsed = splitPsFlagToken(rest[i]);
+    if (parsed) {
+      const { flag, attached } = parsed;
+      if (isPsFilePathFlag(flag) || isPsPathFlag(flag)) {
+        const val = attached !== null ? attached : stripPsQuotes(rest[++i] ?? '');
+        if (val && !NULL_SINK_RE.test(val)) push(val, true);
+      } else if (
+        (matchPsParam(flag, 'variable', 'var') ||
+          matchPsParam(flag, 'encoding', 'enc') ||
+          matchPsParam(flag, 'inputobject', 'inp')) &&
+        attached === null
+      ) {
+        i++;
+      }
+      continue;
+    }
+    if (rest[i].startsWith('-')) continue;
+    const val = stripPsQuotes(rest[i]);
+    if (val && !NULL_SINK_RE.test(val)) push(val, true);
+  }
+  return true;
+}
