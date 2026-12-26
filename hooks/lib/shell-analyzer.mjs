@@ -270,7 +270,7 @@ export function unescapeRefPath(raw) {
   if (!s.includes('\\')) return s;
   // Preserve Windows drive paths and obvious subdir paths unless escaping a dotfile/contract char.
   if (/^[A-Za-z]:\\/.test(s)) return s;
-  if (/\.stackpowers\\(?:contract\.json)/i.test(s)) return s;
+  if (/\.stackpowers\\[A-Za-z0-9._-]/i.test(s)) return s;
   return s.replace(/\\([A-Za-z0-9._-])/g, '$1');
 }
 
@@ -471,7 +471,8 @@ export function inspectSpCliCommand(exe, rest) {
   const contract = flagValues(['contract'])[0] || null;
   const repo = flagValues(['repo'])[0] || null;
   const dryRun = hasFlag('dry-run');
-  const joinRepo = (p) => (repo && !path.isAbsolute(p) ? path.join(repo, p) : p);
+  const joinRepo = (p) => (repo && !path.isAbsolute(p) ? path.join(repo, p).replace(/\\/g, '/') : p);
+  const joinDefault = (...parts) => path.join(repo || '.', ...parts).replace(/\\/g, '/');
   const outPaths = flagValues(['out', 'file', 'md-out', 'md', 'emit-mermaid']).map(joinRepo);
 
   if (hasPair('contract', 'revise')) {
@@ -485,12 +486,12 @@ export function inspectSpCliCommand(exe, rest) {
   }
   if (hasPair('contract', 'init')) {
     const paths = !dryRun
-      ? (outPaths.length > 0 ? outPaths : [path.join(repo || '.', '.stackpowers', 'contract.json')])
+      ? (outPaths.length > 0 ? outPaths : [joinDefault('.stackpowers', 'contract.json')])
       : outPaths;
     return { kind: 'contract-init', outPaths: paths, mutates: !dryRun || paths.length > 0, contract, repo };
   }
   if (hasSingle('init')) {
-    const paths = !dryRun ? [...outPaths, path.join(repo || '.', '.gitignore')] : outPaths;
+    const paths = !dryRun ? [...outPaths, joinDefault('.gitignore')] : outPaths;
     return { kind: 'init', outPaths: paths, mutates: !dryRun || paths.length > 0, contract, repo };
   }
   if (hasPair('verify', 'run')) {
@@ -498,14 +499,14 @@ export function inspectSpCliCommand(exe, rest) {
   }
   if (hasPair('checkpoint', 'save')) {
     const paths = !dryRun
-      ? (outPaths.length > 0 ? outPaths : [path.join(repo || '.', '.stackpowers', 'checkpoint.json')])
+      ? (outPaths.length > 0 ? outPaths : [joinDefault('.stackpowers', 'checkpoint.json')])
       : outPaths;
     return { kind: 'checkpoint-save', outPaths: paths, mutates: !dryRun || paths.length > 0, contract, repo };
   }
   if (hasPair('garden', 'audit')) {
     const paths = [...outPaths];
     if (hasFlag('save') && !dryRun) {
-      paths.push(path.join(repo || '.', '.stackpowers', 'gardening-queue.json'));
+      paths.push(joinDefault('.stackpowers', 'gardening-queue.json'));
     }
     return { kind: 'garden-audit', outPaths: paths, mutates: paths.length > 0, contract, repo };
   }
@@ -526,7 +527,7 @@ export function inspectSpCliCommand(exe, rest) {
     const graphArg = flagValues(['graph'])[0];
     const paths = [...outPaths];
     if (!dryRun) {
-      paths.push(graphArg ? joinRepo(graphArg) : path.join(repo || '.', '.stackpowers', 'task-graph.json'));
+      paths.push(graphArg ? joinRepo(graphArg) : joinDefault('.stackpowers', 'task-graph.json'));
     }
     return {
       kind: positionals.slice(0, 2).join('-') || 'graph-mutate',
@@ -542,7 +543,7 @@ export function inspectSpCliCommand(exe, rest) {
     const graphArg = flagValues(['graph'])[0];
     const paths = [...outPaths];
     if (!dryRun) {
-      paths.push(graphArg ? joinRepo(graphArg) : path.join(repo || '.', '.stackpowers', 'task-graph.json'));
+      paths.push(graphArg ? joinRepo(graphArg) : joinDefault('.stackpowers', 'task-graph.json'));
     }
     return {
       kind: `swarm-${swarmMutateSub}`,
