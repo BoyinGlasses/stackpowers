@@ -2,6 +2,30 @@
 
 All notable changes to Stackpowers are documented in this file.
 
+## [1.2.0] - 2026-12-26
+
+Zero-dependency engineering leap release adding bounded interleaving model checking with optional TLA+/Lean prover bridges, reusable surface verifier scaffolding, executable vertical-slice plan compilation, blind-labeled candidate arena bake-offs, ReDoS-safe mechanical lesson encoding, and host-native subagent + `T0` gate orchestration.
+
+### Formal verification & verifier scaffolding
+
+- **Bounded interleaving model checker & prover bridge (`tools/lib/statechart/*`):** Replaced the single-file statechart analyzer with modular, zero-eval submodules (`expr.mjs`, `mermaid.mjs`, `legacy-model.mjs`, `bfs-explorer.mjs`, `prover-bridge.mjs`, `index.mjs`) supporting concurrent actor interleaving BFS (`--max-states`), shortest `counterexample_trace` extraction, and optional external TLA+ (`tlc`) / Lean 4 (`lean`) bridge verification (`--bridge off|auto|tlc|lean`, `--tla-cfg`) that fails closed with `BLOCKED` (`E10_PROVER_UNAVAILABLE`) when toolchains are absent.
+- **Reusable verifier scaffolder (`sp verify scaffold`):** Added `tools/lib/verifier/scaffold.mjs` to generate runnable surface verifier drivers (`cli`, `api`, `ui`, `db`, `library`) plus companion `.neg.json` negative control fixtures with stack auto-detection, path-escape/read-only contract guards (`E15`), overwrite protection (`--force`), and optional `.stackpowers/feature-map.json` upserts (`--update-feature-map`).
+
+### Executable planning, candidate arena & mechanical lessons
+
+- **Executable vertical-slice plan pipeline (`sp plan init | validate | to-graph`):** Added `schemas/plan.schema.json` (plus optional `plan_path` / `design_path` on `schemas/contract.schema.json`) and `tools/lib/plan/*` to scaffold `plan.json` + `design.md`, verify slice scope containment, parallel disjointness, and DAG acyclicity, and compile validated plans directly into `.stackpowers/task-graph.json`.
+- **Blind-labeled candidate arena (`sp arena prepare | evaluate | cleanup`):** Added `tools/lib/arena/*` to create isolated candidate git worktrees, compare solutions under blind labels across verification, garden hygiene, blast radius, diff LOC, and interleaved performance trials with graft deltas, and safely clean up temporary worktrees.
+- **ReDoS-safe mechanical lesson encoding (`sp learn add | list | verify`):** Extended `schemas/invariants.schema.json` with optional `forbidden_patterns[]` and `glob` fields, added `tools/lib/learn/*` for ReDoS-safe regex validation and positive/negative self-calibration, and wired enforcement into `tools/lib/scope-diff.mjs`.
+
+### Host-native subagent orchestration, hooks & packaging
+
+- **Host-native subagent + `T0` gate protocol:** Added `skills/orchestrate-program/references/native-subagent-loop.md` and linked it from `skills/orchestrate-program/SKILL.md` and `skills/execute-work/SKILL.md`, defining the Stage 0–3 loop (`Plan/Compile` -> `Native Implementer` -> `0-token T0 Gate` -> `Independent Spec/Quality Reviewers`).
+- **CLI routing, shell hook authorization & registry:** Wired `plan`, `arena`, `learn`, `verify scaffold`, and `verify statechart-check` (`--bridge`, `--max-states`, `--tla-cfg`) into `bin/sp.mjs`, `tools/lib/cli/verify-commands.mjs`, `tools/lib/cli/helpers.mjs`, and `hooks/lib/shell/sp-cli.mjs`; registered all new modules, schema, and reference in `registry/capabilities.json` (`201` capabilities, `28` CLI command groups, `10` core JSON schemas); raised npm pack tarball budgets to `768 KiB` (`>= 60 KiB` headroom) and `< 360` entries; and added comprehensive `tests/m-v120-*.test.mjs` suites.
+
+### Rollback
+
+- Rollback target: `v1.1.3` (`8edd9f8e240c206ff9a841814f33589681513a74`).
+
 ## [1.1.3] - 2026-12-26
 
 Closed `.stackpowers/` state-plane fortress, execution witness attestation, Windows/PowerShell/Git fencing, multi-surface gate enforcement, and polyglot `fault-probe` release.
