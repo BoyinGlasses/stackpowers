@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { isReadOnlyContract } from '../../tools/lib/authority.mjs';
 import { makeRelResolver } from './worktree-ctx.mjs';
 import { formatHookVerdict } from './formatters.mjs';
 
@@ -361,9 +362,43 @@ export function extractTargetReadPaths(args, entryCwd, toolName = '') {
   return [...new Set(raw.filter(Boolean).map((p) => resolveReadTargetPath(entryCwd, p)))];
 }
 
+const AGENT_WRITABLE_STATE_FILES = new Set([
+  '.stackpowers/deferred-work.md',
+  '.stackpowers/design.md',
+  '.stackpowers/plan.json',
+]);
+const AUTHORIZED_SP_MCP_STATE_FILES = new Set([
+  '.stackpowers/receipt.json',
+  '.stackpowers/checkpoint.json',
+  '.stackpowers/checkpoint.md',
+]);
+
+function normalizeStateRel(rel) {
+  const raw = String(rel || '').replace(/\\/g, '/').trim();
+  if (!raw) return '';
+  return path.posix.normalize(raw).replace(/^\.\//, '').replace(/\/+$/, '').toLowerCase();
+}
+
+function isStackpowersStateRel(rel) {
+  const norm = normalizeStateRel(rel);
+  return norm === '.stackpowers' || norm.startsWith('.stackpowers/');
+}
+
+function isAuthorizedSpMcpTargetRel(rel) {
+  const norm = normalizeStateRel(rel);
+  if (AUTHORIZED_SP_MCP_STATE_FILES.has(norm)) return true;
+  return norm.startsWith('.stackpowers/runs/') && norm.length > '.stackpowers/runs/'.length;
+}
+
 export function isActiveContractFileRel(rel) {
-  const norm = String(rel || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const norm = normalizeStateRel(rel);
   return norm === '.stackpowers/contract.json' || norm === '.stackpowers';
+}
+
+export function isAllowedAgentStateWriteRel(rel, contract) {
+  if (!contract || typeof contract !== 'object' || Array.isArray(contract)) return false;
+  if (isReadOnlyContract(contract)) return false;
+  return AGENT_WRITABLE_STATE_FILES.has(normalizeStateRel(rel));
 }
 
 export function isDefaultSensitiveRel(rel) {
@@ -390,11 +425,11 @@ export function isDefaultSensitiveRefOutsideRepo(absPath, contract, pathMatchesA
   return !isSensitivePathAllowed(norm, contract, pathMatchesAllowed);
 }
 
-export function checkE33ContractTamper({ writeTargets, fileRefs, repoRoot, contract, host, eventName, mode, insideRoot, canonicalizePath, resolveTargetWorktreeRoot }) {
+export function checkE33ContractTamper({ writeTargets = [], fileRefs = [], repoRoot, contract, host, eventName, mode, insideRoot, canonicalizePath, resolveTargetWorktreeRoot }) {
   const relFor = makeRelResolver(repoRoot, canonicalizePath, resolveTargetWorktreeRoot, insideRoot);
   const contractWriteAttempt = [
     ...writeTargets.map((p) => ({ path: p, write: true })),
-    ...fileRefs.filter((r) => r.write),
+    ...fileRefs.filter((r) => r && (r.write || r.destructive)),
   ].find((r) => {
     const info = relFor(r.path);
     return info.inRepo && isActiveContractFileRel(info.rel);
@@ -407,6 +442,64 @@ export function checkE33ContractTamper({ writeTargets, fileRefs, repoRoot, contr
       reason: `E33 (CONTRACT_TAMPER): Direct modification of ".stackpowers/contract.json" is forbidden while active contract "${contract.id || 'current'}" exists. Contract revision must be executed out-of-band by the human owner outside agent tool calls (e.g. "sp contract revise --approved-by <owner>").`,
     });
   }
+  return null;
+}
+
+export function checkE33StateTamper({
+  writeTargets = [],
+  fileRefs = [],
+  repoRoot,
+  contract,
+  host,
+  eventName,
+  mode,
+  insideRoot,
+  canonicalizePath,
+  resolveTargetWorktreeRoot,
+  isAuthorizedSpMcpWrite = false,
+}) {
+  const contractVerdict = checkE33ContractTamper({
+    writeTargets,
+    fileRefs,
+    repoRoot,
+    contract,
+    host,
+    eventName,
+    mode,
+    insideRoot,
+    canonicalizePath,
+    resolveTargetWorktreeRoot,
+  });
+  if (contractVerdict) return contractVerdict;
+
+  const relFor = makeRelResolver(repoRoot, canonicalizePath, resolveTargetWorktreeRoot, insideRoot);
+  const stateDenial = (rel) =>
+    formatHookVerdict({
+      host,
+      eventName,
+      mode,
+      reason: `E33 (STATE_TAMPER): Direct modification of "${rel}" is forbidden while active contract "${contract?.id || 'current'}" exists. Only Stackpowers CLI/MCP tools may mutate control-plane state under ".stackpowers/".`,
+    });
+
+  for (const target of writeTargets) {
+    const info = relFor(target);
+    if (!info.inRepo || !isStackpowersStateRel(info.rel)) continue;
+    if (isAllowedAgentStateWriteRel(info.rel, contract)) continue;
+    if (isAuthorizedSpMcpWrite && isAuthorizedSpMcpTargetRel(info.rel)) continue;
+    return stateDenial(info.rel);
+  }
+
+  for (const ref of fileRefs) {
+    if (!ref || (!ref.write && !ref.destructive)) continue;
+    const info = relFor(ref.path);
+    if (!info.inRepo || !isStackpowersStateRel(info.rel)) continue;
+    if (isAllowedAgentStateWriteRel(info.rel, contract)) continue;
+    if (!ref.spBlockedKind && (ref.spAuthorized || ref.spCliWrite || ref.authorizedSpWrite || ref.spCliKind)) {
+      continue;
+    }
+    return stateDenial(info.rel);
+  }
+
   return null;
 }
 
