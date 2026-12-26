@@ -12,10 +12,10 @@
 
 ## Local lifecycle gates
 
-The [Codex hook contract](https://learn.chatgpt.com/docs/hooks) uses `Bash` for shell calls and `apply_patch` for file changes. Both send `tool_input.command`. Stackpowers parses patch paths, never patch text as shell. `PreToolUse` also matches MCP `apply_edits` and `run_checks`. `Stop` can request one continuation for missing evidence; `stop_hook_active` prevents a loop. A valid event without an active contract leaves the native policy unchanged. See [native gate decisions](../../docs/host-compatibility.md#native-gate-decisions). There is no Codex `SessionStart` handler: the skill remains the single entrypoint.
+The [Codex hook contract](https://learn.chatgpt.com/docs/hooks) uses `Bash` for shell calls and `apply_patch` for file changes. Both send `tool_input.command`. Stackpowers parses patch paths, never patch text as shell. `PreToolUse` also matches MCP `apply_edits` and `run_checks`. `Stop` can request one continuation for missing evidence; `stop_hook_active` prevents a loop. A valid event without an active contract leaves the native policy unchanged. See [native gate decisions](../../docs/host-compatibility.md#native-gate-decisions). `SessionStart` invokes `hooks/session-start.mjs --codex` for session bootstrap alongside the skill entrypoint.
 
 1. For a manual local install, update or reinstall from the local marketplace. The cached plugin is a copy; editing the source checkout does not prove it refreshed. The [portable manifest](https://developers.openai.com/plugins/build/plugins) has no `extensions["com.openai"]` object here, so Codex uses the compatibility manifest. An inline object would replace the overlay, not merge it.
-2. Review the installed scripts and both hook definitions in **Settings > Hooks** (CLI: `/hooks`) before trusting them. New or changed hooks are skipped until trusted. These local hooks do not run in cloud-orchestrated Work.
+2. Review the installed scripts and all three hook definitions (`SessionStart`, `PreToolUse`, `Stop`) in **Settings > Hooks** (CLI: `/hooks`) before trusting them. New or changed hooks are skipped until trusted. These local hooks do not run in cloud-orchestrated Work.
 3. From the source checkout, `node --test tests/m-codex-hooks.test.mjs` checks the packaged Node commands with fixture payloads without invoking Codex. The earlier live CLI result above does **not** verify host delivery of these new events.
 
 ## 8-Area Capability Mapping (`05-catalog-and-packaging.md`)
