@@ -11,6 +11,7 @@ import {
 import { runScenarioGroupA } from './eval/scenarios-a.mjs';
 import { runScenarioGroupB } from './eval/scenarios-b.mjs';
 import { runScenarioGroupC } from './eval/scenarios-c.mjs';
+import { guardCliWritePath } from './verifier/out-path.mjs';
 
 export { VALID_TIERS, SCENARIO_DEFS, normalizeTier, listEvals };
 
@@ -191,6 +192,14 @@ export async function runEvals({
       exitCode: 2,
       error: `Root directory does not exist: ${rootDir}`,
     };
+  }
+
+  if (outPath) {
+    const outGuard = guardCliWritePath(outPath, {
+      repoDir: resolvedRoot,
+      toolName: 'sp eval run',
+    });
+    if (!outGuard.ok) return outGuard;
   }
 
   const listRes = listEvals({ rootDir: resolvedRoot, tier, filter });

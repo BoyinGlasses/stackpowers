@@ -8,16 +8,34 @@ function hasContract(root) {
   return Boolean(fs.lstatSync(path.join(root, '.stackpowers', 'contract.json'), { throwIfNoEntry: false }));
 }
 
-// Stop at the first repository boundary. A linked worktree may inherit the
-// main checkout's contract, never a contract in an unrelated parent directory.
+export function isValidClosedContract(c) {
+  return Boolean(
+    c &&
+    typeof c === 'object' &&
+    !Array.isArray(c) &&
+    c.active === false &&
+    typeof c.id === 'string' &&
+    c.id.trim().length > 0 &&
+    typeof c.intent === 'string' &&
+    c.intent.trim().length > 0 &&
+    typeof c.closed_at === 'string' &&
+    c.closed_at.trim().length > 0 &&
+    (Boolean(c.endpoint) || Boolean(c.authority)),
+  );
+}
+
+// Walk up to the enclosing repository boundary first so nested contracts inside
+// a git checkout can never shadow the repo root. Linked worktrees may inherit
+// the main checkout's contract; standalone non-git workspaces fall back to the
+// nearest contract found along the walk.
 export function findContractRepoRoot(startDir) {
   if (!startDir) return null;
   let dir = path.resolve(startDir);
+  let firstNonGitContract = null;
   while (true) {
-    if (hasContract(dir)) return dir;
     const dotGit = path.join(dir, '.git');
     const stat = fs.statSync(dotGit, { throwIfNoEntry: false });
-    if (stat?.isDirectory()) return null;
+    if (stat?.isDirectory()) return hasContract(dir) ? dir : null;
     if (stat) {
       if (!stat.isFile()) throw new Error('Invalid .git metadata');
       const match = fs.readFileSync(dotGit, 'utf8').trim().match(/^gitdir:\s*(.+)$/i);
@@ -30,11 +48,12 @@ export function findContractRepoRoot(startDir) {
       const common = hasLink ? fs.readFileSync(link, 'utf8').trim() : '.';
       const commonDir = path.resolve(gitDir, common);
       if (!common || !fs.statSync(commonDir).isDirectory()) throw new Error('Invalid worktree commondir');
-      const root = path.dirname(commonDir);
-      return hasContract(root) ? root : null;
+      const commonRoot = path.dirname(commonDir);
+      return hasContract(dir) ? dir : (hasContract(commonRoot) ? commonRoot : null);
     }
+    if (!firstNonGitContract && hasContract(dir)) firstNonGitContract = dir;
     const parent = path.dirname(dir);
-    if (parent === dir) return null;
+    if (parent === dir) return firstNonGitContract;
     dir = parent;
   }
 }

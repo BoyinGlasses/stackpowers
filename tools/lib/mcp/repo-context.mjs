@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { detectHostCapabilities } from '../trigger-lint.mjs';
-import { findContractRepoRoot } from '../contract-root.mjs';
+import { findContractRepoRoot, isValidClosedContract } from '../contract-root.mjs';
 import { isReadOnlyContract, resolveAuthority } from '../authority.mjs';
 import { validateVerifierOutPath } from '../verifier-runner.mjs';
+import { guardCliWritePath } from '../verifier/out-path.mjs';
 import { DEFAULT_CLI_PATH, PLUGIN_ROOT, isPlainObject } from './tools.mjs';
 
 export function detectRepoStacks(repoDir) {
@@ -83,7 +84,14 @@ export function denyReadOnlyContract(contract, tool, contractPath = null) {
   if (!isPlainObject(contract)) {
     return deny(`E15: active contract is unreadable; ${tool} denied.`, contractPath ? { contract_path: contractPath } : {});
   }
-  if (contract.active === false) return null;
+  if (contract.active === false) {
+    if (isValidClosedContract(contract) && resolveAuthority({ contract }).ok) return null;
+    return deny(`E15: closed contract "${contract.id || 'current'}" is corrupted or tampered; ${tool} denied.`, {
+      ...(contractPath ? { contract_path: contractPath } : {}),
+      contract_id: contract.id ?? null,
+      allowed_endpoint: null,
+    });
+  }
   if (!contract.endpoint && !contract.authority) {
     return deny(`E15: active contract "${contract.id || 'current'}" lacks endpoint/authority; ${tool} denied.`, {
       ...(contractPath ? { contract_path: contractPath } : {}),
@@ -119,7 +127,8 @@ function inspectActiveContract(repoDir) {
   if (!fs.existsSync(file)) return { exists: false, active: false, id: null };
   try {
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return { exists: true, active: parsed?.active !== false, id: typeof parsed?.id === 'string' ? parsed.id : null };
+    const closedValid = parsed?.active === false && isValidClosedContract(parsed) && resolveAuthority({ contract: parsed }).ok;
+    return { exists: true, active: !closedValid, id: typeof parsed?.id === 'string' ? parsed.id : null };
   } catch {
     return { exists: true, active: false, id: null, invalid_json: true };
   }
@@ -144,6 +153,16 @@ export function runInitRepo({ repoDir = process.cwd(), dryRun = false, cliPath =
     if (dryRun) {
       gitignoreStatus = gitignoreExisted ? 'would-append' : 'would-create';
     } else {
+      const guard = guardCliWritePath(gitignorePath, { repoDir: absRepo, toolName: 'sp init' });
+      if (!guard.ok) {
+        return {
+          ok: false,
+          verdict: 'BLOCKED',
+          exitCode: 2,
+          code: guard.code,
+          error: guard.error,
+        };
+      }
       const prefix = gitignoreRaw.length > 0 && !gitignoreRaw.endsWith('\n') ? '\n' : '';
       fs.writeFileSync(gitignorePath, `${gitignoreRaw}${prefix}.stackpowers/runs/\n`, 'utf8');
       gitignoreStatus = gitignoreExisted ? 'appended' : 'created';
@@ -189,7 +208,7 @@ export function runDoctor({ repoDir = process.cwd(), pluginRoot = PLUGIN_ROOT, c
   const hasSpDir = fs.existsSync(path.join(absRepo, '.stackpowers'));
   const hasManifest = (rel) => fs.existsSync(path.join(pluginRoot, rel));
   const hookFiles = {
-    session_start: { ...inspectHookFile(pluginRoot, 'hooks/session-start.mjs'), required: hasManifest('.claude-plugin/plugin.json') || hasManifest('plugin.json') },
+    session_start: { ...inspectHookFile(pluginRoot, 'hooks/session-start.mjs'), required: hasManifest('.claude-plugin/plugin.json') || hasManifest('plugin.json') || hasManifest('.codex-plugin/plugin.json') },
     gate_hook: { ...inspectHookFile(pluginRoot, 'hooks/gate-hook.mjs'), required: hasManifest('.claude-plugin/plugin.json') || hasManifest('plugin.json') || hasManifest('.codex-plugin/plugin.json') || hasManifest('index.js') },
     claude: { ...inspectHookFile(pluginRoot, 'hooks/hooks.json', true), required: hasManifest('.claude-plugin/plugin.json') },
     codex: { ...inspectHookFile(pluginRoot, 'hooks/codex-hooks.json', true), required: hasManifest('.codex-plugin/plugin.json') },

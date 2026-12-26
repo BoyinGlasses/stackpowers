@@ -28,7 +28,7 @@ and never self-approve PASS or claim merge authority.
 1. Write or run a failing behavioral test first (red), then implement the smallest
    causal fix (green) per playbooks/test-driven-development.md.
 2. Run the exact T0 verifier command on the real execution path (E06):
-   `sp verify run --contract <contract-path> --command "<exact-t0-cmd>" --json`
+   `sp verify run --contract <contract-path> --driver "<exact-t0-cmd>" --json`
 3. Check path boundaries before finishing:
    `sp scope review --contract <contract-path> --repo . --json`
 4. 2-Fail Attack-the-Premise Stop Rule (E03):
@@ -53,7 +53,7 @@ Return ONLY the Handoff Receipt below after creating a fresh commit on your bran
 contract.intent: Exclude rows where status !== "active" in src/csv-export.mjs CLI output.
 non_goals[]: ["No streaming rewrite", "No CLI flags", "No changes to src/auth/*"]
 disjoint allowed_paths: ["src/csv-export.mjs", "tests/csv-export.test.mjs"]
-T0 verifier: `sp verify run --contract .stackpowers/contract.json --command "node --test tests/csv-export.test.mjs" --json`
+T0 verifier: `sp verify run --contract .stackpowers/contract.json --driver "node --test tests/csv-export.test.mjs" --json`
 ```
 
 `<Bad>`
@@ -70,7 +70,7 @@ Make sure tests pass and let me know when it looks good.
 HEAD SHA: 9f4c21a (clean tree after commit)
 Changed files: src/csv-export.mjs (+4/-1), tests/csv-export.test.mjs (+18/-0)
 TDD proof: red failed on `ops` row leak (exit 1); green passed after invoking `filterActiveRows` at src/csv-export.mjs:14.
-T0 verifier: `sp verify run --contract .stackpowers/contract.json --command "node --test tests/csv-export.test.mjs" --json`
+T0 verifier: `sp verify run --contract .stackpowers/contract.json --driver "node --test tests/csv-export.test.mjs" --json`
 Exit code: 0 | Receipt: `.stackpowers/runs/r-042/receipt.json`
 Deferred items: DW-01 (`src/csv-format.mjs:88` trailing CRLF inconsistency) logged in `.stackpowers/deferred-work.md`.
 ```
@@ -119,7 +119,7 @@ Every implementer subagent MUST end with this exact block:
 - **Branch / HEAD SHA:** `fix/csv-filter` @ `4c8a10e` (dependent failed edits discarded)
 - **Changed Files (exact):** none (reverted 2 failed helper edits after premise falsification)
 - **Red -> Green Proof:** 2 edits to `src/filter-rows.mjs` kept CLI failing (`ops` row still emitted)
-- **T0 Verifier Command:** `sp verify run --contract .stackpowers/contract.json --command "node bin/export.mjs" --json`
+- **T0 Verifier Command:** `sp verify run --contract .stackpowers/contract.json --driver "node bin/export.mjs" --json`
 - **Exit Code & Receipt Path:** `1` | `.stackpowers/runs/r-043/receipt.json`
 - **Scope Check:** `sp scope review` -> `PASS` (`0` unexpected paths)
 - **Premise-Trap Log (if >=2 fails):** Shared premise: CLI calls `filterRows()`. Discriminating test logged `filterRows` calls = `0`; `src/cli-runner.mjs:29` reads raw rows directly, which is outside declared paths. Requesting updated path ownership or replan.

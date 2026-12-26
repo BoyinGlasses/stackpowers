@@ -41,9 +41,13 @@ export function stripFrontmatter(markdown) {
 
 export function detectHost(argv = process.argv, env = process.env) {
   if (argv.includes('--claude')) return 'claude';
+  if (argv.includes('--codex')) return 'codex';
   if (argv.includes('--agy')) return 'agy';
   if (env.AGY_PLUGIN_ROOT || globalThis.__STACKPOWERS_AGY_HOOK__) {
     return 'agy';
+  }
+  if (env.CODEX_PLUGIN_ROOT) {
+    return 'codex';
   }
   if (env.CLAUDE_PLUGIN_ROOT) {
     return 'claude';
@@ -56,7 +60,9 @@ function isStackpowersPluginRoot(dir, host) {
   const resolved = path.resolve(dir.trim());
   const manifests = host === 'agy'
     ? [path.join(resolved, 'plugin.json')]
-    : [path.join(resolved, '.claude-plugin', 'plugin.json'), path.join(resolved, 'plugin.json')];
+    : host === 'codex'
+      ? [path.join(resolved, '.codex-plugin', 'plugin.json'), path.join(resolved, 'plugin.json')]
+      : [path.join(resolved, '.claude-plugin', 'plugin.json'), path.join(resolved, 'plugin.json')];
   for (const manifestPath of manifests) {
     if (!fs.existsSync(manifestPath)) continue;
     try {
@@ -72,7 +78,9 @@ function isStackpowersPluginRoot(dir, host) {
 export function resolvePluginRoot(host, env = process.env, fallback = DEFAULT_PLUGIN_ROOT) {
   const candidates = host === 'agy'
     ? [env.STACKPOWERS_PLUGIN_ROOT, env.AGY_PLUGIN_ROOT, env.PLUGIN_ROOT]
-    : [env.STACKPOWERS_PLUGIN_ROOT, env.CLAUDE_PLUGIN_ROOT];
+    : host === 'codex'
+      ? [env.STACKPOWERS_PLUGIN_ROOT, env.CODEX_PLUGIN_ROOT, env.PLUGIN_ROOT, env.CLAUDE_PLUGIN_ROOT]
+      : [env.STACKPOWERS_PLUGIN_ROOT, env.CLAUDE_PLUGIN_ROOT];
   for (const candidate of candidates) {
     if (isStackpowersPluginRoot(candidate, host)) return path.resolve(candidate.trim());
   }
@@ -122,7 +130,7 @@ export function buildSessionStartPayload({
 
   // Claude Code reads both top-level `additional_context` and
   // `hookSpecificOutput.additionalContext` without deduplication.
-  // Emit ONLY `hookSpecificOutput` for Claude Code.
+  // Emit ONLY `hookSpecificOutput` for Claude Code and Codex.
   return {
     hookSpecificOutput: {
       hookEventName: 'SessionStart',

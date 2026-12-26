@@ -24,12 +24,16 @@ test('Codex-only package runs native hook fixtures without Claude bootstrap', as
   const manifest = readJson(path.join(plugin, '.codex-plugin', 'plugin.json'));
   assert.equal(manifest.hooks, './hooks/codex-hooks.json');
   assert.ok(fs.existsSync(path.join(plugin, manifest.skills, 'using-stackpowers', 'SKILL.md')));
+  assert.ok(fs.existsSync(path.join(plugin, 'hooks', 'session-start.mjs')));
   assert.ok(!fs.existsSync(path.join(plugin, 'hooks', 'hooks.json')));
   const file = path.join(plugin, manifest.hooks);
   const { hooks } = readJson(file);
-  assert.deepEqual(Object.keys(hooks).sort(), ['PreToolUse', 'Stop']);
+  assert.deepEqual(Object.keys(hooks).sort(), ['PreToolUse', 'SessionStart', 'Stop']);
   const matcher = new RegExp(hooks.PreToolUse[0].matcher);
-  for (const tool of ['Bash', 'apply_patch', 'Read', 'read_file', 'Grep', 'Glob', 'mcp__other__Read', 'mcp__github__merge_pull_request']) {
+  for (const tool of [
+    'Bash', 'PowerShell', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit',
+    'apply_patch', 'Read', 'read_file', 'Grep', 'Glob', 'mcp__other__Read', 'mcp__github__merge_pull_request',
+  ]) {
     assert.ok(matcher.test(tool), `Expected Codex PreToolUse matcher to match ${tool}`);
   }
   assert.ok(!matcher.test('NotATool') && !matcher.test('ReadExtra'));
@@ -60,6 +64,41 @@ test('Codex-only package runs native hook fixtures without Claude bootstrap', as
     assert.match(payload.hookSpecificOutput.permissionDecisionReason, reason);
   }
 
+  await t.test('SessionStart injects bootstrap context and discovers SemVer-highest cache entry', () => {
+    const ss = run('SessionStart');
+    assert.equal(ss.hookSpecificOutput?.hookEventName, 'SessionStart');
+    assert.match(ss.hookSpecificOutput?.additionalContext || '', /using-stackpowers/);
+    assert.match(ss.hookSpecificOutput?.additionalContext || '', /STACKPOWERS_CLI=/);
+
+    const cacheHome = path.join(tmp, 'codex-cache-home');
+    const lowDir = path.join(cacheHome, 'plugins', 'cache', 'local', 'stackpowers', '1.2.0');
+    const highDir = path.join(cacheHome, 'plugins', 'cache', 'local', 'stackpowers', '1.10.0');
+    for (const [dir, ver] of [[lowDir, '1.2.0'], [highDir, '1.10.0']]) {
+      fs.cpSync(plugin, dir, { recursive: true });
+      const pjPath = path.join(dir, '.codex-plugin', 'plugin.json');
+      const pj = readJson(pjPath);
+      pj.version = ver;
+      fs.writeFileSync(pjPath, JSON.stringify(pj));
+    }
+    const [ssGroup] = hooks.SessionStart;
+    const res = spawnSync(ssGroup.hooks[0].command, {
+      shell: true, cwd: tmp, encoding: 'utf8', timeout: 10000,
+      input: JSON.stringify({ hook_event_name: 'SessionStart', cwd: workspace, session_id: 'fixture' }),
+      env: {
+        ...process.env,
+        STACKPOWERS_PLUGIN_ROOT: '', PLUGIN_ROOT: '', CODEX_PLUGIN_ROOT: '', CLAUDE_PLUGIN_ROOT: '',
+        AGY_PLUGIN_ROOT: tmp, CODEX_HOME: cacheHome, HOME: cacheHome, USERPROFILE: cacheHome,
+      },
+    });
+    assert.equal(res.status, 0, String(res.error || res.stderr));
+    assert.equal(res.stderr, '');
+    const parsed = JSON.parse(res.stdout);
+    assert.equal(parsed.hookSpecificOutput?.hookEventName, 'SessionStart');
+    assert.ok(
+      parsed.hookSpecificOutput?.additionalContext?.includes(highDir),
+      `Expected SemVer-highest cache root ${highDir}, got: ${parsed.hookSpecificOutput?.additionalContext?.slice(0, 300)}`,
+    );
+  });
   await t.test('no active contract yields one empty verdict per event', () => {
     assert.deepEqual(shell('git push origin main'), {});
     assert.deepEqual(run('Stop'), {});
@@ -157,10 +196,15 @@ test('Codex-only package runs native hook fixtures without Claude bootstrap', as
     assert.equal(stopMiss.out.decision, 'block');
     assert.match(stopMiss.out.reason, /E15\/E31/);
 
-    // Inactive contract: missing plugin stays no-op {}.
-    contract('review', { active: false });
+    // Legitimately closed contract: missing plugin stays no-op {}.
+    contract('review', { active: false, intent: 'Completed review', closed_at: '2026-01-01T00:00:00Z' });
     assert.deepEqual(runRaw('PreToolUse', {}, { tool_name: 'Bash', tool_input: { command: 'git status' } }).out, {});
     assert.deepEqual(runRaw('Stop', {}).out, {});
+
+    // Tampered {"active":false} stub: missing plugin fails closed.
+    write('contract.json', { active: false });
+    denied(runRaw('PreToolUse', {}, { tool_name: 'Bash', tool_input: { command: 'git status' } }).out, /E15\/E31/);
+    assert.equal(runRaw('Stop', {}).out.decision, 'block');
 
     // Corrupted gate-hook.mjs (ESM syntax error) + active contract: fails closed.
     contract('review');

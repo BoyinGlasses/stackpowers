@@ -8,9 +8,133 @@ import { sanitizeSecrets } from '../store-lock.mjs';
 import { storeBlob, tailExcerpt } from '../blob-store.mjs';
 import { appendTraceEvent } from '../trace-ledger.mjs';
 import { isReadOnlyContract } from '../authority.mjs';
-import { normalizePathKey, safeRealPath, validateVerifierOutPath } from './out-path.mjs';
+import {
+  checkReadOnlyActiveContract,
+  normalizePathKey,
+  safeRealPath,
+  validateVerifierOutPath,
+} from './out-path.mjs';
 
 const VALID_DRIVER_VERDICTS = new Set(['PASS', 'FAIL', 'INCONCLUSIVE', 'BLOCKED']);
+
+function formatCommandTokens(tokens) {
+  return tokens
+    .filter((arg) => arg !== undefined && arg !== null)
+    .map((arg) => (!arg || /[\s"']/.test(arg) ? JSON.stringify(arg) : arg))
+    .join(' ');
+}
+
+export function persistBlockedReceipt({
+  outPath = null,
+  resolvedRepo = null,
+  contract = null,
+  contractPath = null,
+  hasVerifySpec = false,
+  effectiveDriverArg = null,
+  preArgs = [],
+  baseExtraArgs = [],
+  absDriver = null,
+  runtime = null,
+  featureIds = [],
+  actor = 'verifier-runner',
+  scenario = null,
+  surfaceId = null,
+  phase = 'preflight',
+  code = 'E10_RUNTIME_UNAVAILABLE',
+  error = 'Verification blocked before execution',
+} = {}) {
+  if (!outPath || typeof outPath !== 'string' || !outPath.trim()) return null;
+  const resolvedOutPath = path.resolve(outPath);
+  const logDir = path.dirname(resolvedOutPath);
+
+  if (contract && isReadOnlyContract(contract)) return null;
+  if (!checkReadOnlyActiveContract([resolvedRepo, logDir], 'sp verify run').ok) return null;
+  if (!validateVerifierOutPath(outPath, { repoDir: resolvedRepo, contractPath }).ok) return null;
+
+  // Probe git state before writing verify.log so the log itself does not dirty status.
+  const gitState = resolvedRepo ? probeGitState(resolvedRepo) : null;
+  const dirtyRepoFiles = gitState?.isGitRepo
+    ? gitState.dirtyFiles.filter((line) => !isIgnorableUntrackedStateLine(line, resolvedRepo))
+    : [];
+  const isDirtyGitRepo = Boolean(gitState?.isGitRepo && dirtyRepoFiles.length > 0);
+  const headSha = gitState?.isGitRepo ? gitState.head : resolvedRepo ? resolveGitHead(resolvedRepo) : null;
+  const artifactKind = headSha && !isDirtyGitRepo ? 'git-commit' : 'working-tree';
+  const artifactIdentity = headSha ? (isDirtyGitRepo ? `working-tree@${headSha}` : headSha) : 'working-tree';
+
+  fs.mkdirSync(logDir, { recursive: true });
+  const logPath = path.join(logDir, surfaceId ? `${surfaceId}.verify.log` : 'verify.log');
+  const safeError = sanitizeSecrets(String(error || 'Verification blocked'));
+  const safeRuntime = runtime || 'exec';
+  const logLines = [
+    `code=${code}`,
+    `phase=${phase}`,
+    `driver=${absDriver || effectiveDriverArg || 'unknown'}`,
+    `runtime=${safeRuntime}`,
+    `error=${safeError}`,
+  ];
+  fs.writeFileSync(logPath, `${logLines.join('\n')}\n`, 'utf8');
+
+  const resolvedLogPath = path.resolve(logPath);
+  const realLogPath = safeRealPath(resolvedLogPath);
+  const realRepoPath = resolvedRepo ? safeRealPath(resolvedRepo) : null;
+  const repoKey = normalizePathKey(realRepoPath);
+  const logKey = normalizePathKey(realLogPath);
+  const logInsideRepo = Boolean(repoKey && (logKey === repoKey || logKey.startsWith(`${repoKey}${path.sep}`)));
+  const baseForValidation = logInsideRepo ? realRepoPath : safeRealPath(logDir);
+  const artifactRef = logInsideRepo ? path.relative(realRepoPath, realLogPath).replace(/\\/g, '/') : resolvedLogPath;
+
+  const safePreArgs = Array.isArray(preArgs) ? preArgs : [];
+  const safeExtraArgs = Array.isArray(baseExtraArgs) ? baseExtraArgs : [];
+  const driverToken = effectiveDriverArg || (absDriver ? path.basename(absDriver) : 'verifier');
+  const tokens = hasVerifySpec
+    ? [driverToken, ...safeExtraArgs]
+    : [safeRuntime, ...safePreArgs, driverToken, ...safeExtraArgs];
+  const commandStr = formatCommandTokens(tokens);
+  const verifierSpecDigest = hasVerifySpec
+    ? `sha256:${crypto.createHash('sha256').update(JSON.stringify({ command: driverToken, args: safeExtraArgs })).digest('hex')}`
+    : null;
+  const properties = Array.isArray(featureIds) && featureIds.length ? featureIds : ['runtime-availability'];
+
+  const receipt = createReceipt({
+    contractId: contract?.id || 'ad-hoc-verify',
+    contractRevision: contract?.revision || 1,
+    contractIntentDigest: contract?.intent_digest,
+    artifactKind,
+    artifactIdentity,
+    repoDir: resolvedRepo,
+    verifierId: hasVerifySpec ? `verify-spec:${path.basename(driverToken)}` : path.basename(absDriver || driverToken),
+    verifierPath: hasVerifySpec ? null : absDriver,
+    ...(verifierSpecDigest ? { verifierRevision: verifierSpecDigest } : {}),
+    scenario: scenario || (phase === 'doctor' ? 'doctor-preflight' : 'driver-verification'),
+    properties,
+    environment: `${process.platform} ${safeRuntime} node ${process.version}`,
+    command: commandStr,
+    exitStatus: 2,
+    expected:
+      phase === 'doctor'
+        ? 'Environment doctor check exits 0 before positive driver execution'
+        : 'Positive driver runtime is available and exits 0 with PASS',
+    observed: `${code}: ${safeError}`,
+    artifacts: [artifactRef],
+    verdict: 'BLOCKED',
+    actor: actor || 'verifier-runner',
+  });
+
+  if (typeof contract?.task_id === 'string' && contract.task_id.trim()) {
+    receipt.task_id = contract.task_id;
+  }
+  if (surfaceId) receipt.surface_id = surfaceId;
+
+  const validation = validateReceipt(receipt, { baseDir: baseForValidation });
+  fs.writeFileSync(resolvedOutPath, `${JSON.stringify(receipt, null, 2)}\n`, 'utf8');
+
+  return {
+    receipt,
+    receipt_valid: validation.valid,
+    receipt_path: resolvedOutPath,
+    log_path: logPath,
+  };
+}
 
 export function parseJsonFromStdout(stdout) {
   const raw = String(stdout || '').trim();
@@ -233,7 +357,7 @@ export function finalizeVerifierExecution(ctx, driverOutcome, state, cleanupExit
   const tokens = ctx.hasVerifySpec
     ? [ctx.effectiveDriverArg, ...ctx.baseExtraArgs]
     : [ctx.posInv.runtime, ...ctx.preArgs, ctx.effectiveDriverArg, ...ctx.baseExtraArgs];
-  const commandStr = tokens.map((arg) => !arg || /[\s"']/.test(arg) ? JSON.stringify(arg) : arg).join(' ');
+  const commandStr = formatCommandTokens(tokens);
   const verifierSpecDigest = ctx.hasVerifySpec
     ? `sha256:${crypto.createHash('sha256').update(JSON.stringify({ command: ctx.effectiveDriverArg, args: ctx.baseExtraArgs })).digest('hex')}`
     : null;

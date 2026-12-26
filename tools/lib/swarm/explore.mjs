@@ -10,6 +10,7 @@ import { isNonEmptyString, runGit } from './helpers.mjs';
 import { evaluateWorkerScopeFence, resolveExternalWorktreePath } from './scope-fence.mjs';
 import { resolveGraphAndLedgerPaths } from './state.mjs';
 import { removeWorktreeLocked } from './recovery.mjs';
+import { checkReadOnlyActiveContract, guardCliWritePath } from '../verifier/out-path.mjs';
 
 export async function exploreSwarm({
   repoDir,
@@ -32,6 +33,13 @@ export async function exploreSwarm({
   const { absRepo, absGraph, spDir, runsDir, ledgerPath, gitLockPath } = resolveGraphAndLedgerPaths(repoDir, null);
   if (!fs.existsSync(absRepo)) {
     return { ok: false, exitCode: 2, error: `Repository directory does not exist: ${repoDir}` };
+  }
+  if (!dryRun && outPath) {
+    const outGuard = guardCliWritePath(path.resolve(absRepo, outPath), {
+      repoDir: absRepo,
+      toolName: 'sp swarm explore',
+    });
+    if (!outGuard.ok) return outGuard;
   }
   const headRes = runGit(absRepo, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']);
   if (!headRes.ok || !headRes.stdout) {
@@ -196,12 +204,17 @@ export async function exploreSwarm({
         ? path.join(runsDir, 'explore-latest.md')
         : null;
     if (effectiveOut) {
-      const framed = `<untrusted_artifact>\n${boundedMap}\n</untrusted_artifact>\n`;
-      writeFileAtomicSync(effectiveOut, framed);
-      savedPath = effectiveOut;
+      const writeAllowed = outPath
+        ? true
+        : guardCliWritePath(effectiveOut, { repoDir: absRepo, toolName: 'sp swarm explore' }).ok;
+      if (writeAllowed) {
+        const framed = `<untrusted_artifact>\n${boundedMap}\n</untrusted_artifact>\n`;
+        writeFileAtomicSync(effectiveOut, framed);
+        savedPath = effectiveOut;
+      }
     }
 
-    if (fs.existsSync(ledgerPath) || fs.existsSync(absGraph)) {
+    if ((fs.existsSync(ledgerPath) || fs.existsSync(absGraph)) && checkReadOnlyActiveContract([absRepo], 'sp swarm explore').ok) {
       recordDispatchEvent(ledgerPath, {
         kind: 'EXPLORE_RESULT',
         graph_id: 'explore',

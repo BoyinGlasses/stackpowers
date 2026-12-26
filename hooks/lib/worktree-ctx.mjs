@@ -3,7 +3,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { resolveAuthority } from '../../tools/lib/authority.mjs';
-import { findContractRepoRoot } from '../../tools/lib/contract-root.mjs';
+import { findContractRepoRoot, isValidClosedContract } from '../../tools/lib/contract-root.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const PLUGIN_SP_BIN = path.resolve(path.dirname(__filename), '..', '..', 'bin', 'sp.mjs');
@@ -152,7 +152,10 @@ export function loadActiveContract(repoRoot) {
   if (!repoRoot) return null;
   const contractPath = path.join(repoRoot, '.stackpowers', 'contract.json');
   const contract = JSON.parse(fs.readFileSync(contractPath, 'utf8'));
-  if (contract?.active === false) return null;
+  if (contract?.active === false) {
+    if (isValidClosedContract(contract) && resolveAuthority({ contract }).ok) return null;
+    throw new Error('Corrupted or tampered closed contract');
+  }
   // Endpoint-only and legacy authority-only contracts are still supported.
   // A file found but unreadable or incomplete is not an absent policy.
   if ((!contract?.endpoint && !contract?.authority) || !resolveAuthority({ contract }).ok) {

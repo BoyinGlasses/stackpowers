@@ -12,6 +12,7 @@ import { evaluateGate } from '../tools/lib/gate.mjs';
 import { reviewScope } from '../tools/lib/scope-diff.mjs';
 import { invalidateDownstream, validateTaskGraph } from '../tools/lib/task-graph.mjs';
 import { checkIntegration } from '../tools/lib/integration.mjs';
+import { guardCliWritePath } from '../tools/lib/verifier/out-path.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -393,6 +394,14 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
   const resolvedRoot = path.resolve(rootDir);
   if (!fs.existsSync(resolvedRoot) || !fs.statSync(resolvedRoot).isDirectory()) {
     return { ok: false, exitCode: 2, error: `Root directory does not exist: ${rootDir}` };
+  }
+
+  if (outPath) {
+    const outGuard = guardCliWritePath(outPath, {
+      repoDir: resolvedRoot,
+      toolName: 'sp eval baseline',
+    });
+    if (!outGuard.ok) return outGuard;
   }
 
   if (inPath) {

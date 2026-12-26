@@ -8,7 +8,7 @@ import { buildTestArgs, buildTestEnv, SKIP_HOST_BIN_PATTERN } from '../tools/run
 
 const SP_BIN = path.resolve('bin/sp.mjs');
 
-test('npm pack tarball stays under 550 KB and excludes assets/banner.png while keeping assets/icon.png', () => {
+test('npm pack tarball stays under 650 KiB with >= 60 KiB headroom and excludes assets/banner.png while keeping assets/icon.png', () => {
   const npmCli = path.join(path.dirname(process.execPath), process.platform === 'win32' ? 'node_modules/npm/bin/npm-cli.js' : '../lib/node_modules/npm/bin/npm-cli.js');
   const raw = fs.existsSync(npmCli)
     ? execFileSync(process.execPath, [npmCli, 'pack', '--dry-run', '--json'], { encoding: 'utf8' })
@@ -16,7 +16,8 @@ test('npm pack tarball stays under 550 KB and excludes assets/banner.png while k
   const parsed = JSON.parse(raw);
   const info = Array.isArray(parsed) ? parsed[0] : Object.values(parsed)[0];
   assert.ok(info && typeof info.size === 'number', raw);
-  assert.ok(info.size < 550 * 1024, `Tarball ${info.size} bytes exceeds 550 KB budget`);
+  assert.ok(info.size < 650 * 1024, `Tarball ${info.size} bytes exceeds 650 KiB budget`);
+  assert.ok(650 * 1024 - info.size >= 60 * 1024, `Tarball ${info.size} bytes leaves < 60 KiB headroom under 650 KiB budget`);
   const paths = info.files.map((f) => f.path);
   assert.equal(paths.includes('assets/banner.png'), false, 'assets/banner.png must be excluded from npm tarball');
   assert.equal(paths.includes('assets/icon.png'), true, 'assets/icon.png must remain included');

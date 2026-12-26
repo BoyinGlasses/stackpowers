@@ -196,6 +196,7 @@ test('Positive release packaging with spaced --out path and --verify-hosts passe
   const codexMarket = JSON.parse(fs.readFileSync(path.join(codexHostDir, '.agents', 'plugins', 'marketplace.json'), 'utf8'));
   assert.equal(codexPlugin.hooks, './hooks/codex-hooks.json');
   assert.ok(fs.existsSync(path.resolve(codexHostDir, codexPlugin.hooks)));
+  assert.ok(fs.existsSync(path.join(codexHostDir, 'hooks', 'session-start.mjs')));
   assert.ok(fs.existsSync(path.join(codexHostDir, 'hooks', 'gate-hook.mjs')));
   assert.ok(!fs.existsSync(path.join(codexHostDir, 'hooks', 'hooks.json')));
   assert.equal(fs.existsSync(path.resolve(codexHostDir, codexPlugin.skills)), true);
@@ -417,7 +418,7 @@ test('release archives pin an exact checkout, survive extraction and checksum al
       assert.equal(read(path.join(dir, '.claude-plugin/marketplace.json')).plugins[0].version, version);
     }
     if (profile === 'codex' || profile === 'unified') {
-      for (const file of ['.codex-plugin/plugin.json', 'hooks/codex-hooks.json', 'hooks/gate-hook.mjs']) {
+      for (const file of ['.codex-plugin/plugin.json', 'hooks/codex-hooks.json', 'hooks/session-start.mjs', 'hooks/gate-hook.mjs']) {
         assert.deepEqual(fs.readFileSync(path.join(dir, file)), fs.readFileSync(path.join(root, file)));
       }
     }
