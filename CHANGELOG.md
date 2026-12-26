@@ -2,6 +2,24 @@
 
 All notable changes to Stackpowers are documented in this file.
 
+## [1.1.2] - 2026-12-26
+
+CI release-gate hardening and `hooks/lib/shell-analyzer.mjs` modular decomposition release.
+
+### CI fortress & release gates (`RT3-CI-1`)
+
+- **CI timing flake fixes:** Warmed up `sp contract init` and raised the timing budget to `100ms` in `tests/m6-p1-design-cognition.test.mjs`, and raised the `runSp` default timeout to `60s` in `tests/m5-eval.test.mjs` to eliminate runner-load flakes.
+- **Release workflow test gates:** Gated archive builds and GitHub Release publication in `.github/workflows/release.yml` on `npm run test:unit`, `npm run test:e2e`, and `npm run test:tier5`, enforced by CI workflow regression assertions.
+
+### Shell-analyzer decomposition (`RT3-SIZE-1`)
+
+- **4 acyclic submodules (`<=450` LOC each):** Slimmed `hooks/lib/shell-analyzer.mjs` into an orchestrator/barrel backed by 4 acyclic `<=450`-LOC submodules under `hooks/lib/shell/*.mjs` (`network-and-archives.mjs`, `sp-cli.mjs`, `file-refs.mjs`, `git-command.mjs`) with zero ESM import cycles across `hooks/lib/**`, full public export parity, and all 5 host bundles validated.
+- **Packaging & size guardrails:** Added `tests/m-v112-ci-and-shell-split.test.mjs` enforcing per-file `<=450`-LOC limits, cycle freedom, 5-host bundle staging, and `>=60 KiB` npm tarball headroom.
+
+### Rollback
+
+- Rollback target: `v1.1.1` (`a59da7f7015400ede7ab0eb8fa6f3112c50b06b6`).
+
 ## [1.1.1] - 2026-12-26
 
 Round 3 trust-core security, Codex hook parity, deadlock recovery, and CLI/packaging hardening release.
