@@ -261,14 +261,32 @@ export function normalizePathList(value) {
   return out;
 }
 
-function extractPromptPaths(prompt) {
+function extractPromptPaths(prompt, { repoDir = null, dirSet = null } = {}) {
   const sanitized = String(prompt || '').replace(/https?:\/\/[^\s"'<>)]+/gi, ' ');
   const paths = [];
   const add = (p) => {
     if (p && !paths.includes(p)) paths.push(p);
   };
   for (const m of sanitized.matchAll(/\b([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.*-]+)+)\b/g)) {
-    if (!m[1].startsWith('http')) add(m[1]);
+    const candidate = m[1];
+    if (candidate.startsWith('http')) continue;
+    const prevIdx = m.index - 1;
+    const hasLeadingSlash =
+      prevIdx >= 0 &&
+      sanitized[prevIdx] === '/' &&
+      (prevIdx === 0 || !/[A-Za-z0-9_.-]/.test(sanitized[prevIdx - 1]));
+    if (hasLeadingSlash) {
+      const topDir = candidate.split('/')[0];
+      const beforeSlash = sanitized.slice(0, prevIdx);
+      const afterHttpMethod = /\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s*$/i.test(beforeSlash);
+      const looksLikeApiRoute = /^(?:api|v\d+)(?:\/|$)/i.test(candidate);
+      const hasMatchingDir = Boolean(dirSet && dirSet.has(topDir));
+      const existsInRepo = Boolean(repoDir && fs.existsSync(path.join(repoDir, candidate)));
+      if (!hasMatchingDir || (afterHttpMethod && !existsInRepo) || (looksLikeApiRoute && !existsInRepo)) {
+        continue;
+      }
+    }
+    add(candidate);
   }
   for (const m of sanitized.matchAll(ROOT_FILE_RE)) {
     const token = m[0];
@@ -279,7 +297,8 @@ function extractPromptPaths(prompt) {
 }
 
 export function inferAllowedPaths(prompt, repoDir, polyContext = null, { route = null } = {}) {
-  const paths = extractPromptPaths(prompt);
+  const poly = polyContext || (repoDir ? inspectPolyglotRepo(repoDir) : null);
+  const paths = extractPromptPaths(prompt, { repoDir, dirSet: poly?.dirs || null });
   if (paths.length > 0) {
     if (route && PRODUCT_TDD_ROUTES.has(route)) {
       for (const glob of STANDARD_TEST_GLOBS) {
@@ -290,7 +309,6 @@ export function inferAllowedPaths(prompt, repoDir, polyContext = null, { route =
   }
   if (repoDir) {
     try {
-      const poly = polyContext || inspectPolyglotRepo(repoDir);
       const dirSet = poly.dirs;
       const found = [];
       const addPat = (pat) => {
