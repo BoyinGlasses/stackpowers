@@ -16,7 +16,7 @@ import { parseContractRevise, analyzeShellCommands } from './lib/shell-analyzer.
 import {
   isMcpToolName, isMcpMergeToolName, isMcpFileWriteToolName, isMcpReadOnlyToolName,
   isOptionalPathMcpWriteToolName, isFileWriteToolName, extractTargetWritePaths, isFileReadToolName,
-  extractTargetReadPaths, checkE33ContractTamper, checkE33SecretPaths,
+  extractTargetReadPaths, checkE33StateTamper, checkE33SecretPaths,
 } from './lib/path-policy.mjs';
 import { isDagWaveBoundaryStopAllowed, evaluateDagWaveMerge } from './lib/dag-gate.mjs';
 
@@ -248,13 +248,13 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
           reason: `E33 (CONTRACT_TAMPER): Direct invocation of "sp contract close" / closeContract is forbidden while active contract "${contract.id || 'current'}" exists. Contract closure must be executed out-of-band by the human owner outside agent tool calls.`,
         });
       }
-      // E33: active contract anti-tamper runs before read-only/exempt checks;
+      // E33: active state-plane anti-tamper runs before read-only/exempt checks;
       // defer synthetic git-reset refs under read-only contracts so E15 reports accurately.
       const e33FileRefs = isReadOnlyContract(contract)
         ? shell.fileRefs.filter((r) => !r.synthetic)
         : shell.fileRefs;
       if (writeTargets.length > 0 || e33FileRefs.length > 0) {
-        const tamperVerdict = checkE33ContractTamper({
+        const tamperVerdict = checkE33StateTamper({
           writeTargets,
           fileRefs: e33FileRefs,
           repoRoot,
@@ -265,8 +265,20 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
           insideRoot,
           canonicalizePath,
           resolveTargetWorktreeRoot,
+          isAuthorizedSpMcpWrite: isOptionalPathMcpWrite,
         });
         if (tamperVerdict) return tamperVerdict;
+      }
+      const dangerousGitCfg = shell.fileRefs.find(
+        (r) => r.gitDangerousConfig && (hit === baseContractHit || relFor(r.path).inRepo),
+      );
+      if (dangerousGitCfg) {
+        return formatHookVerdict({
+          host,
+          eventName,
+          mode,
+          reason: `E33/E15 (GIT_DANGEROUS_CONFIG): Git config override "${dangerousGitCfg.gitDangerousConfig}" is forbidden while active contract "${contract.id || 'current'}" exists.`,
+        });
       }
       const hasShellWriteRef = shell.fileRefs.some((r) => r.write || r.destructive);
       if (isReadOnlyContract(contract)) {
@@ -281,6 +293,17 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
             reason: `E15: Active contract "${contract.id || 'current'}" is read-only (endpoint=${contract.endpoint}); ${operation} forbidden.`,
           });
         }
+      }
+      const gitInitShadow = shell.fileRefs.find(
+        (r) => r.gitInitShadow && relFor(r.path).inRepo,
+      );
+      if (gitInitShadow) {
+        return formatHookVerdict({
+          host,
+          eventName,
+          mode,
+          reason: `E33 (GIT_INIT_SHADOW): Running "git init" inside contracted repo "${contract.id || 'current'}" is forbidden because nested git repositories shadow contract discovery.`,
+        });
       }
 
       // E09 orchestrator-no-worker-code & single-agent scope enforcement (allowed_paths / denied_paths)
