@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer';
 import fs from 'node:fs';
 import path from 'node:path';
+import { guardCliWritePath } from './verifier/out-path.mjs';
 
 const KNOWLEDGE_DIRS = ['rules', 'skills', 'playbooks', 'principles', 'lenses', 'roles', 'integrations'];
 
@@ -216,6 +217,11 @@ export function runProseAblation({ rootDir = process.cwd(), outPath = null, dryR
       result.dry_run = true;
       result.would_write = absOut;
     } else {
+      const outGuard = guardCliWritePath(absOut, {
+        repoDir: absRoot,
+        toolName: 'sp eval ablate-prose',
+      });
+      if (!outGuard.ok) return outGuard;
       fs.mkdirSync(path.dirname(absOut), { recursive: true });
       fs.writeFileSync(absOut, `${JSON.stringify(result, null, 2)}\n`, 'utf8');
       result.out_path = absOut;
