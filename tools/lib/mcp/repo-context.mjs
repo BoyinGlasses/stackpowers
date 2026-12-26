@@ -4,6 +4,7 @@ import { detectHostCapabilities } from '../trigger-lint.mjs';
 import { findContractRepoRoot, isValidClosedContract } from '../contract-root.mjs';
 import { isReadOnlyContract, resolveAuthority } from '../authority.mjs';
 import { validateVerifierOutPath } from '../verifier-runner.mjs';
+import { guardCliWritePath } from '../verifier/out-path.mjs';
 import { DEFAULT_CLI_PATH, PLUGIN_ROOT, isPlainObject } from './tools.mjs';
 
 export function detectRepoStacks(repoDir) {
@@ -152,6 +153,16 @@ export function runInitRepo({ repoDir = process.cwd(), dryRun = false, cliPath =
     if (dryRun) {
       gitignoreStatus = gitignoreExisted ? 'would-append' : 'would-create';
     } else {
+      const guard = guardCliWritePath(gitignorePath, { repoDir: absRepo, toolName: 'sp init' });
+      if (!guard.ok) {
+        return {
+          ok: false,
+          verdict: 'BLOCKED',
+          exitCode: 2,
+          code: guard.code,
+          error: guard.error,
+        };
+      }
       const prefix = gitignoreRaw.length > 0 && !gitignoreRaw.endsWith('\n') ? '\n' : '';
       fs.writeFileSync(gitignorePath, `${gitignoreRaw}${prefix}.stackpowers/runs/\n`, 'utf8');
       gitignoreStatus = gitignoreExisted ? 'appended' : 'created';
