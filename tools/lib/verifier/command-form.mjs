@@ -57,7 +57,7 @@ const NODE_FORBIDDEN_FLAG_RE = /^(?:-e|--eval|-p|--print|-r|--require|--import|-
 const BUN_FORBIDDEN_FLAG_RE = /^(?:-e|--eval|-p|--print|-r|--preload)(?:=|$)/i;
 const DENO_FORBIDDEN_FLAG_RE = /^(?:-e|--eval|--eval-file|--preload)(?:=|$)/i;
 const NPM_TEST_SCRIPT_RE = /^test(?:[:._-][A-Za-z0-9._-]*)?$/i;
-const BARE_POLYGLOT_RE = /^(?:pytest|vitest|jest)$/;
+const BARE_POLYGLOT_RE = /^(?:pytest|vitest|jest|deno)$/;
 const URI_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]+:/;
 const POLYGLOT_URI_SCHEME_RE = /^(?:(?:data|file|https?|ftp|javascript|node):|[a-zA-Z][a-zA-Z0-9+.-]+:\/\/)/i;
 const SCRIPT_DRIVER_RUNTIMES = { node: 'node', python: 'python', python3: 'python', py: 'python', sh: 'sh', pwsh: 'pwsh' };
