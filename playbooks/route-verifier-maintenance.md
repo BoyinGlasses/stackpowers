@@ -20,7 +20,7 @@ Repair stale drivers, `feature-map.json` mappings, or formal-model traceability 
   original invariant intact ([Prove It Works](../principles/prove-it-works.md), [Test Behavior](../principles/test-behavior.md)).
 3. **Calibrate against positive and negative controls (`E04`, `E19`):** Verify `PASS` on the valid current artifact and `FAIL` on a known-bad variant (via `sp verify run --driver <path> --negative-control <path> --repo <dir> --json` in `tools/lib/verifier-runner.mjs` or
   deterministic `T0` negative fixture).
-4. **Bump `verifier.revision` & bind fresh receipt (`E07`):** Record [evidence-receipt.json](../templates/evidence-receipt.json) via `sp evidence create` + `validate`.
+4. **Bump `verifier.revision` & bind fresh receipt (`E07`):** Record [evidence-receipt.json](../templates/evidence-receipt.json) via `sp verify run` (with `--contract <path>`).
 5. **Independent verification-gap review (`review-work`):** Audit via `review-work` (`skills/review-work/SKILL.md`) with [Verification Gap Lens](../lenses/verification-gap.md)
   and [Scope Integrity Lens](../lenses/scope-integrity.md) to verify zero product edits and zero weakened assertions (`E05`).
 

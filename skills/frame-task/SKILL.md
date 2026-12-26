@@ -33,7 +33,7 @@ Lock immutable `intent`, `goal`, `non_goals[]`, `invariants[]`, `acceptance[]`, 
 ## Revise or close a known task (`E07`, `E16`)
 `sp contract init` only creates. `sp contract revise` and `sp contract close` are human out-of-band commands run on a real
 terminal (blocked in agent hooks). Read stored `id` as-is; a different intent needs a new task.
-For caller-assigned `--id`, keep both `id` and `intent_digest` and pass `--contract` to `verify run` / `evidence create`.
+For caller-assigned `--id`, keep both `id` and `intent_digest` and pass `--contract` to `sp verify run`.
 1. Get owner approval, apply only the approved delta, bump `revision`, keep `intent` and `id` (`sp contract revise --approved-by <owner>`).
 2. Example: adding `--columns name,note,id` bumps `mini-app-csv-export` from `revision: 1` to `2` without mutating old receipts.
 3. On [pickup](../../playbooks/checkpoint-resume.md), `sp evidence check-freshness` exits `1` for `contract_revision` until rerun and [gated](../finish-work/SKILL.md).
