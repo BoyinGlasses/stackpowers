@@ -23,27 +23,26 @@ with real-path runtime replay.
   `Alloy`, `Lean 4`) or replay driver is missing locally, report `BLOCKED` or
   `INCONCLUSIVE`—never simulate formal proof in prose or claim `PASS`.
 
-## Executable Statechart Invariants (`sp verify statechart-check`)
-Run the built-in `T0` checker on JSON statecharts (or `.lean` / `.tla` models):
+## Executable Statechart & Bounded Interleaving (`sp verify statechart-check`)
+Run the zero-dep `T0` checker on single-machine JSON, bounded concurrent actor models, or `.lean`/`.tla` specs:
 ```sh
-sp verify statechart-check --model <path> [--mermaid <path>] [--emit-mermaid <out>] \
-  [--replay-driver <path>] [--require-replay] --json
+sp verify statechart-check --model <path> [--max-states 10000] [--bridge off|auto|tlc|lean] \
+  [--mermaid <path>] [--emit-mermaid <out>] [--replay-driver <path>] [--require-replay] --json
 ```
 What `sp verify statechart-check` (`tools/lib/statechart-check.mjs`) enforces mechanically:
-- **Multi-initial reachability (`initials[]`):** Explores BFS reachability from every
-  declared entry state (plus `initial_context`) and flags unreachable states.
-- **Reachable deadlocks (`REACHABLE_DEADLOCK`):** Flags any reachable non-terminal
-  state with zero outgoing transitions and emits its shortest trace.
-- **Nondeterministic guards (`NONDETERMINISTIC_GUARD`):** Detects multiple unguarded
-  targets, unguarded/guarded overlaps, or duplicate identical guards on `(from, event)`.
-- **Forbidden transitions (`forbidden_transitions[]`):** Fails (`FORBIDDEN_TRANSITION`)
-  if any model edge matches a disallowed `(from, event, to, guard)` rule.
-- **Declarative `traces[]` replay:** Replays event sequences with safe declarative
-  guards (no `eval`), checking `invariants` at every step (`TRACE_INVARIANT_VIOLATION`,
-  `TRACE_TRANSITION_BLOCKED`, `TRACE_NONDETERMINISTIC_STEP`).
-- **Proof-hole & Mermaid preservation (`exit 2`):** Rejects `PRESERVATION_VIOLATION`
-  when a Mermaid `stateDiagram-v2` hides an invariant violation, reachable deadlock,
-  transition edge, or unproved `sorry`/`admit`/`OMITTED`/`AXIOM` hole.
+- **Single-machine soundness:** Multi-initial BFS (`initials[]`), `REACHABLE_DEADLOCK`,
+  `NONDETERMINISTIC_GUARD`, `forbidden_transitions[]`, declarative `traces[]` replay, and
+  Mermaid `PRESERVATION_VIOLATION` (`exit 2`) for hidden faults or `sorry`/`OMITTED` holes.
+- **Bounded actor interleaving BFS (`variables`, `actors[]`, `invariants[]`):** Evaluates
+  safe recursive-descent predicates (no `eval`) at every reachable configuration, enforces
+  variable domains and optional `check_deadlock`, and emits shortest `counterexample_trace[]`
+  on `FAIL` (`exit 1`). Hitting `max_states` returns honest `INCONCLUSIVE` (`exit 2`,
+  `truncated: true`, `E10_BOUNDED_TRUNCATED`).
+- **Optional external prover bridge (`--bridge off|auto|tlc|lean`):** Spawns `tlc` (or
+  `TLA2TOOLS_JAR` + `java`) or `lean` with `shell: false` on `.tla`/`.lean` files or JSON
+  `tla_spec`/`lean_spec` refs. Missing toolchains return `BLOCKED` (`E10_PROVER_UNAVAILABLE`,
+  `exit 2`) for explicit `tlc`/`lean` or raw specs under `auto`; `auto` on JSON models notes
+  `prover_bridge.status: "unavailable"` without failing a passing built-in BFS proof.
 
 ## Workflow Steps
 1. **Justify scope & fix invariants:** Confirm high-risk payoff (`E01`) and pin
@@ -70,15 +69,33 @@ What `sp verify statechart-check` (`tools/lib/statechart-check.mjs`) enforces me
 
 ## `<Good>` vs `<Bad>` Invariant Specs
 
-### `<Good>`: Traceable, Bounded, Falsifiable Statechart Model
+### `<Good>`: Bounded Concurrent Race Model (`variables` + `actors[]` + `invariants[]`)
+```json
+{
+  "variables": { "lock": ["free", "a", "b"], "seq": { "initial": 0, "domain": [0, 1, 2] } },
+  "actors": [
+    { "id": "a", "initial": "idle", "transitions": [
+      { "from": "idle", "to": "cs", "event": "acq", "guard": "lock == \"free\" && seq < 2", "assign": { "lock": "a", "seq": "seq + 1" } },
+      { "from": "cs", "to": "idle", "event": "rel", "guard": "lock == \"a\"", "assign": { "lock": "free" } }
+    ] },
+    { "id": "b", "initial": "idle", "transitions": [
+      { "from": "idle", "to": "cs", "event": "acq", "guard": "lock == \"free\" && seq < 2", "assign": { "lock": "b", "seq": "seq + 1" } },
+      { "from": "cs", "to": "idle", "event": "rel", "guard": "lock == \"b\"", "assign": { "lock": "free" } }
+    ] }
+  ],
+  "invariants": ["!(a == \"cs\" && b == \"cs\")", "seq <= 2"],
+  "max_states": 10000,
+  "tla_spec": "Mutex.tla"
+}
+```
+Splitting `check_free` and `enter_cs` without an atomic guard lets BFS return the 4-step mutex race `counterexample_trace[]`; add `--bridge auto` or `--bridge tlc` to cross-check `Mutex.tla`.
+
+### `<Good>`: Traceable Single-Machine Statechart Model
 ```json
 {
   "initials": ["Pending", "Retry"],
   "initial_context": { "balance": 100, "role": "user" },
-  "states": [
-    { "id": "Pending" }, { "id": "Retry" },
-    { "id": "Charged", "terminal": true }, { "id": "Denied", "terminal": true }
-  ],
+  "states": [{ "id": "Pending" }, { "id": "Retry" }, { "id": "Charged", "terminal": true }, { "id": "Denied", "terminal": true }],
   "transitions": [
     { "from": "Pending", "to": "Charged", "event": "pay", "guard": "balance >= 20", "set": { "balance": 80 }, "code_ref": "src/billing.mjs:44" },
     { "from": "Pending", "to": "Denied", "event": "pay", "guard": "balance < 20", "code_ref": "src/billing.mjs:51" },
