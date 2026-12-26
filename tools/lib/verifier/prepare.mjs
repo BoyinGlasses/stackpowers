@@ -8,6 +8,7 @@ import {
   posixDriverPath,
   resolvePolyglotInvocation,
 } from './command-form.mjs';
+import { persistBlockedReceipt } from './finalize.mjs';
 import {
   inferRepoRoot,
   isWithinDir,
@@ -251,6 +252,32 @@ export function prepareVerifierExecution({
   if (doctorPath) {
     absDoctor = resolvePathAgainst(baseResolveDir, doctorPath);
     if (!absDoctor || !fs.existsSync(absDoctor) || !fs.statSync(absDoctor).isFile()) {
+      const error = `Doctor file not found: ${doctorPath}`;
+      const effectiveRepo =
+        !explicitRepo && resolvedRepo && !hasVerifySpec && absDriver && inferredSource === 'cwd' && !isWithinDir(absDriver, resolvedRepo)
+          ? null
+          : resolvedRepo;
+      const persisted = !dryRun && outPath
+        ? persistBlockedReceipt({
+            outPath,
+            resolvedRepo: effectiveRepo,
+            contract,
+            contractPath,
+            hasVerifySpec,
+            effectiveDriverArg,
+            preArgs,
+            baseExtraArgs,
+            absDriver,
+            runtime: effectiveRuntime,
+            featureIds,
+            actor,
+            scenario,
+            surfaceId: surface?.id || null,
+            phase: 'doctor',
+            code: 'E10_DOCTOR_BLOCKED',
+            error,
+          })
+        : null;
       return {
         earlyReturn: {
           ok: false,
@@ -258,7 +285,8 @@ export function prepareVerifierExecution({
           exitCode: 2,
           phase: 'doctor',
           code: 'E10_DOCTOR_BLOCKED',
-          error: `Doctor file not found: ${doctorPath}`,
+          error,
+          ...(persisted || {}),
         },
       };
     }
@@ -327,6 +355,27 @@ export function prepareVerifierExecution({
         }
       : resolveRuntimeInvocation(absDriver, { runtime: effectiveRuntime, preArgs, extraArgs: baseExtraArgs });
   if (!posInv.ok) {
+    const persisted = !dryRun && outPath
+      ? persistBlockedReceipt({
+          outPath,
+          resolvedRepo,
+          contract,
+          contractPath,
+          hasVerifySpec,
+          effectiveDriverArg,
+          preArgs,
+          baseExtraArgs,
+          absDriver,
+          runtime: posInv.runtime || effectiveRuntime,
+          featureIds,
+          actor,
+          scenario,
+          surfaceId: surface?.id || null,
+          phase: 'runtime-probe',
+          code: 'E10_RUNTIME_UNAVAILABLE',
+          error: posInv.error,
+        })
+      : null;
     return {
       earlyReturn: {
         ok: false,
@@ -337,6 +386,7 @@ export function prepareVerifierExecution({
         runtime: posInv.runtime,
         driver: effectiveDriverArg,
         error: posInv.error,
+        ...(persisted || {}),
       },
     };
   }
