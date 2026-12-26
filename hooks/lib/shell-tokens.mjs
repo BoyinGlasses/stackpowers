@@ -241,7 +241,7 @@ export function parseGitSubArgs(subArgs, valueFlags) {
 }
 
 export const MUTATING_SHELL_EXE_RE =
-  /^(?:rm|del|erase|rmdir|mv|move|cp|copy|tee|touch|mkdir|md|patch|install|truncate|dd|chmod|chown|ln|mklink|set-content|add-content|clear-content|out-file|remove-item|new-item|rename-item|move-item|copy-item|set-itemproperty)$/i;
+  /^(?:rm|del|erase|rmdir|mv|move|cp|copy|tee|tee-object|touch|mkdir|md|patch|install|truncate|dd|chmod|chown|ln|mklink|set-content|add-content|clear-content|out-file|remove-item|new-item|rename-item|move-item|copy-item|set-itemproperty|expand-archive|compress-archive|ri|ac|clc|ni|cpi|mi|rni|sc)$/i;
 
 export const GIT_MUTATING_SUBCOMMANDS = new Set([
   'apply',
