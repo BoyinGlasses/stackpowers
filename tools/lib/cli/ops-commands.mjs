@@ -13,6 +13,7 @@ import {
   DEFAULT_ROOT, emit, emitCommandHelp, requireNonEmptyFlag,
   resolveGraphArgAndLoad, resolveOptionalRepoDir, resolveRepoRelativePath,
 } from './helpers.mjs';
+import { guardCliWritePath } from '../verifier/out-path.mjs';
 
 export async function handleOpsCommand({ cmd, sub, flags, jsonMode, dryRun }) {
     if (cmd === 'integration') {
@@ -367,6 +368,15 @@ export async function handleOpsCommand({ cmd, sub, flags, jsonMode, dryRun }) {
       });
       if (outArg && !dryRun) {
         const absOut = path.resolve(outArg);
+        const outGuard = guardCliWritePath(absOut, {
+          repoDir: repoDir || process.cwd(),
+          contractPath: resolveRepoRelativePath(contractArg, repoDir),
+          toolName: 'sp pr-packet',
+        });
+        if (!outGuard.ok) {
+          emit(outGuard, jsonMode, [`Error: ${outGuard.error}`]);
+          return outGuard.exitCode;
+        }
         fs.mkdirSync(path.dirname(absOut), { recursive: true });
         fs.writeFileSync(absOut, res.markdown, 'utf8');
         res.out_path = absOut;
