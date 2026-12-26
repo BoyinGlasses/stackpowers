@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { probeGitState } from './checkpoint.mjs';
 import { matchesReceiptIntent } from './contract-identity.mjs';
 import { resolveGitWorktreeRoot, unquoteGitPath } from './diff-core.mjs';
+import { verifyExecutionWitness } from './witness.mjs';
 
 export const REQUIRED_RECEIPT_FIELDS = [
   'contract_id',
@@ -598,6 +599,17 @@ export function validateReceipt(receipt, { baseDir = process.cwd() } = {}) {
     }
   }
 
+  if (receipt.execution_witness !== undefined) {
+    const witness = verifyExecutionWitness(receipt);
+    if (!witness.valid) {
+      errors.push({
+        code: 'E31_EXECUTION_WITNESS_MISMATCH',
+        field: 'execution_witness',
+        message: 'Receipt execution_witness is invalid or does not match canonical receipt fields',
+      });
+    }
+  }
+
   const valid = errors.length === 0;
   return {
     valid,
@@ -624,8 +636,9 @@ function verifierMismatches({ receipt, contract, repoDir, verifierPath, verifier
   const declared = isNonEmptyString(driver) ? driver.trim() : null;
   const base = repoDir || process.cwd();
   const explicit = isNonEmptyString(verifierPath) ? path.resolve(base, verifierPath) : null;
-  const scriptCommand = /^(node|python3?|go run|sh|pwsh)\s+((?!-)\S+)(?:\s+(.+))?$/;
-  const invocation = scriptCommand.exec(declared || '');
+  const scriptCommand = /^(node|python3?|py|go run|go|sh|pwsh)\s+((?!-)\S+)(?:\s+(.+))?$/;
+  const isPolyglotGoTest = Boolean(declared && /^go\s+test(?:\s|$)/.test(declared));
+  const invocation = isPolyglotGoTest ? null : scriptCommand.exec(declared || '');
   const nodeTestArgsRaw = /^node\s+--test\s+(.+)$/s.exec(declared || '')?.[1] || null;
   const isSingleNodeTestFile = (arg) => {
     if (!arg || !/^(?!-)[\w./\\:-]+$/.test(arg) || /[\\/]$/.test(arg)) return false;
@@ -655,7 +668,7 @@ function verifierMismatches({ receipt, contract, repoDir, verifierPath, verifier
     }
   }
   const isBarePolyglotCommand =
-    Boolean(declared && /^(?:pytest|vitest|jest)$/.test(declared)) && !fs.existsSync(path.resolve(base, declared));
+    Boolean(declared && /^(?:pytest|vitest|jest|deno)$/.test(declared)) && !fs.existsSync(path.resolve(base, declared));
   const file =
     testFile ||
     invocation?.[2] ||
@@ -664,12 +677,17 @@ function verifierMismatches({ receipt, contract, repoDir, verifierPath, verifier
   // Normalize only a leading ./ (and Windows path separators) on the script; an empty argument list is binding.
   const normScriptToken = (tok) =>
     (process.platform === 'win32' ? String(tok).replace(/\\/g, '/') : String(tok)).replace(/^\.\//, '');
+  const canonicalScriptRuntime = (rt) => {
+    if (rt === 'python' || rt === 'python3' || rt === 'py') return 'python';
+    if (rt === 'go' || rt === 'go run') return 'go';
+    return rt;
+  };
   const observed = scriptCommand.exec(receipt?.command || '');
   const observedTestFile = /^node\s+--test\s+(.+)$/s.exec(receipt?.command || '')?.[1];
   const matchesCommand = invocation
     ? Boolean(
         observed &&
-        invocation[1] === observed[1] &&
+        canonicalScriptRuntime(invocation[1]) === canonicalScriptRuntime(observed[1]) &&
         normScriptToken(invocation[2]) === normScriptToken(observed[2]) &&
         invocation[3] === observed[3],
       )

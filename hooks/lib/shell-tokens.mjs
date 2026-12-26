@@ -112,22 +112,34 @@ export function unescapePosixToken(tok) {
 
 export function resolveCommandName(tok) {
   if (!tok) return '';
-  const norm = WINDOWS_PATH_PREFIX_RE.test(tok) || WINDOWS_EXE_PATH_RE.test(tok) ? tok : unescapePosixToken(tok);
+  const stripped = tok.includes('`') ? tok.replace(/`(.)/g, '$1') : tok;
+  const norm = WINDOWS_PATH_PREFIX_RE.test(stripped) || WINDOWS_EXE_PATH_RE.test(stripped) ? stripped : unescapePosixToken(stripped);
   return path.basename(norm).toLowerCase().replace(/\.(?:exe|cmd|bat)$/, '');
 }
 
 export function normalizeFlagToken(tok) {
-  if (!tok || !tok.includes('\\')) return tok;
-  if (WINDOWS_PATH_PREFIX_RE.test(tok)) return tok;
-  const eq = tok.indexOf('=');
-  if (eq > 0) {
-    const lhs = tok.slice(0, eq);
-    if (/^(?:\\[-+]|[-+])/.test(lhs)) return `${lhs.replace(/\\(.)/g, '$1')}${tok.slice(eq)}`;
-    return tok;
+  if (!tok) return tok;
+  let cur = tok;
+  if (cur.includes('`') && /^(?:`?[-+])/.test(cur)) {
+    cur = cur.replace(/`(.)/g, '$1');
   }
-  if (/^-[CD](?:[A-Za-z]:|\.\.?\\|[^\\]+\\)/.test(tok)) return tok;
-  if (/^(?:\\[-+]|[-+])/.test(tok)) return tok.replace(/\\(.)/g, '$1');
-  return tok;
+  if (!cur.includes('\\')) return cur;
+  if (WINDOWS_PATH_PREFIX_RE.test(cur)) return cur;
+  const eq = cur.indexOf('=');
+  if (eq > 0) {
+    const lhs = cur.slice(0, eq);
+    if (/^(?:\\[-+]|[-+])/.test(lhs)) return `${lhs.replace(/\\(.)/g, '$1')}${cur.slice(eq)}`;
+    return cur;
+  }
+  const colon = cur.indexOf(':');
+  if (colon > 1 && !(colon === 2 && /^[\\/]$/.test(cur[3] || '')) && !/^-[a-zA-Z][A-Za-z]:[\\/]/.test(cur)) {
+    const lhs = cur.slice(0, colon);
+    if (/^(?:\\[-+]|[-+])/.test(lhs)) return `${lhs.replace(/\\(.)/g, '$1')}${cur.slice(colon)}`;
+    return cur;
+  }
+  if (/^-[CD](?:[A-Za-z]:|\.\.?\\|[^\\]+\\)/.test(cur)) return cur;
+  if (/^(?:\\[-+]|[-+])/.test(cur)) return cur.replace(/\\(.)/g, '$1');
+  return cur;
 }
 
 export const GIT_VALUE_GLOBAL_FLAGS = new Set([
@@ -185,6 +197,14 @@ export const GIT_SUB_VALUE_FLAGS = {
   apply: new Set(['--exclude', '--include', '--directory', '--whitespace']),
   checkout: new Set(['-b', '-B', '--orphan', '--conflict', '--pathspec-from-file']),
   restore: new Set(['-s', '--source', '--pathspec-from-file']),
+  rm: new Set(['--pathspec-from-file']),
+  add: new Set(['--pathspec-from-file']),
+  reset: new Set(['--pathspec-from-file']),
+  init: new Set(['-b', '--initial-branch', '--template', '--separate-git-dir', '--object-format', '--ref-format']),
+  clone: new Set(['-b', '--branch', '-o', '--origin', '--depth', '--reference', '--reference-if-able',
+    '--separate-git-dir', '--template', '--config', '-c', '--jobs', '-j', '--filter', '--upload-pack', '-u']),
+  pull: new Set(['-s', '--strategy', '-X', '--strategy-option', '-o', '--server-option', '--depth',
+    '--shallow-since', '--shallow-exclude', '--upload-pack', '--cleanup']),
   log: new Set(['--output']),
   diff: new Set(['--output']),
   show: new Set(['--output']),
@@ -235,7 +255,7 @@ export function parseGitSubArgs(subArgs, valueFlags) {
 }
 
 export const MUTATING_SHELL_EXE_RE =
-  /^(?:rm|del|erase|rmdir|mv|move|cp|copy|tee|touch|mkdir|md|patch|install|truncate|dd|chmod|chown|ln|mklink|set-content|add-content|clear-content|out-file|remove-item|new-item|rename-item|move-item|copy-item|set-itemproperty)$/i;
+  /^(?:rm|del|erase|rmdir|mv|move|cp|copy|tee|tee-object|touch|mkdir|md|patch|install|truncate|dd|chmod|chown|ln|mklink|set-content|add-content|clear-content|out-file|remove-item|new-item|rename-item|move-item|copy-item|set-itemproperty|expand-archive|compress-archive|ri|ac|clc|ni|cpi|mi|rni|sc)$/i;
 
 export const GIT_MUTATING_SUBCOMMANDS = new Set([
   'apply',
@@ -252,6 +272,12 @@ export const GIT_MUTATING_SUBCOMMANDS = new Set([
   'rm',
   'mv',
   'pull',
+  'init',
+  'clone',
+  'notes',
+  'fast-import',
+  'checkout-index',
+  'worktree',
 ]);
 
 export const PKG_MANAGER_MUTATING_SUBCOMMANDS = new Map([
@@ -600,6 +626,24 @@ export function extractWrappedShellCommand(exe, rest) {
   return null;
 }
 
+function isPowerShellBacktickEscape(cmdText, i, j) {
+  if (j >= cmdText.length) return true;
+  const body = cmdText.slice(i + 1, j);
+  if (body.length === 0) return true;
+  const prev = i > 0 ? cmdText[i - 1] : '';
+  const after = j + 1 < cmdText.length ? cmdText[j + 1] : '';
+  if (!/\s/.test(body)) {
+    if (body.length === 1 || body.startsWith('.')) return true;
+    if (/[A-Za-z0-9._/\\-]/.test(prev) || /[A-Za-z0-9._/\\-]/.test(after)) return true;
+    return false;
+  }
+  const beforeClose = cmdText[j - 1];
+  if (/[A-Za-z0-9.]/.test(after) && (/\s/.test(beforeClose) || /[\\/.=-]/.test(beforeClose))) {
+    return true;
+  }
+  return false;
+}
+
 // $(...), backticks and <(...)/>(...) run their contents even inside double
 // quotes. Lift them out as nested commands and leave a placeholder word.
 export function extractCommandSubstitutions(cmdText) {
@@ -656,6 +700,11 @@ export function extractCommandSubstitutions(cmdText) {
     if (ch === '`') {
       let j = i + 1;
       while (j < cmdText.length && cmdText[j] !== '`') j += cmdText[j] === '\\' ? 2 : 1;
+      if (isPowerShellBacktickEscape(cmdText, i, j)) {
+        text += ch;
+        if (i + 1 < cmdText.length) text += cmdText[++i];
+        continue;
+      }
       inner.push(cmdText.slice(i + 1, j));
       text += '_';
       i = j;

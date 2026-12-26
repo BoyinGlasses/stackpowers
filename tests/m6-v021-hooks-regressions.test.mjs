@@ -7,6 +7,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { evaluateGateHook, findLatestReceiptPath } from '../hooks/gate-hook.mjs';
 import { createReceipt } from '../tools/lib/evidence.mjs';
+import { computeExecutionWitness } from '../tools/lib/witness.mjs';
 import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -91,6 +92,7 @@ function writeReceiptFile(baseDir, relPath, contract, { headSha = null, verdict 
     verdict,
     actor: 'verifier-ind',
   });
+  receipt.execution_witness = computeExecutionWitness(receipt);
   const abs = path.join(baseDir, relPath);
   fs.mkdirSync(path.dirname(abs), { recursive: true });
   fs.writeFileSync(abs, JSON.stringify(receipt, null, 2), 'utf8');

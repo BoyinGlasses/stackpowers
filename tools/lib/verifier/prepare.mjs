@@ -5,11 +5,14 @@ import { resolveRuntimeInvocation } from '../fault-probe.mjs';
 import {
   commandFormDriver,
   featureDriver,
+  parseSafeCommandForm,
   posixDriverPath,
+  resolveContractDriverOptions,
   resolvePolyglotInvocation,
 } from './command-form.mjs';
 import { persistBlockedReceipt } from './finalize.mjs';
 import {
+  canonicalizeTargetPath,
   inferRepoRoot,
   isWithinDir,
   normalizePathKey,
@@ -19,6 +22,67 @@ import {
 } from './out-path.mjs';
 
 const SCRUB_ENV_KEY_RE = /^(?:AWS_|GITHUB_TOKEN$|GH_TOKEN$|OPENAI_API_KEY$|ANTHROPIC_API_KEY$|GEMINI_API_KEY$|GOOGLE_API_KEY$|DATABASE_URL$|NPM_TOKEN$|NODE_AUTH_TOKEN$|.*_SECRET$|.*_API_KEY$|.*_TOKEN$|.*_PASSWORD$|.*_PASSWD$|.*_PRIVATE_KEY$)/i;
+
+function contractDeclaresVerification(contract) {
+  const v = contract && typeof contract === 'object' && contract.active !== false ? contract.verification : null;
+  return Boolean(v && typeof v === 'object' && ((typeof v.driver === 'string' && v.driver.trim()) || (Array.isArray(v.surfaces) && v.surfaces.length > 0)));
+}
+
+function canonicalRuntimeName(rt) {
+  const n = String(rt || '').trim().toLowerCase();
+  if (!n) return null;
+  if (/^(?:python|python3|py)$/.test(n)) return 'python';
+  if (n === 'go run' || n === 'go') return 'go';
+  if (n === 'node' || n === 'nodejs') return 'node';
+  return /^(?:pwsh|powershell|powershell\.exe)$/.test(n) ? 'pwsh' : n;
+}
+
+function impliedRuntimeForDriver(driverRaw, explicitRuntime = null) {
+  if (explicitRuntime) return canonicalRuntimeName(explicitRuntime);
+  const trimmed = String(driverRaw || '').trim();
+  if (!trimmed) return null;
+  const opts = resolveContractDriverOptions(trimmed);
+  if (opts.runtime) return canonicalRuntimeName(opts.runtime);
+  if (opts.verifySpec?.command) {
+    const parsed = parseSafeCommandForm([opts.verifySpec.command, ...(opts.verifySpec.args || [])]);
+    return canonicalRuntimeName(parsed?.runtime || path.basename(opts.verifySpec.command));
+  }
+  const ext = path.extname(opts.driverPath || trimmed).toLowerCase();
+  return { '.mjs': 'node', '.js': 'node', '.cjs': 'node', '.py': 'python', '.go': 'go', '.sh': 'sh', '.ps1': 'pwsh' }[ext] || null;
+}
+
+function checkRuntimeOverrideConflict({ contract, surface, explicitRuntime }) {
+  if (!explicitRuntime || !contractDeclaresVerification(contract)) return null;
+  const want = canonicalRuntimeName(explicitRuntime);
+  if (surface) {
+    const implied = impliedRuntimeForDriver(surface.driver, surface.runtime || null);
+    return implied && want !== implied ? implied : null;
+  }
+  const v = contract.verification;
+  if (typeof v.driver === 'string' && v.driver.trim()) {
+    const implied = impliedRuntimeForDriver(v.driver);
+    return implied && want !== implied ? implied : null;
+  }
+  const impliedList = (Array.isArray(v.surfaces) ? v.surfaces : []).map((s) => impliedRuntimeForDriver(s?.driver, s?.runtime || null)).filter(Boolean);
+  return impliedList.length > 0 && !impliedList.includes(want) ? impliedList[0] : null;
+}
+
+function isDeclaredDoctorPath({ contract, surface, absDoctor, baseResolveDir, resolvedRepo }) {
+  if (!contractDeclaresVerification(contract)) return true;
+  if (!absDoctor) return false;
+  const pick = (val) => (typeof val === 'string' && val.trim() ? [val.trim()] : []);
+  const rawList = surface
+    ? (pick(surface.doctor).length ? pick(surface.doctor) : pick(contract?.verification?.doctor))
+    : [...pick(contract?.verification?.doctor), ...(Array.isArray(contract?.verification?.surfaces) ? contract.verification.surfaces.flatMap((s) => pick(s?.doctor)) : [])];
+  if (!rawList.length) return false;
+  const canon = (p) => (process.platform === 'win32' ? canonicalizeTargetPath(p).toLowerCase() : canonicalizeTargetPath(p));
+  const targetKey = canon(absDoctor);
+  const bases = [baseResolveDir, resolvedRepo].filter(Boolean);
+  return rawList.some((raw) => bases.some((base) => {
+    const resolved = resolvePathAgainst(base, raw);
+    return Boolean(resolved && canon(resolved) === targetKey);
+  }));
+}
 
 export function buildScrubbedEnv(extraEnv = {}) {
   const clean = {};
@@ -91,6 +155,18 @@ export function prepareVerifierExecution({
   const baseResolveDir =
     explicitRepo ||
     (inferredSource === 'contract' && inferredRepo ? inferredRepo : process.cwd());
+  const explicitRuntime = typeof runtime === 'string' && runtime.trim() ? runtime.trim() : null;
+  const conflictImplied = checkRuntimeOverrideConflict({ contract, surface, explicitRuntime });
+  if (conflictImplied) {
+    const drv = (typeof driverPath === 'string' && driverPath.trim() ? driverPath.trim() : null) || surface?.driver || contract?.verification?.driver || null;
+    return {
+      earlyReturn: {
+        ok: false, verdict: 'BLOCKED', exitCode: 2, phase: 'preflight',
+        code: 'E33_RUNTIME_OVERRIDE_FORBIDDEN', runtime: explicitRuntime, driver: drv, receipt_path: null,
+        error: `E33_RUNTIME_OVERRIDE_FORBIDDEN: Explicit --runtime "${explicitRuntime}" conflicts with declared verification driver runtime "${conflictImplied}".`,
+      },
+    };
+  }
   let preArgs = Array.isArray(inputPreArgs) ? inputPreArgs.map(String) : [];
   const driverCandidateFile = typeof driverPath === 'string' && driverPath.trim() ? resolvePathAgainst(baseResolveDir, driverPath) : null;
   const driverIsExistingFile = Boolean(driverCandidateFile && fs.existsSync(driverCandidateFile) && fs.statSync(driverCandidateFile).isFile());
@@ -249,9 +325,20 @@ export function prepareVerifierExecution({
   }
 
   let absDoctor = null;
+  let doctorUndeclared = false;
   if (doctorPath) {
     absDoctor = resolvePathAgainst(baseResolveDir, doctorPath);
+    doctorUndeclared = !isDeclaredDoctorPath({ contract, surface, absDoctor, baseResolveDir, resolvedRepo });
     if (!absDoctor || !fs.existsSync(absDoctor) || !fs.statSync(absDoctor).isFile()) {
+      if (doctorUndeclared) {
+        return {
+          earlyReturn: {
+            ok: false, verdict: 'BLOCKED', exitCode: 2, phase: 'doctor',
+            code: 'E33_UNDECLARED_DOCTOR', driver: effectiveDriverArg, doctor: doctorPath, receipt_path: null,
+            error: `E33_UNDECLARED_DOCTOR: Undeclared --doctor "${doctorPath}" cannot produce a BLOCKED receipt for active contract "${contract?.id || 'current'}".`,
+          },
+        };
+      }
       const error = `Doctor file not found: ${doctorPath}`;
       const effectiveRepo =
         !explicitRepo && resolvedRepo && !hasVerifySpec && absDriver && inferredSource === 'cwd' && !isWithinDir(absDriver, resolvedRepo)
@@ -426,6 +513,7 @@ export function prepareVerifierExecution({
       absDriver,
       absNeg,
       absDoctor,
+      doctorUndeclared,
       absCleanup,
       posInv,
       execCwd,

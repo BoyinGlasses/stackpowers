@@ -62,15 +62,27 @@ export function buildPrPacket({
         diffText: typeof diffText === 'string' ? diffText : undefined,
         baseDir: baseDir || absRepo,
       })
-    : evaluateGate({
-        contract,
-        receipt: receipts[0],
-        repoDir: absRepo,
-        headSha: prHead || undefined,
-        diffBase: diffBase || undefined,
-        diffText: typeof diffText === 'string' ? diffText : undefined,
-        baseDir: baseDir || absRepo,
-      });
+    : receipts.length === 0
+      ? {
+          verdict: 'FAIL',
+          exitCode: 1,
+          action_required: 'run-verification',
+          violations: [
+            {
+              code: 'E07_MISSING_RECEIPT',
+              message: `No verification receipt found in "${receiptInput}"`,
+            },
+          ],
+        }
+      : evaluateGate({
+          contract,
+          receipt: receipts[0],
+          repoDir: absRepo,
+          headSha: prHead || undefined,
+          diffBase: diffBase || undefined,
+          diffText: typeof diffText === 'string' ? diffText : undefined,
+          baseDir: baseDir || absRepo,
+        });
 
   const changedFiles = Array.isArray(scope.changed_files)
     ? scope.changed_files

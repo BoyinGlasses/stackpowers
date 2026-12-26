@@ -135,7 +135,8 @@ test('E07: legacy command binds a file-only driver across every acceptance path'
   writeJson(contractPath, declared('verify.mjs'));
   const suite = runCmd(process.execPath, ['--test', 'verify.mjs', 'twin.mjs'], { cwd: repo });
   assert.equal(suite.status, 0, suite.stderr || suite.stdout);
-  writeJson(proofPath, { ...legacy, command: 'node --test verify.mjs twin.mjs' });
+  const { execution_witness: _unusedWitness, ...legacyWithoutWitness } = legacy;
+  writeJson(proofPath, { ...legacyWithoutWitness, command: 'node --test verify.mjs twin.mjs' });
   assert.equal(cli('evidence', 'validate', '--base-dir', repo).valid, true, 'old receipts remain readable');
   assert.equal(cli('gate', 'evaluate').verdict, 'FAIL', 'ambiguous selection is not one file');
 });

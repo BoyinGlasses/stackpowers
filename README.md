@@ -46,7 +46,7 @@ agy plugin validate /path/to/stackpowers
 
 ### Codex CLI
 
-Manifests live at `.codex-plugin/plugin.json` and `.agents/plugins/marketplace.json`. The plugin manifest sets `"skills": "./skills/"` and `"hooks": "./hooks/codex-hooks.json"` so Codex loads Stackpowers skills directly without executing Claude's `hooks/hooks.json`. After refreshing a manual local install, review both hooks in **Settings > Hooks**. See `adapters/codex/README.md` for verification and limitations.
+Manifests live at `.codex-plugin/plugin.json` and `.agents/plugins/marketplace.json`. The plugin manifest sets `"skills": "./skills/"` and `"hooks": "./hooks/codex-hooks.json"` so Codex loads Stackpowers skills directly without executing Claude's `hooks/hooks.json`. After refreshing a manual local install, review all three hooks (`SessionStart`, `PreToolUse`, `Stop`) in **Settings > Hooks**. See `adapters/codex/README.md` for verification and limitations.
 
 ### OpenCode
 
@@ -110,7 +110,7 @@ Five rules stay active across skills and CLI gates:
 
 ### Core skills (9)
 
-Stackpowers pairs 9 progressive-disclosure skills with 28 playbooks (`playbooks/`), 20 engineering principles plus `policies.md` (`principles/`), 9 review lenses (`lenses/`), and 7 logical roles (`roles/`), indexed across 173 entries in the full `registry/capabilities.json`. Every `SKILL.md` keeps YAML frontmatter limited to `name` and `description` for cross-host compatibility.
+Stackpowers pairs 9 progressive-disclosure skills with 28 playbooks (`playbooks/`), 20 engineering principles plus `policies.md` (`principles/`), 9 review lenses (`lenses/`), and 7 logical roles (`roles/`), indexed across 174 entries in the full `registry/capabilities.json`. Every `SKILL.md` keeps YAML frontmatter limited to `name` and `description` for cross-host compatibility.
 
 | Skill | Responsibility |
 |---|---|
@@ -130,7 +130,7 @@ Stackpowers pairs 9 progressive-disclosure skills with 28 playbooks (`playbooks/
 
 | Group | Commands | What it checks or produces |
 |---|---|---|
-| Onboarding, validation, routing, contracts, and MCP | `init`, `doctor`, `mcp`, `validate`, `route-preflight`, `contract` | External-repo `.stackpowers/` setup and stack detection, unified Node/git/CLI/host/hook health check, optional thin stdio MCP server exposing 6 `T0` tools, unified and 5-host manifests, 2-key `SKILL.md` frontmatter, bundle link validation, Windows-safe `node` hooks, trigger overlap, English/Vietnamese intent and explicit task permissions. |
+| Onboarding, validation, routing, contracts, and MCP | `init`, `doctor`, `mcp`, `validate`, `route-preflight`, `contract` | External-repo `.stackpowers/` setup and stack detection, unified Node/git/CLI/host/hook health check, optional thin stdio MCP server exposing 9 `T0` tools, unified and 5-host manifests, 2-key `SKILL.md` frontmatter, bundle link validation, Windows-safe `node` hooks, trigger overlap, English/Vietnamese intent and explicit task permissions. |
 | Verification, gates, and perf | `verify`, `evidence`, `gate`, `scope`, `perf` | Polyglot 5-phase drivers (`--runtime`, `--doctor`, `--cleanup`), route-aware `fault-probe`, `check-drift`, `statechart-check`, 14-field receipts, `<1,500 LOC` `diff-core` scope/gate checks, 7-gate `sp perf vet`. |
 | Context, budget, and gardening | `checkpoint`, `context`, `budget`, `garden` | 10-field checkpoints, bounded worker briefs, `context recall --git` (`[record]`/`[inference]`/`[unrecorded]`), `T0`–`T4` budget routing, read-only `sp garden audit` contagion & fault-cluster queues. |
 | Orchestration, shipping, and worker control | `task`, `graph`, `integration`, `ketchup`, `swarm` | Acyclic 10-state DAGs, Andon `sp graph hold`, `decisions.tsv` side-effect liveness, `<100-word` `sp ketchup` One-Way Door briefs, live `gh` PR probing (`--pr`) + Smart Rebase (`--smart-rebase`), and [cross-harness workers](playbooks/cross-harness-swarm.md). |
@@ -144,7 +144,7 @@ The table below describes **historical host coverage**, not a live run of the cu
 |---|---|---|---|---|
 | Claude Code (`claude`) | `manifest-and-hook-validated` (`2.1.325`) | `.claude-plugin/{plugin,marketplace}.json`, `hooks/hooks.json`, `hooks/session-start.mjs` | `claude plugin validate --profile directory --strict --json .` exits `0` (`0` errors, `0` warnings) and `hooks/session-start.mjs` emits `hookSpecificOutput`-only payload. Live LLM session in `evals/transcripts/claude-session.json` recorded `verdict: "BLOCKED"` due to `401 authentication_failed` (`BLOCKED != PASS`), awaiting an authenticated isolated rerun. | `adapters/claude/README.md` |
 | Antigravity (`agy`) | `manifest-and-hook-validated` (`1.5.24`, `unverified-live`) | `plugin.json`, `hooks.json`, `rules/stackpowers.md`, `hooks/session-start.mjs` | `agy plugin validate --json .` exits `0` (`0` errors). Co-hosted Claude `hooks/hooks.json` produces 1 warning at repo root under `--strict`; the `hosts/agy` release bundle excludes it and passes `--strict` with `0` warnings. Prior `481c5a6` transcript was purged pending a fresh isolated live session. | `adapters/agy/README.md` |
-| Codex CLI (`codex`) | `manifest-and-hook-validated` (`0.172.0`, `unverified-live`) | `.codex-plugin/plugin.json`, `.agents/plugins/marketplace.json` | `"hooks": "./hooks/codex-hooks.json"` selects local PreToolUse/Stop gates (fixture-tested). Prior `481c5a6` transcript was purged pending a fresh isolated live session. `multi_agent` is deprecated and `codex plugin list` timed out locally (`>60s`). | `adapters/codex/README.md` |
+| Codex CLI (`codex`) | `manifest-and-hook-validated` (`0.172.0`, `unverified-live`) | `.codex-plugin/plugin.json`, `.agents/plugins/marketplace.json` | `"hooks": "./hooks/codex-hooks.json"` selects local SessionStart/PreToolUse/Stop hooks (fixture-tested). Prior `481c5a6` transcript was purged pending a fresh isolated live session. `multi_agent` is deprecated and `codex plugin list` timed out locally (`>60s`). | `adapters/codex/README.md` |
 | OpenCode (`opencode`) | `unverified-live` | `package.json`, `index.js`, `.opencode/plugins/stackpowers.js` | Dual V1/V2 ESM exports pass local Node unit tests; CLI binary presence is probed dynamically via `sp doctor`; semantic routing returns exit `2` (`BLOCKED`) until live OpenCode transcripts exist. | `adapters/opencode/README.md` |
 | Cursor (`cursor`) | `unverified-live` (`static-packaged`; live CLI `unsupported`) | `.cursor-plugin/plugin.json`, `.cursor/rules/stackpowers.mdc` | `hosts/cursor` stages static plugin & `.mdc` rule; `route-preflight` reports `unsupported` and `budget route` exits `2` (`BLOCKED`) until live Cursor transcripts exist. | `adapters/cursor/README.md` |
 

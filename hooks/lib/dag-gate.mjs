@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { loadTaskGraphSafe } from '../../tools/lib/contract-root.mjs';
+import { verifyExecutionWitness } from '../../tools/lib/witness.mjs';
 import { isCommitAncestor, resolveGitBlobSha, resolveGitCommitSha, resolveReceiptBaseDir } from './worktree-ctx.mjs';
 
 export const DAG_MERGEABLE_STATES = new Set(['ACCEPTED', 'MERGE_READY', 'MERGED']);
@@ -121,6 +122,9 @@ export async function isDagWaveBoundaryStopAllowed(repoRoot, contract) {
     }
     const val = validateReceipt(ctx.receipt, { baseDir: ctx.receiptBaseDir });
     if (!val.valid) {
+      return false;
+    }
+    if (!verifyExecutionWitness(ctx.receipt).valid) {
       return false;
     }
     const receiptSha = typeof ctx.receipt?.artifact?.identity === 'string' ? ctx.receipt.artifact.identity.trim() : '';
@@ -334,6 +338,15 @@ export function evaluateDagWaveMerge({ act, repoRoot, controlRoot = repoRoot, co
         handled: true,
         ok: false,
         reason: `Gate evaluation ${gateRes.verdict} (${codes}) on DAG task "${eligible.node.id}" (${ref} @ ${targetSha.slice(0, 12)}).`,
+      };
+    }
+    const witness = verifyExecutionWitness(eligible.ctx.receipt);
+    if (!witness.valid) {
+      const code = witness.present ? 'E31_EXECUTION_WITNESS_MISMATCH' : 'E31_MISSING_EXECUTION_WITNESS';
+      return {
+        handled: true,
+        ok: false,
+        reason: `${code}: DAG task "${eligible.node.id}" (${ref} @ ${targetSha.slice(0, 12)}) receipt is ${witness.present ? 'tampered or invalid' : 'missing execution_witness'}. Re-run verification via "sp verify run".`,
       };
     }
   }

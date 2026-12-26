@@ -40,7 +40,7 @@ support safe polyglot test commands directly—write a custom script only when n
 |---|---|---|
 | Polyglot command-form (JS/TS) | `node --test`, `npm/pnpm/yarn/bun/deno test`, `vitest`, `jest`, `playwright test` | Repo already has real-path tests covering contract acceptance |
 | Polyglot command-form (Other) | `pytest`, `uv run pytest`, `python -m pytest`, `cargo test`, `go test` | Existing suite runs cleanly via standard language test runner |
-| Dedicated `T0` script driver | `node`, `python`, `go run`, `sh` (`.sh`), `pwsh` (`.ps1`) + `feature-map.json` | Need custom seed/teardown, CLI/DB byte checks, or negative controls |
+| Dedicated `T0` script driver | `node`, `python`, `go run`, `--driver <script> --runtime pwsh\|sh` + `feature-map.json` | Need custom seed/teardown, CLI/DB byte checks, or negative controls |
 | **Forbidden (`E15`)** | Raw shells (`bash -c`, `cmd`), eval flags (`-e`, `--import`), metachars, URIs | Rejected with `E15_SHELL_VERIFIER_FORBIDDEN`—never wrap via shell |
 
 Reuse existing repo levers and [feature-map.json](../templates/feature-map.json)

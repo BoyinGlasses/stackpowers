@@ -761,9 +761,81 @@ export function evaluateGate({
   };
 }
 
-// Load a claim-indexed receipt set from a directory (or its surfaces/ child) or
-// a comma-separated list of receipt files. Paths are sorted so input order never
-// changes the result.
+function isRegularNonSymlinkDir(dirPath) {
+  const st = fs.lstatSync(dirPath, { throwIfNoEntry: false });
+  return Boolean(st && st.isDirectory() && !st.isSymbolicLink());
+}
+
+function listRegularReceiptFiles(dirPath, matcher) {
+  if (!isRegularNonSymlinkDir(dirPath)) return [];
+  const files = [];
+  for (const name of fs.readdirSync(dirPath).sort()) {
+    if (!matcher(name)) continue;
+    const full = path.join(dirPath, name);
+    const st = fs.lstatSync(full, { throwIfNoEntry: false });
+    if (st && st.isFile() && !st.isSymbolicLink()) {
+      files.push({ path: full, mtimeMs: st.mtimeMs });
+    }
+  }
+  return files;
+}
+
+function findLatestRunReceiptFiles(runsDir, { surfacesOnly = false } = {}) {
+  if (!isRegularNonSymlinkDir(runsDir)) return [];
+  let best = null;
+  for (const name of fs.readdirSync(runsDir).sort()) {
+    if (name === '.stackpowers') continue;
+    const subDir = path.join(runsDir, name);
+    if (!isRegularNonSymlinkDir(subDir)) continue;
+    let entries = listRegularReceiptFiles(path.join(subDir, 'surfaces'), (f) => f.endsWith('.receipt.json'));
+    if (!entries.length && !surfacesOnly) {
+      entries = listRegularReceiptFiles(subDir, (f) => f.includes('receipt') && f.endsWith('.json'));
+    }
+    if (!entries.length) continue;
+    const newestMtime = Math.max(...entries.map((e) => e.mtimeMs));
+    if (!best || newestMtime > best.newestMtime || (newestMtime === best.newestMtime && name.localeCompare(best.name) > 0)) {
+      best = { name, newestMtime, files: entries.map((e) => e.path) };
+    }
+  }
+  return best ? best.files : [];
+}
+
+function discoverReceiptFilesInDir(dirPath, allowStackpowersRecurse = true) {
+  if (!isRegularNonSymlinkDir(dirPath)) return [];
+  // 1. <dir>/surfaces/*.receipt.json
+  const fromSurfaces = listRegularReceiptFiles(path.join(dirPath, 'surfaces'), (f) => f.endsWith('.receipt.json'));
+  if (fromSurfaces.length) return fromSurfaces.map((e) => e.path);
+  // 2. <dir>/*.receipt.json (explicit named surface receipts)
+  const fromNamedDirect = listRegularReceiptFiles(dirPath, (f) => f.endsWith('.receipt.json'));
+  if (fromNamedDirect.length) return fromNamedDirect.map((e) => e.path);
+  // 3. <dir>/runs/<latest-run>/surfaces/*.receipt.json wins over a bare <dir>/receipt.json
+  //    so a stale single-driver receipt.json cannot shadow fresh multi-surface runs.
+  const runsDir = path.join(dirPath, 'runs');
+  const fromRunSurfaces = findLatestRunReceiptFiles(runsDir, { surfacesOnly: true });
+  if (fromRunSurfaces.length) return fromRunSurfaces;
+  // 4. <dir>/receipt.json or fallback <dir>/runs/<latest-run>/*receipt*.json
+  const fromBare = listRegularReceiptFiles(dirPath, (f) => f === 'receipt.json');
+  if (fromBare.length) return fromBare.map((e) => e.path);
+  const fromRuns = findLatestRunReceiptFiles(runsDir);
+  if (fromRuns.length) return fromRuns;
+  // 5. <dir>/.stackpowers (recursing with steps 1-4 if present)
+  if (allowStackpowersRecurse) {
+    const spDir = path.join(dirPath, '.stackpowers');
+    if (isRegularNonSymlinkDir(spDir)) {
+      const fromSp = discoverReceiptFilesInDir(spDir, false);
+      if (fromSp.length) return fromSp;
+    }
+  }
+  // When caller passes a runs/ directory directly (e.g. --receipts .stackpowers/runs)
+  if (path.basename(dirPath) === 'runs') {
+    return findLatestRunReceiptFiles(dirPath);
+  }
+  return [];
+}
+
+// Load a claim-indexed receipt set from a directory (recursing across surfaces/,
+// direct receipts, latest runs/<run>/, or .stackpowers/) or a comma-separated
+// list of receipt files. Paths are sorted so input order never changes the result.
 export function loadReceiptSet(spec, cwd = process.cwd()) {
   const raw = String(spec ?? '').trim();
   if (!raw) throw new Error('--receipts requires a directory or comma-separated receipt paths');
@@ -771,12 +843,7 @@ export function loadReceiptSet(spec, cwd = process.cwd()) {
   let files;
   const firstStat = fs.lstatSync(first, { throwIfNoEntry: false });
   if (!raw.includes(',') && firstStat?.isDirectory() && !firstStat.isSymbolicLink()) {
-    const nested = path.join(first, 'surfaces');
-    const nestedStat = fs.lstatSync(nested, { throwIfNoEntry: false });
-    const dir = nestedStat?.isDirectory() && !nestedStat.isSymbolicLink() ? nested : first;
-    files = fs.readdirSync(dir)
-      .filter((f) => f.endsWith('.receipt.json'))
-      .map((f) => path.join(dir, f));
+    files = discoverReceiptFilesInDir(first, true);
   } else {
     files = raw.split(',').map((p) => p.trim()).filter(Boolean).map((p) => path.resolve(cwd, p));
   }
@@ -838,7 +905,13 @@ export function evaluateGateReceipts({ contract, receipts = [], baseDir = null, 
   }
   const results = [...declared.keys()].sort().map((id) => {
     const entries = groups.get(id) || [];
-    if (!entries.length) return { surface_id: id, verdict: 'UNCOVERED', violations: [] };
+    if (!entries.length) {
+      return {
+        surface_id: id,
+        verdict: 'UNCOVERED',
+        violations: [{ code: 'E06_UNCOVERED_SURFACE', surface_id: id, message: `Declared surface "${id}" has no receipt` }],
+      };
+    }
     if (entries.length > 1) {
       return { surface_id: id, verdict: 'CONFLICT', receipts: entries.map((e) => e.path).sort(),
         violations: [{ code: 'E06_SURFACE_CONFLICT', message: `Surface ${id} has ${entries.length} receipts; keep one` }] };

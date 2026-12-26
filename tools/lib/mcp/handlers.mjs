@@ -31,6 +31,25 @@ import {
   runInitRepo,
 } from './repo-context.mjs';
 
+function confineInRepo(rawPath, repoDir, toolName, label) {
+  const resolved = resolveInRepo(repoDir, rawPath);
+  if (!isPathInsideDir(resolved, repoDir)) {
+    return {
+      error: {
+        payload: {
+          ok: false,
+          verdict: 'BLOCKED',
+          code: 'E15',
+          tool: toolName,
+          error: `E15: ${label} must remain inside repository directory (${repoDir}): ${rawPath}`,
+        },
+        isError: true,
+      },
+    };
+  }
+  return { path: resolved };
+}
+
 // Same attempt-log rules as `sp gate evaluate --history`.
 function historyError(history) {
   if (!Array.isArray(history)) return 'history_path requires a JSON array of attempts';
@@ -107,7 +126,12 @@ export const TOOL_HANDLERS = {
     let contract = null;
     const defaultContract = defaultContractPath(repo.repoDir);
     if (args.contract_path || fs.existsSync(defaultContract)) {
-      const contractFile = args.contract_path ? resolveInRepo(repo.repoDir, args.contract_path) : defaultContract;
+      let contractFile = defaultContract;
+      if (args.contract_path) {
+        const checked = confineInRepo(args.contract_path, repo.repoDir, 'sp_verify_run', 'contract_path');
+        if (checked.error) return checked.error;
+        contractFile = checked.path;
+      }
       const loaded = loadJsonStrict(contractFile, 'Contract file');
       if (!loaded.ok) return { payload: loaded, isError: true };
       contract = loaded.data;
@@ -165,25 +189,20 @@ export const TOOL_HANDLERS = {
   async sp_scope_review(args, ctx) {
     const repo = resolveRepoDir(args, ctx);
     if (!repo.ok) return { payload: repo, isError: true };
-    const loaded = loadJsonStrict(args.contract_path ? resolveInRepo(repo.repoDir, args.contract_path) : defaultContractPath(repo.repoDir), 'Contract file');
+    let contractFile = defaultContractPath(repo.repoDir);
+    if (args.contract_path) {
+      const checked = confineInRepo(args.contract_path, repo.repoDir, 'sp_scope_review', 'contract_path');
+      if (checked.error) return checked.error;
+      contractFile = checked.path;
+    }
+    const loaded = loadJsonStrict(contractFile, 'Contract file');
     if (!loaded.ok) return { payload: loaded, isError: true };
     return { payload: reviewScope({ contract: loaded.data, repoDir: repo.repoDir, base: args.diff_base || null }), isError: false };
   },
   async sp_gate_evaluate(args, ctx) {
     const repo = resolveRepoDir(args, ctx);
     if (!repo.ok) return { payload: repo, isError: true };
-    const confine = (rawPath, label) => {
-      const resolved = resolveInRepo(repo.repoDir, rawPath);
-      if (!isPathInsideDir(resolved, repo.repoDir)) {
-        return {
-          error: {
-            payload: { ok: false, verdict: 'BLOCKED', code: 'E15', tool: 'sp_gate_evaluate', error: `E15: ${label} must remain inside repository directory (${repo.repoDir}): ${rawPath}` },
-            isError: true,
-          },
-        };
-      }
-      return { path: resolved };
-    };
+    const confine = (rawPath, label) => confineInRepo(rawPath, repo.repoDir, 'sp_gate_evaluate', label);
     let contractFile = defaultContractPath(repo.repoDir);
     if (args.contract_path) {
       const checked = confine(args.contract_path, 'contract_path');
@@ -279,7 +298,12 @@ export const TOOL_HANDLERS = {
     let contract = null;
     const defaultContract = defaultContractPath(repo.repoDir);
     if (args.contract_path || fs.existsSync(defaultContract)) {
-      const contractFile = args.contract_path ? resolveInRepo(repo.repoDir, args.contract_path) : defaultContract;
+      let contractFile = defaultContract;
+      if (args.contract_path) {
+        const checked = confineInRepo(args.contract_path, repo.repoDir, 'sp_checkpoint_save', 'contract_path');
+        if (checked.error) return checked.error;
+        contractFile = checked.path;
+      }
       const loaded = loadJsonStrict(contractFile, 'Contract file');
       if (!loaded.ok) return { payload: loaded, isError: true };
       contract = loaded.data;
@@ -305,7 +329,13 @@ export const TOOL_HANDLERS = {
     let contract = null;
     const defaultContract = defaultContractPath(repo.repoDir);
     if (args.contract_path || fs.existsSync(defaultContract)) {
-      const loaded = loadJsonStrict(args.contract_path ? resolveInRepo(repo.repoDir, args.contract_path) : defaultContract, 'Contract file');
+      let contractFile = defaultContract;
+      if (args.contract_path) {
+        const checked = confineInRepo(args.contract_path, repo.repoDir, 'sp_checkpoint_reconcile', 'contract_path');
+        if (checked.error) return checked.error;
+        contractFile = checked.path;
+      }
+      const loaded = loadJsonStrict(contractFile, 'Contract file');
       if (!loaded.ok) return { payload: loaded, isError: true };
       contract = loaded.data;
     }

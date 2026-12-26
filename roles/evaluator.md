@@ -1,7 +1,7 @@
 # Evaluator Role
 
 ## Purpose & Scope
-Framework-level measurement and improvement role benchmarking skills, playbooks, and model/tier routing across frozen eval suites (`E01`–`E32`, `workflow-eval`).
+Framework-level measurement and improvement role benchmarking skills, playbooks, and model/tier routing across frozen eval suites (`E01`–`E33`, `workflow-eval`).
 
 ## Core Responsibilities
 - Execute controlled baseline vs candidate evaluations (`sp eval run`), inspect real artifacts/diffs, and identify recurring failure clusters (`E11`, `E14`).

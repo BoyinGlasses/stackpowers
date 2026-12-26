@@ -5,6 +5,7 @@ import { matchesReceiptIntent } from '../contract-identity.mjs';
 import { isReadOnlyContract } from '../authority.mjs';
 import { RECEIPT_FILE_RE } from '../contract-root.mjs';
 import { checkFreshness, validateReceipt } from '../evidence.mjs';
+import { matchesDeclaredBlockedDriver } from '../witness.mjs';
 
 export function loadContract(contractPath) {
   const absPath = path.resolve(contractPath);
@@ -118,7 +119,11 @@ function findQualifyingCloseReceipt(contract, contractPath, repoDir, receiptPath
   if (receiptPath && !fs.existsSync(candidates[0])) {
     return { ok: false, reason: `Receipt file not found: ${receiptPath}` };
   }
-  const baseDir = repoDir ? path.resolve(repoDir) : path.dirname(path.resolve(contractPath));
+  const contractDir = path.dirname(path.resolve(contractPath));
+  const baseDir = repoDir ? path.resolve(repoDir) : contractDir;
+  const driverBaseDir = repoDir
+    ? path.resolve(repoDir)
+    : (path.basename(contractDir) === '.stackpowers' ? path.dirname(contractDir) : contractDir);
   let lastReason = 'No valid receipt bound to this contract was found.';
   for (const candidatePath of candidates) {
     let receipt;
@@ -142,6 +147,10 @@ function findQualifyingCloseReceipt(contract, contractPath, repoDir, receiptPath
       continue;
     }
     if (receipt.verdict === 'BLOCKED') {
+      if (!matchesDeclaredBlockedDriver(receipt, contract, driverBaseDir)) {
+        lastReason = `BLOCKED receipt ${path.basename(candidatePath)} does not match declared verification driver for ${contract.id}.`;
+        continue;
+      }
       return {
         ok: true,
         evidence: {

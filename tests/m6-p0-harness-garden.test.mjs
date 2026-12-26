@@ -7,6 +7,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { evaluateGateHook } from '../hooks/gate-hook.mjs';
 import { createReceipt } from '../tools/lib/evidence.mjs';
+import { computeExecutionWitness } from '../tools/lib/witness.mjs';
 import openCodePlugin, { StackpowersPlugin } from '../.opencode/plugins/stackpowers.js';
 import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 
@@ -145,6 +146,7 @@ test('M2: gate-hook fast-exits in <10ms without contract.json and hard-blocks/wa
     verdict: 'BLOCKED',
     actor: 'verifier',
   });
+  blockedReceipt.execution_witness = computeExecutionWitness(blockedReceipt);
   fs.writeFileSync(path.join(activeRepo, '.stackpowers', 'runs', 'receipt.json'), JSON.stringify(blockedReceipt, null, 2), 'utf8');
 
   const stopAllowedOnBlocked = await evaluateGateHook({
@@ -176,6 +178,7 @@ test('M2: gate-hook fast-exits in <10ms without contract.json and hard-blocks/wa
     verdict: 'PASS',
     actor: 'verifier',
   });
+  passReceipt.execution_witness = computeExecutionWitness(passReceipt);
   fs.writeFileSync(path.join(activeRepo, '.stackpowers', 'runs', 'receipt.json'), JSON.stringify(passReceipt, null, 2), 'utf8');
 
   const pushAllowed = await evaluateGateHook({

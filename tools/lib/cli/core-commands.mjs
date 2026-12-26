@@ -292,7 +292,12 @@ export async function handleCoreCommand({ cmd, sub, flags, jsonMode, dryRun, cli
       const outPath = requireNonEmptyFlag(flags, 'out', jsonMode, 'contract init');
       const route = requireNonEmptyFlag(flags, 'route', jsonMode, 'contract init');
       const endpoint = requireNonEmptyFlag(flags, 'endpoint', jsonMode, 'contract init');
-      const allowPaths = requirePathListFlag('allow-paths');
+      const rawAllowPaths = requirePathListFlag('allow-paths');
+      const rawAllowedPathsAlias = requirePathListFlag('allowed-paths');
+      const allowPaths =
+        rawAllowPaths || rawAllowedPathsAlias
+          ? [...(rawAllowPaths || []), ...(rawAllowedPathsAlias || [])]
+          : null;
       const deniedPaths = requirePathListFlag('denied-paths');
       const driver = requireNonEmptyFlag(flags, 'driver', jsonMode, 'contract init');
       const rigor = requireNonEmptyFlag(flags, 'rigor', jsonMode, 'contract init');

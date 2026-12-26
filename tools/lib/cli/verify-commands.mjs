@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { evaluateGate, evaluateGateReceipts, loadReceiptSet } from '../gate.mjs';
 import { reviewScope } from '../scope-diff.mjs';
-import { checkVerifierDrift, runSurfaces, runVerifier } from '../verifier-runner.mjs';
+import { checkVerifierDrift, resolveContractDriverOptions, runSurfaces, runVerifier } from '../verifier-runner.mjs';
 import { runFaultProbe } from '../fault-probe.mjs';
 import { checkStatechartPreservation } from '../statechart-check.mjs';
 import { loadCheckpoint, reconcileCheckpoint, saveCheckpoint } from '../checkpoint.mjs';
@@ -239,9 +239,38 @@ export async function handleVerifyCommand({ cmd, sub, flags, jsonMode, dryRun })
           return sres.exitCode;
         }
 
+        let driverOpts = {};
+        if (!featureMap && !featureMapArg) {
+          const rawDriver = driverPath
+            || (typeof contract?.verification?.driver === 'string' && contract.verification.driver.trim()
+              ? contract.verification.driver.trim()
+              : null);
+          if (rawDriver) {
+            const baseDir = repoDir || process.cwd();
+            const candidate = path.resolve(baseDir, rawDriver);
+            const isExistingFile = fs.existsSync(candidate) && fs.statSync(candidate).isFile();
+            driverOpts = isExistingFile ? { driverPath: rawDriver } : resolveContractDriverOptions(rawDriver);
+            if (driverOpts.error) {
+              emit(
+                {
+                  ok: false,
+                  verdict: 'BLOCKED',
+                  exitCode: 2,
+                  code: 'E06_UNRESOLVED_DRIVER',
+                  error: driverOpts.error,
+                },
+                jsonMode,
+                ['verify run: verdict=BLOCKED', `  ERROR: ${driverOpts.error}`],
+              );
+              return 2;
+            }
+          }
+        }
+
         const res = runVerifier({
-          driverPath,
-          runtime,
+          ...driverOpts,
+          ...(driverOpts.driverPath === undefined && driverOpts.verifySpec === undefined ? { driverPath } : {}),
+          runtime: runtime || driverOpts.runtime || null,
           doctorPath,
           cleanupPath,
           negativeControlPath,

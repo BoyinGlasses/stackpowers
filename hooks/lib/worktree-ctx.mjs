@@ -8,8 +8,25 @@ import { findContractRepoRoot, isValidClosedContract } from '../../tools/lib/con
 const __filename = fileURLToPath(import.meta.url);
 const PLUGIN_SP_BIN = path.resolve(path.dirname(__filename), '..', '..', 'bin', 'sp.mjs');
 
+// Strip Windows NTFS Alternate Data Stream suffixes (`:<stream>`, `:<stream>:$DATA`, `::$DATA`)
+// from the final path component while preserving drive letters (`C:\...`) and UNC prefixes.
+export function stripNtfsStreamSuffix(targetPath) {
+  if (typeof targetPath !== 'string' || !targetPath) return targetPath;
+  const driveMatch = /^([A-Za-z]:)(.*)$/.exec(targetPath);
+  const prefix = driveMatch ? driveMatch[1] : '';
+  const rest = driveMatch ? driveMatch[2] : targetPath;
+  const lastSep = Math.max(rest.lastIndexOf('/'), rest.lastIndexOf('\\'));
+  const dirPart = lastSep >= 0 ? rest.slice(0, lastSep + 1) : '';
+  const base = lastSep >= 0 ? rest.slice(lastSep + 1) : rest;
+  if (!base || /^[A-Za-z]:$/.test(base)) return targetPath;
+  const colonIdx = base.indexOf(':');
+  if (colonIdx <= 0) return targetPath;
+  return `${prefix}${dirPart}${base.slice(0, colonIdx)}`;
+}
+
 export function canonicalizePath(targetPath) {
-  const resolved = path.resolve(targetPath);
+  const cleaned = stripNtfsStreamSuffix(targetPath);
+  const resolved = stripNtfsStreamSuffix(path.resolve(cleaned));
   try {
     return fs.realpathSync.native(resolved);
   } catch {
@@ -20,7 +37,7 @@ export function canonicalizePath(targetPath) {
     while (true) {
       const parent = path.dirname(cursor);
       if (parent === cursor) return resolved;
-      suffix.push(path.basename(cursor));
+      suffix.push(stripNtfsStreamSuffix(path.basename(cursor)));
       cursor = parent;
       try {
         const realAncestor = fs.realpathSync.native(cursor);

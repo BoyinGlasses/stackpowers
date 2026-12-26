@@ -27,7 +27,7 @@
 
 ## Optional Thin Stdio MCP Server (`.cursor/mcp.json` / `.mcp.json`)
 
-While live Cursor CLI orchestration remains `unverified-live`, Cursor IDE and other MCP clients can invoke Stackpowers' 6 deterministic `T0` tools (`sp_init`, `sp_doctor`, `sp_contract_status`, `sp_verify_run`, `sp_scope_review`, `sp_gate_evaluate`) on demand via [`bin/sp.mjs`](../../bin/sp.mjs) (`sp mcp`, backed by [`tools/lib/mcp-server.mjs`](../../tools/lib/mcp-server.mjs)). It uses pure Node.js `>=20` ESM over stdio (both newline-delimited and `Content-Length` JSON-RPC 2.0) with zero runtime dependencies and no background daemon.
+While live Cursor CLI orchestration remains `unverified-live`, Cursor IDE and other MCP clients can invoke Stackpowers' 9 deterministic `T0` tools (6 core: `sp_init`, `sp_doctor`, `sp_contract_status`, `sp_verify_run`, `sp_scope_review`, `sp_gate_evaluate`; 3 experimental: `sp_checkpoint_save`, `sp_checkpoint_reconcile`, `sp_ketchup`) on demand via [`bin/sp.mjs`](../../bin/sp.mjs) (`sp mcp`, backed by [`tools/lib/mcp-server.mjs`](../../tools/lib/mcp-server.mjs)). It uses pure Node.js `>=20` ESM over stdio (both newline-delimited and `Content-Length` JSON-RPC 2.0) with zero runtime dependencies and no background daemon.
 
 Add `.cursor/mcp.json` (or `.mcp.json`) in your project root:
 

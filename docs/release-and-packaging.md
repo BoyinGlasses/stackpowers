@@ -23,7 +23,7 @@ The unified bundle includes all host adapters, manifests, hooks, documentation, 
 |---|---|
 | Claude | `.claude-plugin/plugin.json`, `hooks/hooks.json`, session and gate scripts. No Claude marketplace or OpenCode main. Validate with `claude plugin validate --profile directory --strict --json <bundle>`. |
 | Antigravity | `plugin.json`, `hooks.json`, rules, session and gate scripts. No Claude hook manifest. Validate with `agy plugin validate --strict --json <bundle>`. |
-| Codex | `.codex-plugin/plugin.json` points to `./skills/` and `./hooks/codex-hooks.json`. Keep `.agents/plugins/marketplace.json` and `hooks/gate-hook.mjs`. Strict checks require the native PreToolUse/Stop handlers, not the Claude bootstrap. |
+| Codex | `.codex-plugin/plugin.json` points to `./skills/` and `./hooks/codex-hooks.json`. Keep `.agents/plugins/marketplace.json`, `hooks/session-start.mjs`, and `hooks/gate-hook.mjs`. Strict checks require the native SessionStart, PreToolUse, and Stop handlers, not Claude's `hooks/hooks.json`. |
 | OpenCode | Keep `package.json` main, `index.js`, the plugin under `.opencode/plugins/` and its gate script. Node ESM import only. |
 | Cursor | Generate `.cursor-plugin/plugin.json` and `.cursor/rules/stackpowers.mdc` with `alwaysApply: true`. Static packaging only. |
 

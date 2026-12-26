@@ -122,6 +122,11 @@
     "failure_excerpt": {
       "description": "Bounded UTF-8-safe tail excerpt (<=4 KiB) of redacted output on non-PASS verdicts.",
       "type": "string"
+    },
+    "execution_witness": {
+      "description": "SHA-256 execution witness computed by sp verify run over canonical receipt fields.",
+      "type": "string",
+      "pattern": "^sha256:[a-f0-9]{64}$"
     }
   },
   "additionalProperties": true

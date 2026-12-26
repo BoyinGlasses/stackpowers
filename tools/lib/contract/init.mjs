@@ -22,6 +22,7 @@ const VALID_ROUTES = [
   'pr-finishing',
 ];
 const READ_ONLY_ROUTES = new Set(['investigation', 'review-only']);
+const WRITABLE_VERIFIED_ROUTES = new Set(['feature', 'bug-fix', 'refactor', 'performance']);
 const VALID_RIGORS = ['direct', 'verified', 'engineered', 'orchestrated', 'product-engineering'];
 const READ_ONLY_ENDPOINTS = new Set(['explain', 'plan', 'review']);
 
@@ -172,14 +173,18 @@ export function initContract({
 
   const polyRepo = resolvedRepo ? inspectPolyglotRepo(resolvedRepo) : null;
   const mergedSignals = [...new Set([...(preflight.repo_context?.signals || []), ...(polyRepo?.signals || [])])];
+  const baseRigor =
+    hasExplicitRoute && WRITABLE_VERIFIED_ROUTES.has(explicitRoute) && preflight.rigor === 'direct'
+      ? 'verified'
+      : preflight.rigor;
   const isSearchLikeFeature =
     effectiveRoute === 'feature' &&
-    preflight.rigor === 'verified' &&
+    baseRigor === 'verified' &&
     /\b(?:search|filter|query|tim\s*kiem|truy\s*van)\b/i.test(cleanPrompt);
   const inferredRigor =
     isSearchLikeFeature && (polyRepo?.signals || []).some((s) => s === 'database' || s === 'access-control')
       ? 'engineered'
-      : preflight.rigor;
+      : baseRigor;
   const effectiveRigor = explicitRigor || inferredRigor;
 
   const explicitId = typeof id === 'string' && /^[a-z0-9][a-z0-9._-]*$/.test(id.trim()) ? id.trim() : null;
