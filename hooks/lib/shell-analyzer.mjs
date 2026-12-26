@@ -14,7 +14,7 @@ import {
   extractCommandSubstitutions,
   isMutatingPackageManagerCommand,
 } from './shell-tokens.mjs';
-import { isRemoteMergeApiCall } from './shell/network-and-archives.mjs';
+import { isRemoteMergeApiCall, splitPsFlagToken, isPsPathFlag } from './shell/network-and-archives.mjs';
 import {
   stripOuterQuotes,
   unescapeRefPath,
@@ -108,11 +108,11 @@ export function analyzeShellCommands(commandEntries, depth = 0) {
         for (let j = 0; j < rest.length; j++) {
           const t = rest[j];
           if (t === '/d' || t === '/D') continue;
-          const colonM = /^-(?:Path|LiteralPath):(.+)$/i.exec(t);
-          if (colonM) { dirArg = stripOuterQuotes(colonM[1]); break; }
-          if (/^-(?:Path|LiteralPath)$/i.test(t) && rest[j + 1]) {
-            dirArg = stripOuterQuotes(rest[++j]);
-            break;
+          const parsed = splitPsFlagToken(t);
+          if (parsed && isPsPathFlag(parsed.flag)) {
+            dirArg = parsed.attached !== null ? parsed.attached : (rest[j + 1] ? stripOuterQuotes(rest[++j]) : null);
+            if (dirArg) break;
+            continue;
           }
           if (!t.startsWith('-')) { dirArg = t; break; }
         }
