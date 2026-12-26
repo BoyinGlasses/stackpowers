@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { probeGitState } from './checkpoint.mjs';
 import { matchesReceiptIntent } from './contract-identity.mjs';
 import { resolveGitWorktreeRoot, unquoteGitPath } from './diff-core.mjs';
+import { verifyExecutionWitness } from './witness.mjs';
 
 export const REQUIRED_RECEIPT_FIELDS = [
   'contract_id',
@@ -595,6 +596,17 @@ export function validateReceipt(receipt, { baseDir = process.cwd() } = {}) {
           });
         }
       }
+    }
+  }
+
+  if (receipt.execution_witness !== undefined) {
+    const witness = verifyExecutionWitness(receipt);
+    if (!witness.valid) {
+      errors.push({
+        code: 'E31_EXECUTION_WITNESS_MISMATCH',
+        field: 'execution_witness',
+        message: 'Receipt execution_witness is invalid or does not match canonical receipt fields',
+      });
     }
   }
 
