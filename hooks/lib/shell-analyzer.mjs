@@ -978,6 +978,185 @@ export function analyzeShellCommands(commandEntries, depth = 0) {
           });
         }
         if (flags.has('--help') || flags.has('-h')) continue;
+
+        const pushGitWrite = (rawPath, destructive = false, extra = null) => {
+          if (typeof rawPath !== 'string') return;
+          const trimmed = rawPath.trim();
+          if (!trimmed || NULL_SINK_RE.test(trimmed)) return;
+          const resolved = path.resolve(gitCwd, unescapeRefPath(trimmed));
+          fileRefs.push({ path: resolved, write: true, destructive, ...(extra || {}) });
+          hasShellMutation = true;
+        };
+
+        const subValueFlags = GIT_SUB_VALUE_FLAGS[sub] || new Set();
+        let hasFormatPatchOutDir = false;
+        const configFiles = [];
+        for (let j = 0; j < preDash.length; j++) {
+          const t = normalizeFlagToken(preDash[j]);
+          if (t === '--output') {
+            pushGitWrite(preDash[++j]);
+            continue;
+          }
+          if (t.startsWith('--output=')) {
+            pushGitWrite(t.slice('--output='.length));
+            continue;
+          }
+          if (sub === 'format-patch' || sub === 'am') {
+            if (t === '--output-directory') {
+              hasFormatPatchOutDir = true;
+              pushGitWrite(preDash[++j], false, { archiveExtract: true });
+              continue;
+            }
+            if (t.startsWith('--output-directory=')) {
+              hasFormatPatchOutDir = true;
+              pushGitWrite(t.slice('--output-directory='.length), false, { archiveExtract: true });
+              continue;
+            }
+          }
+          if (sub === 'archive' || sub === 'format-patch') {
+            const outExtra = sub === 'format-patch' ? { archiveExtract: true } : null;
+            if (t === '-o') {
+              if (sub === 'format-patch') hasFormatPatchOutDir = true;
+              pushGitWrite(preDash[++j], false, outExtra);
+              continue;
+            }
+            if (t.startsWith('-o=')) {
+              if (sub === 'format-patch') hasFormatPatchOutDir = true;
+              pushGitWrite(t.slice(3), false, outExtra);
+              continue;
+            }
+            if (t.startsWith('-o') && t.length > 2 && !t.startsWith('--')) {
+              if (sub === 'format-patch') hasFormatPatchOutDir = true;
+              pushGitWrite(t.slice(2), false, outExtra);
+              continue;
+            }
+            if (t.startsWith('-') && !t.startsWith('--') && t.length > 1) {
+              let consumed = false;
+              for (let k = 1; k < t.length; k++) {
+                if (t[k] === 'o') {
+                  const attached = t.slice(k + 1);
+                  const val = attached ? (attached.startsWith('=') ? attached.slice(1) : attached) : preDash[++j];
+                  if (sub === 'format-patch') hasFormatPatchOutDir = true;
+                  pushGitWrite(val, false, outExtra);
+                  consumed = true;
+                  break;
+                }
+                if (subValueFlags.has(`-${t[k]}`)) {
+                  if (k === t.length - 1) j++;
+                  consumed = true;
+                  break;
+                }
+              }
+              if (consumed) continue;
+            }
+          }
+          if (sub === 'config') {
+            if (t === '--file') {
+              configFiles.push(preDash[++j]);
+              continue;
+            }
+            if (t.startsWith('--file=')) {
+              configFiles.push(t.slice('--file='.length));
+              continue;
+            }
+            if (t === '-f') {
+              configFiles.push(preDash[++j]);
+              continue;
+            }
+            if (t.startsWith('-f=')) {
+              configFiles.push(t.slice(3));
+              continue;
+            }
+            if (t.startsWith('-f') && t.length > 2 && !t.startsWith('--')) {
+              configFiles.push(t.slice(2));
+              continue;
+            }
+            if (t.startsWith('-') && !t.startsWith('--') && t.length > 1) {
+              let consumed = false;
+              for (let k = 1; k < t.length; k++) {
+                if (t[k] === 'f') {
+                  const attached = t.slice(k + 1);
+                  const val = attached ? (attached.startsWith('=') ? attached.slice(1) : attached) : preDash[++j];
+                  configFiles.push(val);
+                  consumed = true;
+                  break;
+                }
+                if (subValueFlags.has(`-${t[k]}`)) {
+                  if (k === t.length - 1) j++;
+                  consumed = true;
+                  break;
+                }
+              }
+              if (consumed) continue;
+            }
+          }
+          if (t.startsWith('--') && !t.includes('=')) {
+            if (subValueFlags.has(t) || (t.length >= 4 && [...subValueFlags].some((f) => f.startsWith('--') && f.startsWith(t)))) {
+              j++;
+            }
+            continue;
+          }
+          if (t.startsWith('-') && !t.startsWith('--') && t.length > 1) {
+            for (let k = 1; k < t.length; k++) {
+              if (subValueFlags.has(`-${t[k]}`)) {
+                if (k === t.length - 1) j++;
+                break;
+              }
+            }
+          }
+        }
+
+        if (sub === 'format-patch' && !flags.has('--stdout') && !hasFormatPatchOutDir) {
+          fileRefs.push({ path: gitCwd, write: true, destructive: false, archiveExtract: true });
+          hasShellMutation = true;
+        } else if (sub === 'bundle') {
+          if (positionals[0]?.toLowerCase() === 'create' && positionals[1]) {
+            pushGitWrite(positionals[1]);
+          }
+        } else if (sub === 'config') {
+          const firstPos = positionals[0]?.toLowerCase() || '';
+          const explicitRead =
+            flags.has('--get') ||
+            flags.has('--get-all') ||
+            flags.has('--get-regexp') ||
+            flags.has('--get-urlmatch') ||
+            flags.has('--list') ||
+            flags.has('-l') ||
+            firstPos === 'get' ||
+            firstPos === 'list';
+          const hasReadFlag = explicitRead || flags.has('--show-origin') || flags.has('--show-scope');
+          const hasMutatingFlag =
+            flags.has('--add') ||
+            flags.has('--replace-all') ||
+            flags.has('--unset') ||
+            flags.has('--unset-all') ||
+            flags.has('--remove-section') ||
+            flags.has('--rename-section') ||
+            firstPos === 'set' ||
+            firstPos === 'unset';
+          const isReadOnlyConfig = hasReadFlag && !hasMutatingFlag && (positionals.length < 2 || explicitRead);
+          for (const rawCfg of configFiles) {
+            if (typeof rawCfg !== 'string') continue;
+            const trimmed = rawCfg.trim();
+            if (!trimmed || NULL_SINK_RE.test(trimmed)) continue;
+            const resolved = path.resolve(gitCwd, unescapeRefPath(trimmed));
+            fileRefs.push({ path: resolved, write: !isReadOnlyConfig, destructive: false });
+          }
+          if (!isReadOnlyConfig) {
+            hasShellMutation = true;
+          }
+        } else if (sub === 'worktree') {
+          const subAct = positionals[0]?.toLowerCase() || '';
+          if (subAct === 'add' && positionals[1]) {
+            pushGitWrite(positionals[1]);
+          } else if (['remove', 'move', 'prune', 'repair', 'lock', 'unlock'].includes(subAct)) {
+            hasShellMutation = true;
+            for (const wp of positionals.slice(1)) {
+              pushGitWrite(wp, subAct === 'remove');
+            }
+          }
+        }
+
         if (sub === 'commit' && !flags.has('--dry-run')) {
           actions.push({ kind: 'commit', dir: gitDir });
           hasShellMutation = true;
