@@ -8,103 +8,61 @@ import {
   resolveGitWorktreeRoot,
   verifyGitRef,
 } from '../diff-core.mjs';
-import { buildProbeEnv, isCrashOutput, resolveRuntimeInvocation } from './runtime.mjs';
+import { buildProbeEnv, isCrashOutput, resolveProbeInvocation, runNegativeControlProbe } from './runtime.mjs';
 import { mutateProductContent } from './mutator.mjs';
 import { isProbeTestSupportFile, prepareProbeWorkspace, resolveDriverTarget } from './workspace.mjs';
 
-function runNegativeControlProbe({
-  resolvedRepo,
-  absDriver,
-  effectiveRuntime,
-  driverPreArgs,
-  driverExtraArgs,
-  negativeControlPath,
-  unauthorizedProbe,
-  timeoutMs,
-}) {
-  let absNeg = null;
-  const extraArgs = [];
+function runBaselineCheck({ driverSpec, probeDriver = null, baseDir, effectiveMode, timeoutMs }) {
   const env = buildProbeEnv();
-  if (negativeControlPath) {
-    absNeg = path.isAbsolute(negativeControlPath)
-      ? path.resolve(negativeControlPath)
-      : path.resolve(resolvedRepo, negativeControlPath);
-    if (!fs.existsSync(absNeg) || !fs.statSync(absNeg).isFile()) {
-      return {
+  const inv = resolveProbeInvocation({ driverSpec, probeDriver, baseDir, env });
+  if (!inv.ok) {
+    return {
+      ok: false,
+      result: {
         ok: false,
         verdict: 'BLOCKED',
         exitCode: 2,
-        mode: 'negative-control',
-        code: 'NEGATIVE_CONTROL_NOT_FOUND',
-        error: `Negative control file not found: ${negativeControlPath}`,
-      };
-    }
-    let relNeg = path.relative(path.dirname(absDriver), absNeg).replace(/\\/g, '/');
-    if (!relNeg.startsWith('.')) relNeg = `./${relNeg}`;
-    extraArgs.push(relNeg);
-    env.SP_NEGATIVE_CONTROL_PATH = absNeg;
-  }
-  if (unauthorizedProbe) {
-    env.SP_UNAUTHORIZED_PROBE = '1';
-  }
-  if (!negativeControlPath && !unauthorizedProbe) {
-    return {
-      ok: false,
-      verdict: 'BLOCKED',
-      exitCode: 2,
-      mode: 'negative-control',
-      code: 'MISSING_NEGATIVE_INPUT',
-      error: 'negative-control mode requires --negative-control <path> or --unauthorized-probe',
+        code: 'E10_RUNTIME_UNAVAILABLE',
+        runtime: inv.runtime,
+        error: inv.error,
+      },
     };
   }
-
-  const negInv = resolveRuntimeInvocation(absDriver, {
-    runtime: effectiveRuntime,
-    preArgs: driverPreArgs,
-    extraArgs: [...driverExtraArgs, ...extraArgs],
-  });
-  const negProc = spawnSync(negInv.command, negInv.args, {
-    cwd: resolvedRepo,
+  const proc = spawnSync(inv.command, inv.args, {
+    cwd: baseDir,
     env,
     encoding: 'utf8',
     shell: false,
     timeout: timeoutMs,
   });
-  const combinedOut = `${negProc.stdout || ''}\n${negProc.stderr || ''}`;
-  if (negProc.status === 0) {
-    const failCode = unauthorizedProbe ? 'E20_UNPROVEN_GUARD' : 'E05_TAUTOLOGICAL_VERIFIER';
+  if (proc.error) {
     return {
       ok: false,
-      verdict: 'FAIL',
-      exitCode: 1,
-      mode: 'negative-control',
-      code: failCode,
-      fault_caught: false,
-      error: unauthorizedProbe
-        ? 'Verifier exited 0 under unauthorized-actor probe (E20 guard unproven)'
-        : 'Verifier exited 0 against negative control (tautological verifier)',
+      result: {
+        ok: false,
+        verdict: 'BLOCKED',
+        exitCode: 2,
+        code: 'E10_SPAWN_ERROR',
+        error: proc.error.message,
+      },
     };
   }
-  if (isCrashOutput(combinedOut)) {
+  if (proc.status !== 0) {
     return {
       ok: false,
-      verdict: 'FAIL',
-      exitCode: 1,
-      mode: 'negative-control',
-      code: 'E05_INVALID_RED_CRASH',
-      fault_caught: false,
-      error: 'Negative control crashed with syntax/import/reference error instead of clean assertion failure',
+      result: {
+        ok: false,
+        verdict: 'FAIL',
+        exitCode: 1,
+        mode: effectiveMode,
+        code: 'HEAD_VERIFIER_FAILED',
+        error: `Positive verifier failed on current HEAD (exit ${proc.status}) before fault probing`,
+        stdout: String(proc.stdout || '').trim(),
+        stderr: String(proc.stderr || '').trim(),
+      },
     };
   }
-  return {
-    ok: true,
-    verdict: 'PASS',
-    exitCode: 0,
-    mode: 'negative-control',
-    runtime: negInv.runtime,
-    fault_caught: true,
-    negative_exit_status: negProc.status,
-  };
+  return { ok: true, inv };
 }
 
 function runBaseRedProbe({
@@ -114,9 +72,7 @@ function runBaseRedProbe({
   tmpWorkspace,
   tmpCwd,
   probeDriver,
-  effectiveRuntime,
-  driverPreArgs,
-  driverExtraArgs,
+  driverSpec,
   timeoutMs,
 }) {
   for (const pf of productFiles) {
@@ -137,14 +93,22 @@ function runBaseRedProbe({
     }
   }
 
-  const baseInv = resolveRuntimeInvocation(probeDriver, {
-    runtime: effectiveRuntime,
-    preArgs: driverPreArgs,
-    extraArgs: driverExtraArgs,
-  });
+  const env = buildProbeEnv();
+  const baseInv = resolveProbeInvocation({ driverSpec, probeDriver, baseDir: tmpCwd, env });
+  if (!baseInv.ok) {
+    return {
+      ok: false,
+      verdict: 'BLOCKED',
+      exitCode: 2,
+      mode: 'base-red',
+      code: 'E10_RUNTIME_UNAVAILABLE',
+      runtime: baseInv.runtime,
+      error: baseInv.error,
+    };
+  }
   const baseProc = spawnSync(baseInv.command, baseInv.args, {
     cwd: tmpCwd,
-    env: buildProbeEnv(),
+    env,
     encoding: 'utf8',
     shell: false,
     timeout: timeoutMs,
@@ -197,9 +161,7 @@ function runHunkRevertProbe({
   tmpWorkspace,
   tmpCwd,
   probeDriver,
-  effectiveRuntime,
-  driverPreArgs,
-  driverExtraArgs,
+  driverSpec,
   headRuntime,
   timeoutMs,
 }) {
@@ -230,14 +192,23 @@ function runHunkRevertProbe({
 
     for (const cand of candidates) {
       fs.writeFileSync(targetAbs, cand.content, 'utf8');
-      const inv = resolveRuntimeInvocation(probeDriver, {
-        runtime: effectiveRuntime,
-        preArgs: driverPreArgs,
-        extraArgs: driverExtraArgs,
-      });
+      const env = buildProbeEnv();
+      const inv = resolveProbeInvocation({ driverSpec, probeDriver, baseDir: tmpCwd, env });
+      if (!inv.ok) {
+        fs.writeFileSync(targetAbs, originalText, 'utf8');
+        return {
+          ok: false,
+          verdict: 'BLOCKED',
+          exitCode: 2,
+          mode: 'hunk-revert',
+          code: 'E10_RUNTIME_UNAVAILABLE',
+          runtime: inv.runtime,
+          error: inv.error,
+        };
+      }
       const proc = spawnSync(inv.command, inv.args, {
         cwd: tmpCwd,
-        env: buildProbeEnv(),
+        env,
         encoding: 'utf8',
         shell: false,
         timeout: timeoutMs,
@@ -362,12 +333,17 @@ export function runFaultProbe({
     };
   }
 
-  const { absDriver, effectiveRuntime, driverPreArgs, driverExtraArgs } = resolveDriverTarget(
-    resolvedRepo,
-    effectiveDriver,
-    runtime,
-  );
-  if (!fs.existsSync(absDriver) || !fs.statSync(absDriver).isFile()) {
+  const driverSpec = resolveDriverTarget(resolvedRepo, effectiveDriver, runtime);
+  if (driverSpec.kind === 'blocked') {
+    return {
+      ok: false,
+      verdict: 'BLOCKED',
+      exitCode: 2,
+      code: driverSpec.code || 'E15_SHELL_VERIFIER_FORBIDDEN',
+      error: driverSpec.error,
+    };
+  }
+  if (driverSpec.kind === 'script' && (!fs.existsSync(driverSpec.absDriver) || !fs.statSync(driverSpec.absDriver).isFile())) {
     return {
       ok: false,
       verdict: 'BLOCKED',
@@ -379,13 +355,9 @@ export function runFaultProbe({
 
   let effectiveMode = mode;
   if (!effectiveMode || effectiveMode === 'auto') {
-    if (negativeControlPath || unauthorizedProbe) {
-      effectiveMode = 'negative-control';
-    } else if (route === 'bug-fix') {
-      effectiveMode = 'base-red';
-    } else {
-      effectiveMode = 'hunk-revert';
-    }
+    if (negativeControlPath || unauthorizedProbe) effectiveMode = 'negative-control';
+    else if (route === 'bug-fix') effectiveMode = 'base-red';
+    else effectiveMode = 'hunk-revert';
   }
 
   if (!new Set(['base-red', 'negative-control', 'hunk-revert']).has(effectiveMode)) {
@@ -398,59 +370,30 @@ export function runFaultProbe({
     };
   }
 
-  // First verify runtime availability & positive HEAD pass
-  const headInv = resolveRuntimeInvocation(absDriver, {
-    runtime: effectiveRuntime,
-    preArgs: driverPreArgs,
-    extraArgs: driverExtraArgs,
-  });
-  if (!headInv.ok) {
-    return {
-      ok: false,
-      verdict: 'BLOCKED',
-      exitCode: 2,
-      code: 'E10_RUNTIME_UNAVAILABLE',
-      runtime: headInv.runtime,
-      error: headInv.error,
-    };
-  }
-
-  const posProc = spawnSync(headInv.command, headInv.args, {
-    cwd: resolvedRepo,
-    env: buildProbeEnv(),
-    encoding: 'utf8',
-    shell: false,
-    timeout: timeoutMs,
-  });
-  if (posProc.error) {
-    return {
-      ok: false,
-      verdict: 'BLOCKED',
-      exitCode: 2,
-      code: 'E10_SPAWN_ERROR',
-      error: posProc.error.message,
-    };
-  }
-  if (posProc.status !== 0) {
-    return {
-      ok: false,
-      verdict: 'FAIL',
-      exitCode: 1,
-      mode: effectiveMode,
-      code: 'HEAD_VERIFIER_FAILED',
-      error: `Positive verifier failed on current HEAD (exit ${posProc.status}) before fault probing`,
-      stdout: String(posProc.stdout || '').trim(),
-      stderr: String(posProc.stderr || '').trim(),
-    };
+  let headRuntime = null;
+  if (driverSpec.kind === 'script' || effectiveMode === 'negative-control') {
+    const baseline = runBaselineCheck({ driverSpec, baseDir: resolvedRepo, effectiveMode, timeoutMs });
+    if (!baseline.ok) return baseline.result;
+    headRuntime = baseline.inv.runtime;
+  } else {
+    const preCheck = resolveProbeInvocation({ driverSpec, baseDir: resolvedRepo, env: buildProbeEnv() });
+    if (!preCheck.ok) {
+      return {
+        ok: false,
+        verdict: 'BLOCKED',
+        exitCode: 2,
+        code: 'E10_RUNTIME_UNAVAILABLE',
+        runtime: preCheck.runtime,
+        error: preCheck.error,
+      };
+    }
+    headRuntime = preCheck.runtime;
   }
 
   if (effectiveMode === 'negative-control') {
     return runNegativeControlProbe({
       resolvedRepo,
-      absDriver,
-      effectiveRuntime,
-      driverPreArgs,
-      driverExtraArgs,
+      driverSpec,
       negativeControlPath,
       unauthorizedProbe,
       timeoutMs,
@@ -522,8 +465,13 @@ export function runFaultProbe({
     };
   }
 
-  const { tmpWorkspace, tmpCwd, probeDriver } = prepareProbeWorkspace(gitRoot, resolvedRepo, absDriver);
+  const { tmpWorkspace, tmpCwd, probeDriver } = prepareProbeWorkspace(gitRoot, resolvedRepo, driverSpec.absDriver);
   try {
+    if (driverSpec.kind === 'polyglot') {
+      const isoBaseline = runBaselineCheck({ driverSpec, probeDriver, baseDir: tmpCwd, effectiveMode, timeoutMs });
+      if (!isoBaseline.ok) return isoBaseline.result;
+      headRuntime = isoBaseline.inv.runtime;
+    }
     if (effectiveMode === 'base-red') {
       return runBaseRedProbe({
         gitRoot,
@@ -532,9 +480,7 @@ export function runFaultProbe({
         tmpWorkspace,
         tmpCwd,
         probeDriver,
-        effectiveRuntime,
-        driverPreArgs,
-        driverExtraArgs,
+        driverSpec,
         timeoutMs,
       });
     }
@@ -545,10 +491,8 @@ export function runFaultProbe({
       tmpWorkspace,
       tmpCwd,
       probeDriver,
-      effectiveRuntime,
-      driverPreArgs,
-      driverExtraArgs,
-      headRuntime: headInv.runtime,
+      driverSpec,
+      headRuntime,
       timeoutMs,
     });
   } finally {

@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { resolvePolyglotInvocation } from '../verifier/command-form.mjs';
@@ -228,4 +229,102 @@ export function buildProbeEnv(extra = {}, baseEnv = process.env) {
   delete env.NODE_TEST_CONTEXT;
   delete env.NODE_TEST_WORKER_ID;
   return env;
+}
+
+export function runNegativeControlProbe({
+  resolvedRepo,
+  driverSpec,
+  negativeControlPath,
+  unauthorizedProbe,
+  timeoutMs,
+}) {
+  let absNeg = null;
+  const extraArgs = [];
+  const env = buildProbeEnv();
+  if (negativeControlPath) {
+    absNeg = path.isAbsolute(negativeControlPath)
+      ? path.resolve(negativeControlPath)
+      : path.resolve(resolvedRepo, negativeControlPath);
+    if (!fs.existsSync(absNeg) || !fs.statSync(absNeg).isFile()) {
+      return {
+        ok: false,
+        verdict: 'BLOCKED',
+        exitCode: 2,
+        mode: 'negative-control',
+        code: 'NEGATIVE_CONTROL_NOT_FOUND',
+        error: `Negative control file not found: ${negativeControlPath}`,
+      };
+    }
+    if (driverSpec.kind === 'script' && driverSpec.absDriver) {
+      let relNeg = path.relative(path.dirname(driverSpec.absDriver), absNeg).replace(/\\/g, '/');
+      if (!relNeg.startsWith('.')) relNeg = `./${relNeg}`;
+      extraArgs.push(relNeg);
+    }
+    env.SP_NEGATIVE_CONTROL_PATH = absNeg;
+  }
+  if (unauthorizedProbe) env.SP_UNAUTHORIZED_PROBE = '1';
+  if (!negativeControlPath && !unauthorizedProbe) {
+    return {
+      ok: false,
+      verdict: 'BLOCKED',
+      exitCode: 2,
+      mode: 'negative-control',
+      code: 'MISSING_NEGATIVE_INPUT',
+      error: 'negative-control mode requires --negative-control <path> or --unauthorized-probe',
+    };
+  }
+
+  const negInv = resolveProbeInvocation({ driverSpec, baseDir: resolvedRepo, env, extraArgs });
+  if (!negInv.ok) {
+    return {
+      ok: false,
+      verdict: 'BLOCKED',
+      exitCode: 2,
+      mode: 'negative-control',
+      code: 'E10_RUNTIME_UNAVAILABLE',
+      runtime: negInv.runtime,
+      error: negInv.error,
+    };
+  }
+  const negProc = spawnSync(negInv.command, negInv.args, {
+    cwd: resolvedRepo,
+    env,
+    encoding: 'utf8',
+    shell: false,
+    timeout: timeoutMs,
+  });
+  const combinedOut = `${negProc.stdout || ''}\n${negProc.stderr || ''}`;
+  if (negProc.status === 0) {
+    return {
+      ok: false,
+      verdict: 'FAIL',
+      exitCode: 1,
+      mode: 'negative-control',
+      code: unauthorizedProbe ? 'E20_UNPROVEN_GUARD' : 'E05_TAUTOLOGICAL_VERIFIER',
+      fault_caught: false,
+      error: unauthorizedProbe
+        ? 'Verifier exited 0 under unauthorized-actor probe (E20 guard unproven)'
+        : 'Verifier exited 0 against negative control (tautological verifier)',
+    };
+  }
+  if (isCrashOutput(combinedOut)) {
+    return {
+      ok: false,
+      verdict: 'FAIL',
+      exitCode: 1,
+      mode: 'negative-control',
+      code: 'E05_INVALID_RED_CRASH',
+      fault_caught: false,
+      error: 'Negative control crashed with syntax/import/reference error instead of clean assertion failure',
+    };
+  }
+  return {
+    ok: true,
+    verdict: 'PASS',
+    exitCode: 0,
+    mode: 'negative-control',
+    runtime: negInv.runtime,
+    fault_caught: true,
+    negative_exit_status: negProc.status,
+  };
 }
