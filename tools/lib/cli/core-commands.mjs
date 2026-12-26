@@ -9,6 +9,7 @@ import { MCP_TOOLS, runDoctor, runInitRepo, startMcpServer } from '../mcp-server
 import { installGitHooks } from '../git-hooks.mjs';
 import { scaffoldStarterDrivers } from '../init-detect.mjs';
 import { checkStackpowersMigration } from '../migrate.mjs';
+import { checkReadOnlyActiveContract, guardCliWritePath } from '../verifier/out-path.mjs';
 import {
   CONTRACT_ENDPOINTS, DEFAULT_ROOT, ReportedUsageError, emit, emitCommandHelp, isPlainObject,
   parseBooleanFlag, parseIntFlag, readJsonFile, requireNonEmptyFlag, resolveOptionalRepoDir,
@@ -111,6 +112,13 @@ function reviseContractCommand(flags, jsonMode, dryRun) {
 export async function handleCoreCommand({ cmd, sub, flags, jsonMode, dryRun, cliPath }) {
     if (cmd === 'init') {
       const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'init') || path.resolve(process.cwd());
+      if (!dryRun) {
+        const roGuard = checkReadOnlyActiveContract([repoDir], 'sp init');
+        if (!roGuard.ok) {
+          emit(roGuard, jsonMode, [`Error: ${roGuard.error}`]);
+          return roGuard.exitCode;
+        }
+      }
       const res = runInitRepo({ repoDir, dryRun, cliPath: cliPath });
       if (!res.ok) {
         emit(res, jsonMode, [`Error: ${res.error}`]);
@@ -374,6 +382,15 @@ export async function handleCoreCommand({ cmd, sub, flags, jsonMode, dryRun, cli
         if (typeof flags.out === 'string') {
           outAbs = path.resolve(flags.out);
           if (!dryRun) {
+            const outGuard = guardCliWritePath(outAbs, {
+              repoDir,
+              contractPath,
+              toolName: 'sp evidence create',
+            });
+            if (!outGuard.ok) {
+              emit(outGuard, jsonMode, [`Error: ${outGuard.error}`]);
+              return outGuard.exitCode;
+            }
             fs.mkdirSync(path.dirname(outAbs), { recursive: true });
             fs.writeFileSync(outAbs, `${JSON.stringify(receipt, null, 2)}\n`, 'utf8');
           }
