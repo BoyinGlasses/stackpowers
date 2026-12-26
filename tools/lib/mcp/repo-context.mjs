@@ -197,7 +197,7 @@ export function runDoctor({ repoDir = process.cwd(), pluginRoot = PLUGIN_ROOT, c
   const hasSpDir = fs.existsSync(path.join(absRepo, '.stackpowers'));
   const hasManifest = (rel) => fs.existsSync(path.join(pluginRoot, rel));
   const hookFiles = {
-    session_start: { ...inspectHookFile(pluginRoot, 'hooks/session-start.mjs'), required: hasManifest('.claude-plugin/plugin.json') || hasManifest('plugin.json') },
+    session_start: { ...inspectHookFile(pluginRoot, 'hooks/session-start.mjs'), required: hasManifest('.claude-plugin/plugin.json') || hasManifest('plugin.json') || hasManifest('.codex-plugin/plugin.json') },
     gate_hook: { ...inspectHookFile(pluginRoot, 'hooks/gate-hook.mjs'), required: hasManifest('.claude-plugin/plugin.json') || hasManifest('plugin.json') || hasManifest('.codex-plugin/plugin.json') || hasManifest('index.js') },
     claude: { ...inspectHookFile(pluginRoot, 'hooks/hooks.json', true), required: hasManifest('.claude-plugin/plugin.json') },
     codex: { ...inspectHookFile(pluginRoot, 'hooks/codex-hooks.json', true), required: hasManifest('.codex-plugin/plugin.json') },
