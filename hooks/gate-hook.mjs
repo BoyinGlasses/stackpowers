@@ -3,6 +3,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isReadOnlyContract, isMergeAuthorized } from '../tools/lib/authority.mjs';
 import { findContractRepoRoot, loadTaskGraphSafe, findLatestReceiptPath } from '../tools/lib/contract-root.mjs';
+import { matchesDeclaredBlockedDriver, verifyExecutionWitness } from '../tools/lib/witness.mjs';
 import {
   canonicalizePath, normPathKey, resolveTargetWorktreeRoot, resolveSpCliCommand,
   extractHookCwd, resolveReceiptBaseDir, loadActiveContract, insideRoot, makeRelResolver,
@@ -31,55 +32,25 @@ function buildVerifyRunHint(spCli, contract) {
   return `${spCli} verify run --contract .stackpowers/contract.json${driverFlag} --repo . --out .stackpowers/receipt.json --json`;
 }
 
-function matchesDeclaredBlockedDriver(receipt, contract, baseDir) {
-  const rawDriver = contract?.verification?.driver;
-  if (typeof rawDriver !== 'string' || !rawDriver.trim()) return true;
-  const declared = rawDriver.trim();
-  const cmd = typeof receipt?.command === 'string' ? receipt.command.trim() : '';
-  if (!cmd) return false;
-  const normToken = (tok) => String(tok || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
-  const samePath = (a, b) => {
-    if (!a || !b) return false;
-    const ra = path.resolve(baseDir, a);
-    const rb = path.resolve(baseDir, b);
-    return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
-  };
-  const scriptCmdRe = /^(node|python3?|go run|sh|pwsh)\s+((?!-)\S+)(?:\s+(.+))?$/;
-  const declInv = scriptCmdRe.exec(declared);
-  const obsInv = scriptCmdRe.exec(cmd);
-  const declNodeTest = /^node\s+--test\s+(.+)$/s.exec(declared)?.[1]?.trim() || null;
-  const obsNodeTest = /^node\s+--test\s+(.+)$/s.exec(cmd)?.[1]?.trim() || null;
-
-  if (declInv) {
-    if (!obsInv) return false;
-    if (declInv[1] !== obsInv[1]) return false;
-    if (normToken(declInv[2]) !== normToken(obsInv[2]) && !samePath(declInv[2], obsInv[2])) return false;
-    if ((declInv[3] || '').trim() !== (obsInv[3] || '').trim()) return false;
-    const recordedPath = typeof receipt?.verifier?.path === 'string' ? receipt.verifier.path.trim() : '';
-    if (recordedPath && !samePath(declInv[2], recordedPath)) return false;
-    return true;
+function checkReceiptWitness(receipt, { host, eventName, mode, contract, label = 'Evidence receipt' }) {
+  const witness = verifyExecutionWitness(receipt);
+  if (!witness.present) {
+    return formatHookVerdict({
+      host,
+      eventName,
+      mode,
+      reason: `E31_MISSING_EXECUTION_WITNESS: ${label} for active contract "${contract.id || 'current'}" is missing execution_witness. Re-run verification via "sp verify run".`,
+    });
   }
-
-  if (declNodeTest) {
-    if (!obsNodeTest) return false;
-    if (normToken(declNodeTest) !== normToken(obsNodeTest) && !samePath(declNodeTest, obsNodeTest)) return false;
-    const recordedPath = typeof receipt?.verifier?.path === 'string' ? receipt.verifier.path.trim() : '';
-    if (recordedPath && !samePath(declNodeTest, recordedPath)) return false;
-    return true;
+  if (!witness.valid) {
+    return formatHookVerdict({
+      host,
+      eventName,
+      mode,
+      reason: `E31_EXECUTION_WITNESS_MISMATCH: ${label} for active contract "${contract.id || 'current'}" has an invalid or tampered execution_witness. Re-run verification via "sp verify run".`,
+    });
   }
-
-  const isBarePolyglot = /^(?:pytest|vitest|jest|deno)$/.test(declared) && !fs.existsSync(path.resolve(baseDir, declared));
-  const isSingleFileDriver = !isBarePolyglot && (!/\s/.test(declared) || path.isAbsolute(declared));
-  if (isSingleFileDriver) {
-    const recordedPath = typeof receipt?.verifier?.path === 'string' ? receipt.verifier.path.trim() : '';
-    if (recordedPath && !samePath(declared, recordedPath)) return false;
-    if (cmd === declared || samePath(declared, cmd)) return true;
-    const invokedScript = obsInv?.[2] || obsNodeTest || /^(?:(?:go|exec)\s+)?((?!-)\S+)$/.exec(cmd)?.[1] || null;
-    if (!invokedScript) return false;
-    return normToken(declared) === normToken(invokedScript) || samePath(declared, invokedScript);
-  }
-
-  return cmd.replace(/\s+/g, ' ') === declared.replace(/\s+/g, ' ');
+  return null;
 }
 
 export async function evaluateGateHook({
@@ -487,6 +458,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
             reason: `Gate evaluation ${gateRes.verdict} (${codes}) on active contract "${contract.id}". Re-verify current HEAD via "${verifyCmd}" and evaluate with "${spCli} gate evaluate --contract .stackpowers/contract.json --receipt ${path.relative(gateRepoDir, receiptPath).replace(/\\/g, '/')} --repo . --json".`,
           });
         }
+        const witnessVerdict = checkReceiptWitness(receipt, { host, eventName, mode, contract });
+        if (witnessVerdict) return witnessVerdict;
       }
     }
     return allowPayload;
@@ -553,9 +526,17 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
     // task binding, and declared verification.driver match without requiring PASS freshness.
     if (receipt?.verdict === 'BLOCKED') {
       const { validateReceipt } = await import('../tools/lib/evidence.mjs');
-      const taskValid =
-        matchesReceiptTask(receipt, contract) &&
-        validateReceipt(receipt, { baseDir: resolveReceiptBaseDir(receiptPath, gateRepoDir) }).valid;
+      const validation = validateReceipt(receipt, { baseDir: resolveReceiptBaseDir(receiptPath, gateRepoDir) });
+      const witnessErr = validation.errors.find((e) => e.code === 'E31_EXECUTION_WITNESS_MISMATCH');
+      if (witnessErr) {
+        return formatHookVerdict({
+          host,
+          eventName,
+          mode,
+          reason: `E31_EXECUTION_WITNESS_MISMATCH: ${witnessErr.message}`,
+        });
+      }
+      const taskValid = matchesReceiptTask(receipt, contract) && validation.valid;
       if (!taskValid) {
         return formatHookVerdict({
           host, eventName, mode,
@@ -570,6 +551,14 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
           reason: `E07/E31: BLOCKED receipt does not match declared verification.driver "${contract.verification.driver}" for active contract "${contract.id || 'current'}".`,
         });
       }
+      const witnessVerdict = checkReceiptWitness(receipt, {
+        host,
+        eventName,
+        mode,
+        contract,
+        label: 'BLOCKED receipt',
+      });
+      if (witnessVerdict) return witnessVerdict;
       return allowPayload;
     }
 
@@ -591,6 +580,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
         reason: `Cannot close active contract "${contract.id}" with ${gateRes.verdict} gate (${codes}). Re-run verification on fresh HEAD via "${verifyCmd}" or emit an honest BLOCKED receipt.`,
       });
     }
+    const witnessVerdict = checkReceiptWitness(receipt, { host, eventName, mode, contract });
+    if (witnessVerdict) return witnessVerdict;
     return allowPayload;
   }
 
