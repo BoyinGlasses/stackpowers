@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { buildProbeEnv, resolveRuntimeInvocation } from './fault-probe.mjs';
+import { guardCliWritePath } from './verifier/out-path.mjs';
 
 const escapeRe = (str) => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const normGuard = (g) => (g == null || String(g).trim() === '' ? null : String(g).trim().replace(/\s+/g, ' '));
@@ -514,6 +515,11 @@ export function checkStatechartPreservation({
   let savedMermaid = null;
   if (emitMermaidPath && !dryRun) {
     const absOut = path.resolve(emitMermaidPath);
+    const outGuard = guardCliWritePath(absOut, {
+      repoDir,
+      toolName: 'sp verify statechart-check',
+    });
+    if (!outGuard.ok) return outGuard;
     fs.mkdirSync(path.dirname(absOut), { recursive: true });
     fs.writeFileSync(absOut, `${generatedMermaid}\n`, 'utf8');
     savedMermaid = absOut;
