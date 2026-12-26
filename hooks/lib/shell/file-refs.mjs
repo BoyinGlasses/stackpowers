@@ -7,13 +7,20 @@ import {
   collectWgetFileRefs,
   collectTarFileRefs,
   collectUnzipFileRefs,
+  collectPsWebFileRefs,
+  collectPsExpandArchiveRefs,
+  collectPsCompressArchiveRefs,
+  collectPsTeeFileRefs,
+  splitPsFlagToken,
+  isPsPathFlag,
+  isPsDestFlag,
 } from './network-and-archives.mjs';
 import { collectSpCliFileRefs } from './sp-cli.mjs';
 
 // E33: file operands a segment touches, so protected paths (the active
 // contract, secret files) can be fenced. Over-approximates on purpose.
-export const DESTRUCTIVE_SHELL_EXE_RE = /^(?:rm|del|erase|rmdir|mv|move|remove-item|move-item|rename-item)$/i;
-export const COPY_SHELL_EXE_RE = /^(?:cp|copy|copy-item|install|ln|mklink|rsync)$/i;
+export const DESTRUCTIVE_SHELL_EXE_RE = /^(?:rm|del|erase|rmdir|mv|move|remove-item|move-item|rename-item|ri|mi|rni)$/i;
+export const COPY_SHELL_EXE_RE = /^(?:cp|copy|copy-item|cpi|install|ln|mklink|rsync)$/i;
 export const NON_PATH_ARG_EXES = new Set(['echo', 'printf', 'write-output', 'write-host', 'sp', 'git']);
 export const INLINE_CODE_EXES = new Set(['node', 'nodejs', 'deno', 'bun', 'python', 'python3', 'py', 'perl', 'ruby', 'php']);
 export const INLINE_CODE_VALUE_FLAGS = new Set(['-e', '--eval', '-p', '--print', '-c', '-r', '-E']);
@@ -187,17 +194,13 @@ export function collectUnfilteredSearchSecretRefs(exe, rest, segDir, push) {
     for (let i = 0; i < rest.length; i++) {
       const t = rest[i];
       if (t === '--') { positionals.push(...rest.slice(i + 1)); break; }
-      const pathColon = /^-(?:path|literalpath):(.+)$/i.exec(t);
-      if (pathColon) {
-        const val = stripOuterQuotes(pathColon[1]);
-        const items = val.includes(',') ? val.split(',').map((s) => stripOuterQuotes(s)).filter(Boolean) : [val];
-        explicitTargets.push(...items);
-        continue;
-      }
-      if (/^-(?:path|literalpath)$/i.test(t) && rest[i + 1]) {
-        const val = stripOuterQuotes(rest[++i]);
-        const items = val.includes(',') ? val.split(',').map((s) => stripOuterQuotes(s)).filter(Boolean) : [val];
-        explicitTargets.push(...items);
+      const parsed = splitPsFlagToken(t);
+      if (parsed && isPsPathFlag(parsed.flag)) {
+        const val = parsed.attached !== null ? parsed.attached : (rest[i + 1] ? stripOuterQuotes(rest[++i]) : '');
+        if (val) {
+          const items = val.includes(',') ? val.split(',').map((s) => stripOuterQuotes(s)).filter(Boolean) : [val];
+          explicitTargets.push(...items);
+        }
         continue;
       }
       if (/^-pattern:/i.test(t)) { hasExplicitPattern = true; continue; }
@@ -269,6 +272,12 @@ export function collectSegmentFileRefs({ exe, rest, segDir, segMutating, fileRef
   if (exe === 'wget') return collectWgetFileRefs(rest, push);
   if (exe === 'tar') return collectTarFileRefs(rest, push);
   if (exe === 'unzip') return collectUnzipFileRefs(rest, push);
+  if (exe === 'invoke-webrequest' || exe === 'iwr' || exe === 'invoke-restmethod' || exe === 'irm') {
+    return collectPsWebFileRefs(rest, push);
+  }
+  if (exe === 'expand-archive') return collectPsExpandArchiveRefs(rest, push);
+  if (exe === 'compress-archive') return collectPsCompressArchiveRefs(rest, push);
+  if (exe === 'tee-object') return collectPsTeeFileRefs(rest, push);
   let inlineMutated = false;
   const skipIndices = new Set();
   if (exe.includes('::') && /::(?:writealltext|writeallbytes|appendalltext|appendalllines|writealllines|delete|move|copy)$/i.test(exe)) {
@@ -342,11 +351,11 @@ export function collectSegmentFileRefs({ exe, rest, segDir, segMutating, fileRef
         !/^-[a-zA-Z][A-Za-z]:[\\/]/.test(tok);
       const sepIdx = hasEq ? eq : hasPsColon ? colon : -1;
       if (sepIdx > 1) {
-        const flagLower = tok.slice(0, sepIdx).toLowerCase();
+        const flagLower = normalizeFlagToken(tok.slice(0, sepIdx)).toLowerCase();
         if (isPsSearch && /^-(?:pattern|context|encoding|include|exclude)$/.test(flagLower)) continue;
         if (exe === 'findstr' && /^-[cd]$/.test(flagLower)) continue;
-        const isCopySrc = isCopy && /^-(?:path|literalpath|source)$/.test(flagLower);
-        const isCopyDst = isCopy && (/^-(?:destination|target|t)$/.test(flagLower) || flagLower === '--target-directory');
+        const isCopySrc = isCopy && (isPsPathFlag(flagLower) || flagLower === '-source');
+        const isCopyDst = isCopy && (isPsDestFlag(flagLower) || /^-(?:target|t)$/.test(flagLower) || flagLower === '--target-directory');
         const flagWrite = isCopy
           ? (isCopySrc ? false : isCopyDst ? true : (segMutating || inlineMutated))
           : (segMutating || inlineMutated);
@@ -363,14 +372,16 @@ export function collectSegmentFileRefs({ exe, rest, segDir, segMutating, fileRef
   if (isSearch) collectUnfilteredSearchSecretRefs(exe, rest, segDir, push);
   const hasFindstrExplicitPattern = exe === 'findstr' && rest.some((t) => /^[/-][cg]:/i.test(t));
   positionals.forEach(({ tok, prev }, idx) => {
-    if (isPsSearch && /^-(?:pattern|context|encoding|include|exclude)$/i.test(prev)) return;
-    const isExplicitPsPath = isPsSearch && /^-(?:path|literalpath)$/i.test(prev);
+    const prevFlag = normalizeFlagToken(prev).toLowerCase();
+    if (isPsSearch && /^-(?:pattern|context|encoding|include|exclude)$/i.test(prevFlag)) return;
+    const isExplicitPsPath = isPsSearch && isPsPathFlag(prevFlag);
     // Skip the pattern argument for grep/rg/findstr so `grep .env README.md` does not false-positive.
     if (isSearch && !isExplicitPsPath && !hasFindstrExplicitPattern && idx === 0 && positionals.length > 1) return;
     const isDest =
-      /^-(?:destination|target|t)$/i.test(prev) ||
-      prev === '--target-directory' ||
-      (!/^-(?:path|literalpath|source)$/i.test(prev) && idx === positionals.length - 1);
+      isPsDestFlag(prevFlag) ||
+      /^-(?:target|t)$/i.test(prevFlag) ||
+      prevFlag === '--target-directory' ||
+      (!(isPsPathFlag(prevFlag) || prevFlag === '-source') && idx === positionals.length - 1);
     push(tok, isCopy ? isDest : (segMutating || inlineMutated), destructive);
   });
   return inlineMutated;
