@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { evaluateGateHook } from '../hooks/gate-hook.mjs';
 import { StackpowersPlugin } from '../.opencode/plugins/stackpowers.js';
 import { checkFreshness, validateReceipt } from '../tools/lib/evidence.mjs';
+import { computeExecutionWitness } from '../tools/lib/witness.mjs';
 import { runFaultProbe } from '../tools/lib/fault-probe.mjs';
 import { execSwarmTask } from '../tools/lib/swarm-runner.mjs';
 import { reconcileGraph } from '../tools/lib/task-graph.mjs';
@@ -302,10 +303,12 @@ test('v0.3.10-2B & 2C: DAG merge and Stop allow branch-added verifier when wtDir
     outPath: path.join(repoC, '.stackpowers', 'runs', 'a', 'receipt.json'),
     actor: 'rev',
   });
-  writeJson(path.join(repoC, '.stackpowers', 'runs', 'a', 'receipt.json'), {
+  const spoofedReceipt = {
     ...mainRun.receipt,
     artifact: { kind: 'git-commit', identity: shaC },
-  });
+  };
+  spoofedReceipt.execution_witness = computeExecutionWitness(spoofedReceipt);
+  writeJson(path.join(repoC, '.stackpowers', 'runs', 'a', 'receipt.json'), spoofedReceipt);
   writeJson(path.join(repoC, '.stackpowers', 'task-graph.json'), {
     graph_id: 'g2c',
     contract_ref: '.stackpowers/contract.json',
