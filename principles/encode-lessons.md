@@ -17,6 +17,16 @@
 3. Validate every new rule or check against historical faults (must catch the defect) and valid baselines (no unacceptable false positives) (`E14`).
 4. Keep active-run acceptance gates frozen until candidate policy changes pass isolated evaluation (`roles/evaluator.md`).
 
+## Mechanical Encoding via `sp learn`
+Encode recurring structural lessons directly into `.stackpowers/invariants.json` so `sp scope review` and `sp ci-gate` enforce them with zero prompt tokens:
+- `sp learn add --kind layer-boundary --from-glob <g> --forbid-import <imp> [--message <m>] --json`
+- `sp learn add --kind forbidden-package --package <pkg> --json`
+- `sp learn add --kind canonical-helper --pattern <re> --prefer <helper> [--glob <g>] --json`
+- `sp learn add --kind forbidden-pattern --pattern <re> [--glob <g>] --message <m> --json`
+- `sp learn list --json` / `sp learn verify [--diff-base <ref>] --json`
+
+Every `sp learn add` validates regex length (`<=200` chars) and ReDoS safety, runs positive/negative self-calibration before saving, and refuses overbroad or failing patterns.
+
 ## Common Failure Modes
 - Appending a long prose rule after every single mistake, bloating prompts without preventing repeats.
 - Shipping a rigid heuristic check that blocks legitimate refactors on line count alone (`E17`).
