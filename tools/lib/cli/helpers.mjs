@@ -249,6 +249,8 @@ export const COMMAND_EXAMPLES = {
   ],
   trace: [
     'sp trace summary --repo . --json',
+    'sp trace diagnose --repo . --json',
+    'sp trace diagnose --repo . --run <id> --transcript session.jsonl --out .stackpowers/diagnosis.json --json',
   ],
   budget: [
     'sp budget route --step-type tool --risk low --json',
@@ -388,6 +390,7 @@ export function usageText() {
     '  pr-packet --contract <path> (--receipt <path> | --receipts <dir|a,b>) [--repo <dir>] [--pr-head <sha>] [--diff-base <ref>] [--base-dir <dir>] [--out <path>] [--json]',
     '  ci-gate --pr-head <sha> --contract <path> --receipts <dir|a,b> [--repo <dir>] [--diff-base <ref>] [--base-dir <dir>] [--json]',
     '  trace summary [--repo <dir>] [--run <id>] [--json]',
+    '  trace diagnose [--repo <dir>] [--run <id>] [--transcript <path>] [--out <path>] [--json]',
     '  budget route --step-type <tool|semantic> [--risk <low|med|high>] [--host <name>] [--metrics <path>] [--receipt <path>] [--contract <path>] [--repo <dir>] [--head <sha>] [--verifier-path <p>] [--verifier-rev <rev>] [--base-dir <dir>] [--escalate] [--json]',
     '  budget report [--metrics <path>] [--ledger <path>] [--repo <dir>] [--json]',
     '  task validate --graph <path> [--repo <dir>] [--json]',
