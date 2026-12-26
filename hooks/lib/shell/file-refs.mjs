@@ -44,7 +44,8 @@ export function stripOuterQuotes(val) {
 }
 
 export function unescapeRefPath(raw) {
-  const s = String(raw || '');
+  let s = String(raw || '');
+  if (s.includes('`')) s = s.replace(/`(.)/g, '$1');
   if (!s.includes('\\')) return s;
   // Preserve Windows drive paths and obvious subdir paths unless escaping a dotfile/contract char.
   if (/^[A-Za-z]:\\/.test(s)) return s;
