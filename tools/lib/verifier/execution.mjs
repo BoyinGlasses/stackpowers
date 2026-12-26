@@ -8,8 +8,32 @@ import {
   finalizeVerifierExecution,
   formatDoctorFailure,
   interpretChildResult,
+  persistBlockedReceipt,
   writeLogAndPrepareArtifacts,
 } from './finalize.mjs';
+
+function persistDoctorBlock(ctx, error) {
+  if (!ctx.outPath) return null;
+  return persistBlockedReceipt({
+    outPath: ctx.outPath,
+    resolvedRepo: ctx.resolvedRepo,
+    contract: ctx.contract,
+    contractPath: ctx.contractPath,
+    hasVerifySpec: ctx.hasVerifySpec,
+    effectiveDriverArg: ctx.effectiveDriverArg,
+    preArgs: ctx.preArgs,
+    baseExtraArgs: ctx.baseExtraArgs,
+    absDriver: ctx.absDriver,
+    runtime: ctx.posInv.runtime,
+    featureIds: ctx.featureIds,
+    actor: ctx.actor,
+    scenario: ctx.scenario,
+    surfaceId: ctx.surfaceId,
+    phase: 'doctor',
+    code: 'E10_DOCTOR_BLOCKED',
+    error,
+  });
+}
 
 export function spawnAsync(command, args, { cwd, env, timeout = 30000 } = {}) {
   return new Promise((resolve) => {
@@ -104,6 +128,7 @@ export function runVerifier(options = {}) {
         phase: 'doctor',
         code: 'E10_DOCTOR_BLOCKED',
         error: docInv.error,
+        ...(persistDoctorBlock(ctx, docInv.error) || {}),
       };
     }
     const docProc = spawnSync(docInv.command, docInv.args, {
@@ -114,7 +139,7 @@ export function runVerifier(options = {}) {
       timeout: ctx.timeoutMs,
     });
     const docFail = formatDoctorFailure(ctx, docProc);
-    if (docFail) return docFail;
+    if (docFail) return { ...docFail, ...(persistDoctorBlock(ctx, docFail.error) || {}) };
   }
 
   // Phase 2: Execute positive driver deterministically (shell: false)
@@ -180,6 +205,7 @@ export async function runVerifierAsync(options = {}) {
         phase: 'doctor',
         code: 'E10_DOCTOR_BLOCKED',
         error: docInv.error,
+        ...(persistDoctorBlock(ctx, docInv.error) || {}),
       };
     }
     const docProc = await spawnAsync(docInv.command, docInv.args, {
@@ -188,7 +214,7 @@ export async function runVerifierAsync(options = {}) {
       timeout: ctx.timeoutMs,
     });
     const docFail = formatDoctorFailure(ctx, docProc);
-    if (docFail) return docFail;
+    if (docFail) return { ...docFail, ...(persistDoctorBlock(ctx, docFail.error) || {}) };
   }
 
   // Phase 2: Execute positive driver deterministically without blocking the event loop
