@@ -443,7 +443,7 @@ test('v1.1.3-4: stale doc fixes, strict ablate-prose=0, strict validate=0, <=550
   assert.match(fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8'), /SessionStart\/PreToolUse\/Stop/);
   assert.match(fs.readFileSync(path.join(ROOT, 'adapters/cursor/README.md'), 'utf8'), /9 deterministic `T0` tools/);
   assert.match(fs.readFileSync(path.join(ROOT, 'docs/release-and-packaging.md'), 'utf8'), /SessionStart, PreToolUse, and Stop/);
-  assert.match(fs.readFileSync(path.join(ROOT, 'docs/cli-reference.md'), 'utf8'), /Core JSON Schemas \(`schemas\/`, 9\)/);
+  assert.match(fs.readFileSync(path.join(ROOT, 'docs/cli-reference.md'), 'utf8'), /Core JSON Schemas \(`schemas\/`, 10\)/);
   assert.match(fs.readFileSync(path.join(ROOT, 'docs/cli-reference.md'), 'utf8'), /invariants\.schema\.json/);
   assert.match(fs.readFileSync(path.join(ROOT, 'playbooks/route-workflow-eval.md'), 'utf8'), /E01`–`E33/);
   assert.match(fs.readFileSync(path.join(ROOT, 'roles/evaluator.md'), 'utf8'), /E01`–`E33/);
