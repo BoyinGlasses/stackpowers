@@ -7,7 +7,7 @@ import { vetPerfBenchmark } from '../perf-vet.mjs';
 import { generateKetchupBrief } from '../ketchup.mjs';
 import { runProseAblation } from '../prose-ablation.mjs';
 import { buildPrPacket, evaluateCiGate } from '../pr-packet.mjs';
-import { summarizeTrace } from '../trace-ledger.mjs';
+import { diagnoseTrace, formatDiagnoseLines, summarizeTrace } from '../trace-ledger.mjs';
 import { babysitPR, checkIntegration, postMergeAudit, shipStack } from '../integration.mjs';
 import {
   DEFAULT_ROOT, emit, emitCommandHelp, requireNonEmptyFlag,
@@ -410,19 +410,28 @@ export async function handleOpsCommand({ cmd, sub, flags, jsonMode, dryRun }) {
 
     if (cmd === 'trace') {
       if (flags.help) return emitCommandHelp('trace', jsonMode);
-      if (sub !== 'summary') {
-        emit({ ok: false, error: 'trace requires subcommand "summary"' }, jsonMode, [
-          'Error: trace requires subcommand "summary" (sp trace summary [--repo <dir>] [--run <id>] [--json])',
+      if (sub === 'summary') {
+        const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'trace summary') || process.cwd();
+        const runId = requireNonEmptyFlag(flags, 'run', jsonMode, 'trace summary') || null;
+        const res = summarizeTrace(repoDir, { runId });
+        emit(res, jsonMode, [
+          `trace summary: events=${res.event_count} premise_locks=${res.premise_locks} verifier_runs=${res.verifier.runs} avg_ms=${res.verifier.avg_duration_ms} cost_usd=${res.total_cost_usd}`,
         ]);
-        return 2;
+        return res.exitCode;
       }
-      const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'trace summary') || process.cwd();
-      const runId = requireNonEmptyFlag(flags, 'run', jsonMode, 'trace summary') || null;
-      const res = summarizeTrace(repoDir, { runId });
-      emit(res, jsonMode, [
-        `trace summary: events=${res.event_count} premise_locks=${res.premise_locks} verifier_runs=${res.verifier.runs} avg_ms=${res.verifier.avg_duration_ms} cost_usd=${res.total_cost_usd}`,
+      if (sub === 'diagnose') {
+        const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'trace diagnose') || process.cwd();
+        const runId = requireNonEmptyFlag(flags, 'run', jsonMode, 'trace diagnose');
+        const transcriptPath = requireNonEmptyFlag(flags, 'transcript', jsonMode, 'trace diagnose');
+        const outPath = requireNonEmptyFlag(flags, 'out', jsonMode, 'trace diagnose');
+        const res = diagnoseTrace({ repoDir, runId, transcriptPath, outPath, dryRun });
+        emit(res, jsonMode, formatDiagnoseLines(res));
+        return res.exitCode;
+      }
+      emit({ ok: false, error: 'trace requires subcommand "summary" or "diagnose"' }, jsonMode, [
+        'Error: trace requires subcommand "summary" or "diagnose"',
       ]);
-      return res.exitCode;
+      return 2;
     }
   return undefined;
 }
