@@ -8,6 +8,22 @@ function hasContract(root) {
   return Boolean(fs.lstatSync(path.join(root, '.stackpowers', 'contract.json'), { throwIfNoEntry: false }));
 }
 
+export function isValidClosedContract(c) {
+  return Boolean(
+    c &&
+    typeof c === 'object' &&
+    !Array.isArray(c) &&
+    c.active === false &&
+    typeof c.id === 'string' &&
+    c.id.trim().length > 0 &&
+    typeof c.intent === 'string' &&
+    c.intent.trim().length > 0 &&
+    typeof c.closed_at === 'string' &&
+    c.closed_at.trim().length > 0 &&
+    (Boolean(c.endpoint) || Boolean(c.authority)),
+  );
+}
+
 // Walk up to the enclosing repository boundary first so nested contracts inside
 // a git checkout can never shadow the repo root. Linked worktrees may inherit
 // the main checkout's contract; standalone non-git workspaces fall back to the
