@@ -164,11 +164,14 @@ export function parseCommandFormDriver(rawDriver) {
     idx++;
   }
   if (idx >= tokens.length || !tokens[idx]) return null;
+  const extraArgs = tokens.slice(idx + 1);
+  // Multi-file `node --test a.mjs b.mjs` is a polyglot test suite, not a single-file script.
+  if (cmdRt === 'node' && preArgs.includes('--test') && extraArgs.length > 0) return null;
   return {
     runtime: cmdRt,
     preArgs,
     target: tokens[idx],
-    extraArgs: tokens.slice(idx + 1),
+    extraArgs,
   };
 }
 
