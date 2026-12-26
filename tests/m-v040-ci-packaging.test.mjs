@@ -126,3 +126,24 @@ test('ci.yml covers Node 20 & 22 across Ubuntu/Windows/macOS plus pack-smoke and
   assert.equal(fs.existsSync('SECURITY.md'), true);
   assert.equal(fs.existsSync('CONTRIBUTING.md'), true);
 });
+
+test('release.yml runs unit, e2e, and tier5 test suites before archive build and gh release create', () => {
+  const release = fs.readFileSync('.github/workflows/release.yml', 'utf8');
+  const unitIdx = release.indexOf('tools/run-ci-tests.mjs --suite unit');
+  const e2eIdx = release.indexOf('tools/run-ci-tests.mjs --suite e2e');
+  const tier5Idx = release.indexOf('tools/run-ci-tests.mjs --suite tier5');
+  const archiveIdx = release.indexOf('tools/archive-release.mjs');
+  const releaseCreateIdx = release.search(/\bgh\s+release\s+create\b|ARGS=\(release create\b/);
+
+  assert.ok(unitIdx >= 0, 'release.yml must run --suite unit');
+  assert.ok(e2eIdx >= 0, 'release.yml must run --suite e2e');
+  assert.ok(tier5Idx >= 0, 'release.yml must run --suite tier5');
+  assert.ok(archiveIdx >= 0, 'release.yml must run tools/archive-release.mjs');
+  assert.ok(releaseCreateIdx >= 0, 'release.yml must invoke gh release create');
+  assert.match(release, /\bgh\s+(?:release\s+create|"\$\{ARGS\[@\]\}")/);
+
+  assert.ok(unitIdx < archiveIdx && unitIdx < releaseCreateIdx, '--suite unit must precede archive and release');
+  assert.ok(e2eIdx < archiveIdx && e2eIdx < releaseCreateIdx, '--suite e2e must precede archive and release');
+  assert.ok(tier5Idx < archiveIdx && tier5Idx < releaseCreateIdx, '--suite tier5 must precede archive and release');
+  assert.ok(archiveIdx < releaseCreateIdx, 'tools/archive-release.mjs must precede gh release create');
+});
