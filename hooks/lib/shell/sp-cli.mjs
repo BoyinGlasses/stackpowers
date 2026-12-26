@@ -29,6 +29,7 @@ export const SP_VALUE_FLAGS = new Set([
 ]);
 
 const SWARM_MUTATE_SUBS = ['configure', 'prepare', 'exec', 'run', 'cancel', 'recover', 'steer', 'merge'];
+const AUTHORIZED_SP_STATE_TOP_CMDS = new Set(['init', 'graph', 'task', 'plan', 'arena', 'learn', 'swarm']);
 
 function isSpBinToken(raw) {
   const tok = unescapePosixToken(String(raw || '').trim()).toLowerCase();
@@ -161,28 +162,35 @@ export function inspectSpCliCommand(exe, rest) {
   }
   if (hasSingle('init')) {
     const paths = !dryRun ? [...outPaths, joinDefault('.gitignore')] : outPaths;
-    return { kind: 'init', outPaths: paths, mutates: !dryRun || paths.length > 0, contract, repo };
+    return { kind: 'init', outPaths: paths, mutates: !dryRun || paths.length > 0, spAuthorized: true, contract, repo };
   }
   if (hasPair('verify', 'run')) {
-    return { kind: 'verify-run', outPaths, mutates: !dryRun || outPaths.length > 0, contract, repo };
+    return { kind: 'verify-run', outPaths, mutates: !dryRun || outPaths.length > 0, spAuthorized: true, contract, repo };
   }
   if (hasPair('checkpoint', 'save')) {
     const paths = !dryRun
       ? (outPaths.length > 0 ? outPaths : [joinDefault('.stackpowers', 'checkpoint.json')])
       : outPaths;
-    return { kind: 'checkpoint-save', outPaths: paths, mutates: !dryRun || paths.length > 0, contract, repo };
+    return { kind: 'checkpoint-save', outPaths: paths, mutates: !dryRun || paths.length > 0, spAuthorized: true, contract, repo };
   }
   if (hasPair('garden', 'audit')) {
     const paths = [...outPaths];
     if (hasFlag('save') && !dryRun) paths.push(joinDefault('.stackpowers', 'gardening-queue.json'));
-    return { kind: 'garden-audit', outPaths: paths, mutates: paths.length > 0, contract, repo };
+    return { kind: 'garden-audit', outPaths: paths, mutates: paths.length > 0, spAuthorized: true, contract, repo };
   }
   if (
     hasPair('eval', 'run') || hasPair('eval', 'baseline') || hasPair('eval', 'ablate-prose') ||
     hasSingle('pr-packet') || hasPair('context', 'compile') || hasSingle('ketchup') ||
     hasPair('verify', 'statechart-check') || hasPair('swarm', 'explore')
   ) {
-    return { kind: positionals.slice(0, 2).join('-') || 'sp-out', outPaths, mutates: outPaths.length > 0, contract, repo };
+    return {
+      kind: positionals.slice(0, 2).join('-') || 'sp-out',
+      outPaths,
+      mutates: outPaths.length > 0,
+      spAuthorized: hasPair('swarm', 'explore'),
+      contract,
+      repo,
+    };
   }
   const graphMutate =
     hasPair('task', 'transition') || hasPair('graph', 'hold') || hasPair('graph', 'invalidate');
@@ -192,7 +200,17 @@ export function inspectSpCliCommand(exe, rest) {
     const paths = [...outPaths];
     if (!dryRun) paths.push(graphArg ? joinRepo(graphArg) : joinDefault('.stackpowers', 'task-graph.json'));
     const kind = swarmMutateSub ? `swarm-${swarmMutateSub}` : (positionals.slice(0, 2).join('-') || 'graph-mutate');
-    return { kind, outPaths: paths, mutates: !dryRun || paths.length > 0, contract, repo };
+    return { kind, outPaths: paths, mutates: !dryRun || paths.length > 0, spAuthorized: true, contract, repo };
+  }
+  if (AUTHORIZED_SP_STATE_TOP_CMDS.has(positionals[0]) && outPaths.length > 0) {
+    return {
+      kind: positionals.slice(0, 2).join('-') || positionals[0],
+      outPaths,
+      mutates: true,
+      spAuthorized: true,
+      contract,
+      repo,
+    };
   }
   if (outPaths.length > 0) return { kind: 'sp-out', outPaths, mutates: true, contract, repo };
   return null;
@@ -226,8 +244,9 @@ export function collectSpCliFileRefs(exe, rest, push) {
     push(target, true, false, { spBlockedKind: 'evidence-create' });
     return true;
   }
+  const extra = spCmd.spAuthorized ? { spAuthorized: true } : null;
   for (const outPath of spCmd.outPaths || []) {
-    push(outPath, true, false);
+    push(outPath, true, false, extra);
   }
   return Boolean(spCmd.mutates || (spCmd.outPaths && spCmd.outPaths.length > 0));
 }
