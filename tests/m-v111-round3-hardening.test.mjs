@@ -12,6 +12,7 @@ import { createReceipt, validateReceipt } from '../tools/lib/evidence.mjs';
 import { handleMcpRequest } from '../tools/lib/mcp-server.mjs';
 import { configureSwarmProfile } from '../tools/lib/dispatch/resolver.mjs';
 import { validateBundle } from '../tools/lib/manifest-validator.mjs';
+import { guardCliWritePath } from '../tools/lib/verifier/out-path.mjs';
 import { packageRelease } from '../tools/package-release.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -516,6 +517,75 @@ test('RT3-CLOBBER-1: MCP sp_init is denied under RO and scope-checked (.gitignor
   const allowGiRepo = makeRepo(t, makeContract({ id: 'mcp-gi', scope: { allowed_paths: ['src/**', '.gitignore'] } }));
   const hookGi = await callTool(allowGiRepo, 'mcp__stackpowers__sp_init', { repo_dir: allowGiRepo });
   assert.ok(isAllowed(hookGi), `Expected sp_init allow when .gitignore is in allowed_paths: ${JSON.stringify(hookGi)}`);
+});
+
+test('RT3-CLOBBER-1: guardCliWritePath blocks !-prefixed scope.denied_paths even when allowed_paths is omitted', (t) => {
+  const deniedOnlyContract = makeContract({ id: 'bang-denied-only' });
+  deniedOnlyContract.scope = { denied_paths: ['!secrets/**'] };
+  const repo = makeRepo(t, deniedOnlyContract);
+
+  const blocked = guardCliWritePath(path.join(repo, 'secrets', 'a.txt'), { repoDir: repo, toolName: 'sp test' });
+  assert.equal(blocked.ok, false, JSON.stringify(blocked));
+  assert.equal(blocked.verdict, 'BLOCKED');
+  assert.equal(blocked.exitCode, 2);
+  assert.equal(blocked.code, 'E33_OUT_PATH_FORBIDDEN');
+
+  const allowed = guardCliWritePath(path.join(repo, 'src', 'ok.txt'), { repoDir: repo, toolName: 'sp test' });
+  assert.equal(allowed.ok, true, JSON.stringify(allowed));
+
+  const combinedRepo = makeRepo(
+    t,
+    makeContract({ id: 'bang-denied-combined', scope: { allowed_paths: ['src/**'], denied_paths: ['!src/secret.mjs'] } }),
+  );
+  const blockedCombined = guardCliWritePath(path.join(combinedRepo, 'src', 'secret.mjs'), {
+    repoDir: combinedRepo,
+    toolName: 'sp test',
+  });
+  assert.equal(blockedCombined.ok, false, JSON.stringify(blockedCombined));
+  assert.equal(blockedCombined.code, 'E33_OUT_PATH_FORBIDDEN');
+
+  const allowedCombined = guardCliWritePath(path.join(combinedRepo, 'src', 'app.mjs'), {
+    repoDir: combinedRepo,
+    toolName: 'sp test',
+  });
+  assert.equal(allowedCombined.ok, true, JSON.stringify(allowedCombined));
+});
+
+test('RT3-CLOBBER-1: direct CLI sp init and MCP sp_init enforce scope.allowed_paths on .gitignore while staying idempotent', async (t) => {
+  const scopedRepo = makeRepo(t, makeContract({ id: 'init-scoped', scope: { allowed_paths: ['src/**'] } }));
+  const gitignorePath = path.join(scopedRepo, '.gitignore');
+  assert.equal(fs.existsSync(gitignorePath), false);
+
+  const cliRes = runSp(['init', '--repo', scopedRepo, '--json'], { cwd: scopedRepo });
+  assert.equal(cliRes.status, 2, cliRes.stdout + cliRes.stderr);
+  assert.equal(cliRes.json?.ok, false);
+  assert.equal(cliRes.json?.verdict, 'BLOCKED');
+  assert.equal(cliRes.json?.code, 'E33_OUT_PATH_FORBIDDEN');
+  assert.equal(fs.existsSync(gitignorePath), false, 'CLI sp init must not create .gitignore when blocked');
+
+  const mcpRes = await callMcp('sp_init', { repo_dir: scopedRepo });
+  assert.equal(mcpRes.isError, true, JSON.stringify(mcpRes.payload));
+  assert.equal(mcpRes.payload?.ok, false);
+  assert.equal(mcpRes.payload?.verdict, 'BLOCKED');
+  assert.equal(mcpRes.payload?.code, 'E33_OUT_PATH_FORBIDDEN');
+  assert.equal(fs.existsSync(gitignorePath), false, 'MCP sp_init must not create .gitignore when blocked');
+
+  const dryCli = runSp(['init', '--repo', scopedRepo, '--dry-run', '--json'], { cwd: scopedRepo });
+  assert.equal(dryCli.status, 0, dryCli.stdout + dryCli.stderr);
+  assert.equal(dryCli.json?.ok, true);
+  assert.equal(fs.existsSync(gitignorePath), false);
+
+  // Idempotent case: when .gitignore already ignores .stackpowers/runs/, direct CLI & MCP succeed without writing .gitignore
+  fs.writeFileSync(gitignorePath, '.stackpowers/runs/\n', 'utf8');
+  const cliIdem = runSp(['init', '--repo', scopedRepo, '--json'], { cwd: scopedRepo });
+  assert.equal(cliIdem.status, 0, cliIdem.stdout + cliIdem.stderr);
+  assert.equal(cliIdem.json?.ok, true);
+  assert.equal(cliIdem.json?.gitignore_status, 'already-present');
+
+  const mcpIdem = await callMcp('sp_init', { repo_dir: scopedRepo });
+  assert.equal(mcpIdem.isError, false, JSON.stringify(mcpIdem.payload));
+  assert.equal(mcpIdem.payload?.ok, true);
+  assert.equal(mcpIdem.payload?.gitignore_status, 'already-present');
 });
 
 test('RT3-CLOBBER-1: tar/unzip extraction without -C/-d under scoped contract denies E09 while -C src / -d src allows', async (t) => {
