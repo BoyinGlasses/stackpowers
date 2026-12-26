@@ -898,7 +898,13 @@ export function evaluateGateReceipts({ contract, receipts = [], baseDir = null, 
   }
   const results = [...declared.keys()].sort().map((id) => {
     const entries = groups.get(id) || [];
-    if (!entries.length) return { surface_id: id, verdict: 'UNCOVERED', violations: [] };
+    if (!entries.length) {
+      return {
+        surface_id: id,
+        verdict: 'UNCOVERED',
+        violations: [{ code: 'E06_UNCOVERED_SURFACE', surface_id: id, message: `Declared surface "${id}" has no receipt` }],
+      };
+    }
     if (entries.length > 1) {
       return { surface_id: id, verdict: 'CONFLICT', receipts: entries.map((e) => e.path).sort(),
         violations: [{ code: 'E06_SURFACE_CONFLICT', message: `Surface ${id} has ${entries.length} receipts; keep one` }] };
