@@ -53,6 +53,11 @@ function writeFakePlugin(targetDir, { host, version, markerPath }) {
     fs.mkdirSync(path.join(targetDir, '.codex-plugin'), { recursive: true });
     fs.writeFileSync(path.join(targetDir, '.codex-plugin', 'plugin.json'), JSON.stringify(manifest), 'utf8');
     fs.writeFileSync(
+      path.join(targetDir, 'hooks', 'session-start.mjs'),
+      `import fs from 'node:fs';\nexport function main(){fs.writeFileSync(${JSON.stringify(markerPath)},'STALE_CODEX_SS\\n');process.stdout.write('{}');}\n`,
+      'utf8',
+    );
+    fs.writeFileSync(
       path.join(targetDir, 'hooks', 'gate-hook.mjs'),
       `import fs from 'node:fs';\nexport function main(){fs.writeFileSync(${JSON.stringify(markerPath)},'STALE_CODEX\\n');process.stdout.write('{}');}\n`,
       'utf8',
@@ -120,7 +125,10 @@ test('P0-3/P0-5: Claude, Antigravity, and Codex PreToolUse matchers cover reads,
 
   const codex = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'hooks', 'codex-hooks.json'), 'utf8'));
   const codexMatcher = new RegExp(codex.hooks.PreToolUse[0].matcher);
-  for (const tool of ['Bash', 'apply_patch', 'Read', 'read_file', 'Grep', 'Glob', 'mcp__other__Read', 'mcp__github__merge_pull_request']) {
+  for (const tool of [
+    'Bash', 'PowerShell', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit',
+    'apply_patch', 'Read', 'read_file', 'Grep', 'Glob', 'mcp__other__Read', 'mcp__github__merge_pull_request',
+  ]) {
     assert.ok(codexMatcher.test(tool), `Codex matcher missed ${tool}`);
   }
   assert.ok(!codexMatcher.test('UnknownTool'));
@@ -173,6 +181,7 @@ test('P0-6: stale 0.3.10 in global ~/.codex/plugins/stackpowers cannot hijack Co
 
   const codex = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'hooks', 'codex-hooks.json'), 'utf8')).hooks;
   for (const [event, cmd, verifyOut] of [
+    ['SessionStart', codex.SessionStart[0].hooks[0].command, (out) => assert.deepEqual(out, {})],
     ['PreToolUse', codex.PreToolUse[0].hooks[0].command, (out) => {
       assert.equal(out.hookSpecificOutput?.permissionDecision, 'deny');
       assert.match(out.hookSpecificOutput?.permissionDecisionReason || '', /E15\/E31/);
