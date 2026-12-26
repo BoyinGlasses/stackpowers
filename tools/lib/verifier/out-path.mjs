@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { isReadOnlyContract, resolveAuthority } from '../authority.mjs';
-import { findContractRepoRoot } from '../contract-root.mjs';
+import { findContractRepoRoot, isValidClosedContract } from '../contract-root.mjs';
 import { normalizePosix, pathMatchesAllowed, resolveGitWorktreeRoot } from '../diff-core.mjs';
 
 const DEFAULT_SENSITIVE_EXAMPLE_RE = /^\.env\.(?:example|sample|template)$/i;
@@ -89,22 +89,6 @@ export function isProtectedContractOrStateDir(targetPath) {
   return isProtectedStateDir(targetPath) || isProtectedContractFile(targetPath);
 }
 
-function isValidClosedContractStub(c) {
-  return Boolean(
-    c &&
-    typeof c === 'object' &&
-    !Array.isArray(c) &&
-    c.active === false &&
-    typeof c.id === 'string' &&
-    c.id.trim().length > 0 &&
-    typeof c.intent === 'string' &&
-    c.intent.trim().length > 0 &&
-    typeof c.closed_at === 'string' &&
-    c.closed_at.trim().length > 0 &&
-    (Boolean(c.endpoint) || Boolean(c.authority)),
-  );
-}
-
 function inspectContractAt(dir) {
   if (!dir) return { exists: false, active: false, readOnly: false, contract: null, root: null, reason: null };
   const contractFile = path.join(dir, '.stackpowers', 'contract.json');
@@ -133,7 +117,7 @@ function inspectContractAt(dir) {
       };
     }
     if (parsed.active === false) {
-      if (isValidClosedContractStub(parsed) && resolveAuthority({ contract: parsed }).ok) {
+      if (isValidClosedContract(parsed) && resolveAuthority({ contract: parsed }).ok) {
         return { exists: true, active: false, readOnly: false, contract: parsed, root: dir, reason: null };
       }
       return {
