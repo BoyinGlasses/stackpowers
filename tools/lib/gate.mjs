@@ -780,7 +780,7 @@ function listRegularReceiptFiles(dirPath, matcher) {
   return files;
 }
 
-function findLatestRunReceiptFiles(runsDir) {
+function findLatestRunReceiptFiles(runsDir, { surfacesOnly = false } = {}) {
   if (!isRegularNonSymlinkDir(runsDir)) return [];
   let best = null;
   for (const name of fs.readdirSync(runsDir).sort()) {
@@ -788,7 +788,7 @@ function findLatestRunReceiptFiles(runsDir) {
     const subDir = path.join(runsDir, name);
     if (!isRegularNonSymlinkDir(subDir)) continue;
     let entries = listRegularReceiptFiles(path.join(subDir, 'surfaces'), (f) => f.endsWith('.receipt.json'));
-    if (!entries.length) {
+    if (!entries.length && !surfacesOnly) {
       entries = listRegularReceiptFiles(subDir, (f) => f.includes('receipt') && f.endsWith('.json'));
     }
     if (!entries.length) continue;
@@ -805,13 +805,20 @@ function discoverReceiptFilesInDir(dirPath, allowStackpowersRecurse = true) {
   // 1. <dir>/surfaces/*.receipt.json
   const fromSurfaces = listRegularReceiptFiles(path.join(dirPath, 'surfaces'), (f) => f.endsWith('.receipt.json'));
   if (fromSurfaces.length) return fromSurfaces.map((e) => e.path);
-  // 2. <dir>/*.receipt.json or <dir>/receipt.json
-  const fromDirect = listRegularReceiptFiles(dirPath, (f) => f === 'receipt.json' || f.endsWith('.receipt.json'));
-  if (fromDirect.length) return fromDirect.map((e) => e.path);
-  // 3. <dir>/runs/<latest-run>/surfaces/*.receipt.json or <dir>/runs/<latest-run>/*receipt*.json
-  const fromRuns = findLatestRunReceiptFiles(path.join(dirPath, 'runs'));
+  // 2. <dir>/*.receipt.json (explicit named surface receipts)
+  const fromNamedDirect = listRegularReceiptFiles(dirPath, (f) => f.endsWith('.receipt.json'));
+  if (fromNamedDirect.length) return fromNamedDirect.map((e) => e.path);
+  // 3. <dir>/runs/<latest-run>/surfaces/*.receipt.json wins over a bare <dir>/receipt.json
+  //    so a stale single-driver receipt.json cannot shadow fresh multi-surface runs.
+  const runsDir = path.join(dirPath, 'runs');
+  const fromRunSurfaces = findLatestRunReceiptFiles(runsDir, { surfacesOnly: true });
+  if (fromRunSurfaces.length) return fromRunSurfaces;
+  // 4. <dir>/receipt.json or fallback <dir>/runs/<latest-run>/*receipt*.json
+  const fromBare = listRegularReceiptFiles(dirPath, (f) => f === 'receipt.json');
+  if (fromBare.length) return fromBare.map((e) => e.path);
+  const fromRuns = findLatestRunReceiptFiles(runsDir);
   if (fromRuns.length) return fromRuns;
-  // 4. <dir>/.stackpowers (recursing with steps 1-3 if present)
+  // 5. <dir>/.stackpowers (recursing with steps 1-4 if present)
   if (allowStackpowersRecurse) {
     const spDir = path.join(dirPath, '.stackpowers');
     if (isRegularNonSymlinkDir(spDir)) {
