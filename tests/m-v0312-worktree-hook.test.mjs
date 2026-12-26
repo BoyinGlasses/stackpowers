@@ -6,6 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { evaluateGateHook } from '../hooks/gate-hook.mjs';
 import { createReceipt } from '../tools/lib/evidence.mjs';
+import { computeExecutionWitness } from '../tools/lib/witness.mjs';
 
 // P0-5: a linked worktree that inherits the main checkout's contract must be
 // gated against its own root and HEAD, never the main checkout's clean HEAD.
@@ -52,6 +53,7 @@ function writeReceipt(baseDir) {
     verdict: 'PASS',
     actor: 'verifier-ind',
   });
+  receipt.execution_witness = computeExecutionWitness(receipt);
   fs.writeFileSync(path.join(baseDir, '.stackpowers', 'receipt.json'), JSON.stringify(receipt, null, 2), 'utf8');
 }
 
