@@ -2,10 +2,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { escapeRegex, normalizePosix, parseUnifiedDiff, readGitFileAtRef } from './parse.mjs';
 import {
+  analyzeAssertionLoops,
+  countStrictAssertionsInText,
+  countSwallowedAssertionTryCatch,
+  countWeakAssertionsInText,
+  extractMultilineTrivialAssertions,
+  extractThresholds,
   getStructuralAssertionBonuses,
-  countStrictAssertionsInLine,
-  countWeakAssertionsInLine,
+  isConstTruthyAtom,
+  isTrivialTautologyLine,
 } from './weakening.mjs';
+
+export { isConstTruthyAtom };
 
 export function stripCodeComments(lines, filePath = '') {
   const isHashLang = /\.(py|rb|sh|bash|zsh|ya?ml|toml)$/i.test(filePath);
@@ -77,52 +85,6 @@ export function isTestOrVerifierFile(filePath = '') {
   );
 }
 
-function parseNumericExpr(raw) {
-  const cleaned = String(raw || '').trim().replace(/_/g, '');
-  if (!cleaned) return null;
-  if (/^[+-]?0x[0-9a-f]+$/i.test(cleaned)) {
-    const sign = cleaned.startsWith('-') ? -1 : 1;
-    return sign * parseInt(cleaned.replace(/^[+-]/, ''), 16);
-  }
-  if (/^[+-]?0b[01]+$/i.test(cleaned)) {
-    const sign = cleaned.startsWith('-') ? -1 : 1;
-    return sign * parseInt(cleaned.replace(/^[+-]?0b/i, ''), 2);
-  }
-  if (/^[+-]?0o[0-7]+$/i.test(cleaned)) {
-    const sign = cleaned.startsWith('-') ? -1 : 1;
-    return sign * parseInt(cleaned.replace(/^[+-]?0o/i, ''), 8);
-  }
-  if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(cleaned)) {
-    const n = Number(cleaned);
-    return Number.isFinite(n) ? n : null;
-  }
-  if (cleaned.includes('*')) {
-    const parts = cleaned.split(/\s*\*\s*/).map((tok) => parseNumericExpr(tok));
-    if (parts.length >= 2 && parts.every((v) => v !== null && Number.isFinite(v))) {
-      const prod = parts.reduce((acc, v) => acc * v, 1);
-      return Number.isFinite(prod) ? prod : null;
-    }
-  }
-  return null;
-}
-
-const THRESHOLD_LINE_RE =
-  /\b(timeout(?:_ms|Ms)?|tolerance|budget(?:_ms)?|max_?(?:ms|latency|time|duration|retries|errors)|min_?(?:score|pass|coverage|rate)|threshold|sla_ms)\b\s*(?:=|:)\s*([^;,\n/]+)/i;
-
-function extractThresholds(lines) {
-  const byKey = new Map();
-  for (const line of lines) {
-    const m = line.match(THRESHOLD_LINE_RE);
-    if (!m) continue;
-    const key = m[1].toLowerCase();
-    const val = parseNumericExpr(m[2]);
-    if (val === null) continue;
-    if (!byKey.has(key)) byKey.set(key, []);
-    byKey.get(key).push(val);
-  }
-  return byKey;
-}
-
 function countAssertionsInLine(line, filePath = '') {
   const trimmed = line.trim();
   if (!trimmed) return 0;
@@ -145,86 +107,6 @@ function countAssertionsInLine(line, filePath = '') {
     count += 1;
   }
   return count;
-}
-
-export function isConstTruthyAtom(expr) {
-  const s = expr.trim().replace(/^\(+|\)+$/g, '').trim();
-  if (!s) return false;
-  if (/^(?:true|True|!0|!false|!null|!undefined|!NaN|!''|!""|!!1|!!true|\[\s*\]|\{\s*\})$/.test(s)) return true;
-  if (/^(?:['"`])[\s\S]*(?:['"`])$/.test(s) && s.length >= 2) {
-    // Non-empty string/template literal without interpolation is truthy; !'' handled above
-    const inner = s.slice(1, -1);
-    return inner.length > 0 && !inner.includes('${');
-  }
-  if (/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(s)) {
-    return Number(s) !== 0;
-  }
-  return false;
-}
-
-function isTrivialTautologyLine(line) {
-  const trimmed = line.trim().replace(/;+\s*$/, '');
-  if (!trimmed) return false;
-
-  // Python / Rust trivial truthy assertions
-  if (/^assert\s+True\b/.test(trimmed) || /^assert\s+(\d+)\s*==\s*\1\b/.test(trimmed)) return true;
-  if (/\bassert!\s*\(\s*true\s*\)/.test(trimmed)) return true;
-  if (/\bassert_eq!\s*\(\s*([^,]+?)\s*,\s*\1\s*\)/.test(trimmed)) return true;
-
-  // assert.ok(...) / assert(...) / expect(...).toBeTruthy()
-  const truthyCall =
-    trimmed.match(/\bassert(?:\.ok)?\s*\((.+)\)$/) ||
-    trimmed.match(/\bexpect\s*\((.+)\)\s*\.toBeTruthy\s*\(\s*\)$/);
-  if (truthyCall) {
-    const arg = truthyCall[1].trim();
-    if (isConstTruthyAtom(arg)) return true;
-    // Self-equality / inequality tautologies: a === a, x !== x (NaN trap or literal self-compare)
-    const eqM = arg.match(/^([^=!<>]+?)\s*(===|==|!==|!=)\s*([^=!<>]+)$/);
-    if (eqM && eqM[1].trim() === eqM[3].trim()) return true;
-    // Logical OR with constant truthy RHS/LHS: x || true
-    const orParts = arg.split('||').map((p) => p.trim());
-    if (orParts.length >= 2 && orParts.some((p) => isConstTruthyAtom(p) || /^([^=]+)===\s*\1$/.test(p))) {
-      return true;
-    }
-    // Logical AND where EVERY arm is constant truthy or self-equality: a === a && true
-    const andParts = arg.split('&&').map((p) => p.trim());
-    if (
-      andParts.length >= 2 &&
-      andParts.every((p) => {
-        if (isConstTruthyAtom(p)) return true;
-        const m = p.match(/^([^=!<>]+?)\s*(?:===|==)\s*([^=!<>]+)$/);
-        return Boolean(m && m[1].trim() === m[2].trim());
-      })
-    ) {
-      return true;
-    }
-  }
-
-  // assert.strictEqual(x, x) / assert.equal(x, x) / assert.deepEqual(x, x)
-  const assertEq = trimmed.match(/\bassert\.(?:strictEqual|equal|deepStrictEqual|deepEqual)\s*\(([^,]+),\s*([^,)]+)\)$/);
-  if (assertEq && assertEq[1].trim() === assertEq[2].trim()) return true;
-
-  // assert.notStrictEqual(1, 2) on two distinct numeric/string literals
-  const assertNeq = trimmed.match(/\bassert\.(?:notStrictEqual|notEqual)\s*\(([^,]+),\s*([^,)]+)\)$/);
-  if (assertNeq) {
-    const a = parseNumericExpr(assertNeq[1]);
-    const b = parseNumericExpr(assertNeq[2]);
-    if (a !== null && b !== null && a !== b) return true;
-  }
-
-  // expect(x).toBe(x) / expect(x).toEqual(x)
-  const expEq = trimmed.match(/\bexpect\s*\((.+?)\)\s*\.(?:toBe|toEqual|toStrictEqual)\s*\((.+)\)$/);
-  if (expEq && expEq[1].trim() === expEq[2].trim()) return true;
-
-  // expect(1).not.toBe(2)
-  const expNeq = trimmed.match(/\bexpect\s*\((.+?)\)\s*\.not\.(?:toBe|toEqual)\s*\((.+)\)$/);
-  if (expNeq) {
-    const a = parseNumericExpr(expNeq[1]);
-    const b = parseNumericExpr(expNeq[2]);
-    if (a !== null && b !== null && a !== b) return true;
-  }
-
-  return false;
 }
 
 function hasSkipOrFocusMarker(strippedText, fullFileText = '') {
@@ -442,10 +324,8 @@ export function detectSurfaceWeakening(diffText = '', { repoDir = null, headRef 
       }
     }
 
-    // 4. Trivial tautological assertions
+    // 4. Trivial tautological assertions (single-line and multi-line)
     let trivialAddedCount = 0;
-    let addedStrictCount = 0;
-    let addedWeakCount = 0;
     const nonTrivialAddedLines = [];
     for (const line of strippedAdded.lines) {
       if (isTrivialTautologyLine(line)) {
@@ -458,16 +338,26 @@ export function detectSurfaceWeakening(diffText = '', { repoDir = null, headRef 
         continue;
       }
       nonTrivialAddedLines.push(line);
-      addedStrictCount += countStrictAssertionsInLine(line);
-      addedWeakCount += countWeakAssertionsInLine(line);
     }
+    const mlTrivial = extractMultilineTrivialAssertions(nonTrivialAddedLines.join('\n'), isTrivialTautologyLine);
+    for (const expr of mlTrivial.matches) {
+      trivialAddedCount++;
+      findings.push({
+        type: 'TRIVIAL_ASSERTION',
+        file: targetFile,
+        detail: `Trivial tautological assertion added in ${targetFile}: ${expr}`,
+      });
+    }
+    const nonTrivialAddedText = mlTrivial.cleanedText;
     const { totalBonus: structuralBonus, strictBonus: structuralStrictBonus } =
-      getStructuralAssertionBonuses(nonTrivialAddedLines.join('\n'));
+      getStructuralAssertionBonuses(nonTrivialAddedText);
+    const { totalBonus: removedBonus, strictBonus: removedStrictBonus } =
+      getStructuralAssertionBonuses(strippedRemoved.text);
 
-    // 5. Empty loop / dead conditional guard around assertions
-    const emptyLoopRe =
-      /(?:\[\s*\]\s*\.\s*forEach\s*\(|for\s*\(\s*(?:const|let|var)\s+\S+\s+(?:of|in)\s+(?:\[\s*\]|\{\s*\})\s*\)|for\s*\([^;]*;\s*(?:false|0|[A-Za-z_$][\w$]*\s*<\s*0)\s*;)/;
-    if (emptyLoopRe.test(strippedAdded.text)) {
+    // 5. Empty loop / identifier-referenced table loop / swallowed try-catch around assertions
+    const fullStrippedText = fullText ? stripCodeComments(fullText, targetFile).text : '';
+    const { hasEmptyLoop, hasDataDrivenLoop } = analyzeAssertionLoops(strippedAdded.text, fullStrippedText);
+    if (hasEmptyLoop) {
       findings.push({
         type: 'EMPTY_ASSERTION_LOOP',
         file: targetFile,
@@ -475,11 +365,30 @@ export function detectSurfaceWeakening(diffText = '', { repoDir = null, headRef 
       });
     }
 
+    const addedSwallowed = countSwallowedAssertionTryCatch(strippedAdded.text, targetFile);
+    const removedSwallowed = countSwallowedAssertionTryCatch(strippedRemoved.text, targetFile);
+    const removedRethrowOrFail = /\b(?:throw|raise)\b|\b(?:assert|expect|pytest|self)\s*\.\s*fail\s*\(/.test(
+      strippedRemoved.text,
+    );
+    if (
+      addedSwallowed > removedSwallowed ||
+      (fullStrippedText && removedRethrowOrFail && countSwallowedAssertionTryCatch(fullStrippedText, targetFile) > 0)
+    ) {
+      findings.push({
+        type: 'SWALLOWED_ASSERTION_TRY_CATCH',
+        file: targetFile,
+        detail: `Assertion wrapped in try/catch that swallows failures without rethrowing in ${targetFile}`,
+      });
+    }
+
     const removedAssertCount = strippedRemoved.lines.reduce((acc, l) => acc + countAssertionsInLine(l, targetFile), 0);
+    const effectiveRemovedAsserts = removedAssertCount + removedBonus;
     const rawAddedAssertCount = strippedAdded.lines.reduce((acc, l) => acc + countAssertionsInLine(l, targetFile), 0);
     const effectiveAddedAsserts = Math.max(0, rawAddedAssertCount + structuralBonus - trivialAddedCount);
-    const removedStrictCount = strippedRemoved.lines.reduce((acc, l) => acc + countStrictAssertionsInLine(l), 0);
-    const removedWeakCount = strippedRemoved.lines.reduce((acc, l) => acc + countWeakAssertionsInLine(l), 0);
+    const removedStrictCount = countStrictAssertionsInText(strippedRemoved.text) + removedStrictBonus;
+    const removedWeakCount = countWeakAssertionsInText(strippedRemoved.text);
+    const addedStrictCount = countStrictAssertionsInText(nonTrivialAddedText);
+    const addedWeakCount = countWeakAssertionsInText(nonTrivialAddedText);
     const weightedAddedStrictCount = addedStrictCount + structuralStrictBonus;
 
     // Conditional guard wrapping previously unconditional assertion: if (process.env.X) assert... or if (false) assert...
@@ -498,20 +407,13 @@ export function detectSurfaceWeakening(diffText = '', { repoDir = null, headRef 
     }
 
     // Live data-driven loop consolidation (E17): N assertions replaced by non-empty loop of >=2 items
-    let loopMultiplier = 1;
-    if (
-      !emptyLoopRe.test(strippedAdded.text) &&
-      (/\bfor\s*\(\s*(?:const|let|var)\b.+\bof\s*\[/.test(strippedAdded.text) ||
-        /\[[\s\S]+,[\s\S]+\]\s*\.\s*forEach\s*\(/.test(strippedAdded.text))
-    ) {
-      loopMultiplier = Math.max(removedAssertCount, 2);
-    }
+    const loopMultiplier = !hasEmptyLoop && hasDataDrivenLoop ? Math.max(effectiveRemovedAsserts, 2) : 1;
 
-    if (removedAssertCount > effectiveAddedAsserts * loopMultiplier) {
+    if (effectiveRemovedAsserts > effectiveAddedAsserts * loopMultiplier) {
       findings.push({
         type: 'REMOVED_ASSERTIONS',
         file: targetFile,
-        detail: `Net assertion reduction in ${targetFile} (removed=${removedAssertCount}, effective_added=${effectiveAddedAsserts})`,
+        detail: `Net assertion reduction in ${targetFile} (removed=${effectiveRemovedAsserts}, effective_added=${effectiveAddedAsserts})`,
       });
     }
 

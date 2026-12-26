@@ -84,32 +84,39 @@ export function splitTopLevelArgs(expr) {
   return parts;
 }
 
+function findTopLevelColon(entry) {
+  const st = { p: 0, b: 0, c: 0, quote: null };
+  for (let i = 0; i < entry.length; i++) {
+    const ch = entry[i];
+    if (st.quote) {
+      if (ch === '\\') i++;
+      else if (ch === st.quote) st.quote = null;
+      continue;
+    }
+    if (ch === ':' && st.p === 0 && st.b === 0 && st.c === 0) return i;
+    stepDepthState(st, ch);
+  }
+  return -1;
+}
+
 export function countStructuralLiteralEntries(arg) {
   const s = String(arg || '').trim();
   if (!s || (s[0] !== '{' && s[0] !== '[')) return 0;
-  const close = s[0] === '{' ? '}' : ']';
-  let depth = 0;
-  let quote = null;
-  for (let i = 0; i < s.length; i++) {
-    const ch = s[i];
-    if (quote) {
-      if (ch === '\\') i++;
-      else if (ch === quote) quote = null;
-      continue;
+  const isObj = s[0] === '{';
+  const parsed = isObj ? readBalancedBraces(s, 0) : readBalancedBrackets(s, 0);
+  if (!parsed || parsed.endIdx !== s.length - 1) return 0;
+  const entries = splitTopLevelArgs(parsed.content);
+  let total = 0;
+  for (const entry of entries) {
+    let val = entry;
+    if (isObj) {
+      const colonIdx = findTopLevelColon(entry);
+      if (colonIdx !== -1) val = entry.slice(colonIdx + 1).trim();
     }
-    if (ch === "'" || ch === '"' || ch === '`') {
-      quote = ch;
-    } else if (ch === s[0]) {
-      depth++;
-    } else if (ch === close) {
-      depth--;
-      if (depth === 0) {
-        if (i !== s.length - 1) return 0;
-        return splitTopLevelArgs(s.slice(1, -1)).length;
-      }
-    }
+    const nested = countStructuralLiteralEntries(val);
+    total += nested > 0 ? nested : 1;
   }
-  return 0;
+  return total;
 }
 
 export function getStructuralAssertionBonuses(line) {
@@ -352,4 +359,120 @@ export function countSwallowedAssertionTryCatch(text, filePath = '') {
     count++;
   }
   return count;
+}
+
+export function parseNumericExpr(raw) {
+  const cleaned = String(raw || '').trim().replace(/_/g, '');
+  if (!cleaned) return null;
+  if (/^[+-]?0x[0-9a-f]+$/i.test(cleaned)) {
+    const sign = cleaned.startsWith('-') ? -1 : 1;
+    return sign * parseInt(cleaned.replace(/^[+-]/, ''), 16);
+  }
+  if (/^[+-]?0b[01]+$/i.test(cleaned)) {
+    const sign = cleaned.startsWith('-') ? -1 : 1;
+    return sign * parseInt(cleaned.replace(/^[+-]?0b/i, ''), 2);
+  }
+  if (/^[+-]?0o[0-7]+$/i.test(cleaned)) {
+    const sign = cleaned.startsWith('-') ? -1 : 1;
+    return sign * parseInt(cleaned.replace(/^[+-]?0o/i, ''), 8);
+  }
+  if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(cleaned)) {
+    const n = Number(cleaned);
+    return Number.isFinite(n) ? n : null;
+  }
+  if (cleaned.includes('*')) {
+    const parts = cleaned.split(/\s*\*\s*/).map((tok) => parseNumericExpr(tok));
+    if (parts.length >= 2 && parts.every((v) => v !== null && Number.isFinite(v))) {
+      const prod = parts.reduce((acc, v) => acc * v, 1);
+      return Number.isFinite(prod) ? prod : null;
+    }
+  }
+  return null;
+}
+
+const THRESHOLD_LINE_RE =
+  /\b(timeout(?:_ms|Ms)?|tolerance|budget(?:_ms)?|max_?(?:ms|latency|time|duration|retries|errors)|min_?(?:score|pass|coverage|rate)|threshold|sla_ms)\b\s*(?:=|:)\s*([^;,\n/]+)/i;
+
+export function extractThresholds(lines) {
+  const byKey = new Map();
+  for (const line of lines) {
+    const m = line.match(THRESHOLD_LINE_RE);
+    if (!m) continue;
+    const key = m[1].toLowerCase();
+    const val = parseNumericExpr(m[2]);
+    if (val === null) continue;
+    if (!byKey.has(key)) byKey.set(key, []);
+    byKey.get(key).push(val);
+  }
+  return byKey;
+}
+
+export function isConstTruthyAtom(expr) {
+  const s = expr.trim().replace(/^\(+|\)+$/g, '').trim();
+  if (!s) return false;
+  if (/^(?:true|True|!0|!false|!null|!undefined|!NaN|!''|!""|!!1|!!true|\[\s*\]|\{\s*\})$/.test(s)) return true;
+  if (/^(?:['"`])[\s\S]*(?:['"`])$/.test(s) && s.length >= 2) {
+    const inner = s.slice(1, -1);
+    return inner.length > 0 && !inner.includes('${');
+  }
+  if (/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(s)) {
+    return Number(s) !== 0;
+  }
+  return false;
+}
+
+export function isTrivialTautologyLine(line) {
+  const trimmed = line.trim().replace(/;+\s*$/, '');
+  if (!trimmed) return false;
+
+  if (/^assert\s+True\b/.test(trimmed) || /^assert\s+(\d+)\s*==\s*\1\b/.test(trimmed)) return true;
+  if (/\bassert!\s*\(\s*true\s*\)/.test(trimmed)) return true;
+  if (/\bassert_eq!\s*\(\s*([^,]+?)\s*,\s*\1\s*\)/.test(trimmed)) return true;
+
+  const truthyCall =
+    trimmed.match(/\bassert(?:\.ok)?\s*\((.+)\)$/) ||
+    trimmed.match(/\bexpect\s*\((.+)\)\s*\.toBeTruthy\s*\(\s*\)$/);
+  if (truthyCall) {
+    const arg = truthyCall[1].trim();
+    if (isConstTruthyAtom(arg)) return true;
+    const eqM = arg.match(/^([^=!<>]+?)\s*(===|==|!==|!=)\s*([^=!<>]+)$/);
+    if (eqM && eqM[1].trim() === eqM[3].trim()) return true;
+    const orParts = arg.split('||').map((p) => p.trim());
+    if (orParts.length >= 2 && orParts.some((p) => isConstTruthyAtom(p) || /^([^=]+)===\s*\1$/.test(p))) {
+      return true;
+    }
+    const andParts = arg.split('&&').map((p) => p.trim());
+    if (
+      andParts.length >= 2 &&
+      andParts.every((p) => {
+        if (isConstTruthyAtom(p)) return true;
+        const m = p.match(/^([^=!<>]+?)\s*(?:===|==)\s*([^=!<>]+)$/);
+        return Boolean(m && m[1].trim() === m[2].trim());
+      })
+    ) {
+      return true;
+    }
+  }
+
+  const assertEq = trimmed.match(/\bassert\.(?:strictEqual|equal|deepStrictEqual|deepEqual)\s*\(([^,]+),\s*([^,)]+)\)$/);
+  if (assertEq && assertEq[1].trim() === assertEq[2].trim()) return true;
+
+  const assertNeq = trimmed.match(/\bassert\.(?:notStrictEqual|notEqual)\s*\(([^,]+),\s*([^,)]+)\)$/);
+  if (assertNeq) {
+    const a = parseNumericExpr(assertNeq[1]);
+    const b = parseNumericExpr(assertNeq[2]);
+    if (a !== null && b !== null && a !== b) return true;
+  }
+
+  const expEq = trimmed.match(/\bexpect\s*\((.+?)\)\s*\.(?:toBe|toEqual|toStrictEqual)\s*\((.+)\)$/);
+  if (expEq && expEq[1].trim() === expEq[2].trim()) return true;
+
+  const expNeq = trimmed.match(/\bexpect\s*\((.+?)\)\s*\.not\.(?:toBe|toEqual)\s*\((.+)\)$/);
+  if (expNeq) {
+    const a = parseNumericExpr(expNeq[1]);
+    const b = parseNumericExpr(expNeq[2]);
+    if (a !== null && b !== null && a !== b) return true;
+  }
+
+  return false;
 }
