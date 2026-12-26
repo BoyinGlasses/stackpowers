@@ -1,5 +1,5 @@
 {
-  "version": "1.1.3",
+  "version": "1.2.0",
   "capabilities": [
     {
       "id": "using-stackpowers",
@@ -115,7 +115,10 @@
         "sp evidence",
         "sp gate",
         "sp scope",
-        "sp verify"
+        "sp verify",
+        "sp plan",
+        "sp arena",
+        "sp learn"
       ]
     },
     {
@@ -1990,6 +1993,303 @@
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
       "activation_cues": ["execution_witness", "verifyExecutionWitness", "matchesDeclaredBlockedDriver"]
+    },
+    {
+      "id": "native-subagent-loop-reference",
+      "kind": "reference",
+      "path": "skills/orchestrate-program/references/native-subagent-loop.md",
+      "routes": ["program-orchestration", "autonomous-run", "feature"],
+      "rigor_min": "orchestrated",
+      "executor": "adaptive",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["native subagent loop", "T0 gate", "Stage 0..3", "subagent dispatch"]
+    },
+    {
+      "id": "plan-schema",
+      "kind": "reference",
+      "path": "schemas/plan.schema.json",
+      "routes": ["feature", "refactor", "program-orchestration", "autonomous-run"],
+      "rigor_min": "engineered",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["plan.json", "sp plan init", "sp plan validate", "sp plan to-graph"]
+    },
+    {
+      "id": "statechart-expr",
+      "kind": "tool",
+      "path": "tools/lib/statechart/expr.mjs",
+      "routes": ["feature", "bug-fix", "refactor"],
+      "rigor_min": "engineered",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["statechart expression parser", "safe guard evaluator"]
+    },
+    {
+      "id": "statechart-mermaid",
+      "kind": "tool",
+      "path": "tools/lib/statechart/mermaid.mjs",
+      "routes": ["feature", "bug-fix", "refactor"],
+      "rigor_min": "engineered",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["Mermaid statechart compiler", "preservation check"]
+    },
+    {
+      "id": "statechart-legacy-model",
+      "kind": "tool",
+      "path": "tools/lib/statechart/legacy-model.mjs",
+      "routes": ["feature", "bug-fix", "refactor"],
+      "rigor_min": "engineered",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["legacy single-machine statechart", "reachability analyzer"]
+    },
+    {
+      "id": "statechart-bfs-explorer",
+      "kind": "tool",
+      "path": "tools/lib/statechart/bfs-explorer.mjs",
+      "routes": ["feature", "bug-fix", "refactor"],
+      "rigor_min": "engineered",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["bounded interleaving BFS", "concurrent actor model checker", "counterexample_trace"]
+    },
+    {
+      "id": "statechart-prover-bridge",
+      "kind": "tool",
+      "path": "tools/lib/statechart/prover-bridge.mjs",
+      "routes": ["feature", "bug-fix", "refactor"],
+      "rigor_min": "engineered",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["TLA+ TLC bridge", "Lean 4 bridge", "E10_PROVER_UNAVAILABLE"]
+    },
+    {
+      "id": "statechart-index",
+      "kind": "tool",
+      "path": "tools/lib/statechart/index.mjs",
+      "routes": ["feature", "bug-fix", "refactor"],
+      "rigor_min": "engineered",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["checkStatechartPreservation", "bounded model checker facade"]
+    },
+    {
+      "id": "verifier-scaffold",
+      "kind": "tool",
+      "path": "tools/lib/verifier/scaffold.mjs",
+      "routes": ["verifier-maintenance", "feature", "bug-fix", "refactor"],
+      "rigor_min": "verified",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["sp verify scaffold", "reusable verifier driver", "negative control fixture"]
+    },
+    {
+      "id": "plan-helpers",
+      "kind": "tool",
+      "path": "tools/lib/plan/helpers.mjs",
+      "routes": ["feature", "refactor", "program-orchestration"],
+      "rigor_min": "engineered",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["plan path normalization", "scope overlap check"]
+    },
+    {
+      "id": "plan-dag",
+      "kind": "tool",
+      "path": "tools/lib/plan/dag.mjs",
+      "routes": ["feature", "refactor", "program-orchestration"],
+      "rigor_min": "engineered",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["plan DAG topology", "parallel wave grouping", "disjoint slice check"]
+    },
+    {
+      "id": "plan-init",
+      "kind": "tool",
+      "path": "tools/lib/plan/init.mjs",
+      "routes": ["feature", "refactor", "program-orchestration"],
+      "rigor_min": "engineered",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["sp plan init", "plan.json scaffold", "design.md scaffold"]
+    },
+    {
+      "id": "plan-validate",
+      "kind": "tool",
+      "path": "tools/lib/plan/validate.mjs",
+      "routes": ["feature", "refactor", "program-orchestration"],
+      "rigor_min": "engineered",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["sp plan validate", "slice scope validation"]
+    },
+    {
+      "id": "plan-to-graph",
+      "kind": "tool",
+      "path": "tools/lib/plan/to-graph.mjs",
+      "routes": ["feature", "refactor", "program-orchestration"],
+      "rigor_min": "engineered",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["sp plan to-graph", "task-graph.json compiler"]
+    },
+    {
+      "id": "plan-index",
+      "kind": "tool",
+      "path": "tools/lib/plan/index.mjs",
+      "routes": ["feature", "refactor", "program-orchestration"],
+      "rigor_min": "engineered",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["plan pipeline facade", "initPlan", "validatePlan", "compilePlanToGraph"]
+    },
+    {
+      "id": "plan-command",
+      "kind": "tool",
+      "path": "tools/lib/cli/plan-command.mjs",
+      "routes": ["feature", "refactor", "program-orchestration"],
+      "rigor_min": "engineered",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["sp plan", "handlePlanCommand"]
+    },
+    {
+      "id": "arena-prepare",
+      "kind": "tool",
+      "path": "tools/lib/arena/prepare.mjs",
+      "routes": ["feature", "refactor", "performance"],
+      "rigor_min": "engineered",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["sp arena prepare", "candidate worktrees"]
+    },
+    {
+      "id": "arena-metrics",
+      "kind": "tool",
+      "path": "tools/lib/arena/metrics.mjs",
+      "routes": ["feature", "refactor", "performance"],
+      "rigor_min": "engineered",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["arena diff metrics", "interleaved perf trials", "blast radius"]
+    },
+    {
+      "id": "arena-evaluate",
+      "kind": "tool",
+      "path": "tools/lib/arena/evaluate.mjs",
+      "routes": ["feature", "refactor", "performance"],
+      "rigor_min": "engineered",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["sp arena evaluate", "blind candidate matrix", "graft delta"]
+    },
+    {
+      "id": "arena-cleanup",
+      "kind": "tool",
+      "path": "tools/lib/arena/cleanup.mjs",
+      "routes": ["feature", "refactor", "performance"],
+      "rigor_min": "engineered",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["sp arena cleanup", "arena worktree teardown"]
+    },
+    {
+      "id": "arena-index",
+      "kind": "tool",
+      "path": "tools/lib/arena/index.mjs",
+      "routes": ["feature", "refactor", "performance"],
+      "rigor_min": "engineered",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["arena facade", "prepareArena", "evaluateArena", "cleanupArena"]
+    },
+    {
+      "id": "arena-command",
+      "kind": "tool",
+      "path": "tools/lib/cli/arena-command.mjs",
+      "routes": ["feature", "refactor", "performance"],
+      "rigor_min": "engineered",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["sp arena", "handleArenaCommand"]
+    },
+    {
+      "id": "learn-regex-safety",
+      "kind": "tool",
+      "path": "tools/lib/learn/regex-safety.mjs",
+      "routes": ["workflow-eval", "review-only", "bug-fix", "feature", "refactor"],
+      "rigor_min": "verified",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["ReDoS-safe regex validator", "forbidden_patterns safety"]
+    },
+    {
+      "id": "learn-calibrate",
+      "kind": "tool",
+      "path": "tools/lib/learn/calibrate.mjs",
+      "routes": ["workflow-eval", "review-only", "bug-fix", "feature", "refactor"],
+      "rigor_min": "verified",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["lesson self-calibration", "positive-sample", "negative-sample"]
+    },
+    {
+      "id": "learn-rules",
+      "kind": "tool",
+      "path": "tools/lib/learn/rules.mjs",
+      "routes": ["workflow-eval", "review-only", "bug-fix", "feature", "refactor"],
+      "rigor_min": "verified",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["sp learn add", "sp learn list", "sp learn verify", "invariants.json"]
+    },
+    {
+      "id": "learn-index",
+      "kind": "tool",
+      "path": "tools/lib/learn/index.mjs",
+      "routes": ["workflow-eval", "review-only", "bug-fix", "feature", "refactor"],
+      "rigor_min": "verified",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["learn facade", "addLesson", "listLessons", "verifyLessons"]
+    },
+    {
+      "id": "learn-command",
+      "kind": "tool",
+      "path": "tools/lib/cli/learn-command.mjs",
+      "routes": ["workflow-eval", "review-only", "bug-fix", "feature", "refactor"],
+      "rigor_min": "verified",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["sp learn", "handleLearnCommand"]
     }
   ]
 }

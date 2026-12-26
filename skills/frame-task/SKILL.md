@@ -29,6 +29,8 @@ Lock immutable `intent`, `goal`, `non_goals[]`, `invariants[]`, `acceptance[]`, 
    Verify `endpoint`, authority, `allowed_paths`, `non_goals[]`, and falsifiable `acceptance[]`.
    Never overwrite an existing contract (`E01`, `E02`, `E13`).
 5. **Validate (`requirement-validation`, `E16`):** Confirm every acceptance check is observable and matches `intent`.
+6. **Plan handoff (`sp plan`):** For multi-slice work, run `sp plan init --repo . --json` to scaffold
+   `.stackpowers/design.md` and `.stackpowers/plan.json`, then gate with `sp plan validate` and compile via `sp plan to-graph`.
 
 ## Revise or close a known task (`E07`, `E16`)
 `sp contract init` only creates. `sp contract revise` and `sp contract close` are human out-of-band commands run on a real

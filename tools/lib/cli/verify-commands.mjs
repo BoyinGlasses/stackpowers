@@ -5,9 +5,10 @@ import { reviewScope } from '../scope-diff.mjs';
 import { checkVerifierDrift, resolveContractDriverOptions, runSurfaces, runVerifier } from '../verifier-runner.mjs';
 import { runFaultProbe } from '../fault-probe.mjs';
 import { checkStatechartPreservation } from '../statechart-check.mjs';
+import { scaffoldVerifier } from '../verifier/scaffold.mjs';
 import { loadCheckpoint, reconcileCheckpoint, saveCheckpoint } from '../checkpoint.mjs';
 import {
-  emit, emitCommandHelp, inferGitRepoFromStateFile, readJsonFile,
+  emit, emitCommandHelp, inferGitRepoFromStateFile, parseIntFlag, readJsonFile,
   requireNonEmptyFlag, resolveOptionalRepoDir, resolveRepoRelativePath,
 } from './helpers.mjs';
 
@@ -177,11 +178,33 @@ export async function handleVerifyCommand({ cmd, sub, flags, jsonMode, dryRun })
           ok: false,
           status: 'UNIMPLEMENTED',
           command: 'verify',
-          message: 'Bare "sp verify" requires a subcommand; use run|fault-probe|check-drift|statechart-check.',
+          message: 'Bare "sp verify" requires a subcommand; use scaffold|run|fault-probe|check-drift|statechart-check.',
           hint: 'node bin/sp.mjs verify run --driver verify/run.mjs --json',
         };
         emit(payload, jsonMode, [payload.message]);
         return 2;
+      }
+
+      if (sub === 'scaffold') {
+        const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'verify scaffold');
+        const surface = requireNonEmptyFlag(flags, 'surface', jsonMode, 'verify scaffold') || 'cli';
+        const id = requireNonEmptyFlag(flags, 'id', jsonMode, 'verify scaffold');
+        const outPath = requireNonEmptyFlag(flags, 'out', jsonMode, 'verify scaffold');
+        const res = scaffoldVerifier({
+          repoDir,
+          surface,
+          id,
+          outPath,
+          updateFeatureMap: Boolean(flags['update-feature-map']),
+          force: Boolean(flags.force),
+          dryRun,
+        });
+        emit(res, jsonMode, [
+          res.ok
+            ? `verify scaffold: id=${res.id} surface=${res.surface} driver=${res.driver_path} neg=${res.negative_control_path}${res.dry_run ? ' (dry-run)' : ''}`
+            : `verify scaffold: ${res.verdict || 'BLOCKED'}${res.code ? ` [${res.code}]` : ''} ${res.error || ''}`,
+        ]);
+        return res.exitCode;
       }
 
       if (sub === 'run') {
@@ -356,6 +379,9 @@ export async function handleVerifyCommand({ cmd, sub, flags, jsonMode, dryRun })
         const mermaidPath = requireNonEmptyFlag(flags, 'mermaid', jsonMode, 'verify statechart-check');
         const emitMermaidPath = requireNonEmptyFlag(flags, 'emit-mermaid', jsonMode, 'verify statechart-check');
         const replayDriverPath = requireNonEmptyFlag(flags, 'replay-driver', jsonMode, 'verify statechart-check');
+        const bridge = requireNonEmptyFlag(flags, 'bridge', jsonMode, 'verify statechart-check') || 'off';
+        const maxStates = parseIntFlag(flags, 'max-states', jsonMode, 'verify statechart-check', { min: 1 });
+        const tlaCfgPath = requireNonEmptyFlag(flags, 'tla-cfg', jsonMode, 'verify statechart-check');
         const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'verify statechart-check');
         const res = checkStatechartPreservation({
           modelPath,
@@ -363,6 +389,9 @@ export async function handleVerifyCommand({ cmd, sub, flags, jsonMode, dryRun })
           emitMermaidPath,
           replayDriverPath,
           requireReplay: Boolean(flags['require-replay']),
+          bridge,
+          maxStates,
+          tlaCfgPath,
           repoDir,
           dryRun,
         });

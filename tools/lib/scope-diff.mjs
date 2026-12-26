@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { isReadOnlyContract, resolveAuthority } from './authority.mjs';
+import { compileSafeRegex } from './learn/regex-safety.mjs';
 import {
   buildUntrackedDiffs,
   detectAuthGuardWeakening,
@@ -648,9 +649,12 @@ export function reviewScope({
         const forbiddenPkgs = Array.isArray(invariants.forbidden_packages) ? invariants.forbidden_packages : [];
         const canonicalHelpers = Array.isArray(invariants.canonical_helpers) ? invariants.canonical_helpers : [];
         const layerBoundaries = Array.isArray(invariants.layer_boundaries) ? invariants.layer_boundaries : [];
+        const forbiddenPatterns = Array.isArray(invariants.forbidden_patterns) ? invariants.forbidden_patterns : [];
+        const reportedUnsafe = new Set();
         for (const f of parsedFiles) {
           if (f.status === 'deleted' || isExemptStatePath(f.file, contract)) continue;
-          const addedText = (f.addedLines || []).join('\n');
+          const addedLines = f.addedLines || [];
+          const addedText = addedLines.join('\n');
           if (!addedText) continue;
           if (forbiddenPkgs.length > 0 && /(?:^|\/)package\.json$/i.test(f.file)) {
             for (const pkg of forbiddenPkgs) {
@@ -668,11 +672,13 @@ export function reviewScope({
           }
           for (const h of canonicalHelpers) {
             if (!h || typeof h.pattern !== 'string' || !h.pattern || h.pattern.length > 200) continue;
-            let re;
-            try { re = new RegExp(h.pattern); } catch { continue; }
-            if (re.test(addedText)) {
+            if (typeof h.glob === 'string' && h.glob.trim() && !pathMatchesAllowed(f.file, [h.glob.trim()])) continue;
+            const compiled = compileSafeRegex(h.pattern);
+            if (!compiled.ok) continue;
+            if (compiled.regex.test(addedText)) {
               invariantViolations.push({
                 code: 'INVARIANT_CANONICAL_HELPER',
+                ...(h.id ? { id: h.id } : {}),
                 file: f.file,
                 prefer: h.prefer,
                 detail: h.message || `Use canonical helper "${h.prefer}" instead of "${h.pattern}" in ${f.file}`,
@@ -687,9 +693,37 @@ export function reviewScope({
             if (importRe.test(addedText)) {
               invariantViolations.push({
                 code: 'INVARIANT_LAYER_BOUNDARY',
+                ...(lb.id ? { id: lb.id } : {}),
                 file: f.file,
                 forbid_import: lb.forbid_import,
                 detail: lb.message || `Layer boundary forbids importing "${lb.forbid_import}" from ${f.file}`,
+              });
+            }
+          }
+          for (const fp of forbiddenPatterns) {
+            if (!fp || typeof fp.pattern !== 'string' || !fp.pattern) continue;
+            if (typeof fp.glob === 'string' && fp.glob.trim() && !pathMatchesAllowed(f.file, [fp.glob.trim()])) continue;
+            const compiled = compileSafeRegex(fp.pattern);
+            if (!compiled.ok) {
+              if (!reportedUnsafe.has(fp.pattern)) {
+                reportedUnsafe.add(fp.pattern);
+                invariantViolations.push({
+                  code: 'INVARIANT_UNSAFE_PATTERN',
+                  ...(fp.id ? { id: fp.id } : {}),
+                  file: '.stackpowers/invariants.json',
+                  pattern: fp.pattern,
+                  detail: compiled.error,
+                });
+              }
+              continue;
+            }
+            if (addedLines.some((line) => compiled.regex.test(line))) {
+              invariantViolations.push({
+                code: 'INVARIANT_FORBIDDEN_PATTERN',
+                ...(fp.id ? { id: fp.id } : {}),
+                file: f.file,
+                pattern: fp.pattern,
+                detail: fp.message || `Added code matches forbidden pattern "${fp.pattern}" in ${f.file}`,
               });
             }
           }

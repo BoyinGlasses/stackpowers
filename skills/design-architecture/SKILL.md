@@ -38,6 +38,9 @@ Design minimal, single-owner, deep-module boundaries and verifiable vertical sli
 5. **Drift & `replan` (`convergence`):** Run read-only `consistency-and-drift-analysis` (`E29`).
    Track `contract.requirements[]` `traceability` on `product-engineering`. Replan only impacted units
    while keeping `contract.intent` (`E16`); stop `BLOCKED` if auth/input missing.
+6. **Executable plan (`sp plan`):** Scaffold `.stackpowers/design.md` and `.stackpowers/plan.json` via `sp plan init`,
+   verify DAG acyclicity, disjoint parallel paths, `red_test`, and `acceptance_refs` via `sp plan validate`,
+   and compile `.stackpowers/task-graph.json` via `sp plan to-graph`.
 
 ## References
 - [formal-verification.md](../../playbooks/formal-verification.md),

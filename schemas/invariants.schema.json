@@ -16,7 +16,9 @@
         "additionalProperties": false,
         "required": ["pattern", "prefer"],
         "properties": {
-          "pattern": { "type": "string", "minLength": 1 },
+          "id": { "type": "string", "minLength": 1 },
+          "glob": { "type": "string", "minLength": 1 },
+          "pattern": { "type": "string", "minLength": 1, "maxLength": 200 },
           "prefer": { "type": "string", "minLength": 1 },
           "message": { "type": "string" }
         }
@@ -29,9 +31,24 @@
         "additionalProperties": false,
         "required": ["from_glob", "forbid_import"],
         "properties": {
+          "id": { "type": "string", "minLength": 1 },
           "from_glob": { "type": "string", "minLength": 1 },
           "forbid_import": { "type": "string", "minLength": 1 },
           "message": { "type": "string" }
+        }
+      }
+    },
+    "forbidden_patterns": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["pattern", "message"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "glob": { "type": "string", "minLength": 1 },
+          "pattern": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "message": { "type": "string", "minLength": 1 }
         }
       }
     }

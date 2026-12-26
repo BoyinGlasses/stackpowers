@@ -46,6 +46,20 @@ support safe polyglot test commands directly—write a custom script only when n
 Reuse existing repo levers and [feature-map.json](../templates/feature-map.json)
 before inventing bespoke harnesses ([Build the Lever](../principles/build-the-lever.md)).
 
+## Scaffolding a Reusable Verifier (`sp verify scaffold`)
+Bootstrap a surface-aware ESM driver and known-bad negative control fixture in one command:
+```sh
+sp verify scaffold --surface cli|api|ui|db|library [--id <id>] [--out <path>] [--update-feature-map] [--force] [--dry-run] --repo <dir> --json
+```
+- **Defaults:** writes `.stackpowers/verifiers/<id>.mjs` and `<driver-dir>/<id>.neg.json`
+  (default `<id>` is `<surface>-verify`), tailored to the stack detected in `--repo`.
+- **Calibration out of the box:** run immediately with
+  `sp verify run --driver .stackpowers/verifiers/<id>.mjs --negative-control .stackpowers/verifiers/<id>.neg.json --repo . --json`
+  before customizing the positive check for your real product surface.
+- **Feature map sync:** pass `--update-feature-map` to create or upsert `.stackpowers/feature-map.json`.
+- **Safety (`E15`):** refuses overwrites without `--force`, blocks path escapes outside `--repo`,
+  and refuses writes under active read-only contracts. Preview with `--dry-run`.
+
 ## Drift Detection & Multi-Surface Hygiene
 - Bind each product surface (`cli`, `api`, `db`, `ui`) to explicit files in
   `feature-map.json` and run `sp verify run --contract <path> --surface <id|all>`.

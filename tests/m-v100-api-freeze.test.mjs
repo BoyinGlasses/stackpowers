@@ -179,6 +179,7 @@ test('WP-100-01: schemas/*.schema.json required fields match frozen 1.x snapshot
       'actor',
     ],
     'invariants.schema.json': [],
+    'plan.schema.json': ['schema_version', 'plan_id', 'contract_id', 'intent', 'slices'],
     'profiles.schema.json': ['schema_version', 'actors', 'routes'],
     'task-graph.schema.json': ['graph_id', 'contract_ref', 'nodes'],
   };

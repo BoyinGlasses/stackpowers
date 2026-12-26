@@ -26,9 +26,14 @@ export const SP_VALUE_FLAGS = new Set([
   '--base', '--head', '--diff-base', '--base-dir', '--receipt', '--receipts', '--checkpoint',
   '--ledger', '--history', '--tier', '--filter', '--worker', '--reviewer', '--explorer',
   '--paths', '--note', '--reason', '--target', '--authority', '--ci',
+  '--bridge', '--max-states', '--tla-cfg', '--replay-driver', '--plan', '--design',
+  '--design-out', '--trunk', '--integration-branch', '--candidates', '--arena',
+  '--perf-cmd', '--trials', '--kind', '--from-glob', '--forbid-import', '--package',
+  '--pattern', '--prefer', '--glob', '--message', '--positive-sample', '--negative-sample',
 ]);
 
 const SWARM_MUTATE_SUBS = ['configure', 'prepare', 'exec', 'run', 'cancel', 'recover', 'steer', 'merge'];
+const ARENA_MUTATE_SUBS = ['prepare', 'evaluate', 'cleanup'];
 const AUTHORIZED_SP_STATE_TOP_CMDS = new Set(['init', 'graph', 'task', 'plan', 'arena', 'learn', 'swarm']);
 
 function isSpBinToken(raw) {
@@ -166,6 +171,42 @@ export function inspectSpCliCommand(exe, rest) {
   }
   if (hasPair('verify', 'run')) {
     return { kind: 'verify-run', outPaths, mutates: !dryRun || outPaths.length > 0, spAuthorized: true, contract, repo };
+  }
+  if (hasPair('verify', 'scaffold')) {
+    const id = flagValues(['id'])[0] || `${flagValues(['surface'])[0] || 'cli'}-verify`;
+    const paths = [...outPaths];
+    if (!dryRun) {
+      if (paths.length === 0) paths.push(joinDefault('.stackpowers', 'verifiers', `${id}.mjs`));
+      if (hasFlag('update-feature-map')) paths.push(joinDefault('.stackpowers', 'feature-map.json'));
+    }
+    return { kind: 'verify-scaffold', outPaths: paths, mutates: !dryRun || paths.length > 0, spAuthorized: true, contract, repo };
+  }
+  if (hasPair('plan', 'init')) {
+    const designArg = flagValues(['design', 'design-out'])[0];
+    const paths = [...outPaths];
+    if (!dryRun) {
+      if (paths.length === 0) paths.push(joinDefault('.stackpowers', 'plan.json'));
+      paths.push(designArg ? joinRepo(designArg) : joinDefault('.stackpowers', 'design.md'));
+    }
+    return { kind: 'plan-init', outPaths: paths, mutates: !dryRun || paths.length > 0, spAuthorized: true, contract, repo };
+  }
+  if (hasPair('plan', 'to-graph')) {
+    const paths = !dryRun
+      ? (outPaths.length > 0 ? outPaths : [joinDefault('.stackpowers', 'task-graph.json')])
+      : outPaths;
+    return { kind: 'plan-to-graph', outPaths: paths, mutates: !dryRun || paths.length > 0, spAuthorized: true, contract, repo };
+  }
+  const arenaMutateSub = ARENA_MUTATE_SUBS.find((s) => hasPair('arena', s));
+  if (arenaMutateSub) {
+    const paths = [...outPaths];
+    if (!dryRun && paths.length === 0) paths.push(joinDefault('.stackpowers', 'arena'));
+    return { kind: `arena-${arenaMutateSub}`, outPaths: paths, mutates: !dryRun || paths.length > 0, spAuthorized: true, contract, repo };
+  }
+  if (hasPair('learn', 'add')) {
+    const paths = !dryRun
+      ? (outPaths.length > 0 ? outPaths : [joinDefault('.stackpowers', 'invariants.json')])
+      : outPaths;
+    return { kind: 'learn-add', outPaths: paths, mutates: !dryRun || paths.length > 0, spAuthorized: true, contract, repo };
   }
   if (hasPair('checkpoint', 'save')) {
     const paths = !dryRun

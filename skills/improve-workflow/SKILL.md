@@ -23,6 +23,9 @@ Measure workflows against frozen benchmarks, encode recurring failures at the lo
 ## Capabilities (8)
 - **`correct` ([encode-lessons.md](../../principles/encode-lessons.md), `E14`):** Fix repeatable failures
   lowest-layer first: (1) types/invariants, (2) CI/static checks, (3) tests/`T0` tools, (4) skill prose.
+  Encode recurring structural rules via `sp learn add --kind layer-boundary|forbidden-package|canonical-helper|forbidden-pattern`
+  (ReDoS-checked + positive/negative self-calibrated into `.stackpowers/invariants.json`), inspect via
+  `sp learn list`, and verify against diffs via `sp learn verify`.
 - **`automate` ([build-the-lever.md](../../principles/build-the-lever.md), `E21`, `E30`):** Replace repeated
   mechanical work with a tested `--json` `T0` script (positive + negative controls).
 - **`write-skill` ([capabilities.schema.json](../../schemas/capabilities.schema.json), `E22`):** 2-key YAML

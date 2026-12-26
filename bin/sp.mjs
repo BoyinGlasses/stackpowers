@@ -11,6 +11,9 @@ import { handleVerifyCommand } from '../tools/lib/cli/verify-commands.mjs';
 import { handleContextCommand } from '../tools/lib/cli/context-commands.mjs';
 import { handleOpsCommand } from '../tools/lib/cli/ops-commands.mjs';
 import { handleSwarmCommand } from '../tools/lib/cli/swarm-command.mjs';
+import { handlePlanCommand } from '../tools/lib/cli/plan-command.mjs';
+import { handleArenaCommand } from '../tools/lib/cli/arena-command.mjs';
+import { handleLearnCommand } from '../tools/lib/cli/learn-command.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const CLI_PATH = path.resolve(__filename);
@@ -51,7 +54,16 @@ async function main() {
 
   const ctx = { cmd, sub, flags, jsonMode, dryRun, cliPath: CLI_PATH };
   try {
-    for (const handler of [handleCoreCommand, handleVerifyCommand, handleContextCommand, handleOpsCommand, handleSwarmCommand]) {
+    for (const handler of [
+      handleCoreCommand,
+      handleVerifyCommand,
+      handleContextCommand,
+      handleOpsCommand,
+      handleSwarmCommand,
+      handlePlanCommand,
+      handleArenaCommand,
+      handleLearnCommand,
+    ]) {
       const code = await handler(ctx);
       if (code !== undefined) return code;
     }

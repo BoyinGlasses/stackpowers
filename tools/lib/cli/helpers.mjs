@@ -39,6 +39,7 @@ const BOOLEAN_FLAGS = new Set([
   'save-readonly',
   'tree-equivalence',
   'archive',
+  'update-feature-map',
 ]);
 
 const REPEATABLE_FLAGS = new Set(['allow-paths', 'denied-paths']);
@@ -209,10 +210,26 @@ export const COMMAND_EXAMPLES = {
     'sp scope review --contract .stackpowers/contract.json --base HEAD~1 --head HEAD --repo . --json',
   ],
   verify: [
+    'sp verify scaffold --surface cli --id smoke --update-feature-map --repo . --dry-run --json',
     'sp verify run --driver verify/run.mjs --negative-control verify/bad.mjs --out .stackpowers/receipt.json --json',
     'sp verify fault-probe --driver verify/test_app.py --runtime python --mode base-red --repo . --json',
     'sp verify check-drift --feature-map .stackpowers/feature-map.json --repo . --json',
-    'sp verify statechart-check --model verify/model.json --mermaid docs/state.mmd --json',
+    'sp verify statechart-check --model verify/model.json --max-states 10000 --bridge off --json',
+  ],
+  plan: [
+    'sp plan init --repo . --dry-run --json',
+    'sp plan validate --plan .stackpowers/plan.json --contract .stackpowers/contract.json --json',
+    'sp plan to-graph --plan .stackpowers/plan.json --out .stackpowers/task-graph.json --json',
+  ],
+  arena: [
+    'sp arena prepare --candidates a,b --repo . --dry-run --json',
+    'sp arena evaluate --arena <id> --driver "node --test" --repo . --json',
+    'sp arena cleanup --arena <id> --repo . --json',
+  ],
+  learn: [
+    'sp learn add --kind forbidden-pattern --pattern "eval\\\\(" --message "Avoid eval" --positive-sample "eval(x)" --negative-sample "parse(x)" --repo . --dry-run --json',
+    'sp learn list --repo . --json',
+    'sp learn verify --repo . --json',
   ],
   checkpoint: [
     'sp checkpoint save --contract .stackpowers/contract.json --repo . --json',
@@ -348,10 +365,20 @@ export function usageText() {
     '  evidence check-freshness --receipt <path> [--contract <path>] [--repo <dir>] [--base-dir <dir>] [--head <sha>] [--verifier-path <p>] [--verifier-rev <rev>] [--json]',
     '  gate evaluate --contract <path> (--receipt <path> | --receipts <dir|a,b>) [--repo <dir>] [--head <sha>] [--diff <path>] [--diff-base <ref>] [--history <path>] [--verifier-path <p>] [--verifier-rev <rev>] [--approved-by <actor>] [--base-dir <dir>] [--json]',
     '  scope review --contract <path> [--base <ref>] [--head <ref>] [--repo <dir>] [--diff <path>] [--json]',
+    '  verify scaffold [--surface <cli|api|ui|db|library>] [--id <id>] [--out <path>] [--update-feature-map] [--force] [--repo <dir>] [--dry-run] [--json]',
     '  verify run [--driver <path>] [--runtime <node|python|go|cargo|pwsh|sh|exec>] [--doctor <path>] [--cleanup <path>] [--negative-control <path>] [--contract <path>] [--feature-map <path>] [--repo <dir>] [--out <path>] [--surface <id|all>] [--run <id>] [--actor <name>] [--scenario <name>] [--dry-run] [--json]',
     '  verify fault-probe --driver <path> [--runtime <rt>] [--mode <auto|base-red|negative-control|hunk-revert>] [--route <route>] [--base <ref>] [--negative-control <path>] [--unauthorized-probe] [--contract <path>] [--repo <dir>] [--json]',
     '  verify check-drift --feature-map <path> [--receipt <path>] [--since <sha>] [--repo <dir>] [--json]',
-    '  verify statechart-check --model <path> [--mermaid <path>] [--emit-mermaid <path>] [--replay-driver <path>] [--require-replay] [--repo <dir>] [--dry-run] [--json]',
+    '  verify statechart-check --model <path> [--mermaid <path>] [--emit-mermaid <path>] [--replay-driver <path>] [--require-replay] [--max-states <n>] [--bridge <off|auto|tlc|lean>] [--tla-cfg <path>] [--repo <dir>] [--dry-run] [--json]',
+    '  plan init [--repo <dir>] [--contract <path>] [--out <path>] [--design <path>] [--dry-run] [--json]',
+    '  plan validate [--repo <dir>] [--plan <path>] [--contract <path>] [--json]',
+    '  plan to-graph [--repo <dir>] [--plan <path>] [--contract <path>] [--out <path>] [--trunk <branch>] [--dry-run] [--json]',
+    '  arena prepare --candidates <a,b[,c]> [--id <id>] [--repo <dir>] [--dry-run] [--json]',
+    '  arena evaluate --arena <id|path> [--contract <path>] [--driver <cmd>] [--perf-cmd <cmd>] [--trials <n>] [--out <path>] [--repo <dir>] [--dry-run] [--json]',
+    '  arena cleanup --arena <id|path> [--repo <dir>] [--dry-run] [--json]',
+    '  learn add --kind <layer-boundary|forbidden-package|canonical-helper|forbidden-pattern> [--id <id>] [--from-glob <g>] [--forbid-import <g>] [--package <name>] [--pattern <re>] [--prefer <text>] [--glob <g>] [--message <text>] [--positive-sample <s>] [--negative-sample <s>] [--repo <dir>] [--dry-run] [--json]',
+    '  learn list [--repo <dir>] [--json]',
+    '  learn verify [--diff-base <ref>] [--contract <path>] [--repo <dir>] [--json]',
     '  checkpoint save [--file <path>] [--in <path>] [--contract <path>] [--repo <dir>] [--md <path>] [--owner <name>] [--branch <name>] [--stage <stage>] [--next-step <text>] [--dry-run] [--json]',
     '  checkpoint load [--file <path>] [--repo <dir>] [--json]',
     '  checkpoint reconcile [--file <path>] [--repo <dir>] [--contract <path>] [--base-dir <dir>] [--strict] [--json]',

@@ -179,6 +179,16 @@
       "type": "array",
       "items": { "type": "string", "minLength": 1 }
     },
+    "plan_path": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional path to the executable slice plan (.stackpowers/plan.json)."
+    },
+    "design_path": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional path to the structured design memo (.stackpowers/design.md)."
+    },
     "created_at": { "type": "string" },
     "revision_history": {
       "description": "Audit trail written only by `sp contract revise --approved-by <actor>`; direct edits are denied by the gate hook (E33).",
