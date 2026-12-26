@@ -25,7 +25,7 @@ Route skill evaluation, agent/model benchmarking, baseline comparison, and workf
    sp validate --strict --json
    ```
 3. **Execute matched benchmark & baseline comparison (`evaluate-workflow.md`):** Follow [Evaluate Workflow](evaluate-workflow.md) using `sp eval list --json`, `sp eval baseline --json`,
-  and `sp eval run --tier <all|structural|M0..M6> --json` (see `evals/README.md` for `E01`–`E32` catalog details).
+  and `sp eval run --tier <all|structural|M0..M6> --json` (see `evals/README.md` for `E01`–`E33` catalog details).
 4. **Apply improvement method (`improve-workflow`):** Invoke [improve-workflow](../skills/improve-workflow/SKILL.md) to select the matching capability (`correct`, `automate`, `write-skill`, `evaluate-skill`, `evaluate-agents`, `optimize-workflow`, `reflect`, or `hillclimb`)
   and validate any proposed change against historical faults and positive/negative controls (`E14`).
 5. **Report honest verdict (`eval-result.schema.json`):** Emit schema-valid [eval-result.schema.json](../schemas/eval-result.schema.json) summaries recording any

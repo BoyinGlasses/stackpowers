@@ -32,7 +32,7 @@ Worker diffs must satisfy `contract.scope.allowed_paths ∩ node.allowed_paths` 
 | --- | --- | --- |
 | **Busy** (`WORKER_CLAIM_BLOCKED` / `STILL_ALIVE`) | Never double-dispatch; use `sp swarm steer` or `cancel --dispatch-id <id>`. | Keep running |
 | **Canceled** (`WORKER_CANCELED`) | Atomic revocation; reject late results (`stale_result: true`); retry only if budget remains. | Keep running |
-| **Stalled / Dead PID** | `sp swarm recover --dry-run`; hold on `STALE_OWNER_UNKNOWN` (missing `owner_pid`). | Keep running |
+| **Stalled / Dead PID** | `sp swarm recover --task <id> --dry-run`; hold on `STALE_OWNER_UNKNOWN` (missing `owner_pid`). | Keep running |
 | **Exhausted** (`RETRY_BUDGET_EXHAUSTED` / `E03` / `INFRA_RETRY_EXHAUSTED`) | Persistent `1 + max_retries` across restarts; pure `infra_failed` is separate (`BLOCKED`). | Keep running unless `hold` |
 
 ## References

@@ -82,7 +82,7 @@ A new explicit `--id csv-100` stays `csv-100`. Its contract also records `intent
 - `sp swarm recover --task <id> [--role <auto|worker-owner|reviewer>] [--reason <text>] [--dry-run]` reclaims provably dead worker (`RUNNING -> NEEDS_FIX`) or reviewer (`VERIFYING`) claims; legacy `RUNNING` claims lacking `owner_pid` fail closed with `STALE_OWNER_UNKNOWN` (exit `2`), and live claims return `WORKER_STILL_ALIVE` (exit `1`).
 - Retry budgets (`contract.budget.max_retries`, narrowed by `node.max_retries`) persist across rounds and restarts (`1 + max_retries` product attempts via `node.product_attempts` + ledger -> `RETRY_BUDGET_EXHAUSTED` / `NEEDS_DECISION`); pure transport `infra_failed` errors are tracked separately (`INFRA_RETRY_EXHAUSTED` -> `BLOCKED`) without consuming product retries or tripping `E03`, while disjoint sibling slices stay runnable. See [Cross-Harness Swarm](../playbooks/cross-harness-swarm.md) for full workflow guidance.
 
-## Core JSON Schemas (`schemas/`, 8)
+## Core JSON Schemas (`schemas/`, 9)
 
 - [contract.schema.json](../schemas/contract.schema.json): Task contract (`id`, `revision`, `intent`, `goal`, `non_goals[]`, `invariants[]`, `acceptance[]`, `verification`, `scope`, `endpoint`, `authority`, `budget`).
 - [evidence-receipt.schema.json](../schemas/evidence-receipt.schema.json): 14-field verification receipt (`verdict`: `PASS` | `FAIL` | `INCONCLUSIVE` | `BLOCKED`).
@@ -92,6 +92,7 @@ A new explicit `--id csv-100` stays `csv-100`. Its contract also records `intent
 - [eval-result.schema.json](../schemas/eval-result.schema.json): Eval record format enforcing literal `"unavailable"` for unmeasured numeric telemetry.
 - [dispatch-record.schema.json](../schemas/dispatch-record.schema.json): Append-only Swarm ledger record (`seq`, `ts`, `kind`, `graph_id`, `task_id`) for harness invocations, gate verdicts, `E03` breaker triggers and `E11` telemetry.
 - [profiles.schema.json](../schemas/profiles.schema.json): Cross-harness profile (`schema_version`, `actors`, `routes`) mapping roles and `T0`–`T4` tiers onto CLI harnesses with fallbacks and security ceilings, never credentials.
+- [invariants.schema.json](../schemas/invariants.schema.json): Optional project invariants (`forbidden_packages[]`, `canonical_helpers[]`, `layer_boundaries[]`).
 
 ## Related Documentation
 
