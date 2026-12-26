@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { guardCliWritePath } from './verifier/out-path.mjs';
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const DEFAULT_CLI_PATH = path.resolve(PLUGIN_ROOT, 'bin', 'sp.mjs');
@@ -180,6 +181,26 @@ export function installGitHooks({ repoDir = process.cwd(), force = false, dryRun
       hook_path: hookPath,
       custom_hooks_path: hooksInfo.customHooksPath,
     };
+  }
+  if (hooksInfo.customHooksPath) {
+    for (const target of [hooksInfo.hooksDir, hookPath]) {
+      const guard = guardCliWritePath(target, {
+        repoDir: absRepo,
+        toolName: 'sp init --git-hooks',
+      });
+      if (!guard.ok) {
+        return {
+          ok: false,
+          exitCode: guard.exitCode ?? 2,
+          verdict: guard.verdict,
+          code: guard.code,
+          installed: false,
+          hook_path: hookPath,
+          custom_hooks_path: hooksInfo.customHooksPath,
+          error: guard.error,
+        };
+      }
+    }
   }
   fs.mkdirSync(hooksInfo.hooksDir, { recursive: true });
   fs.writeFileSync(hookPath, renderPrePushHook({ cliPath }), { encoding: 'utf8', mode: 0o755 });
