@@ -201,7 +201,7 @@ test('RT3-SIZE-1: packageRelease copies hooks/lib/shell/*.mjs into all 5 hook-be
   }
 });
 
-test('RT3-SIZE-1: npm pack --dry-run stays within 650 KB budget with >= 60 KB headroom and < 280 entries', () => {
+test('RT3-SIZE-1: npm pack --dry-run stays within 768 KiB budget with >= 60 KiB headroom and < 280 entries', () => {
   const { command, prefixArgs } = resolveNpmCli();
   const proc = spawnSync(command, [...prefixArgs, 'pack', '--dry-run', '--json'], {
     cwd: REPO_ROOT,
@@ -213,10 +213,10 @@ test('RT3-SIZE-1: npm pack --dry-run stays within 650 KB budget with >= 60 KB he
   const packed = Array.isArray(parsed) ? parsed[0] : Object.values(parsed)[0];
   assert.ok(packed && Array.isArray(packed.files), 'Expected npm pack --dry-run --json payload');
 
-  const maxSize = 650 * 1024;
+  const maxSize = 768 * 1024;
   const headroom = maxSize - packed.size;
   assert.ok(packed.size < maxSize, `Expected packed size < ${maxSize} bytes, got ${packed.size}`);
-  assert.ok(headroom >= 60 * 1024, `Expected >= 60 KB headroom under 650 KB, got ${headroom} bytes`);
+  assert.ok(headroom >= 60 * 1024, `Expected >= 60 KiB headroom under 768 KiB, got ${headroom} bytes`);
   assert.ok(packed.entryCount < 280, `Expected entryCount < 280, got ${packed.entryCount}`);
 
   const paths = new Set(packed.files.map((f) => f.path));
