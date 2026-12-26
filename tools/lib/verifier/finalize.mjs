@@ -8,6 +8,7 @@ import { sanitizeSecrets } from '../store-lock.mjs';
 import { storeBlob, tailExcerpt } from '../blob-store.mjs';
 import { appendTraceEvent } from '../trace-ledger.mjs';
 import { isReadOnlyContract } from '../authority.mjs';
+import { computeExecutionWitness } from '../witness.mjs';
 import {
   checkReadOnlyActiveContract,
   normalizePathKey,
@@ -124,6 +125,7 @@ export function persistBlockedReceipt({
     receipt.task_id = contract.task_id;
   }
   if (surfaceId) receipt.surface_id = surfaceId;
+  receipt.execution_witness = computeExecutionWitness(receipt);
 
   const validation = validateReceipt(receipt, { baseDir: baseForValidation });
   fs.writeFileSync(resolvedOutPath, `${JSON.stringify(receipt, null, 2)}\n`, 'utf8');
@@ -407,6 +409,7 @@ export function finalizeVerifierExecution(ctx, driverOutcome, state, cleanupExit
     receipt.verdict = 'FAIL';
     receipt.exit_status = 1;
   }
+  receipt.execution_witness = computeExecutionWitness(receipt);
 
   let resolvedOutPath = null;
   if (overallVerdict !== 'PASS' && state.excerpt) receipt.failure_excerpt = state.excerpt;
