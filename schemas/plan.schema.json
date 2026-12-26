@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://stackpowers.dev/schemas/plan.schema.json",
+  "title": "Stackpowers Executable Slice Plan",
+  "description": "Structured Socratic design and executable vertical-slice plan compiled into a 10-state task graph.",
+  "type": "object",
+  "required": ["schema_version", "plan_id", "contract_id", "intent", "slices"],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "plan_id": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[a-z0-9][a-z0-9._-]*$"
+    },
+    "contract_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "intent": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Immutable user outcome bound from the active task contract."
+    },
+    "design_path": {
+      "type": "string",
+      "minLength": 1,
+      "default": ".stackpowers/design.md",
+      "description": "Path to the structured design memo backing this slice plan."
+    },
+    "created_at": {
+      "type": "string",
+      "minLength": 1
+    },
+    "slices": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "goal",
+          "depends_on",
+          "allowed_paths",
+          "red_test",
+          "verify_driver",
+          "acceptance_refs"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9._-]*$"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "goal": {
+            "type": "string",
+            "minLength": 1
+          },
+          "depends_on": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[a-z0-9][a-z0-9._-]*$"
+            }
+          },
+          "allowed_paths": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "red_test": {
+            "type": "string",
+            "minLength": 1
+          },
+          "verify_driver": {
+            "type": "string",
+            "minLength": 1
+          },
+          "acceptance_refs": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                { "type": "integer", "minimum": 0 },
+                { "type": "string", "minLength": 1 }
+              ]
+            }
+          },
+          "owner_role": {
+            "type": "string",
+            "minLength": 1
+          },
+          "notes": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      }
+    }
+  },
+  "additionalProperties": true
+}
