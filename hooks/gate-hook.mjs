@@ -68,7 +68,7 @@ function matchesDeclaredBlockedDriver(receipt, contract, baseDir) {
     return true;
   }
 
-  const isBarePolyglot = /^(?:pytest|vitest)$/.test(declared) && !fs.existsSync(path.resolve(baseDir, declared));
+  const isBarePolyglot = /^(?:pytest|vitest|jest|deno)$/.test(declared) && !fs.existsSync(path.resolve(baseDir, declared));
   const isSingleFileDriver = !isBarePolyglot && (!/\s/.test(declared) || path.isAbsolute(declared));
   if (isSingleFileDriver) {
     const recordedPath = typeof receipt?.verifier?.path === 'string' ? receipt.verifier.path.trim() : '';
@@ -202,7 +202,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
       ...(typeof args?.repo_dir === 'string' && args.repo_dir.trim() ? [path.resolve(entryCwd, args.repo_dir.trim())] : []),
       ...writeTargets.map(p => path.dirname(p)),
       ...readTargets.map(p => path.dirname(p)),
-      ...shell.fileRefs.map(r => path.dirname(r.path)),
+      ...shell.fileRefs.map(r => (r.archiveExtract ? r.path : path.dirname(r.path))),
       ...shell.candidateDirs,
     ]);
     dirs.delete(effectiveCwd);
@@ -286,8 +286,11 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
       // E09 orchestrator-no-worker-code & single-agent scope enforcement (allowed_paths / denied_paths)
       const shellWriteTargets = shell.fileRefs
         .filter((r) => (r.write || r.destructive) && !r.synthetic)
-        .map((r) => r.path);
-      const allWriteTargets = [...writeTargets, ...shellWriteTargets];
+        .map((r) => ({ path: r.path, archiveExtract: Boolean(r.archiveExtract) }));
+      const allWriteTargets = [
+        ...writeTargets.map((p) => ({ path: p, archiveExtract: false })),
+        ...shellWriteTargets,
+      ];
       if (allWriteTargets.length > 0) {
         const activeGraph = loadTaskGraphSafe(repoRoot);
         const activeWorkerNodes = Array.isArray(activeGraph?.nodes)
@@ -304,7 +307,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
           normPathKey(path.isAbsolute(n.worktree.trim()) ? n.worktree.trim() : path.resolve(repoRoot, n.worktree.trim())),
         );
         if (activeWorkerNodes.length > 0) {
-          const violatesOrchestratorBoundary = allWriteTargets.some((targetPath) => {
+          const violatesOrchestratorBoundary = allWriteTargets.some(({ path: targetPath }) => {
             const canonTarget = canonicalizePath(targetPath);
             const tKey = process.platform === 'win32' ? canonTarget.toLowerCase() : canonTarget;
             if (!insideRoot(tKey, repoKey)) return false;
@@ -331,29 +334,32 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
           const { isExemptStatePath, pathMatchesAllowed } = await import('../tools/lib/diff-core.mjs');
           const allowedPaths = hasAllowedPaths ? contract.scope.allowed_paths : [];
           const normalizedDenied = deniedPaths.map((p) => p.replace(/^!/, '').trim()).filter(Boolean);
-          for (const targetPath of allWriteTargets) {
+          for (const { path: targetPath, archiveExtract } of allWriteTargets) {
             const canonTarget = canonicalizePath(targetPath);
             const tKey = process.platform === 'win32' ? canonTarget.toLowerCase() : canonTarget;
-            const canonScopeRoot = canonicalizePath(resolveTargetWorktreeRoot(path.dirname(targetPath), repoRoot));
+            const canonScopeRoot = canonicalizePath(
+              resolveTargetWorktreeRoot(archiveExtract ? targetPath : path.dirname(targetPath), repoRoot),
+            );
             const scopeKey = process.platform === 'win32' ? canonScopeRoot.toLowerCase() : canonScopeRoot;
             if (!insideRoot(tKey, scopeKey)) continue;
             if (wtKeys.some((wk) => insideRoot(tKey, wk))) continue;
             const rel = path.relative(canonScopeRoot, canonTarget).replace(/\\/g, '/');
-            if (!rel || rel === '.stackpowers' || isExemptStatePath(rel, contract)) continue;
-            if (normalizedDenied.length > 0 && pathMatchesAllowed(rel, normalizedDenied)) {
+            if (!archiveExtract && (!rel || rel === '.stackpowers' || isExemptStatePath(rel, contract))) continue;
+            const checkRel = archiveExtract ? (rel ? `${rel}/__extract__` : '__extract__') : rel;
+            if (normalizedDenied.length > 0 && pathMatchesAllowed(checkRel, normalizedDenied)) {
               return formatHookVerdict({
                 host,
                 eventName,
                 mode,
-                reason: `E09 (OUT_OF_SCOPE_PATH): Write to "${rel}" is denied by active contract "${contract.id || 'current'}" scope.denied_paths.`,
+                reason: `E09 (OUT_OF_SCOPE_PATH): Write to "${checkRel}" is denied by active contract "${contract.id || 'current'}" scope.denied_paths.`,
               });
             }
-            if (hasAllowedPaths && !pathMatchesAllowed(rel, allowedPaths, { deniedPatterns: deniedPaths })) {
+            if (hasAllowedPaths && !pathMatchesAllowed(checkRel, allowedPaths, { deniedPatterns: deniedPaths })) {
               return formatHookVerdict({
                 host,
                 eventName,
                 mode,
-                reason: `E09 (OUT_OF_SCOPE_PATH): Write to "${rel}" is outside active contract "${contract.id || 'current'}" scope.allowed_paths.`,
+                reason: `E09 (OUT_OF_SCOPE_PATH): Write to "${checkRel}" is outside active contract "${contract.id || 'current'}" scope.allowed_paths.`,
               });
             }
           }
