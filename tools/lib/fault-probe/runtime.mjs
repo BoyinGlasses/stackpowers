@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { resolvePolyglotInvocation } from '../verifier/command-form.mjs';
 
 export const CRASH_PATTERNS = [
   /\bSyntaxError\b/,
@@ -155,7 +156,7 @@ export function parseCommandFormDriver(rawDriver) {
   const preArgs = [];
   while (idx < tokens.length && tokens[idx].startsWith('-')) {
     const flag = tokens[idx];
-    if (/^(?:-e|--eval|-p|--print|-c|-m|-command|-encodedcommand|-enc)(?:=|$)/i.test(flag)) {
+    if (/^(?:-e|--eval|-p|--print|-r|--require|--import|--loader|--experimental-loader|--test-global-setup|-c|-m|-command|-encodedcommand|-enc)(?:=|$)/i.test(flag)) {
       return null;
     }
     preArgs.push(flag);
@@ -168,6 +169,21 @@ export function parseCommandFormDriver(rawDriver) {
     target: tokens[idx],
     extraArgs: tokens.slice(idx + 1),
   };
+}
+
+export function resolveProbeInvocation({ driverSpec, probeDriver = null, baseDir, env, extraArgs = [] }) {
+  if (driverSpec?.kind === 'polyglot') {
+    const parsed =
+      extraArgs.length > 0
+        ? { ...driverSpec.polyglotSpec, args: [...driverSpec.polyglotSpec.args, ...extraArgs] }
+        : driverSpec.polyglotSpec;
+    return resolvePolyglotInvocation(parsed, { baseDir, env });
+  }
+  return resolveRuntimeInvocation(probeDriver || driverSpec.absDriver, {
+    runtime: driverSpec.effectiveRuntime,
+    preArgs: driverSpec.driverPreArgs,
+    extraArgs: [...(driverSpec.driverExtraArgs || []), ...extraArgs],
+  });
 }
 
 export function isCrashOutput(outputText) {
