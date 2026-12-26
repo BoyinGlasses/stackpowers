@@ -15,8 +15,14 @@ Graft protocol before selecting the smallest sufficient winner.
 - **Primary Roles:** [Architect](../roles/architect.md) frames distinct candidates;
   [Evaluator](../roles/evaluator.md) or [Reviewer](../roles/reviewer.md) judges side-by-side
   results under [Cross-Cutting Policies](../principles/policies.md).
-- **Execution Split (`E21`):** Run benchmarks, invariant suites, and diff-size checks
-  deterministically via `T0` commands before scoring trade-offs.
+- **Execution Split (`E21`):** Mechanize worktrees, invariant runs, diff/blast-radius checks,
+  and interleaved timing via `sp arena`:
+  - `sp arena prepare --candidates a,b[,c] --repo . --json` — creates detached worktrees
+    under `.stackpowers/runs/arena-<id>/` and writes `arena.json`.
+  - `sp arena evaluate --arena <id> --driver <path> [--perf-cmd "<cmd>"] [--trials 3] --json`
+    — verifies each candidate, computes diff LOC, downstream `blast_radius`, garden audit,
+    interleaved perf, blind `Candidate 1..N` matrix (`reveal_map`), **Base**, and **Graft** deltas.
+  - `sp arena cleanup --arena <id> --repo . --json` — removes losing worktrees and run dir.
 
 ## Conditional Steps (`arena` Protocol)
 1. **Confirm comparison value (`E01`):**
