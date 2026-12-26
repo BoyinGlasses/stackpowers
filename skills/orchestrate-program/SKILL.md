@@ -21,6 +21,7 @@ Coordinate acyclic task DAGs ([task-graph.schema.json](../../schemas/task-graph.
 - **Parallelism & `E30`:** Fan out only disjoint `allowed_paths` on separate worktrees; codemod uniform N-file edits.
 - **Liveness & fresh retries (`E08`, `E26`):** Use `sp task check-stall` / `sp graph status`; prefer fresh subagents over polluted transcripts.
 - **Andon, invalidation & `ketchup` (`E27`):** `sp graph hold`, `sp graph invalidate --id <id>`, `sp ketchup`.
+- **Host-native subagent + `T0` loop:** Follow [native-subagent-loop.md](references/native-subagent-loop.md) for the 4-stage Plan/Compile -> Native Implementer -> 0-token `T0` Gate -> Independent Spec/Quality Reviewer loop (`E03`, `E05`, `E09`, `E10`).
 - **Swarm CLI (`sp swarm`):** See [cross-harness-swarm.md](../../playbooks/cross-harness-swarm.md) for `doctor|configure|explore|prepare|exec|run|status|cancel|recover|steer|merge`.
 - **Shorthand specs:** Translate natural-language preferences directly to `--worker`/`--reviewer`/`--explorer <harness[:model][#effort][@agent]>` (or `sp swarm configure --scope user`), keeping `E05` independence.
 - **`E10` honesty:** Check `dispatch_capabilities`; fall back sequentially if no subagents, refuse unattended promises if `background_wake_daemon` is `false`.
@@ -36,7 +37,7 @@ Worker diffs must satisfy `contract.scope.allowed_paths ∩ node.allowed_paths` 
 | **Exhausted** (`RETRY_BUDGET_EXHAUSTED` / `E03` / `INFRA_RETRY_EXHAUSTED`) | Persistent `1 + max_retries` across restarts; pure `infra_failed` is separate (`BLOCKED`). | Keep running unless `hold` |
 
 ## References
-- [route-program-orchestration.md](../../playbooks/route-program-orchestration.md), [route-autonomous-run.md](../../playbooks/route-autonomous-run.md),
+- [native-subagent-loop.md](references/native-subagent-loop.md), [route-program-orchestration.md](../../playbooks/route-program-orchestration.md), [route-autonomous-run.md](../../playbooks/route-autonomous-run.md),
   [ship-pr-stack.md](../../playbooks/ship-pr-stack.md), [checkpoint-resume.md](../../playbooks/checkpoint-resume.md),
   [execution-routing.md](../../playbooks/execution-routing.md), [model-routing.md](../../playbooks/model-routing.md),
   [policies.md](../../principles/policies.md), [MATRIX.md](../../adapters/MATRIX.md),
