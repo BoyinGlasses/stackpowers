@@ -2,6 +2,26 @@
 
 All notable changes to Stackpowers are documented in this file.
 
+## [1.1.1] - 2026-12-26
+
+Round 3 trust-core security, Codex hook parity, deadlock recovery, and CLI/packaging hardening release.
+
+### Trust-core & hook security
+
+- **Git disarm & closed-contract fail-closed (`RT3-GIT-DISARM-1`):** Fenced file-writing `git` flags and subcommands (`log/diff/show --output`, `archive -o`, `format-patch` without `--stdout`, `bundle create`, `config -f/--file`, `worktree add`) while allowing read-only controls (`git log -1 --oneline`, `git format-patch -1 --stdout`). Required full audit fields and valid authority for `active: false` contracts in `loadActiveContract`, `evaluateGateHook`, and all 3 inline hook manifests (`hooks.json`, `hooks/hooks.json`, `hooks/codex-hooks.json`), failing closed on tampered stubs (`{"active":false}`).
+- **PowerShell colon params & Windows secret search (`RT3-PS-COLON-1`):** Parsed PowerShell `-Param:value` colon syntax (`Remove-Item -Path:`, `Set-Content -Path:`, `Get-Content -Path:/-LiteralPath:`) and fenced `findstr`, `Select-String`, and `sls` against `.env`/wildcard secret scans (`E33`) while allowing non-secret file searches.
+- **Contract shadow & CLI/archive clobber prevention (`RT3-CONTRACT-SHADOW-1`, `RT3-CLOBBER-1`):** Anchored `findContractRepoRoot` and inline hook `act()` to the enclosing `.git` root so nested `sub/.stackpowers/contract.json` cannot shadow a repo-root Read-Only contract. Guarded `sp` CLI writers (`pr-packet`, `context compile`, `ketchup`, `garden audit`, `eval run/ablate-prose/baseline`, `verify statechart-check --emit-mermaid`, `contract init`, `init`, `evidence create`, `task transition`, `graph hold/invalidate`, `swarm explore/configure --scope repo`) in both `PreToolUse` and direct runtime writers via `guardCliWritePath`; added `.gitignore` write-target scope checks for MCP `sp_init`; enforced `E09` on unscoped `tar -xf` / `unzip` archive extractions.
+
+### Verifier deadlock recovery, Codex parity & docs
+
+- **Preflight `BLOCKED` receipt persistence (`RT3-DEADLOCK-1`):** Persisted schema-valid 14-field `BLOCKED` receipts on `E10_RUNTIME_UNAVAILABLE` and `E10_DOCTOR_BLOCKED` preflight failures (never under Read-Only contracts) so `Stop` exits cleanly without deadlock; extended `matchesDeclaredBlockedDriver` to accept bare `jest` and `deno`.
+- **Codex hook & bundle parity (`RT3-CODEX-1`):** Added `SessionStart` bootstrap (`hooks/session-start.mjs`) and widened `PreToolUse.matcher` in `hooks/codex-hooks.json`, added `CLAUDE_PLUGIN_ROOT` and SemVer-highest `~/.codex/plugins/cache/*/stackpowers/*` discovery, and included `hooks/session-start.mjs` in `stageCodexBundle`.
+- **CLI flag validation & packaging (`RT3-DOC-1`):** Aligned `skills/execute-work/references/implementer-brief.md` (`--driver`) and `playbooks/create-verifier.md` (`--contract <path> --surface <id|all>`), rejected unknown `sp verify run` flags with exit `2` and `E06_UNKNOWN_FLAG`, raised npm tarball budget to `650 KiB` (`>= 60 KiB` headroom), and added `tests/m-v111-round3-hardening.test.mjs`.
+
+### Rollback
+
+- Rollback target: `v1.1.0` (`5b9be9e4c4aada481e5ab05f02139009eb22422c`).
+
 ## [1.1.0] - 2026-12-26
 
 Hard-Trusted Standalone minor release adding opt-in `verification.tree_equivalence`, concrete subagent delegation briefs, and enriched field-guide playbooks while preserving strict `always_loaded` (`<=75` lines) and tarball (`<550 KB`) budgets.
