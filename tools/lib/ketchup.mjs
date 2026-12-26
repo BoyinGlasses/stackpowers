@@ -4,6 +4,7 @@ import { isMergeAuthorized } from './authority.mjs';
 import { findContractRepoRoot } from './contract-root.mjs';
 import { resolveGitWorktreeRoot } from './diff-core.mjs';
 import { checkFreshness, resolveGitHead, validateReceipt } from './evidence.mjs';
+import { guardCliWritePath } from './verifier/out-path.mjs';
 
 // Keep receipt discovery identical to hooks/gate-hook.mjs.
 const RECEIPT_FILE_RE = /(?:receipt|evidence).*\.json$/i;
@@ -293,6 +294,12 @@ export function generateKetchupBrief({
   if (outPath) {
     const absOut = path.resolve(outPath);
     if (!dryRun) {
+      const outGuard = guardCliWritePath(absOut, {
+        repoDir: targetRoot,
+        contractPath: resolvedContractPath,
+        toolName: 'sp ketchup',
+      });
+      if (!outGuard.ok) return outGuard;
       fs.mkdirSync(path.dirname(absOut), { recursive: true });
       fs.writeFileSync(absOut, `${brief}\n`, 'utf8');
       savedFile = absOut;
