@@ -48,7 +48,7 @@ before inventing bespoke harnesses ([Build the Lever](../principles/build-the-le
 
 ## Drift Detection & Multi-Surface Hygiene
 - Bind each product surface (`cli`, `api`, `db`, `ui`) to explicit files in
-  `feature-map.json` and run `sp verify run --feature-map <path> --surface <id|all>`.
+  `feature-map.json` and run `sp verify run --contract <path> --surface <id|all>`.
 - After production changes, check harness staleness with
   `sp verify check-drift --feature-map .stackpowers/feature-map.json --repo <dir> --json`.
 - If product behavior changed intentionally, update expectations via
