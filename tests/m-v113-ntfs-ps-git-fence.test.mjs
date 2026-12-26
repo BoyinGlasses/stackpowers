@@ -377,8 +377,8 @@ test('GIT-CONFIG-1: dangerous git -c / -c<k>=<v> / --config-env overrides emit .
     assert.equal(ref.write, true);
     assert.equal(ref.path, expectedConfig);
 
-    assert.ok(isDenied(await callBash(roDir, cmd), /E15/i), `Expected E15 under RO for: ${cmd}`);
-    assert.ok(isDenied(await callBash(dir, cmd), /E09/i), `Expected E09 under scoped contract for: ${cmd}`);
+    assert.ok(isDenied(await callBash(roDir, cmd), /E33\/E15 \(GIT_DANGEROUS_CONFIG\)/i), `Expected E33/E15 (GIT_DANGEROUS_CONFIG) under RO for: ${cmd}`);
+    assert.ok(isDenied(await callBash(dir, cmd), /E33\/E15 \(GIT_DANGEROUS_CONFIG\)/i), `Expected E33/E15 (GIT_DANGEROUS_CONFIG) under scoped contract for: ${cmd}`);
   }
 
   // Safe config override stays unflagged
