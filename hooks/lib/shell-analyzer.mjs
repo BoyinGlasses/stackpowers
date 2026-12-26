@@ -255,7 +255,15 @@ function collectUnzipFileRefs(rest, push) {
   return true;
 }
 export const GIT_FILE_WRITE_SUBCOMMANDS = new Set(['checkout', 'restore', 'rm', 'mv', 'reset', 'clean', 'apply']);
-export const SEARCH_EXES = new Set(['grep', 'egrep', 'fgrep', 'rg', 'ack', 'ag']);
+export const SEARCH_EXES = new Set(['grep', 'egrep', 'fgrep', 'rg', 'ack', 'ag', 'findstr', 'select-string', 'sls']);
+
+function stripOuterQuotes(val) {
+  const s = String(val || '').trim();
+  if (s.length >= 2 && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))) {
+    return s.slice(1, -1).trim();
+  }
+  return s;
+}
 
 export function unescapeRefPath(raw) {
   const s = String(raw || '');
@@ -486,6 +494,11 @@ function isUnfilteredSecretSearch(exe, rest) {
   for (const raw of rest) {
     const t = normalizeFlagToken(raw);
     if (t === '--') break;
+    if (exe === 'findstr') {
+      if (/^\/[a-zA-Z]+$/.test(t) && /[sS]/.test(t.slice(1))) return true;
+      if (t.startsWith('-') && !t.startsWith('--') && /^-[a-zA-Z]+$/.test(t) && /[sS]/.test(t.slice(1))) return true;
+      continue;
+    }
     if (!t.startsWith('-') || t === '-') continue;
     const lower = t.toLowerCase();
     if (exe === 'rg') {
@@ -546,40 +559,143 @@ function collectSensitiveFilesInDir(dirAbs, push) {
   walk(dirAbs, '', 0);
 }
 
+function resolveWildcardScanDir(segDir, target) {
+  const cleaned = unescapeRefPath(String(target || '').trim());
+  let candidate = path.resolve(segDir, cleaned);
+  while (/[*?]/.test(candidate)) {
+    const parent = path.dirname(candidate);
+    if (parent === candidate) return segDir;
+    candidate = parent;
+  }
+  return candidate;
+}
+
 function collectUnfilteredSearchSecretRefs(exe, rest, segDir, push) {
-  if (!isUnfilteredSecretSearch(exe, rest)) return;
+  const isPsSearch = exe === 'select-string' || exe === 'sls';
+  const isFindstr = exe === 'findstr';
+  const unfiltered = isUnfilteredSecretSearch(exe, rest);
+  if (!unfiltered && !isPsSearch && !isFindstr) return;
+
   let hasExplicitPattern = false;
   const positionals = [];
-  for (let i = 0; i < rest.length; i++) {
-    const t = normalizeFlagToken(rest[i]);
-    if (t === '--') {
-      positionals.push(...rest.slice(i + 1));
-      break;
+  const explicitTargets = [];
+  if (isFindstr) {
+    for (let i = 0; i < rest.length; i++) {
+      const t = normalizeFlagToken(rest[i]);
+      if (t === '--') {
+        positionals.push(...rest.slice(i + 1));
+        break;
+      }
+      if (t.startsWith('/') || (t.startsWith('-') && t !== '-')) {
+        const sw = /^[/-]([a-zA-Z]):(.+)$/.exec(t);
+        if (sw) {
+          const key = sw[1].toLowerCase();
+          const val = stripOuterQuotes(sw[2]);
+          if (key === 'c' || key === 'g') hasExplicitPattern = true;
+          if (key === 'd' && val) {
+            for (const d of val.split(';').map((s) => stripOuterQuotes(s)).filter(Boolean)) {
+              explicitTargets.push(d);
+            }
+          }
+        }
+        continue;
+      }
+      positionals.push(rest[i]);
     }
-    if (t.startsWith('-') && t !== '-') {
-      const eq = t.indexOf('=');
-      const flag = eq > 0 ? t.slice(0, eq) : t;
-      if (flag === '-e' || flag === '--regexp' || flag === '-f' || flag === '--file') {
+  } else if (isPsSearch) {
+    for (let i = 0; i < rest.length; i++) {
+      const t = rest[i];
+      if (t === '--') {
+        positionals.push(...rest.slice(i + 1));
+        break;
+      }
+      const pathColon = /^-(?:path|literalpath):(.+)$/i.exec(t);
+      if (pathColon) {
+        const val = stripOuterQuotes(pathColon[1]);
+        const items = val.includes(',') ? val.split(',').map((s) => stripOuterQuotes(s)).filter(Boolean) : [val];
+        explicitTargets.push(...items);
+        continue;
+      }
+      if (/^-(?:path|literalpath)$/i.test(t) && rest[i + 1]) {
+        const val = stripOuterQuotes(rest[++i]);
+        const items = val.includes(',') ? val.split(',').map((s) => stripOuterQuotes(s)).filter(Boolean) : [val];
+        explicitTargets.push(...items);
+        continue;
+      }
+      if (/^-pattern:/i.test(t)) {
         hasExplicitPattern = true;
+        continue;
       }
-      if (eq < 0 && SEARCH_VALUE_FLAGS.has(flag)) {
-        i++;
+      if (/^-pattern$/i.test(t)) {
+        hasExplicitPattern = true;
+        if (rest[i + 1]) i++;
+        continue;
       }
-      continue;
+      if (/^-(?:context|encoding|include|exclude)$/i.test(t)) {
+        if (rest[i + 1]) i++;
+        continue;
+      }
+      if (t.startsWith('-')) continue;
+      positionals.push(t);
     }
-    positionals.push(rest[i]);
+  } else {
+    for (let i = 0; i < rest.length; i++) {
+      const t = normalizeFlagToken(rest[i]);
+      if (t === '--') {
+        positionals.push(...rest.slice(i + 1));
+        break;
+      }
+      if (t.startsWith('-') && t !== '-') {
+        const eq = t.indexOf('=');
+        const flag = eq > 0 ? t.slice(0, eq) : t;
+        if (flag === '-e' || flag === '--regexp' || flag === '-f' || flag === '--file') {
+          hasExplicitPattern = true;
+        }
+        if (eq < 0 && SEARCH_VALUE_FLAGS.has(flag)) {
+          i++;
+        }
+        continue;
+      }
+      positionals.push(rest[i]);
+    }
   }
-  const targets = hasExplicitPattern ? positionals : positionals.slice(1);
-  const dirs = targets.length > 0 ? targets : ['.'];
-  for (const target of dirs) {
-    if (typeof target !== 'string' || !target.trim() || /\s/.test(target)) continue;
-    const resolved = path.resolve(segDir, unescapeRefPath(target.trim()));
+
+  const posTargets = hasExplicitPattern ? positionals : positionals.slice(1);
+  const scanned = new Set();
+  const scanDir = (dirAbs) => {
+    if (!dirAbs || scanned.has(dirAbs)) return;
     try {
-      if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
-        collectSensitiveFilesInDir(resolved, push);
+      if (fs.existsSync(dirAbs) && fs.statSync(dirAbs).isDirectory()) {
+        scanned.add(dirAbs);
+        collectSensitiveFilesInDir(dirAbs, push);
       }
     } catch {
       // ignore unreadable dirs
+    }
+  };
+
+  if (isFindstr && explicitTargets.length > 0) {
+    const hasWildcardTarget = posTargets.some((t) => typeof t === 'string' && /[*?]/.test(t));
+    if (unfiltered || hasWildcardTarget) {
+      for (const dir of explicitTargets) {
+        if (typeof dir !== 'string' || !dir.trim() || /\s/.test(dir)) continue;
+        scanDir(path.resolve(segDir, unescapeRefPath(dir.trim())));
+      }
+    }
+    return;
+  }
+
+  const allTargets = [...explicitTargets, ...posTargets];
+  const dirs = allTargets.length > 0 ? allTargets : (unfiltered ? ['.'] : []);
+  for (const target of dirs) {
+    if (typeof target !== 'string' || !target.trim() || /\s/.test(target)) continue;
+    const trimmed = target.trim();
+    const isWildcard = /[*?]/.test(trimmed);
+    if (!unfiltered && !isWildcard) continue;
+    if (isWildcard) {
+      scanDir(resolveWildcardScanDir(segDir, trimmed));
+    } else {
+      scanDir(path.resolve(segDir, unescapeRefPath(trimmed)));
     }
   }
 }
@@ -666,6 +782,10 @@ export function collectSegmentFileRefs({ exe, rest, segDir, segMutating, fileRef
     return true;
   }
   if (NON_PATH_ARG_EXES.has(exe)) return inlineMutated;
+  const isSearch = SEARCH_EXES.has(exe);
+  const isPsSearch = exe === 'select-string' || exe === 'sls';
+  const isCopy = COPY_SHELL_EXE_RE.test(exe);
+  const destructive = DESTRUCTIVE_SHELL_EXE_RE.test(exe);
   const positionals = [];
   for (let i = 0; i < rest.length; i++) {
     if (skipIndices.has(i)) continue;
@@ -675,23 +795,61 @@ export function collectSegmentFileRefs({ exe, rest, segDir, segMutating, fileRef
       push(tok.slice(3), tok.startsWith('of='));
       continue;
     }
+    if (exe === 'findstr' && tok.startsWith('/')) {
+      const fsw = /^\/([fg]):(.+)$/i.exec(tok);
+      if (fsw) {
+        push(stripOuterQuotes(fsw[2]), false, false);
+      }
+      continue;
+    }
     if (tok.startsWith('-')) {
       const eq = tok.indexOf('=');
-      if (eq > 0) push(tok.slice(eq + 1), segMutating || inlineMutated);
+      const colon = tok.indexOf(':');
+      const hasEq = eq > 1;
+      const hasPsColon =
+        !hasEq &&
+        colon > 1 &&
+        !(colon === 2 && /^[\\/]$/.test(tok[3] || '')) &&
+        !/^-[a-zA-Z][A-Za-z]:[\\/]/.test(tok);
+      const sepIdx = hasEq ? eq : hasPsColon ? colon : -1;
+      if (sepIdx > 1) {
+        const flagLower = tok.slice(0, sepIdx).toLowerCase();
+        if (isPsSearch && /^-(?:pattern|context|encoding|include|exclude)$/.test(flagLower)) {
+          continue;
+        }
+        if (exe === 'findstr' && /^-[cd]$/.test(flagLower)) {
+          continue;
+        }
+        const isCopySrc = isCopy && /^-(?:path|literalpath|source)$/.test(flagLower);
+        const isCopyDst = isCopy && (/^-(?:destination|target|t)$/.test(flagLower) || flagLower === '--target-directory');
+        const flagWrite = isCopy
+          ? (isCopySrc ? false : isCopyDst ? true : (segMutating || inlineMutated))
+          : (segMutating || inlineMutated);
+        const rawVal = stripOuterQuotes(tok.slice(sepIdx + 1));
+        const items = rawVal.includes(',')
+          ? rawVal.split(',').map((s) => stripOuterQuotes(s)).filter(Boolean)
+          : [rawVal];
+        for (const item of items) {
+          push(item, flagWrite, destructive);
+        }
+      }
       continue;
     }
     positionals.push({ tok, prev: rest[i - 1] || '' });
   }
-  const isSearch = SEARCH_EXES.has(exe);
   if (isSearch) {
     collectUnfilteredSearchSecretRefs(exe, rest, segDir, push);
   }
-  const isCopy = COPY_SHELL_EXE_RE.test(exe);
-  const destructive = DESTRUCTIVE_SHELL_EXE_RE.test(exe);
+  const hasFindstrExplicitPattern = exe === 'findstr' && rest.some((t) => /^[/-][cg]:/i.test(t));
   positionals.forEach(({ tok, prev }, idx) => {
-    // Skip the pattern argument for grep/rg so `grep .env README.md` does not false-positive.
-    if (isSearch && idx === 0 && positionals.length > 1) return;
-    const isDest = idx === positionals.length - 1 || /^-(?:destination|target|t)$/i.test(prev) || prev === '--target-directory';
+    if (isPsSearch && /^-(?:pattern|context|encoding|include|exclude)$/i.test(prev)) return;
+    const isExplicitPsPath = isPsSearch && /^-(?:path|literalpath)$/i.test(prev);
+    // Skip the pattern argument for grep/rg/findstr so `grep .env README.md` does not false-positive.
+    if (isSearch && !isExplicitPsPath && !hasFindstrExplicitPattern && idx === 0 && positionals.length > 1) return;
+    const isDest =
+      /^-(?:destination|target|t)$/i.test(prev) ||
+      prev === '--target-directory' ||
+      (!/^-(?:path|literalpath|source)$/i.test(prev) && idx === positionals.length - 1);
     push(tok, isCopy ? isDest : (segMutating || inlineMutated), destructive);
   });
   return inlineMutated;
@@ -861,8 +1019,13 @@ export function analyzeShellCommands(commandEntries, depth = 0) {
         for (let j = 0; j < rest.length; j++) {
           const t = rest[j];
           if (t === '/d' || t === '/D') continue;
+          const colonM = /^-(?:Path|LiteralPath):(.+)$/i.exec(t);
+          if (colonM) {
+            dirArg = stripOuterQuotes(colonM[1]);
+            break;
+          }
           if (/^-(?:Path|LiteralPath)$/i.test(t) && rest[j + 1]) {
-            dirArg = rest[++j];
+            dirArg = stripOuterQuotes(rest[++j]);
             break;
           }
           if (!t.startsWith('-')) {
