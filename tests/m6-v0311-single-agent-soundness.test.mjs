@@ -159,8 +159,8 @@ test('Item 1A: PreToolUse enforces contract.scope.allowed_paths and denied_paths
     { decision: 'allow' },
   );
 
-  // Positive control: .stackpowers/ state files are exempt
-  for (const stateRel of ['.stackpowers/deferred-work.md', '.stackpowers/checkpoint.json', '.stackpowers/runs/r1/receipt.json']) {
+  // Positive control: agent-writable .stackpowers/ state files are exempt
+  for (const stateRel of ['.stackpowers/deferred-work.md', '.stackpowers/design.md', '.stackpowers/plan.json']) {
     assert.deepEqual(
       await evaluateGateHook({
         cwd: repo,
@@ -170,20 +170,22 @@ test('Item 1A: PreToolUse enforces contract.scope.allowed_paths and denied_paths
         env: {},
       }),
       { decision: 'allow' },
-      `Expected exempt state file ${stateRel} to be allowed`,
+      `Expected agent-writable state file ${stateRel} to be allowed`,
     );
   }
 
-  // Negative control 1: executable script inside .stackpowers/ is NOT exempt
-  const spScript = await evaluateGateHook({
-    cwd: repo,
-    eventName: 'PreToolUse',
-    host: 'agy',
-    input: { toolCall: { name: 'write_file', args: { Path: '.stackpowers/evil.mjs' } } },
-    env: {},
-  });
-  assert.equal(spScript.decision, 'deny');
-  assert.match(spScript.reason, /E09.*OUT_OF_SCOPE_PATH/);
+  // Negative control 1: control-plane files and executable scripts inside .stackpowers/ are fenced as STATE_TAMPER
+  for (const blockedStateRel of ['.stackpowers/checkpoint.json', '.stackpowers/runs/r1/receipt.json', '.stackpowers/evil.mjs']) {
+    const spBlocked = await evaluateGateHook({
+      cwd: repo,
+      eventName: 'PreToolUse',
+      host: 'agy',
+      input: { toolCall: { name: 'write_file', args: { Path: blockedStateRel } } },
+      env: {},
+    });
+    assert.equal(spBlocked.decision, 'deny', `Expected ${blockedStateRel} to be denied`);
+    assert.match(spBlocked.reason, /E33 \(STATE_TAMPER\)/);
+  }
 
   // Negative control 2: out-of-scope file blocked in block mode across hosts
   const oosAgy = await evaluateGateHook({
