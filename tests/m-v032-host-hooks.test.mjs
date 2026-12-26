@@ -7,6 +7,8 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { detectHost as detectGateHost, evaluateGateHook } from '../hooks/gate-hook.mjs';
 import { detectHost as detectSessionHost, resolvePluginRoot } from '../hooks/session-start.mjs';
+import { findContractRepoRoot, isValidClosedContract } from '../tools/lib/contract-root.mjs';
+import { denyReadOnlyContract, runDoctor } from '../tools/lib/mcp/repo-context.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const gate = path.join(root, 'hooks', 'gate-hook.mjs');
@@ -75,9 +77,13 @@ for (const host of ['claude', 'agy', 'codex']) {
     const decide = (eventName, input) => evaluateGateHook({ host, cwd, eventName, input, env: {} });
     assert.deepEqual(await decide('PreToolUse', write), neutral);
     assert.deepEqual(await decide('Stop', {}), neutral);
-    contract('review', { active: false });
+    contract('review', { active: false, intent: 'Completed review', closed_at: '2026-01-01T00:00:00Z' });
     assert.deepEqual(await decide('PreToolUse', write), neutral);
-    for (const raw of ['{', '[]', '{}', '{"endpoint":"unknown"}', '{"endpoint":"accepted","authority":{"allow_write":"yes"}}']) {
+    for (const raw of [
+      '{', '[]', '{}', '{"endpoint":"unknown"}', '{"endpoint":"accepted","authority":{"allow_write":"yes"}}',
+      '{"active":false}', '{"id":"x","endpoint":"review","active":false}',
+      '{"id":"x","endpoint":"unknown","intent":"done","closed_at":"2026-01-01T00:00:00Z","active":false}',
+    ]) {
       fs.writeFileSync(contractFile, raw);
       denied(host, await decide('PreToolUse', write), /contract\.json/);
       const stop = await decide('Stop', {});
@@ -295,7 +301,9 @@ test('P1-4: explicit host CLI flags outrank colliding env vars and Claude hooks 
   assert.equal(detectGateHost(['node', 'gate-hook.mjs', '--agy'], colliding), 'agy');
   assert.equal(detectGateHost(['node', 'gate-hook.mjs', '--opencode'], colliding), 'opencode');
   assert.equal(detectSessionHost(['node', 'session-start.mjs', '--claude'], colliding), 'claude');
+  assert.equal(detectSessionHost(['node', 'session-start.mjs', '--codex'], colliding), 'codex');
   assert.equal(detectSessionHost(['node', 'session-start.mjs', '--agy'], colliding), 'agy');
+  assert.equal(detectSessionHost(['node', 'session-start.mjs'], { CODEX_PLUGIN_ROOT: '/codex' }), 'codex');
 
   // Claude hooks/hooks.json commands must pass --claude explicitly.
   const claudeHooks = JSON.parse(fs.readFileSync(path.join(root, 'hooks', 'hooks.json'), 'utf8'));
@@ -329,6 +337,7 @@ test('P1-4: explicit host CLI flags outrank colliding env vars and Claude hooks 
   fs.writeFileSync(path.join(decoy, 'plugin.json'), JSON.stringify({ name: 'other-plugin' }));
   assert.equal(resolvePluginRoot('agy', { AGY_PLUGIN_ROOT: decoy, PLUGIN_ROOT: root }, '/fallback'), path.resolve(root));
   assert.equal(resolvePluginRoot('agy', { AGY_PLUGIN_ROOT: decoy }, '/fallback'), '/fallback');
+  assert.equal(resolvePluginRoot('codex', { CODEX_PLUGIN_ROOT: decoy, CLAUDE_PLUGIN_ROOT: root }, '/fallback'), path.resolve(root));
 });
 
 test('P1-2/P1-4: AGY hooks.json fails closed on missing/corrupt plugin with active contract and skips decoy plugin.json', (t) => {
@@ -363,10 +372,28 @@ test('P1-2/P1-4: AGY hooks.json fails closed on missing/corrupt plugin with acti
   assert.equal(stopMiss.out.decision, 'continue');
   assert.match(stopMiss.out.reason, /E15\/E31/);
 
-  // Inactive contract or no contract: missing plugin stays allow.
-  contract('review', { active: false });
+  // Legitimately closed contract: missing plugin stays allow.
+  contract('review', { active: false, intent: 'Completed review', closed_at: '2026-01-01T00:00:00Z' });
   assert.deepEqual(runInline(preScript, nested, baseEnv).out, { decision: 'allow' });
   assert.deepEqual(runInline(stopScript, nested, baseEnv).out, { decision: 'allow' });
+
+  // Tampered {"active":false} stub: missing plugin fails closed.
+  fs.writeFileSync(path.join(cwd, '.stackpowers', 'contract.json'), JSON.stringify({ active: false }));
+  assert.equal(runInline(preScript, nested, baseEnv).out.decision, 'deny');
+  assert.equal(runInline(stopScript, nested, baseEnv).out.decision, 'continue');
+
+  // Nested closed contract inside a git repo cannot shadow repo-root active contract.
+  fs.mkdirSync(path.join(cwd, '.git'), { recursive: true });
+  contract('review');
+  fs.mkdirSync(path.join(nested, '.stackpowers'), { recursive: true });
+  fs.writeFileSync(
+    path.join(nested, '.stackpowers', 'contract.json'),
+    JSON.stringify({ id: 'shadow', endpoint: 'review', active: false, intent: 'shadow', closed_at: '2026-01-01T00:00:00Z' }),
+  );
+  assert.equal(runInline(preScript, nested, baseEnv).out.decision, 'deny');
+  assert.equal(runInline(stopScript, nested, baseEnv).out.decision, 'continue');
+  fs.rmSync(path.join(nested, '.stackpowers'), { recursive: true, force: true });
+  fs.rmSync(path.join(cwd, '.git'), { recursive: true, force: true });
 
   // Corrupted gate-hook.mjs (ESM syntax error) + active contract: fails closed.
   contract('review');
@@ -399,4 +426,43 @@ test('P1-2/P1-4: AGY hooks.json fails closed on missing/corrupt plugin with acti
   assert.equal(fs.existsSync(marker), false);
   assert.equal(decoyAlone.out.decision, 'deny');
   assert.match(decoyAlone.out.reason, /E15\/E31/);
+});
+
+test('RT3-CONTRACT-SHADOW-1 & RT3-GIT-DISARM-1: git boundary beats nested shadow and tampered closed stubs fail closed', (t) => {
+  const { cwd: repo, contract } = fixture(t);
+  fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+  contract('review', { intent: 'Read-only audit' });
+  const nested = path.join(repo, 'sub', 'deep');
+  fs.mkdirSync(path.join(nested, '.stackpowers'), { recursive: true });
+  fs.writeFileSync(
+    path.join(nested, '.stackpowers', 'contract.json'),
+    JSON.stringify({ id: 'decoy', endpoint: 'accepted', active: false, intent: 'shadow', closed_at: '2026-01-01T00:00:00Z' }),
+  );
+  assert.equal(findContractRepoRoot(nested), repo);
+
+  // Linked worktree also resolves to repo root, ignoring nested shadow inside worktree.
+  const gitDir = path.join(repo, '.git', 'worktrees', 'wt1');
+  fs.mkdirSync(gitDir, { recursive: true });
+  fs.writeFileSync(path.join(gitDir, 'commondir'), '../..\n');
+  const wt = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-rt3-wt-'));
+  t.after(() => fs.rmSync(wt, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${gitDir}\n`);
+  const wtNested = path.join(wt, 'pkg');
+  fs.mkdirSync(path.join(wtNested, '.stackpowers'), { recursive: true });
+  fs.writeFileSync(path.join(wtNested, '.stackpowers', 'contract.json'), JSON.stringify({ active: false }));
+  assert.equal(findContractRepoRoot(wtNested), repo);
+
+  // isValidClosedContract + MCP denyReadOnlyContract + inspectActiveContract fail closed on stub.
+  const validClosed = { id: 'c1', endpoint: 'review', active: false, intent: 'done', closed_at: '2026-01-01T00:00:00Z' };
+  const stubClosed = { active: false };
+  assert.equal(isValidClosedContract(validClosed), true);
+  assert.equal(isValidClosedContract(stubClosed), false);
+  assert.equal(denyReadOnlyContract(validClosed, 'sp_verify'), null);
+  assert.equal(denyReadOnlyContract(stubClosed, 'sp_verify')?.payload?.code, 'E15');
+
+  const { cwd: ws, contractFile } = fixture(t);
+  fs.writeFileSync(contractFile, JSON.stringify(stubClosed));
+  assert.equal(runDoctor({ repoDir: ws, pluginRoot: root }).repo.has_active_contract, true);
+  fs.writeFileSync(contractFile, JSON.stringify(validClosed));
+  assert.equal(runDoctor({ repoDir: ws, pluginRoot: root }).repo.has_active_contract, false);
 });
