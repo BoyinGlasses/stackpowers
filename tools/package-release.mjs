@@ -46,7 +46,7 @@ const COMMON_DIRS = [
 ];
 
 const ALL_ADAPTER_HOSTS = ['claude', 'agy', 'codex', 'opencode', 'cursor'];
-const HOSTS_WITH_SESSION_HOOK = new Set(['claude', 'agy']);
+const HOSTS_WITH_SESSION_HOOK = new Set(['claude', 'agy', 'codex']);
 
 const SKIP_NAMES = new Set(['.git', '.stackpowers', 'dist', 'node_modules', '.DS_Store', 'Thumbs.db']);
 
@@ -311,6 +311,7 @@ function stageCodexBundle(srcRoot, dstRoot, outDirAbs) {
     });
   }
   copyFileIfPresent(srcRoot, dstRoot, 'hooks/codex-hooks.json');
+  copyFileIfPresent(srcRoot, dstRoot, 'hooks/session-start.mjs');
   copyFileIfPresent(srcRoot, dstRoot, 'hooks/gate-hook.mjs');
   copyDirRecursive(path.join(srcRoot, 'hooks', 'lib'), path.join(dstRoot, 'hooks', 'lib'), {
     srcRoot,
