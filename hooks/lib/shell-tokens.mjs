@@ -131,6 +131,12 @@ export function normalizeFlagToken(tok) {
     if (/^(?:\\[-+]|[-+])/.test(lhs)) return `${lhs.replace(/\\(.)/g, '$1')}${cur.slice(eq)}`;
     return cur;
   }
+  const colon = cur.indexOf(':');
+  if (colon > 1 && !(colon === 2 && /^[\\/]$/.test(cur[3] || '')) && !/^-[a-zA-Z][A-Za-z]:[\\/]/.test(cur)) {
+    const lhs = cur.slice(0, colon);
+    if (/^(?:\\[-+]|[-+])/.test(lhs)) return `${lhs.replace(/\\(.)/g, '$1')}${cur.slice(colon)}`;
+    return cur;
+  }
   if (/^-[CD](?:[A-Za-z]:|\.\.?\\|[^\\]+\\)/.test(cur)) return cur;
   if (/^(?:\\[-+]|[-+])/.test(cur)) return cur.replace(/\\(.)/g, '$1');
   return cur;
