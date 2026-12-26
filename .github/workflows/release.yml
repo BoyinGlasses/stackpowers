@@ -79,6 +79,15 @@ jobs:
       - name: Run deterministic eval suite (E01-E33)
         run: node bin/sp.mjs eval run --tier all --json
 
+      - name: Run unit test suite
+        run: node tools/run-ci-tests.mjs --suite unit
+
+      - name: Run E2E test suite
+        run: node tools/run-ci-tests.mjs --suite e2e
+
+      - name: Run Tier 5 adversarial test suite
+        run: node tools/run-ci-tests.mjs --suite tier5
+
       - name: Build deterministic release archives
         run: node tools/archive-release.mjs --commit "${{ steps.meta.outputs.commit }}" --version "${{ steps.meta.outputs.version }}" --out "${{ runner.temp }}/release-assets" --skip-verify-hosts
 
