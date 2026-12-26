@@ -13,7 +13,7 @@ export const COMMON_REQUIRED_FILES = [
 export const HOST_REQUIRED_FILES = {
   claude: ['.claude-plugin/plugin.json', 'hooks/hooks.json', 'hooks/session-start.mjs', 'hooks/gate-hook.mjs'],
   agy: ['plugin.json', 'hooks.json', 'rules/stackpowers.md', 'hooks/session-start.mjs', 'hooks/gate-hook.mjs'],
-  codex: ['.codex-plugin/plugin.json', '.agents/plugins/marketplace.json', 'hooks/codex-hooks.json', 'hooks/gate-hook.mjs'],
+  codex: ['.codex-plugin/plugin.json', '.agents/plugins/marketplace.json', 'hooks/codex-hooks.json', 'hooks/session-start.mjs', 'hooks/gate-hook.mjs'],
   opencode: ['index.js', '.opencode/plugins/stackpowers.js', 'hooks/gate-hook.mjs'],
   cursor: ['.cursor-plugin/plugin.json', '.cursor/rules/stackpowers.mdc'],
 };
