@@ -835,7 +835,7 @@ describe('Tier 1 — F16: Hooks, Manifests & Commands', () => {
     const codexPlugin = readJson(path.join(REPO_ROOT, '.codex-plugin', 'plugin.json'));
     assert.equal(codexPlugin.name, 'stackpowers');
     assert.equal(codexPlugin.hooks, './hooks/codex-hooks.json');
-    assert.deepEqual(Object.keys(readJson(path.resolve(REPO_ROOT, codexPlugin.hooks)).hooks).sort(), ['PreToolUse', 'Stop']);
+    assert.deepEqual(Object.keys(readJson(path.resolve(REPO_ROOT, codexPlugin.hooks)).hooks).sort(), ['PreToolUse', 'SessionStart', 'Stop']);
     assert.equal(fs.existsSync(path.resolve(REPO_ROOT, codexPlugin.skills)), true, 'Codex skills path missing');
     assert.equal(
       fs.existsSync(path.resolve(REPO_ROOT, codexPlugin.interface?.logo || '')),
