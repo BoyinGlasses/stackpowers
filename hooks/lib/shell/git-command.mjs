@@ -16,6 +16,69 @@ export const GIT_FILE_WRITE_SUBCOMMANDS = new Set([
   'checkout', 'restore', 'rm', 'mv', 'reset', 'clean', 'apply',
 ]);
 
+const DANGEROUS_GIT_CONFIG_EXACT = new Set([
+  'core.fsmonitor',
+  'diff.external',
+  'core.sshcommand',
+  'core.hookspath',
+  'core.askpass',
+  'credential.helper',
+  'protocol.ext.allow',
+]);
+
+function extractDangerousGitConfigKey(rawVal) {
+  if (typeof rawVal !== 'string') return null;
+  const eq = rawVal.indexOf('=');
+  const key = (eq >= 0 ? rawVal.slice(0, eq) : rawVal).trim().toLowerCase();
+  if (!key) return null;
+  if (DANGEROUS_GIT_CONFIG_EXACT.has(key)) return key;
+  if (key.startsWith('alias.') && key.length > 6) return key;
+  if (key.startsWith('filter.') && key.length > 7) return key;
+  if (key.startsWith('credential.') && key.endsWith('.helper')) return key;
+  return null;
+}
+
+function extractPatchTargets(content) {
+  const targets = new Set();
+  for (const line of String(content || '').split(/\r?\n/)) {
+    const m = /^(?:---|\+\+\+|rename (?:from|to)|copy (?:from|to))\s+(.+)$/.exec(line);
+    if (!m) continue;
+    let raw = m[1].trim();
+    const tabIdx = raw.indexOf('\t');
+    if (tabIdx >= 0) raw = raw.slice(0, tabIdx).trim();
+    if (raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"')) raw = raw.slice(1, -1);
+    if (!raw || raw === '/dev/null') continue;
+    if (/^[ab]\//.test(raw)) raw = raw.slice(2);
+    if (raw) targets.add(raw);
+  }
+  return [...targets];
+}
+
+function collectPathspecFileRefs(psFile, gitCwd, nulDelim, destructive, fileRefs) {
+  const fallback = () => fileRefs.push({ path: gitCwd, write: true, destructive, archiveExtract: true });
+  const trimmed = typeof psFile === 'string' ? psFile.trim() : '';
+  if (!trimmed || trimmed === '-') { fallback(); return; }
+  const resolved = path.resolve(gitCwd, unescapeRefPath(trimmed));
+  fileRefs.push({ path: resolved, write: false, destructive: false });
+  try {
+    const st = fs.statSync(resolved);
+    if (!st.isFile() || st.size > 262144) { fallback(); return; }
+    const raw = fs.readFileSync(resolved, 'utf8');
+    const entries = raw
+      .split(nulDelim ? '\0' : /\r?\n/)
+      .map((s) => s.trim().replace(/^"(.*)"$/, '$1'))
+      .filter(Boolean);
+    if (entries.length === 0) { fallback(); return; }
+    for (const entry of entries) {
+      const target = entry === ':/' ? gitCwd : path.resolve(gitCwd, unescapeRefPath(entry));
+      const wide = target === gitCwd || entry === '.' || entry === './' || entry === ':/';
+      fileRefs.push({ path: target, write: true, destructive, ...(wide ? { archiveExtract: true } : {}) });
+    }
+  } catch {
+    fallback();
+  }
+}
+
 function consumeShortFlagValue(preDash, j, t, shortChar, subValueFlags) {
   const flag = `-${shortChar}`;
   if (t === flag) return { val: preDash[j + 1], nextJ: j + 1, consumedOnly: false };
@@ -51,6 +114,11 @@ export function analyzeGitSegment({ rest, segDir, candidateDirs, fileRefs, actio
     candidateDirs.add(target);
     gitDir = target;
   };
+  const dangerousConfigKeys = [];
+  const recordDangerousConfig = (rawVal) => {
+    const key = extractDangerousGitConfigKey(rawVal);
+    if (key) dangerousConfigKeys.push(key);
+  };
   for (let j = 0; j < rest.length; j++) {
     const t = normalizeFlagToken(rest[j]);
     if (GIT_VALUE_GLOBAL_FLAGS.has(t)) {
@@ -64,7 +132,17 @@ export function analyzeGitSegment({ rest, segDir, candidateDirs, fileRefs, actio
         candidateDirs.add(gitDir);
       } else if (t === '--git-dir' && val) {
         recordGitDir(val);
+      } else if ((t === '-c' || t === '--config-env') && val) {
+        recordDangerousConfig(val);
       }
+      continue;
+    }
+    if (t.startsWith('-c') && t.length > 2) {
+      recordDangerousConfig(t.slice(2));
+      continue;
+    }
+    if (t.startsWith('--config-env=')) {
+      recordDangerousConfig(t.slice('--config-env='.length));
       continue;
     }
     if (t.startsWith('-C') && t.length > 2) {
@@ -89,6 +167,11 @@ export function analyzeGitSegment({ rest, segDir, candidateDirs, fileRefs, actio
     break;
   }
 
+  for (const key of dangerousConfigKeys) {
+    fileRefs.push({ path: path.resolve(gitDir, '.git', 'config'), write: true, destructive: false, gitDangerousConfig: key });
+    hasShellMutation = true;
+  }
+
   const subArgs = subIdx >= 0 ? rest.slice(subIdx + 1) : [];
   const ddIdx = subArgs.findIndex((t) => normalizeFlagToken(t) === '--');
   const preDash = ddIdx >= 0 ? subArgs.slice(0, ddIdx) : subArgs;
@@ -105,19 +188,24 @@ export function analyzeGitSegment({ rest, segDir, candidateDirs, fileRefs, actio
   const isRefOrPathSub = sub === 'checkout' || sub === 'reset';
 
   const pushGitPositional = (p, fromDashDash) => {
+    if (sub === 'init' || sub === 'clone' || sub === 'apply') return;
     if (typeof p !== 'string' || !p.trim() || /\s/.test(p)) return;
     const rawPos = p.trim();
     const refPath = sub === 'show' && rawPos.includes(':') && !/^[A-Za-z]:[\\/]/.test(rawPos)
       ? rawPos.slice(rawPos.indexOf(':') + 1)
       : rawPos;
     if (!refPath) return;
-    const resolved = path.resolve(gitCwd, unescapeRefPath(refPath));
+    const isTopMagic = refPath === ':/';
+    const resolved = isTopMagic ? gitDir : path.resolve(gitCwd, unescapeRefPath(refPath));
     // Avoid treating branch/commit refs (e.g. `git checkout main`) as file writes.
-    if (isRefOrPathSub && !fromDashDash && !fs.existsSync(resolved)) return;
+    if (isRefOrPathSub && !fromDashDash && !isTopMagic && !fs.existsSync(resolved)) return;
+    const isWrite = !isNonMutatingGit && GIT_FILE_WRITE_SUBCOMMANDS.has(sub);
+    const isRootWide = isWrite && (resolved === gitCwd || rawPos === '.' || rawPos === './' || isTopMagic);
     fileRefs.push({
       path: resolved,
-      write: !isNonMutatingGit && GIT_FILE_WRITE_SUBCOMMANDS.has(sub),
+      write: isWrite,
       destructive: !isNonMutatingGit && (sub === 'rm' || sub === 'mv' || sub === 'clean'),
+      ...(isRootWide ? { archiveExtract: true } : {}),
     });
   };
   for (const p of prePositionals) pushGitPositional(p, false);
@@ -130,7 +218,7 @@ export function analyzeGitSegment({ rest, segDir, candidateDirs, fileRefs, actio
       synthetic: true,
     });
   }
-  if (flags.has('--help') || flags.has('-h')) return false;
+  if (flags.has('--help') || flags.has('-h')) return hasShellMutation;
 
   const pushGitWrite = (rawPath, destructive = false, extra = null) => {
     if (typeof rawPath !== 'string') return;
@@ -142,11 +230,19 @@ export function analyzeGitSegment({ rest, segDir, candidateDirs, fileRefs, actio
   };
 
   let hasFormatPatchOutDir = false;
+  let applyDir = null;
+  const pathspecFiles = [];
   const configFiles = [];
   for (let j = 0; j < preDash.length; j++) {
     const t = normalizeFlagToken(preDash[j]);
     if (t === '--output') { pushGitWrite(preDash[++j]); continue; }
     if (t.startsWith('--output=')) { pushGitWrite(t.slice('--output='.length)); continue; }
+    if (t === '--pathspec-from-file') { pathspecFiles.push(preDash[++j] ?? ''); continue; }
+    if (t.startsWith('--pathspec-from-file=')) { pathspecFiles.push(t.slice('--pathspec-from-file='.length)); continue; }
+    if (sub === 'apply') {
+      if (t === '--directory') { applyDir = preDash[++j] ?? null; continue; }
+      if (t.startsWith('--directory=')) { applyDir = t.slice('--directory='.length); continue; }
+    }
     if (sub === 'format-patch' || sub === 'am') {
       if (t === '--output-directory') {
         hasFormatPatchOutDir = true;
@@ -197,7 +293,62 @@ export function analyzeGitSegment({ rest, segDir, candidateDirs, fileRefs, actio
     }
   }
 
-  if (sub === 'format-patch' && !flags.has('--stdout') && !hasFormatPatchOutDir) {
+  if (pathspecFiles.length > 0 && !isNonMutatingGit && (GIT_FILE_WRITE_SUBCOMMANDS.has(sub) || sub === 'add')) {
+    const nulDelim = flags.has('--pathspec-file-nul');
+    for (const psFile of pathspecFiles) {
+      collectPathspecFileRefs(psFile, gitCwd, nulDelim, sub === 'rm', fileRefs);
+    }
+    hasShellMutation = true;
+  }
+
+  if (sub === 'init') {
+    const initTarget = positionals[0] ? path.resolve(gitCwd, unescapeRefPath(positionals[0])) : gitCwd;
+    fileRefs.push({ path: initTarget, write: true, destructive: false, gitInitShadow: true });
+    hasShellMutation = true;
+  } else if (sub === 'clone') {
+    hasShellMutation = true;
+    const rawDest = positionals[1] || (positionals[0] ? positionals[0].replace(/\/+$/, '').split(/[/:]/).pop()?.replace(/\.git$/i, '') : '');
+    if (rawDest) pushGitWrite(rawDest);
+  } else if (sub === 'apply') {
+    const baseDir = applyDir ? path.resolve(gitCwd, unescapeRefPath(applyDir)) : gitCwd;
+    for (const p of positionals) {
+      if (typeof p === 'string' && p.trim() && p.trim() !== '-') {
+        fileRefs.push({ path: path.resolve(gitCwd, unescapeRefPath(p.trim())), write: false, destructive: false });
+      }
+    }
+    if (!isNonMutatingGit) {
+      hasShellMutation = true;
+      if (positionals.length === 0) {
+        fileRefs.push({ path: baseDir, write: true, destructive: false, archiveExtract: true });
+      } else {
+        for (const p of positionals) {
+          const trimmed = typeof p === 'string' ? p.trim() : '';
+          if (!trimmed || trimmed === '-') {
+            fileRefs.push({ path: baseDir, write: true, destructive: false, archiveExtract: true });
+            continue;
+          }
+          const patchPath = path.resolve(gitCwd, unescapeRefPath(trimmed));
+          let parsed = [];
+          try {
+            const st = fs.statSync(patchPath);
+            if (st.isFile() && st.size <= 524288) parsed = extractPatchTargets(fs.readFileSync(patchPath, 'utf8'));
+          } catch {
+            parsed = [];
+          }
+          if (parsed.length === 0) {
+            fileRefs.push({ path: baseDir, write: true, destructive: false, archiveExtract: true });
+          } else {
+            for (const relTarget of parsed) {
+              fileRefs.push({ path: path.resolve(baseDir, relTarget), write: true, destructive: false });
+            }
+          }
+        }
+      }
+    }
+  } else if (sub === 'clean' && !isNonMutatingGit && positionals.length === 0) {
+    fileRefs.push({ path: gitCwd, write: true, destructive: true, archiveExtract: true });
+    hasShellMutation = true;
+  } else if (sub === 'format-patch' && !flags.has('--stdout') && !hasFormatPatchOutDir) {
     fileRefs.push({ path: gitCwd, write: true, destructive: false, archiveExtract: true });
     hasShellMutation = true;
   } else if (sub === 'bundle') {
@@ -237,8 +388,11 @@ export function analyzeGitSegment({ rest, segDir, candidateDirs, fileRefs, actio
   } else if (sub === 'push' && !flags.has('--dry-run') && !flags.has('-n')) {
     actions.push({ kind: 'push', dir: gitDir });
     hasShellMutation = true;
-  } else if (sub === 'merge' && !flags.has('--abort') && !flags.has('--quit') && !flags.has('--continue')) {
+  } else if (sub === 'merge' && !flags.has('--abort') && !flags.has('--quit')) {
     actions.push({ kind: 'merge', source: 'git', dir: gitDir, refs: extractGitMergeRefs(subArgs) });
+    hasShellMutation = true;
+  } else if (sub === 'pull') {
+    actions.push({ kind: 'merge', source: 'git', dir: gitDir, refs: positionals });
     hasShellMutation = true;
   } else if (sub === 'stash') {
     const firstNonFlag = positionals[0]?.toLowerCase() || '';
