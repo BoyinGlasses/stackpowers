@@ -30,6 +30,7 @@ export const SP_VALUE_FLAGS = new Set([
   '--design-out', '--trunk', '--integration-branch', '--candidates', '--arena',
   '--perf-cmd', '--trials', '--kind', '--from-glob', '--forbid-import', '--package',
   '--pattern', '--prefer', '--glob', '--message', '--positive-sample', '--negative-sample',
+  '--transcript',
 ]);
 
 const SWARM_MUTATE_SUBS = ['configure', 'prepare', 'exec', 'run', 'cancel', 'recover', 'steer', 'merge'];
@@ -222,7 +223,8 @@ export function inspectSpCliCommand(exe, rest) {
   if (
     hasPair('eval', 'run') || hasPair('eval', 'baseline') || hasPair('eval', 'ablate-prose') ||
     hasSingle('pr-packet') || hasPair('context', 'compile') || hasSingle('ketchup') ||
-    hasPair('verify', 'statechart-check') || hasPair('swarm', 'explore')
+    hasPair('verify', 'statechart-check') || hasPair('swarm', 'explore') ||
+    hasPair('trace', 'diagnose')
   ) {
     return {
       kind: positionals.slice(0, 2).join('-') || 'sp-out',

@@ -1,5 +1,5 @@
 {
-  "version": "1.2.0",
+  "version": "1.3.0",
   "capabilities": [
     {
       "id": "using-stackpowers",
@@ -118,7 +118,8 @@
         "sp verify",
         "sp plan",
         "sp arena",
-        "sp learn"
+        "sp learn",
+        "sp trace diagnose"
       ]
     },
     {
@@ -1981,7 +1982,7 @@
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["sp trace summary", "trace.jsonl", "trajectory ledger"]
+      "activation_cues": ["sp trace summary", "sp trace diagnose", "trace.jsonl", "trajectory ledger"]
     },
     {
       "id": "witness",
@@ -2290,6 +2291,160 @@
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
       "activation_cues": ["sp learn", "handleLearnCommand"]
+    },
+    {
+      "id": "trace-ledger-core",
+      "kind": "tool",
+      "path": "tools/lib/trace/ledger.mjs",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["appendTraceEvent", "readTraceEvents", "summarizeTrace", "trace.jsonl"]
+    },
+    {
+      "id": "trace-levers",
+      "kind": "tool",
+      "path": "tools/lib/trace/levers.mjs",
+      "routes": ["workflow-eval", "investigation", "bug-fix", "feature", "refactor"],
+      "rigor_min": "direct",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["recommended_levers", "formatDiagnoseLines", "trace forensics levers"]
+    },
+    {
+      "id": "trace-diagnose",
+      "kind": "tool",
+      "path": "tools/lib/trace/diagnose.mjs",
+      "routes": ["workflow-eval", "investigation", "bug-fix", "feature", "refactor"],
+      "rigor_min": "direct",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["sp trace diagnose", "diagnoseTrace", "session forensics", "hook_denial_hotspots", "premise_traps"]
+    },
+    {
+      "id": "release-staging",
+      "kind": "tool",
+      "path": "tools/lib/release/staging.mjs",
+      "routes": ["pr-finishing", "workflow-eval"],
+      "rigor_min": "verified",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["stageUnified", "stageClaude", "stageAgy", "stageCodex", "stageOpencode", "stageCursor"]
+    },
+    {
+      "id": "release-verify",
+      "kind": "tool",
+      "path": "tools/lib/release/verify.mjs",
+      "routes": ["pr-finishing", "workflow-eval"],
+      "rigor_min": "verified",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["prevalidateSource", "verifyCursorMdcFrontmatter", "runHostVerifier"]
+    },
+    {
+      "id": "release-manifest",
+      "kind": "tool",
+      "path": "tools/lib/release/manifest.mjs",
+      "routes": ["pr-finishing", "workflow-eval"],
+      "rigor_min": "verified",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["computeBundleDigest", "packageRelease", "release-manifest.json"]
+    },
+    {
+      "id": "evidence-git-digest",
+      "kind": "tool",
+      "path": "tools/lib/evidence/git-digest.mjs",
+      "routes": ["bug-fix", "feature", "refactor", "performance", "verifier-maintenance", "pr-finishing"],
+      "rigor_min": "verified",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["git digest", "tree SHA", "blob SHA-256", "untracked filters"]
+    },
+    {
+      "id": "evidence-receipt",
+      "kind": "tool",
+      "path": "tools/lib/evidence/receipt.mjs",
+      "routes": ["bug-fix", "feature", "refactor", "performance", "verifier-maintenance", "pr-finishing"],
+      "rigor_min": "verified",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["createReceipt", "validateReceipt", "resolveContractOwners"]
+    },
+    {
+      "id": "evidence-freshness",
+      "kind": "tool",
+      "path": "tools/lib/evidence/freshness.mjs",
+      "routes": ["bug-fix", "feature", "refactor", "performance", "verifier-maintenance", "pr-finishing"],
+      "rigor_min": "verified",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["checkFreshness", "verifierMismatches", "tree-equivalence freshness"]
+    },
+    {
+      "id": "gate-diff-checks",
+      "kind": "tool",
+      "path": "tools/lib/gate/diff-checks.mjs",
+      "routes": ["bug-fix", "feature", "refactor", "pr-finishing", "autonomous-run"],
+      "rigor_min": "verified",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["detectTestWeakening", "diff violation evaluators", "E05", "E09", "E15"]
+    },
+    {
+      "id": "gate-evaluate",
+      "kind": "tool",
+      "path": "tools/lib/gate/evaluate.mjs",
+      "routes": ["bug-fix", "feature", "refactor", "pr-finishing", "autonomous-run"],
+      "rigor_min": "verified",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["evaluateGate", "checkPremiseLoop", "validateContractForGate"]
+    },
+    {
+      "id": "gate-surfaces",
+      "kind": "tool",
+      "path": "tools/lib/gate/surfaces.mjs",
+      "routes": ["bug-fix", "feature", "refactor", "pr-finishing", "autonomous-run"],
+      "rigor_min": "verified",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["loadReceiptSet", "evaluateGateReceipts", "multi-surface receipts"]
+    },
+    {
+      "id": "scope-invariants",
+      "kind": "tool",
+      "path": "tools/lib/scope/invariants.mjs",
+      "routes": ["bug-fix", "feature", "refactor", "performance", "review-only", "pr-finishing"],
+      "rigor_min": "direct",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["invariants.json", "blast radius", "E20", "deferred work"]
+    },
+    {
+      "id": "scope-review-core",
+      "kind": "tool",
+      "path": "tools/lib/scope/review.mjs",
+      "routes": ["bug-fix", "feature", "refactor", "performance", "review-only", "pr-finishing"],
+      "rigor_min": "direct",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["reviewScope", "Missing Extra Misunderstood", "scope contradiction checks"]
     }
   ]
 }

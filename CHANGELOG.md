@@ -2,6 +2,29 @@
 
 All notable changes to Stackpowers are documented in this file.
 
+## [1.3.0] - 2026-12-26
+
+Session forensics, core module decomposition, end-to-end engineering certification, and honest cross-host qualification release.
+
+### Session forensics & self-diagnosis (`sp trace diagnose`)
+
+- **Trace forensics engine (`tools/lib/trace/*`):** Modularized `tools/lib/trace-ledger.mjs` into `tools/lib/trace/ledger.mjs`, `tools/lib/trace/levers.mjs`, and `tools/lib/trace/diagnose.mjs` (100% existing export parity), adding `sp trace diagnose [--repo <dir>] [--run <id>] [--transcript <path>] [--out <path>] [--json]`.
+- **Actionable diagnostics & fail-closed output:** Scans `.stackpowers/runs/*/trace.jsonl`, `.stackpowers/checkpoint.json`, and optional session transcripts (tolerating malformed JSONL via `parse_errors`), surfaces `hook_denial_hotspots[]` (`E09`/`E33`/`E07`/`E15`), `premise_traps[]` (`E03` loops and repeated failures), `verifier_bottlenecks` (`count`, `p50_ms`, `p95_ms`, `max_ms`, `slowest[]`), and `scope_and_weakening_events[]`, and emits concrete `recommended_levers[]` (`sp learn add`, `sp contract init --tree-equivalence`, `sp verify scaffold`, `sp verify fault-probe`) with `guardCliWritePath` and read-only contract protection on `--out`.
+
+### Core module decomposition (zero ESM cycles, 100% API parity)
+
+- **Release packager (`tools/package-release.mjs` -> `tools/lib/release/{staging,verify,manifest}.mjs`):** Split monolithic release staging, source/host verification, and digest/manifest orchestration into cohesive `<=300`-LOC submodules behind a thin CLI/barrel facade.
+- **Evidence, gate & scope engines:** Split `tools/lib/evidence.mjs` (`tools/lib/evidence/{git-digest,receipt,freshness}.mjs`), `tools/lib/gate.mjs` (`tools/lib/gate/{diff-checks,evaluate,surfaces}.mjs`), and `tools/lib/scope-diff.mjs` (`tools/lib/scope/{invariants,review}.mjs`) into acyclic `<=470`-LOC submodules with full public export parity and zero ESM import cycles across `tools/**/*.mjs`.
+
+### Certification, registry & honest host qualification
+
+- **End-to-end engineering certification (`tests/e2e/m-v130-engineering-supremacy.test.mjs`):** Added 5 integrated multi-file CLI + hook workflows verifying concurrent `statechart-check` race detection + suite-mode `fault-probe`, `plan -> to-graph -> multi-surface verify -> Stop/push gate hooks + ci-gate`, 2-candidate `arena` bake-off with interleaved `--perf-cmd` and zero stray worktrees, `learn add` (`layer-boundary` + `forbidden-pattern`) enforcement in `scope review`, and `trace diagnose` forensics.
+- **Registry, CLI help & cross-host qualification:** Registered all 14 new Wave 3 modules in `registry/capabilities.json` (`215` capabilities), updated CLI help/reference and shell parser for `sp trace diagnose`, verified zero tracked CRLF text files (`git ls-files --eol`), and recorded honest `E10` host-CLI qualification (`claude`, `agy`, `codex`, `opencode`) across `docs/host-compatibility.md`, `adapters/MATRIX.md`, and `README.md` with unrun paid-API live-session telemetry kept literal `"unavailable"`.
+
+### Rollback
+
+- Rollback target: `v1.2.0` (`61f6f6053adf0140a4a238686f62b8c32e800138`).
+
 ## [1.2.0] - 2026-12-26
 
 Zero-dependency engineering leap release adding bounded interleaving model checking with optional TLA+/Lean prover bridges, reusable surface verifier scaffolding, executable vertical-slice plan compilation, blind-labeled candidate arena bake-offs, ReDoS-safe mechanical lesson encoding, and host-native subagent + `T0` gate orchestration.
