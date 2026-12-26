@@ -284,6 +284,8 @@ test('E15: sp_verify_run enforces explicit read-only contract_path, missing auth
 
   // 4. out_path targeting a nested read-only sub-repo inside a writable parent repo is denied.
   const nestedRo = path.join(writableDir, 'sub-ro');
+  fs.mkdirSync(nestedRo, { recursive: true });
+  git(nestedRo, ['init', '-b', 'main']);
   writeJson(path.join(nestedRo, '.stackpowers', 'contract.json'), {
     id: 'nested-ro',
     revision: 1,
