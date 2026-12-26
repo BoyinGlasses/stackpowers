@@ -317,8 +317,9 @@ export function guardCliWritePath(
 
     const allowed = Array.isArray(info.contract.scope?.allowed_paths) ? info.contract.scope.allowed_paths : [];
     const denied = Array.isArray(info.contract.scope?.denied_paths) ? info.contract.scope.denied_paths : [];
+    const normalizedDenied = denied.map((p) => String(p || '').replace(/^!/, '').trim()).filter(Boolean);
     const rel = normalizePosix(path.relative(canonicalizeTargetPath(root), canonicalAbs));
-    if (denied.length > 0 && pathMatchesAllowed(rel, denied)) {
+    if (normalizedDenied.length > 0 && pathMatchesAllowed(rel, normalizedDenied)) {
       return {
         ok: false,
         verdict: 'BLOCKED',
