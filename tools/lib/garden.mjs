@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { normalizePosix, parseUnifiedDiff, resolveGitWorktreeRoot } from './diff-core.mjs';
+import { guardCliWritePath } from './verifier/out-path.mjs';
 
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', '.stackpowers', 'coverage', 'target', '__pycache__']);
 const CONTAGION_SKIP_DIRS = new Set([
@@ -469,6 +470,11 @@ export function runGardenAudit({
   };
 
   if (queueTarget && !dryRun) {
+    const outGuard = guardCliWritePath(queueTarget, {
+      repoDir: scanRoot,
+      toolName: 'sp garden audit',
+    });
+    if (!outGuard.ok) return outGuard;
     fs.mkdirSync(path.dirname(queueTarget), { recursive: true });
     fs.writeFileSync(queueTarget, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
   }
