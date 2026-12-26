@@ -2,6 +2,30 @@
 
 All notable changes to Stackpowers are documented in this file.
 
+## [1.1.3] - 2026-12-26
+
+Closed `.stackpowers/` state-plane fortress, execution witness attestation, Windows/PowerShell/Git fencing, multi-surface gate enforcement, and polyglot `fault-probe` release.
+
+### State-plane security & execution witness
+
+- **Closed `.stackpowers/` state plane:** Replaced the open `.stackpowers/` write exemption with `checkE33StateTamper`, blocking direct file tools, shell redirects, and inline scripts targeting control-plane files (`.stackpowers/receipt.json`, `checkpoint.json`, `task-graph.json`, `runs/**`) with `E33 (STATE_TAMPER)` while keeping `.stackpowers/deferred-work.md`, `design.md`, and `plan.json` writable under writable contracts and authorizing legitimate `sp` CLI and MCP state tools.
+- **Execution witness attestation:** Added optional `execution_witness` SHA-256 attestation (`tools/lib/witness.mjs`, `schemas/evidence-receipt.schema.json`) attached by `sp verify run` and `persistBlockedReceipt`, verified in `validateReceipt` (`E31_EXECUTION_WITNESS_MISMATCH`), and enforced in `hooks/gate-hook.mjs` on `Stop`, `push`, and `merge` (`E31_MISSING_EXECUTION_WITNESS` / `E31_EXECUTION_WITNESS_MISMATCH`).
+- **Anti-fake-`BLOCKED` guards (`VDX4-FORGERY-1`):** Blocked undeclared `--doctor` and conflicting `--runtime` overrides from persisting `BLOCKED` receipts (`E33_UNDECLARED_DOCTOR`, `E33_RUNTIME_OVERRIDE_FORBIDDEN`) and unified declared driver/surface matching across `closeContract` and `gate-hook.mjs`.
+
+### Windows NTFS ADS, PowerShell & Git fencing
+
+- **NTFS ADS & PowerShell lexing:** Stripped NTFS Alternate Data Stream suffixes (`::$DATA`) in `canonicalizePath`, preserved PowerShell backtick escapes during command scanning, and fenced PowerShell mutating cmdlets, built-in aliases, prefix parameter abbreviations, `Invoke-WebRequest`/`iwr`, `Expand-Archive`, `Compress-Archive`, and `Tee-Object`.
+- **Git command hardening:** Blocked dangerous `git -c` / `--config-env` overrides (`core.fsmonitor`, `diff.external`, `core.sshCommand`, `core.hooksPath`, `core.askPass`, `credential.helper`, `alias.*`, `filter.*`, `protocol.ext.allow`) with `E33/E15 (GIT_DANGEROUS_CONFIG)`, nested `git init` shadowing with `E33 (GIT_INIT_SHADOW)`, `git pull` / `git merge --continue` with `E13`, and repo-wide `git restore .` / `git checkout -- .` / `git clean` / `git apply` / `--pathspec-from-file` mutations with `E09`.
+
+### Multi-surface enforcement, CLI parity & polyglot `fault-probe`
+
+- **Multi-surface hooks & recursive `ci-gate`:** Enforced `contract.verification.surfaces[]` in `hooks/gate-hook.mjs` on `Stop`, `push`, and `merge`, added recursive symlink-safe receipt discovery in `loadReceiptSet` (including `.stackpowers/runs/<latest>/surfaces/`), unified `sp verify run` and `runSurfaces()` driver/runtime resolution (`python`/`python3`/`py`, `go run`/`go`, `pwsh`, `sh`, `deno`), and updated `templates/ci-gate.yml` to run contract verification before `sp ci-gate`.
+- **Polyglot `fault-probe`, weakening & hardening polish:** Extended `sp verify fault-probe` to run polyglot test suites (`node --test`, `npm/pnpm/yarn/bun/deno test`, `vitest`, `jest`, `playwright test`, `pytest`, `uv run pytest`, `cargo test`, `go test`) in isolated probe worktrees; hardened `detectSurfaceWeakening` for identifier-referenced assertion loops, structural bonuses, multi-line tautologies, and swallowed `try/catch` assertions; confined `contract_path` inside `repoDir` across MCP handlers; guarded custom `core.hooksPath` in `git-hooks`; and synced adapter/CLI documentation.
+
+### Rollback
+
+- Rollback target: `v1.1.2` (`56a61be46483a6b0b10094cc1819aed008ef8f5c`).
+
 ## [1.1.2] - 2026-12-26
 
 CI release-gate hardening and `hooks/lib/shell-analyzer.mjs` modular decomposition release.
