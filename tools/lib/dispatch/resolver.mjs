@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { detectHostCapabilities } from '../trigger-lint.mjs';
 import { writeFileAtomicSync } from '../store-lock.mjs';
+import { guardCliWritePath } from '../verifier/out-path.mjs';
 import { IMPLEMENTED_CLI_HARNESSES, isPlainObject, isNonEmptyString } from './helpers.mjs';
 import {
   validateProfilesConfig, readJsonIfExists, loadBuiltInPreset,
@@ -68,6 +69,10 @@ export function configureSwarmProfile({
   }
 
   if (!dryRun) {
+    if (targetScope === 'repo') {
+      const guard = guardCliWritePath(targetPath, { repoDir, toolName: 'swarm configure' });
+      if (!guard.ok) return guard;
+    }
     writeFileAtomicSync(targetPath, `${JSON.stringify(next, null, 2)}\n`);
   }
 
