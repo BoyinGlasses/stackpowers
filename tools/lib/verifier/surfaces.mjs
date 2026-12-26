@@ -1,5 +1,7 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { resolveGitHead } from '../evidence.mjs';
+import { resolveContractDriverOptions } from './command-form.mjs';
 import { runVerifier } from './execution.mjs';
 
 const SURFACE_ID_RE = /^[a-z0-9][a-z0-9._-]*$/;
@@ -53,11 +55,24 @@ export function runSurfaces({ contract, surface = 'all', repoDir = null, runId =
   if (!SURFACE_ID_RE.test(run)) return blockedSurfaces('E06_INVALID_RUN_ID', `Invalid run id "${run}"`);
   const dir = path.join(repo, '.stackpowers', 'runs', run, 'surfaces');
   const results = selected.map((s) => {
-    const inline = /\s/.test(s.driver.trim());
+    const rawDriver = s.driver.trim();
+    const candidate = path.resolve(repo, rawDriver);
+    const isExistingFile = fs.existsSync(candidate) && fs.statSync(candidate).isFile();
+    const driverOpts = isExistingFile ? { driverPath: rawDriver } : resolveContractDriverOptions(rawDriver);
+    if (driverOpts.error) {
+      return {
+        surface_id: s.id,
+        verdict: 'BLOCKED',
+        exitCode: 2,
+        receipt_path: null,
+        code: 'E06_UNRESOLVED_DRIVER',
+        error: driverOpts.error,
+      };
+    }
     const res = runVerifier({
       ...options,
-      driverPath: inline ? null : s.driver.trim(),
-      runtime: s.runtime || options.runtime || null,
+      ...driverOpts,
+      runtime: s.runtime || options.runtime || driverOpts.runtime || null,
       contract: surfaceContract(contract, s),
       repoDir: repo,
       outPath: path.join(dir, `${s.id}.receipt.json`),
