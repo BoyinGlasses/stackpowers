@@ -1979,6 +1979,17 @@
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
       "activation_cues": ["sp trace summary", "trace.jsonl", "trajectory ledger"]
+    },
+    {
+      "id": "witness",
+      "kind": "tool",
+      "path": "tools/lib/witness.mjs",
+      "routes": ["*"],
+      "rigor_min": "verified",
+      "executor": "T0",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend",
+      "activation_cues": ["execution_witness", "verifyExecutionWitness", "matchesDeclaredBlockedDriver"]
     }
   ]
 }
