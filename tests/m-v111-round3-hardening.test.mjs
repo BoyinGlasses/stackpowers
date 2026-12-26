@@ -9,6 +9,7 @@ import { evaluateGateHook } from '../hooks/gate-hook.mjs';
 import { loadActiveContract } from '../hooks/lib/worktree-ctx.mjs';
 import { findContractRepoRoot } from '../tools/lib/contract-root.mjs';
 import { createReceipt, validateReceipt } from '../tools/lib/evidence.mjs';
+import { computeExecutionWitness } from '../tools/lib/witness.mjs';
 import { handleMcpRequest } from '../tools/lib/mcp-server.mjs';
 import { configureSwarmProfile } from '../tools/lib/dispatch/resolver.mjs';
 import { validateBundle } from '../tools/lib/manifest-validator.mjs';
@@ -639,7 +640,7 @@ test('RT3-DEADLOCK-1: failing --doctor persists valid BLOCKED receipt (E10_DOCTO
     t,
     makeContract({
       id: 'rt3-doctor-fail',
-      verification: { strategy: 'driver', driver: 'verify/ok.mjs' },
+      verification: { strategy: 'driver', driver: 'verify/ok.mjs', doctor: 'verify/bad-doctor.mjs' },
     }),
     { files: { 'verify/bad-doctor.mjs': 'console.error("db down"); process.exit(1);\n' } },
   );
@@ -722,12 +723,14 @@ test('RT3-DEADLOCK-1: matchesDeclaredBlockedDriver accepts bare jest and deno an
       verdict: 'BLOCKED',
       actor: 'verifier-runner',
     });
+    matchingReceipt.execution_witness = computeExecutionWitness(matchingReceipt);
     writeJson(path.join(repo, '.stackpowers', 'receipt.json'), matchingReceipt);
     const stopOk = await callStop(repo, {});
     assert.ok(isAllowed(stopOk), `Stop must accept bare ${bareDriver} BLOCKED receipt: ${JSON.stringify(stopOk)}`);
 
     // Negative control: mismatched command must still be blocked
     const mismatchReceipt = { ...matchingReceipt, command: 'pytest' };
+    mismatchReceipt.execution_witness = computeExecutionWitness(mismatchReceipt);
     writeJson(path.join(repo, '.stackpowers', 'receipt.json'), mismatchReceipt);
     const stopMismatch = await callStop(repo, {});
     assert.ok(isDenied(stopMismatch), `Stop must reject mismatched BLOCKED driver when ${bareDriver} is declared: ${JSON.stringify(stopMismatch)}`);
