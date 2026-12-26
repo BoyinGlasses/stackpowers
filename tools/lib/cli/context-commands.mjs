@@ -11,6 +11,7 @@ import {
   emit, emitCommandHelp, inferGitRepoFromStateFile, parseBooleanFlag, readJsonFile,
   requireNonEmptyFlag, resolveGraphArgAndLoad, resolveOptionalRepoDir, resolveRepoRelativePath,
 } from './helpers.mjs';
+import { guardCliWritePath } from '../verifier/out-path.mjs';
 
 export async function handleContextCommand({ cmd, sub, flags, jsonMode, dryRun }) {
     if (cmd === 'context') {
@@ -119,6 +120,15 @@ export async function handleContextCommand({ cmd, sub, flags, jsonMode, dryRun }
             res.dry_run = true;
             res.would_write = outAbs;
           } else {
+            const outGuard = guardCliWritePath(outAbs, {
+              repoDir,
+              contractPath: contractArg ? resolveRepoRelativePath(contractArg, repoDir) : null,
+              toolName: 'sp context compile',
+            });
+            if (!outGuard.ok) {
+              emit(outGuard, jsonMode, [`Error: ${outGuard.error}`]);
+              return outGuard.exitCode;
+            }
             fs.mkdirSync(path.dirname(outAbs), { recursive: true });
             fs.writeFileSync(outAbs, `${res.brief}\n`, 'utf8');
             res.out_file = outAbs;
