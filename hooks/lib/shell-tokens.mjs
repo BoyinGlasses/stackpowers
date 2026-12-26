@@ -191,6 +191,14 @@ export const GIT_SUB_VALUE_FLAGS = {
   apply: new Set(['--exclude', '--include', '--directory', '--whitespace']),
   checkout: new Set(['-b', '-B', '--orphan', '--conflict', '--pathspec-from-file']),
   restore: new Set(['-s', '--source', '--pathspec-from-file']),
+  rm: new Set(['--pathspec-from-file']),
+  add: new Set(['--pathspec-from-file']),
+  reset: new Set(['--pathspec-from-file']),
+  init: new Set(['-b', '--initial-branch', '--template', '--separate-git-dir', '--object-format', '--ref-format']),
+  clone: new Set(['-b', '--branch', '-o', '--origin', '--depth', '--reference', '--reference-if-able',
+    '--separate-git-dir', '--template', '--config', '-c', '--jobs', '-j', '--filter', '--upload-pack', '-u']),
+  pull: new Set(['-s', '--strategy', '-X', '--strategy-option', '-o', '--server-option', '--depth',
+    '--shallow-since', '--shallow-exclude', '--upload-pack', '--cleanup']),
   log: new Set(['--output']),
   diff: new Set(['--output']),
   show: new Set(['--output']),
@@ -258,6 +266,12 @@ export const GIT_MUTATING_SUBCOMMANDS = new Set([
   'rm',
   'mv',
   'pull',
+  'init',
+  'clone',
+  'notes',
+  'fast-import',
+  'checkout-index',
+  'worktree',
 ]);
 
 export const PKG_MANAGER_MUTATING_SUBCOMMANDS = new Map([
