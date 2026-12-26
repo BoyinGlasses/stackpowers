@@ -11,6 +11,12 @@ import {
   requireNonEmptyFlag, resolveOptionalRepoDir, resolveRepoRelativePath,
 } from './helpers.mjs';
 
+const VERIFY_RUN_FLAGS = new Set([
+  'driver', 'runtime', 'doctor', 'cleanup', 'negative-control', 'contract',
+  'feature-map', 'repo', 'out', 'surface', 'run', 'actor', 'scenario',
+  'dry-run', 'json', 'help',
+]);
+
 export async function handleVerifyCommand({ cmd, sub, flags, jsonMode, dryRun }) {
     if (cmd === 'gate') {
       if (sub !== 'evaluate') {
@@ -179,6 +185,27 @@ export async function handleVerifyCommand({ cmd, sub, flags, jsonMode, dryRun })
       }
 
       if (sub === 'run') {
+        const unknownFlags = Object.keys(flags).filter((k) => !VERIFY_RUN_FLAGS.has(k));
+        if (unknownFlags.length > 0) {
+          const hint = unknownFlags.includes('command')
+            ? 'Use --driver "<cmd>" instead of --command.'
+            : `Allowed flags: ${[...VERIFY_RUN_FLAGS].map((k) => `--${k}`).join(', ')}`;
+          const error = `Unknown flag(s) for verify run: ${unknownFlags.map((k) => `--${k}`).join(', ')}. ${hint}`;
+          emit(
+            {
+              ok: false,
+              verdict: 'BLOCKED',
+              exitCode: 2,
+              code: 'E06_UNKNOWN_FLAG',
+              unknown_flags: unknownFlags,
+              error,
+              hint,
+            },
+            jsonMode,
+            [`Error [E06_UNKNOWN_FLAG]: ${error}`],
+          );
+          return 2;
+        }
         const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'verify run');
         const driverPath = requireNonEmptyFlag(flags, 'driver', jsonMode, 'verify run');
         const runtime = requireNonEmptyFlag(flags, 'runtime', jsonMode, 'verify run');
