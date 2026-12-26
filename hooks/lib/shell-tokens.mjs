@@ -185,6 +185,15 @@ export const GIT_SUB_VALUE_FLAGS = {
   apply: new Set(['--exclude', '--include', '--directory', '--whitespace']),
   checkout: new Set(['-b', '-B', '--orphan', '--conflict', '--pathspec-from-file']),
   restore: new Set(['-s', '--source', '--pathspec-from-file']),
+  log: new Set(['--output']),
+  diff: new Set(['--output']),
+  show: new Set(['--output']),
+  archive: new Set(['-o', '--output', '--format', '--prefix', '--remote', '--exec']),
+  'format-patch': new Set(['-o', '--output-directory']),
+  am: new Set(['--output-directory']),
+  config: new Set(['-f', '--file']),
+  bundle: new Set(['--version']),
+  worktree: new Set(['-b', '-B', '--orphan', '--reason']),
 };
 
 // Split git subcommand argv into flags and operands. Short clusters (-am)
