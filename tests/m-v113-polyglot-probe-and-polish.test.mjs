@@ -49,7 +49,7 @@ function makePolyglotCalcRepo(t) {
   fs.mkdirSync(path.join(repo, 'tests'), { recursive: true });
   fs.writeFileSync(
     path.join(repo, 'package.json'),
-    JSON.stringify({ name: 'poly-calc', type: 'module', scripts: { test: 'node --test tests/' } }, null, 2),
+    JSON.stringify({ name: 'poly-calc', type: 'module', scripts: { test: 'node --test tests/calc.test.mjs tests/extra.test.mjs' } }, null, 2),
     'utf8',
   );
   fs.writeFileSync(path.join(repo, 'src', 'calc.mjs'), 'export function add(a, b) {\n  return a - b;\n}\n', 'utf8');
