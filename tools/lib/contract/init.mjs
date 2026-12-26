@@ -6,6 +6,7 @@ import { ENDPOINT_ORDER } from '../authority.mjs';
 import { inspectPromptAuthority, routePreflight } from '../trigger-lint.mjs';
 import { readStoredBaseSha, resolveRepoBaseSha, resolveSpCliCommand } from './git-meta.mjs';
 import { inferAllowedPaths, inspectPolyglotRepo, normalizePathList } from './repo-inspect.mjs';
+import { guardCliWritePath } from '../verifier/out-path.mjs';
 
 const VALID_ROUTES = [
   'investigation',
@@ -254,30 +255,47 @@ export function initContract({
   let saved = false;
   let error = null;
   let hint = null;
+  let guardCode = null;
+  let guardVerdict = null;
   if (preflight.authority_conflict) {
     if (dryRun) hint = preflight.authority_conflict;
     else error = preflight.authority_conflict;
+  } else if (!dryRun && !(readOnly && !shouldSaveReadonly)) {
+    const guard = guardCliWritePath(targetOut, {
+      repoDir: resolvedRepo,
+      allowNewContractInit: true,
+      toolName: 'sp contract init',
+    });
+    if (!guard.ok) {
+      error = guard.error;
+      guardCode = guard.code;
+      guardVerdict = guard.verdict;
+    } else if (preflight.active_contract) {
+      error = 'An active contract already exists. Close or revise it instead of reinitializing.';
+    } else {
+      try {
+        fs.mkdirSync(path.dirname(targetOut), { recursive: true });
+        fs.writeFileSync(targetOut, `${JSON.stringify(contract, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
+        saved = true;
+      } catch (cause) {
+        if (cause.code !== 'EEXIST') throw cause;
+        error = 'A contract output already exists. Choose a new path; initialization never replaces a file.';
+      }
+    }
   } else if (preflight.active_contract) {
     const message = 'An active contract already exists. Close or revise it instead of reinitializing.';
     if (dryRun) hint = message;
     else error = message;
   } else if (readOnly && !shouldSaveReadonly) {
     hint = 'Read-only proposal. No active contract: report missing evidence and continue without writing files.';
-  } else if (!dryRun) {
-    try {
-      fs.mkdirSync(path.dirname(targetOut), { recursive: true });
-      fs.writeFileSync(targetOut, `${JSON.stringify(contract, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
-      saved = true;
-    } catch (cause) {
-      if (cause.code !== 'EEXIST') throw cause;
-      error = 'A contract output already exists. Choose a new path; initialization never replaces a file.';
-    }
   }
 
   const durationMs = Number((performance.now() - startedAt).toFixed(2));
   return {
     ok: !error,
     exitCode: error ? 2 : 0,
+    ...(guardVerdict ? { verdict: guardVerdict } : {}),
+    ...(guardCode ? { code: guardCode } : {}),
     saved,
     ...(error ? { error } : {}),
     ...(hint ? { hint } : {}),
