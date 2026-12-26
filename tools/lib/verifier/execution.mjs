@@ -35,6 +35,33 @@ function persistDoctorBlock(ctx, error) {
   });
 }
 
+function buildDoctorBlockResponse(ctx, detail, docFail = null) {
+  if (ctx.doctorUndeclared) {
+    return {
+      ok: false,
+      verdict: 'BLOCKED',
+      exitCode: 2,
+      phase: 'doctor',
+      code: 'E33_UNDECLARED_DOCTOR',
+      driver: ctx.effectiveDriverArg,
+      doctor: ctx.doctorPath,
+      ...(docFail?.doctor_exit_status !== undefined ? { doctor_exit_status: docFail.doctor_exit_status } : {}),
+      error: `E33_UNDECLARED_DOCTOR: Undeclared --doctor "${ctx.doctorPath}" failed and cannot produce a BLOCKED receipt for active contract "${ctx.contract?.id || 'current'}" (${detail})`,
+      receipt_path: null,
+    };
+  }
+  if (docFail) return { ...docFail, ...(persistDoctorBlock(ctx, docFail.error) || {}) };
+  return {
+    ok: false,
+    verdict: 'BLOCKED',
+    exitCode: 2,
+    phase: 'doctor',
+    code: 'E10_DOCTOR_BLOCKED',
+    error: detail,
+    ...(persistDoctorBlock(ctx, detail) || {}),
+  };
+}
+
 export function spawnAsync(command, args, { cwd, env, timeout = 30000 } = {}) {
   return new Promise((resolve) => {
     let settled = false;
@@ -120,17 +147,7 @@ export function runVerifier(options = {}) {
   // Phase 1: Doctor preflight (environment/port/DB/service check -> BLOCKED exit 2 on failure)
   if (ctx.absDoctor) {
     const docInv = resolveRuntimeInvocation(ctx.absDoctor);
-    if (!docInv.ok) {
-      return {
-        ok: false,
-        verdict: 'BLOCKED',
-        exitCode: 2,
-        phase: 'doctor',
-        code: 'E10_DOCTOR_BLOCKED',
-        error: docInv.error,
-        ...(persistDoctorBlock(ctx, docInv.error) || {}),
-      };
-    }
+    if (!docInv.ok) return buildDoctorBlockResponse(ctx, docInv.error);
     const docProc = spawnSync(docInv.command, docInv.args, {
       cwd: ctx.execCwd,
       env: ctx.childEnv,
@@ -139,7 +156,7 @@ export function runVerifier(options = {}) {
       timeout: ctx.timeoutMs,
     });
     const docFail = formatDoctorFailure(ctx, docProc);
-    if (docFail) return { ...docFail, ...(persistDoctorBlock(ctx, docFail.error) || {}) };
+    if (docFail) return buildDoctorBlockResponse(ctx, docFail.error, docFail);
   }
 
   // Phase 2: Execute positive driver deterministically (shell: false)
@@ -197,24 +214,14 @@ export async function runVerifierAsync(options = {}) {
   // Phase 1: Doctor preflight (non-blocking)
   if (ctx.absDoctor) {
     const docInv = resolveRuntimeInvocation(ctx.absDoctor);
-    if (!docInv.ok) {
-      return {
-        ok: false,
-        verdict: 'BLOCKED',
-        exitCode: 2,
-        phase: 'doctor',
-        code: 'E10_DOCTOR_BLOCKED',
-        error: docInv.error,
-        ...(persistDoctorBlock(ctx, docInv.error) || {}),
-      };
-    }
+    if (!docInv.ok) return buildDoctorBlockResponse(ctx, docInv.error);
     const docProc = await spawnAsync(docInv.command, docInv.args, {
       cwd: ctx.execCwd,
       env: ctx.childEnv,
       timeout: ctx.timeoutMs,
     });
     const docFail = formatDoctorFailure(ctx, docProc);
-    if (docFail) return { ...docFail, ...(persistDoctorBlock(ctx, docFail.error) || {}) };
+    if (docFail) return buildDoctorBlockResponse(ctx, docFail.error, docFail);
   }
 
   // Phase 2: Execute positive driver deterministically without blocking the event loop
