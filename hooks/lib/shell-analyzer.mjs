@@ -224,7 +224,7 @@ function collectTarFileRefs(rest, push) {
   }
   if (archive) push(archive, false);
   if (!extract) return false;
-  if (targetDir) push(targetDir, true);
+  push(targetDir || '.', true, false, { archiveExtract: true });
   return true;
 }
 
@@ -251,7 +251,7 @@ function collectUnzipFileRefs(rest, push) {
   }
   if (archives[0]) push(archives[0], false);
   if (readOnly || archives.length === 0) return false;
-  if (targetDir) push(targetDir, true);
+  push(targetDir || '.', true, false, { archiveExtract: true });
   return true;
 }
 export const GIT_FILE_WRITE_SUBCOMMANDS = new Set(['checkout', 'restore', 'rm', 'mv', 'reset', 'clean', 'apply']);
@@ -321,6 +321,11 @@ const SP_VALUE_FLAGS = new Set([
   '--approved-by', '--goal', '--intent', '--stage', '--next-step', '--verdict', '--actor',
   '--scenario', '--expected', '--observed', '--command', '--exit-status', '--id', '--prompt',
   '--endpoint', '--rigor', '--route', '--allow-paths', '--denied-paths', '--owner',
+  '--emit-mermaid', '--graph', '--report', '--model', '--mermaid', '--root', '--scope',
+  '--task', '--worktree', '--worktree-root', '--profile', '--surface', '--run', '--since',
+  '--base', '--head', '--diff-base', '--base-dir', '--receipt', '--receipts', '--checkpoint',
+  '--ledger', '--history', '--tier', '--filter', '--worker', '--reviewer', '--explorer',
+  '--paths', '--note', '--reason', '--target', '--authority', '--ci',
 ]);
 const SEARCH_VALUE_FLAGS = new Set([
   '-e', '--regexp', '-f', '--file', '-g', '--glob', '--iglob', '-t', '--type', '-T', '--type-not',
@@ -432,8 +437,8 @@ export function inspectSpCliCommand(exe, rest) {
   const flagValues = (names) => {
     const out = [];
     for (let i = 0; i < args.length; i++) {
-      const m = /^--([a-z-]+)(?:=(.*))?$/.exec(normalizeFlagToken(args[i]));
-      if (!m || !names.includes(m[1])) continue;
+      const m = /^--([a-z-]+)(?:=(.*))?$/i.exec(normalizeFlagToken(args[i]));
+      if (!m || !names.includes(m[1].toLowerCase())) continue;
       const value = m[2] !== undefined ? m[2] : args[i + 1];
       if (typeof value === 'string' && value.trim() && (m[2] !== undefined || !value.startsWith('-'))) {
         out.push(value.trim());
@@ -441,6 +446,12 @@ export function inspectSpCliCommand(exe, rest) {
     }
     return out;
   };
+  const hasFlag = (name) => args.some((raw) => {
+    const m = /^--([a-z-]+)(?:=(.*))?$/i.exec(normalizeFlagToken(raw));
+    if (!m || m[1].toLowerCase() !== name) return false;
+    if (m[2] !== undefined) return !/^(?:false|0|no)$/i.test(m[2].trim());
+    return true;
+  });
   const positionals = [];
   for (let i = 0; i < args.length; i++) {
     const raw = normalizeFlagToken(args[i]);
@@ -453,11 +464,15 @@ export function inspectSpCliCommand(exe, rest) {
     if (positionals.length >= 2) break;
   }
   const normArgs = args.map((t) => unescapePosixToken(t).toLowerCase());
+  const hasSingle = (a) => positionals[0] === a;
   const hasPair = (a, b) =>
     (positionals[0] === a && positionals[1] === b) ||
     normArgs.some((t, i) => t === a && normArgs[i + 1] === b);
   const contract = flagValues(['contract'])[0] || null;
   const repo = flagValues(['repo'])[0] || null;
+  const dryRun = hasFlag('dry-run');
+  const joinRepo = (p) => (repo && !path.isAbsolute(p) ? path.join(repo, p) : p);
+  const outPaths = flagValues(['out', 'file', 'md-out', 'md', 'emit-mermaid']).map(joinRepo);
 
   if (hasPair('contract', 'revise')) {
     return { kind: 'contract-revise', contract, repo };
@@ -468,11 +483,77 @@ export function inspectSpCliCommand(exe, rest) {
   if (hasPair('evidence', 'create')) {
     return { kind: 'evidence-create', out: flagValues(['out', 'file'])[0] || null, contract, repo };
   }
+  if (hasPair('contract', 'init')) {
+    const paths = !dryRun
+      ? (outPaths.length > 0 ? outPaths : [path.join(repo || '.', '.stackpowers', 'contract.json')])
+      : outPaths;
+    return { kind: 'contract-init', outPaths: paths, mutates: !dryRun || paths.length > 0, contract, repo };
+  }
+  if (hasSingle('init')) {
+    const paths = !dryRun ? [...outPaths, path.join(repo || '.', '.gitignore')] : outPaths;
+    return { kind: 'init', outPaths: paths, mutates: !dryRun || paths.length > 0, contract, repo };
+  }
   if (hasPair('verify', 'run')) {
-    return { kind: 'verify-run', outPaths: flagValues(['out', 'file', 'md-out', 'md']), contract, repo };
+    return { kind: 'verify-run', outPaths, mutates: !dryRun || outPaths.length > 0, contract, repo };
   }
   if (hasPair('checkpoint', 'save')) {
-    return { kind: 'checkpoint-save', outPaths: flagValues(['out', 'file', 'md-out', 'md']), contract, repo };
+    const paths = !dryRun
+      ? (outPaths.length > 0 ? outPaths : [path.join(repo || '.', '.stackpowers', 'checkpoint.json')])
+      : outPaths;
+    return { kind: 'checkpoint-save', outPaths: paths, mutates: !dryRun || paths.length > 0, contract, repo };
+  }
+  if (hasPair('garden', 'audit')) {
+    const paths = [...outPaths];
+    if (hasFlag('save') && !dryRun) {
+      paths.push(path.join(repo || '.', '.stackpowers', 'gardening-queue.json'));
+    }
+    return { kind: 'garden-audit', outPaths: paths, mutates: paths.length > 0, contract, repo };
+  }
+  if (
+    hasPair('eval', 'run') ||
+    hasPair('eval', 'baseline') ||
+    hasPair('eval', 'ablate-prose') ||
+    hasSingle('pr-packet') ||
+    hasPair('context', 'compile') ||
+    hasSingle('ketchup') ||
+    hasPair('verify', 'statechart-check') ||
+    hasPair('swarm', 'explore')
+  ) {
+    const kind = positionals.slice(0, 2).join('-') || 'sp-out';
+    return { kind, outPaths, mutates: outPaths.length > 0, contract, repo };
+  }
+  if (hasPair('task', 'transition') || hasPair('graph', 'hold') || hasPair('graph', 'invalidate')) {
+    const graphArg = flagValues(['graph'])[0];
+    const paths = [...outPaths];
+    if (!dryRun) {
+      paths.push(graphArg ? joinRepo(graphArg) : path.join(repo || '.', '.stackpowers', 'task-graph.json'));
+    }
+    return {
+      kind: positionals.slice(0, 2).join('-') || 'graph-mutate',
+      outPaths: paths,
+      mutates: !dryRun || paths.length > 0,
+      contract,
+      repo,
+    };
+  }
+  const swarmMutateSub = ['configure', 'prepare', 'exec', 'run', 'cancel', 'recover', 'steer', 'merge']
+    .find((s) => hasPair('swarm', s));
+  if (swarmMutateSub) {
+    const graphArg = flagValues(['graph'])[0];
+    const paths = [...outPaths];
+    if (!dryRun) {
+      paths.push(graphArg ? joinRepo(graphArg) : path.join(repo || '.', '.stackpowers', 'task-graph.json'));
+    }
+    return {
+      kind: `swarm-${swarmMutateSub}`,
+      outPaths: paths,
+      mutates: !dryRun || paths.length > 0,
+      contract,
+      repo,
+    };
+  }
+  if (outPaths.length > 0) {
+    return { kind: 'sp-out', outPaths, mutates: true, contract, repo };
   }
   return null;
 }
@@ -725,13 +806,10 @@ export function collectSegmentFileRefs({ exe, rest, segDir, segMutating, fileRef
       push(target, true, false, { spBlockedKind: 'evidence-create' });
       return true;
     }
-    if (spCmd.kind === 'verify-run' || spCmd.kind === 'checkpoint-save') {
-      for (const outPath of spCmd.outPaths) {
-        const target = spCmd.repo && !path.isAbsolute(outPath) ? path.join(spCmd.repo, outPath) : outPath;
-        push(target, true, false);
-      }
-      return spCmd.outPaths.length > 0;
+    for (const outPath of spCmd.outPaths || []) {
+      push(outPath, true, false);
     }
+    return Boolean(spCmd.mutates || (spCmd.outPaths && spCmd.outPaths.length > 0));
   }
   if (exe === 'curl') return collectCurlFileRefs(rest, push);
   if (exe === 'wget') return collectWgetFileRefs(rest, push);
