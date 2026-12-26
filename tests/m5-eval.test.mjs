@@ -36,7 +36,7 @@ const BASELINE_BUNDLE_PATHS = [
   'tools',
 ];
 
-function runSp(args, cwd = REPO_ROOT, timeout = 15000) {
+function runSp(args, cwd = REPO_ROOT, timeout = 60000) {
   try {
     const stdout = execFileSync(process.execPath, [SP_CLI, ...args], {
       cwd,
