@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { detectHostCapabilities } from '../trigger-lint.mjs';
-import { findContractRepoRoot } from '../contract-root.mjs';
+import { findContractRepoRoot, isValidClosedContract } from '../contract-root.mjs';
 import { isReadOnlyContract, resolveAuthority } from '../authority.mjs';
 import { validateVerifierOutPath } from '../verifier-runner.mjs';
 import { DEFAULT_CLI_PATH, PLUGIN_ROOT, isPlainObject } from './tools.mjs';
@@ -83,7 +83,14 @@ export function denyReadOnlyContract(contract, tool, contractPath = null) {
   if (!isPlainObject(contract)) {
     return deny(`E15: active contract is unreadable; ${tool} denied.`, contractPath ? { contract_path: contractPath } : {});
   }
-  if (contract.active === false) return null;
+  if (contract.active === false) {
+    if (isValidClosedContract(contract) && resolveAuthority({ contract }).ok) return null;
+    return deny(`E15: closed contract "${contract.id || 'current'}" is corrupted or tampered; ${tool} denied.`, {
+      ...(contractPath ? { contract_path: contractPath } : {}),
+      contract_id: contract.id ?? null,
+      allowed_endpoint: null,
+    });
+  }
   if (!contract.endpoint && !contract.authority) {
     return deny(`E15: active contract "${contract.id || 'current'}" lacks endpoint/authority; ${tool} denied.`, {
       ...(contractPath ? { contract_path: contractPath } : {}),
@@ -119,7 +126,8 @@ function inspectActiveContract(repoDir) {
   if (!fs.existsSync(file)) return { exists: false, active: false, id: null };
   try {
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return { exists: true, active: parsed?.active !== false, id: typeof parsed?.id === 'string' ? parsed.id : null };
+    const closedValid = parsed?.active === false && isValidClosedContract(parsed) && resolveAuthority({ contract: parsed }).ok;
+    return { exists: true, active: !closedValid, id: typeof parsed?.id === 'string' ? parsed.id : null };
   } catch {
     return { exists: true, active: false, id: null, invalid_json: true };
   }
