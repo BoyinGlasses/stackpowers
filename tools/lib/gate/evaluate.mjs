@@ -173,17 +173,32 @@ export function evaluateGate({
   ownerHistory = [],
   gateChangeApprovedBy = null,
 } = {}) {
+  const traceGate = (decision, reasonCode = null, extra = {}) => {
+    if (!repoDir || isReadOnlyContract(contract)) return;
+    appendTraceEvent(repoDir, {
+      event_type: 'gate_evaluate',
+      decision,
+      reason_code: reasonCode,
+      contract_id: contract?.id || null,
+      contract_rev: Number.isInteger(contract?.revision) ? contract.revision : null,
+      ...extra,
+    });
+  };
+
   const contractViolations = validateContractForGate(contract);
   if (contractViolations.length > 0) {
+    traceGate('deny', contractViolations[0]?.code || 'CONTRACT_INVALID');
     return { verdict: 'FAIL', exitCode: 1, action_required: null, violations: contractViolations };
   }
 
   const receiptCheck = validateReceipt(receipt, { baseDir });
   if (!receiptCheck.valid) {
+    traceGate('deny', receiptCheck.errors?.[0]?.code || 'RECEIPT_INVALID');
     return { verdict: 'FAIL', exitCode: 1, action_required: null, violations: receiptCheck.errors };
   }
 
   if (receipt.verdict === 'INCONCLUSIVE' || receipt.verdict === 'BLOCKED') {
+    traceGate('block', 'E31_NON_PASS_VERDICT');
     return {
       verdict: receipt.verdict,
       exitCode: 2,
@@ -209,6 +224,7 @@ export function evaluateGate({
   if (receipt.verdict === 'FAIL') {
     const violations = [{ code: 'RECEIPT_FAIL', message: `Evidence receipt verdict is FAIL (${receipt.observed})` }];
     if (lock) violations.push(lock);
+    traceGate(lock ? 'block' : 'deny', lock ? (lock.code || 'E03_SAME_PREMISE_LOOP') : 'RECEIPT_FAIL');
     return {
       verdict: 'FAIL',
       exitCode: 1,
@@ -257,6 +273,7 @@ export function evaluateGate({
         violations.push(...diffViolations);
       }
     }
+    traceGate('deny', violations[0]?.code || 'E07_STALE_EVIDENCE');
     return {
       verdict: 'FAIL',
       exitCode: 1,
@@ -268,6 +285,7 @@ export function evaluateGate({
   const independentRequired =
     typeof contract.verification === 'object' && contract.verification?.independent_required === true;
   if (independentRequired && receiptActor && contractOwners.has(receiptActor)) {
+    traceGate('deny', 'E05_SELF_APPROVAL');
     return {
       verdict: 'FAIL',
       exitCode: 1,
@@ -283,6 +301,7 @@ export function evaluateGate({
 
   const diffRes = resolveGateDiff(diffInputs);
   if (!diffRes.ok) {
+    traceGate('deny', 'GIT_DIFF_FAILED');
     return {
       verdict: 'FAIL',
       exitCode: 1,
@@ -292,6 +311,7 @@ export function evaluateGate({
   }
   const { readOnlyViolations, weakeningViolations, scopeViolations } = evaluateDiffFindings(diffRes, approval);
   if (readOnlyViolations.length > 0) {
+    traceGate('deny', readOnlyViolations[0]?.code || 'E15_READ_ONLY_WRITE');
     return {
       verdict: 'FAIL',
       exitCode: 1,
@@ -300,6 +320,7 @@ export function evaluateGate({
     };
   }
   if (weakeningViolations.length > 0) {
+    traceGate('deny', weakeningViolations[0]?.code || 'E05_TEST_WEAKENING');
     return {
       verdict: 'FAIL',
       exitCode: 1,
@@ -309,15 +330,7 @@ export function evaluateGate({
   }
 
   if (scopeViolations.length > 0) {
-    if (repoDir && !isReadOnlyContract(contract)) {
-      appendTraceEvent(repoDir, {
-        event_type: 'gate_evaluate',
-        decision: 'deny',
-        reason_code: scopeViolations[0]?.code || 'E09',
-        contract_id: contract.id || null,
-        contract_rev: Number.isInteger(contract.revision) ? contract.revision : null,
-      });
-    }
+    traceGate('deny', scopeViolations[0]?.code || 'E09');
     return {
       verdict: 'FAIL',
       exitCode: 1,
@@ -327,27 +340,13 @@ export function evaluateGate({
   }
 
   if (lock) {
-    if (repoDir && !isReadOnlyContract(contract)) {
-      appendTraceEvent(repoDir, {
-        event_type: 'gate_evaluate',
-        decision: 'block',
-        reason_code: lock.code || 'E03',
-        contract_id: contract.id || null,
-        contract_rev: Number.isInteger(contract.revision) ? contract.revision : null,
-      });
-    }
+    traceGate('block', lock.code || 'E03');
     return { verdict: 'BLOCKED', exitCode: 2, action_required: premise.action_required, violations: [lock] };
   }
 
-  if (repoDir && !isReadOnlyContract(contract)) {
-    appendTraceEvent(repoDir, {
-      event_type: 'gate_evaluate',
-      decision: 'PASS',
-      contract_id: contract.id || null,
-      contract_rev: Number.isInteger(contract.revision) ? contract.revision : null,
-      head_sha: receipt.artifact?.kind === 'git-commit' ? receipt.artifact.identity : null,
-    });
-  }
+  traceGate('PASS', null, {
+    head_sha: receipt.artifact?.kind === 'git-commit' ? receipt.artifact.identity : null,
+  });
   return {
     verdict: 'PASS',
     exitCode: 0,
