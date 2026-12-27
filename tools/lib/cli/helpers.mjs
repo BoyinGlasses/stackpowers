@@ -215,6 +215,7 @@ export const COMMAND_EXAMPLES = {
     'sp verify fault-probe --driver verify/test_app.py --runtime python --mode base-red --repo . --json',
     'sp verify check-drift --feature-map .stackpowers/feature-map.json --repo . --json',
     'sp verify statechart-check --model verify/model.json --max-states 10000 --bridge off --json',
+    'sp verify bisect-polluter --target tests/failing.test.mjs --dir tests --dry-run --json',
   ],
   plan: [
     'sp plan init --repo . --dry-run --json',
@@ -372,6 +373,7 @@ export function usageText() {
     '  verify fault-probe --driver <path> [--runtime <rt>] [--mode <auto|base-red|negative-control|hunk-revert>] [--route <route>] [--base <ref>] [--negative-control <path>] [--unauthorized-probe] [--contract <path>] [--repo <dir>] [--json]',
     '  verify check-drift --feature-map <path> [--receipt <path>] [--since <sha>] [--repo <dir>] [--json]',
     '  verify statechart-check --model <path> [--mermaid <path>] [--emit-mermaid <path>] [--replay-driver <path>] [--require-replay] [--max-states <n>] [--bridge <off|auto|tlc|lean>] [--tla-cfg <path>] [--repo <dir>] [--dry-run] [--json]',
+    '  verify bisect-polluter --target <testFile> (--candidates <csv> | --dir <dir>) [--cmd <runner>] [--repo <dir>] [--timeout-ms <n>] [--dry-run] [--json]',
     '  plan init [--repo <dir>] [--contract <path>] [--out <path>] [--design <path>] [--dry-run] [--json]',
     '  plan validate [--repo <dir>] [--plan <path>] [--contract <path>] [--json]',
     '  plan to-graph [--repo <dir>] [--plan <path>] [--contract <path>] [--out <path>] [--trunk <branch>] [--dry-run] [--json]',
