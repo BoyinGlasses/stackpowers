@@ -335,24 +335,32 @@ function normalizeAgyStepUpdate(raw, ctx) {
 }
 
 function normalizeAgyResult(raw, ctx) {
-  const status = String(raw.status || '').trim().toUpperCase();
-  const errCode = String(raw.error_code || raw.reason || raw.error?.code || '').trim();
-  const errMsg = (typeof raw.error === 'string' ? raw.error : extractText(raw.error) || String(raw.error_message || raw.message || '')).trim();
-  const isErr = raw.is_error === true || status === 'ERROR' || status === 'FAILED' || status === 'TIMEOUT' ||
-    (Boolean(errCode) && !/^(?:ok|success|completed)$/i.test(errCode)) || Boolean(errMsg);
-  const durationMs = parseDurationMs(raw.duration_ms, raw.elapsed_ms, raw.latency_ms);
-  const usage = isObj(raw.usage) ? raw.usage : null;
+  const res = isObj(raw.result) ? raw.result : raw;
+  const status = String(res.status ?? raw.status ?? '').trim().toUpperCase();
+  const finishedReason = String(res.finished_reason ?? raw.finished_reason ?? '').trim();
+  const errCode = String(res.error_code ?? raw.error_code ?? res.reason ?? raw.reason ?? res.error?.code ?? raw.error?.code ?? '').trim();
+  const errSource = res.error ?? raw.error;
+  const errMsg = (typeof errSource === 'string' ? errSource : extractText(errSource) || String(res.error_message || raw.error_message || res.message || raw.message || '')).trim();
+  const isErrFinished = Boolean(finishedReason) && /error|fail|timeout|abort|cancel|limit|exceeded/i.test(finishedReason);
+  const isErr = res.is_error === true || raw.is_error === true || status === 'ERROR' || status === 'FAILED' || status === 'TIMEOUT' ||
+    isErrFinished || (Boolean(errCode) && !/^(?:ok|success|completed)$/i.test(errCode)) || Boolean(errMsg);
+  const durationMs =
+    parseDurationMs(res.duration_ms, raw.duration_ms, res.elapsed_ms, raw.elapsed_ms, res.latency_ms, raw.latency_ms) ??
+    parseDurationSecondsMs(res.duration_seconds, raw.duration_seconds);
+  const usage = isObj(res.usage) ? res.usage : (isObj(raw.usage) ? raw.usage : null);
+  const timestamp = raw.timestamp || res.timestamp || null;
   if (isErr) {
-    const detail = [status, errCode, errMsg].filter(Boolean).join(': ') || 'AGY result ERROR';
+    const codeHint = errCode || finishedReason;
+    const detail = [status, codeHint, errMsg].filter(Boolean).join(': ') || 'AGY result ERROR';
     return [normalizeEvent({
-      timestamp: raw.timestamp, event_type: 'agy_result', decision: 'FAIL',
-      reason_code: classifyHostErrorCode(`${errCode} ${errMsg} ${status}`), reason: detail,
+      timestamp, event_type: 'agy_result', decision: 'FAIL',
+      reason_code: classifyHostErrorCode(`${codeHint} ${errMsg} ${status}`), reason: detail,
       duration_ms: durationMs, is_host_error: true, host: 'agy', usage,
     }, ctx)];
   }
   if (usage || durationMs !== null) {
     return [normalizeEvent({
-      timestamp: raw.timestamp, event_type: 'agy_result', decision: 'PASS',
+      timestamp, event_type: 'agy_result', decision: 'PASS',
       reason: status || 'OK', duration_ms: durationMs, host: 'agy', usage,
     }, ctx)];
   }
