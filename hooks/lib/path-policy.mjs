@@ -367,6 +367,7 @@ const AGENT_WRITABLE_STATE_FILES = new Set([
   '.stackpowers/design.md',
   '.stackpowers/plan.json',
 ]);
+const AGENT_WRITABLE_VERIFIER_RE = /^\.stackpowers\/verifiers\/[^/]+\.mjs$/;
 const AUTHORIZED_SP_MCP_STATE_FILES = new Set([
   '.stackpowers/receipt.json',
   '.stackpowers/checkpoint.json',
@@ -398,7 +399,8 @@ export function isActiveContractFileRel(rel) {
 export function isAllowedAgentStateWriteRel(rel, contract) {
   if (!contract || typeof contract !== 'object' || Array.isArray(contract)) return false;
   if (isReadOnlyContract(contract)) return false;
-  return AGENT_WRITABLE_STATE_FILES.has(normalizeStateRel(rel));
+  const norm = normalizeStateRel(rel);
+  return AGENT_WRITABLE_STATE_FILES.has(norm) || AGENT_WRITABLE_VERIFIER_RE.test(norm);
 }
 
 export function isDefaultSensitiveRel(rel) {
