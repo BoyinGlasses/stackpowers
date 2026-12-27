@@ -5,6 +5,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { verifyVariant } from '../fixtures/mini-app-csv/verify/run-verify.mjs';
+import { computeExecutionWitness } from '../tools/lib/witness.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -458,6 +459,7 @@ test('Hardening: authority.owner fallback, contract_id non-bypass, deleted/trivi
       artifact: { kind: 'git-commit', identity: '000000000000000000000000000000000000dead' },
       equivalence_justification: { reason: 'cosmetic', approved_by: 'alice' },
     };
+    staleEqSelf.execution_witness = computeExecutionWitness(staleEqSelf);
     const staleEqSelfPath = path.join(workDir, 'stale-eq-self.json');
     fs.writeFileSync(staleEqSelfPath, JSON.stringify(staleEqSelf, null, 2));
     const eqSelfRes = runSp([
@@ -485,6 +487,7 @@ test('Hardening: authority.owner fallback, contract_id non-bypass, deleted/trivi
       actor: 'bob',
       equivalence_justification: { reason: 'try bypass', approved_by: 'independent-carol' },
     };
+    wrongContractReceipt.execution_witness = computeExecutionWitness(wrongContractReceipt);
     const wrongContractPath = path.join(workDir, 'wrong-contract.json');
     fs.writeFileSync(wrongContractPath, JSON.stringify(wrongContractReceipt, null, 2));
     const mismatchRes = runSp([

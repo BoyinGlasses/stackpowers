@@ -231,7 +231,7 @@ test('W1-E2E-2: hand-crafted receipt missing or tampering execution_witness is b
   fs.mkdirSync(path.join(repo, '.stackpowers', 'runs'), { recursive: true });
   fs.writeFileSync(path.join(repo, logRel), 'PASS\n', 'utf8');
 
-  const forgedNoWitness = createReceipt({
+  const { execution_witness: _omitWitness, ...forgedNoWitness } = createReceipt({
     contractId: 'v113-integration-contract',
     contractRevision: 1,
     contractIntentDigest: contract.intent_digest,
@@ -521,7 +521,7 @@ test('W1-E2E-6: DAG wave merge and wave-boundary Stop reject node.evidence_ref m
   fs.mkdirSync(path.join(repo, '.stackpowers', 'runs'), { recursive: true });
   fs.writeFileSync(path.join(repo, logRel), 'PASS\n', 'utf8');
   const receiptPath = path.join(repo, '.stackpowers', 'runs', 'slice-a.receipt.json');
-  const baseReceipt = createReceipt({
+  const { execution_witness: _omitBaseWitness, ...baseReceipt } = createReceipt({
     contractId: dagContract.id,
     contractRevision: dagContract.revision,
     contractIntentDigest: dagContract.intent_digest,

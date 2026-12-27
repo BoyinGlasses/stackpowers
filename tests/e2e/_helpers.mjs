@@ -5,6 +5,7 @@ import os from 'node:os';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { cloneCachedGitRepo } from '../_git-fixture-cache.mjs';
+import { computeExecutionWitness } from '../../tools/lib/witness.mjs';
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -480,7 +481,7 @@ export function buildContractFixture(overrides = {}) {
 }
 
 export function buildEvidenceReceiptFixture(overrides = {}) {
-  return {
+  const receipt = {
     contract_id: 'task-fixture-01',
     contract_revision: 1,
     artifact: {
@@ -504,6 +505,10 @@ export function buildEvidenceReceiptFixture(overrides = {}) {
     timestamp: '2026-12-04T00:00:00Z',
     ...overrides,
   };
+  if (!Object.prototype.hasOwnProperty.call(overrides, 'execution_witness')) {
+    receipt.execution_witness = computeExecutionWitness(receipt);
+  }
+  return receipt;
 }
 
 export function buildCheckpointFixture(overrides = {}) {

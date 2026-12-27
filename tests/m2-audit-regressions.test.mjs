@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { checkFreshness, createReceipt, validateReceipt } from '../tools/lib/evidence.mjs';
+import { computeExecutionWitness } from '../tools/lib/witness.mjs';
 import { checkPremiseLoop, detectTestWeakening, evaluateGate } from '../tools/lib/gate.mjs';
 import { reviewScope } from '../tools/lib/scope-diff.mjs';
 import { runVerifier } from '../tools/lib/verifier-runner.mjs';
@@ -403,6 +404,7 @@ test('P2-1 & P2-4b: validateReceipt blocks path traversal and evaluateGate enfor
     verdict: 'PASS',
     actor: 'ind-verifier',
   };
+  baseReceipt.execution_witness = computeExecutionWitness(baseReceipt);
 
   assert.equal(validateReceipt(baseReceipt, { baseDir: base }).valid, true);
   assert.equal(validateReceipt({ ...baseReceipt, artifacts: [insideLog] }, { baseDir: base }).valid, true);

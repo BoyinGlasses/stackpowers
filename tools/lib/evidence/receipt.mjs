@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { verifyExecutionWitness } from '../witness.mjs';
+import { computeExecutionWitness, verifyExecutionWitness } from '../witness.mjs';
 import {
   computeFileSha256,
   isContainedPath,
@@ -97,6 +97,8 @@ export function createReceipt({
     receipt.equivalence_justification = equivalenceJustification;
   }
 
+  receipt.execution_witness = computeExecutionWitness(receipt);
+
   return receipt;
 }
 
@@ -119,7 +121,7 @@ export function resolveContractOwner(contract) {
   return resolveContractOwners(contract)[0] ?? null;
 }
 
-export function validateReceipt(receipt, { baseDir = process.cwd() } = {}) {
+export function validateReceipt(receipt, { baseDir = process.cwd(), witnessOptions } = {}) {
   const errors = [];
   if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)) {
     return {
@@ -323,13 +325,23 @@ export function validateReceipt(receipt, { baseDir = process.cwd() } = {}) {
     }
   }
 
-  if (receipt.execution_witness !== undefined) {
-    const witness = verifyExecutionWitness(receipt);
+  const isMissingWitness =
+    receipt.execution_witness === undefined ||
+    receipt.execution_witness === null ||
+    (typeof receipt.execution_witness === 'string' && receipt.execution_witness.trim().length === 0);
+  if (isMissingWitness) {
+    errors.push({
+      code: 'E31_MISSING_EXECUTION_WITNESS',
+      field: 'execution_witness',
+      message: 'Receipt is missing required execution_witness',
+    });
+  } else {
+    const witness = verifyExecutionWitness(receipt, witnessOptions);
     if (!witness.valid) {
       errors.push({
         code: 'E31_EXECUTION_WITNESS_MISMATCH',
         field: 'execution_witness',
-        message: 'Receipt execution_witness is invalid or does not match canonical receipt fields',
+        message: witness.error || 'Receipt execution_witness is invalid or does not match canonical receipt fields',
       });
     }
   }
