@@ -29,9 +29,12 @@ Measure workflows against frozen benchmarks, encode recurring failures at the lo
 - **`automate` ([build-the-lever.md](../../principles/build-the-lever.md), `E21`, `E30`):** Replace repeated
   mechanical work with a tested `--json` `T0` script (positive + negative controls).
 - **`write-skill` ([capabilities.schema.json](../../schemas/capabilities.schema.json), `E22`):** 2-key YAML
-  frontmatter (`name`, `description`); metadata in `registry/capabilities.json`; pass `sp validate --strict --json`.
-- **`evaluate-skill` (`E22`):** Test activation (`sp route-preflight`), controls (`sp eval list`, `sp eval run`), prose token budgets (`sp eval ablate-prose`), and cost;
-  lexical lint alone never proves semantic routing.
+  frontmatter (`name`, `description`); metadata in `registry/capabilities.json`; pass `sp validate --strict --json`;
+  enforce subtract-before-add discipline ([skill-pressure-testing.md](references/skill-pressure-testing.md)).
+- **`evaluate-skill` (`E22`):** Test activation (`sp route-preflight`), controls (`sp eval list`, `sp eval run`),
+  prose token budgets (`sp eval ablate-prose`), adversarial baseline-vs-skill pressure compliance
+  ([skill-pressure-testing.md](references/skill-pressure-testing.md)), and cost; lexical lint alone never proves
+  semantic routing or compliance under pressure.
 - **`evaluate-agents` ([explain-the-number.md](../../principles/explain-the-number.md), `E11`):** Matched
   task snapshots via `sp eval baseline`; report `"unavailable"` for omitted metrics.
 - **`optimize-workflow` (`E11`):** Optimize `(coord + impl + verify + review + repair) / accepted`, not LOC.
@@ -40,7 +43,8 @@ Measure workflows against frozen benchmarks, encode recurring failures at the lo
 
 ## Stop & References
 - Mark `BLOCKED` without frozen baselines, comparators, or telemetry (`E10`); defer extras (`E25`, `E29`).
-- [evaluate-workflow.md](../../playbooks/evaluate-workflow.md),
+- [skill-pressure-testing.md](references/skill-pressure-testing.md),
+  [evaluate-workflow.md](../../playbooks/evaluate-workflow.md),
   [route-workflow-eval.md](../../playbooks/route-workflow-eval.md),
   [policies.md](../../principles/policies.md),
   [routes.md](../using-stackpowers/references/routes.md)

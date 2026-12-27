@@ -2,6 +2,39 @@
 
 All notable changes to Stackpowers are documented in this file.
 
+## [2.0.0] - 2026-12-27
+
+Major architectural, runtime hardening, cognitive depth, token efficiency, and host-parity release backed by deterministic E2E regressions, Stage 3 live-host trials, blind 3x3 A/B measurements, and 5-repo dogfooding.
+
+### Runtime P0 hardening & dogfood fixes
+
+- **Multi-task contract lifecycle & E28 de-overfitting:** Hardened `closeContract` with canonical archival (`contract.archive`) so consecutive Task-2 `sp contract init` calls cleanly archive and replace valid closed contracts; removed hardcoded E28 search heuristics and generalized `E18` workload checks.
+- **Multi-root hooks, 35/35 trace wiring & full gate early-return tracing:** Allowed uncontracted multi-root workspace events while keeping active contracts fail-closed; wired `repoRoot` and `contract` across all 35 path-policy and gate-hook verdict sites (with `E15` read-only trace guard and `RECEIPT_FAIL`/`OUT_OF_SCOPE_PATH` extraction); emitted trace events across every `evaluateGate` early return.
+- **Multi-host `sp trace diagnose` & router/preflight edge cases:** Added AGY, Claude (`stream-json`), and Codex (`exec-json`) transcript parsers with `E10` host auth/billing error surfacing, `parse_error` status on JSONL parse errors, and repeated dirty-tree `verify_run` premise-trap detection. Fixed router/preflight handling for wide `N`-file refactors, leading merge-prohibition + review prompts, zero/no-edit prohibitions, `mark-pr-ready` variants, security exploit escalation (`engineered`), and destructive DB migration clarification.
+- **5-repo dogfood P0 fixes:** Wrote `.stackpowers/runs/` to `.git/info/exclude` in git repos; exempted `.stackpowers/verifiers/*.mjs` edits on writable contracts and untracked `.stackpowers/verify`, `verifiers/`, and read-only `contract.json` from scope diffs; normalized relative `--out` against `--repo` across CLI/verify paths; recorded real wall-clock `verify_run` `duration_ms`; allowed pre-contract PR history in read-only `scope review`; fixed `contract revise` stale read-only field transitions and added `--driver`; defaulted `fault-probe` base to `contract.base_sha` with `contract.route` and `node --test` glob support; fixed starter/UI verifier `DEP0190` warnings, root `index.html` watch paths, `plan` `test/` vs `tests/` matching, and contained sibling static assets in HTML preview.
+
+### Cognitive depth & standalone tools
+
+- **Experience-first framing & interactive plan preview:** Added `principles/experience-first.md`, Socratic hidden-assumption interrogation and pre-mortem references (`skills/frame-task/references/socratic-premortem.md`, `skills/design-architecture/references/premortem-and-assumptions.md`), and zero-dep local HTTP `sp plan preview` for Markdown/Mermaid/plan artifacts.
+- **Deep debugging & `O(log N)` polluter bisection:** Embedded 4 deep debugging techniques (backward tracing, L1-L3 defense-in-depth, condition-based waiting, test-pollution bisection) in `skills/execute-work/references/debugging-techniques.md` and `playbooks/systematic-debugging.md`, backed by cross-platform `sp verify bisect-polluter`.
+- **Unified review, visual parity & runtime forensics:** Standardized the 10-key review verdict schema (`skills/review-work/references/review-verdict-schema.md`), synced all 9 review lenses, added adversarial cross-model interrogation (`skills/review-work/references/adversarial-interrogation.md`), and upgraded the deslop rubric. Added `playbooks/visual-parity.md`, `visual-parity-checklist.md`, `browser-qa-brief.md`, upgraded Playwright/host browser driver guidance, and added `playbooks/runtime-forensics.md` (CPU/heap/leak profiling separated from workflow hillclimb).
+- **Skill Pressure-Testing:** Added `skills/improve-workflow/references/skill-pressure-testing.md` (wired into `skills/improve-workflow/SKILL.md`), defining stacked adversarial pressure scenarios (time pressure, sunk-cost trap, authority override, false-green unit tests, scope-creep temptation), a RED->GREEN->HARDEN baseline-vs-skill loop with grader isolation, pass/fail rubric + negative controls, and `subtract-before-add` zero-lift prose deletion.
+
+### Token efficiency, security & host parity
+
+- **Always-on `<= 750t` budget & zero CLI orphans:** Cut always-on context from ~1,550 tokens to `<= 750` tokens (`arm_b_router_plus_t0` 699t; full bootstrap + `rules/stackpowers.md` `<= 750t`), highlighted 7 Tier-1 Core commands in `using-stackpowers/SKILL.md`, achieved `0` orphan CLI commands across all 28 frozen command groups, and added turnkey Worktree Preflight + fast-start discipline to `execute-work/SKILL.md`.
+- **Mandatory witness HMAC & learned-invariants gate (`E32`):** Made `execution_witness` mandatory in `validateReceipt`, added session and out-of-repo HMAC witness signing (`tools/lib/witness.mjs`), and enforced `.stackpowers/invariants.json` during `evaluateGate` (`E32`).
+- **Host parity & fast-path:** Added Windows no-contract hook fast-path, `PreCompact` hook parity across Claude and Codex bundles, AGY `run_workflow` guidance with honest AGY 1.6.4 event/threat-model docs (`docs/host-compatibility.md`, `adapters/MATRIX.md`), and cross-directory loader fail-closed guards.
+
+### Honest Stage 3 evidence & caveats (`evals/records/pilot-0.3.8.json`)
+
+- **Live hosts (`executed-partial`):** `agy` (`gemini-4-neon-medium`) verified live `PASS` on `mini-app-csv` (independent verifier `PASS`, `tokens_in: 58293`, `tokens_out: 7467`, `cost_usd: "unavailable"`). `claude` (`BLOCKED: no_credential`) and `codex` (`BLOCKED: 402 deactivated_workspace`) remain blocked on local credentials/billing (`opencode` remains `not-executed`).
+- **Blind 3x3 A/B & 5-repo dogfood:** Provisioned `fixtures/mini-app-search/` and ran 9 blind trials (`vanilla`, `stackpowers`, `superpowers-prose` x 3 fixtures) plus 5 real dogfood scenarios (`backend-greenfield`, `async-race-bug`, `frontend-ui-visual`, `pr-review-triage`, `multi-task-stack`). Documented high-severity confounds (`print-timeout-180s-truncation` on 6/9 trials, `host-global-config-bleed` without AGY `--setting-sources` isolation, and `windows-pwsh-cli-dx`); unmeasured telemetry stays literal `"unavailable"` and no statistical superiority is claimed from partial/confounded runs.
+
+### Rollback
+
+- Rollback target: `v1.3.0` (`2a7f423b0f743cf022a628f9dce70fa0ad1f42a4`).
+
 ## [1.3.0] - 2026-12-26
 
 Session forensics, core module decomposition, end-to-end engineering certification, and honest cross-host qualification release.
