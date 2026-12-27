@@ -139,8 +139,6 @@ export function spawnMonitoredCli({
     const onSignal = () => killAndMark('timeout', 'Interrupted by parent signal');
     registerSignalHandler(onSignal);
 
-    // Provisional text is only meaningful within its own complete turn.
-    // Keep the plain legacy format separate from event streams.
     let hasEvents = false;
     let invalidStream = false;
     let pendingResult = false;
@@ -198,7 +196,6 @@ export function spawnMonitoredCli({
         if (!pendingResult) {
           invalidStream = true;
         } else if (!isNonEmptyString(payload)) {
-          // Ignore empty/whitespace-only intermediate text chunks without poisoning the stream.
           return;
         } else if (hasDecision(finalMessage)) {
           invalidStream = true;
@@ -380,7 +377,6 @@ export function spawnMonitoredCli({
 
     if (stdinText !== null && child.stdin) {
       child.stdin.on('error', () => {
-        // ignore EPIPE if child exited early
       });
       child.stdin.end(stdinText, 'utf8');
     }

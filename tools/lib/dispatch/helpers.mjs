@@ -50,7 +50,6 @@ export const dispatchParentSignal = () => {
     try {
       handler();
     } catch {
-      // ignore handler errors during parent signal shutdown
     }
   }
 };
@@ -101,6 +100,5 @@ export function killProcessTree(pid) {
       }
     }
   } catch {
-    // Process may have already exited
   }
 }

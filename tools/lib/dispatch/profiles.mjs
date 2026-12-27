@@ -325,7 +325,6 @@ export function applyCliRoleOverrides(profiles, { workerSpec = null, reviewerSpe
   if (explorerSpec) {
     const parsed = parseActorSpec(explorerSpec, { readOnly: true });
     if (!parsed.ok) return { ok: false, exitCode: 2, error: `Invalid --explorer spec: ${parsed.error}` };
-    // Namespace explorer actor_id so --explorer never overwrites --worker effort/agent/sandbox
     const explorerActorId = `cli_explorer_${parsed.actor_id.replace(/^cli_/, '')}`;
     next.actors[explorerActorId] = {
       ...parsed.actor,
