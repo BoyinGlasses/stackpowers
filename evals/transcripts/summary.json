@@ -1,10 +1,11 @@
 {
-  "recorded_at": "2026-12-27T07:31:00.000Z",
+  "recorded_at": "2026-12-27T08:38:51.279Z",
   "framework_revision": "2fde664fbae4034f551cb12725af854bd7d89a0c",
-  "release_version": "2.0.0-stage3",
+  "postfix_recheck_revision": "285072c",
+  "release_version": "2.0.0",
   "status": "partial-live-verified",
   "reason": "stage3_agy_pass_claude_codex_auth_blocked",
-  "note": "Stage 3 blinded natural-prompt mini-app-csv live-host runs on candidate 2fde664: agy (gemini-4-neon-medium) passed independent verification (confounded by host global config bleed and Windows pwsh sp alias friction; cost_usd unavailable), while claude (no_credential) and codex (402 deactivated_workspace) were BLOCKED pre-turn (BLOCKED != PASS), and opencode remains unverified-live. Deterministic WP-100-04 multi-repo soak is preserved separately under wp_100_04_dogfood.",
+  "note": "Stage 3 blinded natural-prompt live-host runs on candidates 2fde664, 98afdd2, and 285072c: agy (gemini-4-neon-medium) passed mini-app-csv and post-fix 300s mini-app-search A/B (-18.8s, -3 turns, -4,349 tokens, +3 tests vs confounded vanilla; cost_usd unavailable), 5x post-fix dogfood passed 5/5 (75/75 checks, 0 P0 bugs, 0 false blocks), and 3/3 real host trace diagnose probes (agy/claude/codex) passed with parse_errors=0 and e03_loops=0, while live authenticated model sessions on claude (no_credential) and codex (402 deactivated_workspace) remain BLOCKED (BLOCKED != PASS), and opencode remains unverified-live. Deterministic WP-100-04 multi-repo soak is preserved separately under wp_100_04_dogfood.",
   "wp_100_04_dogfood": {
     "recorded_at": "2026-12-25T09:21:24.000Z",
     "base_sha": "1e39243e7ae2547d8dab5e392b8e4258bf547203",
@@ -170,6 +171,84 @@
       "tokens_out": "unavailable",
       "cost_usd": "unavailable",
       "transcript_file": null
+    }
+  },
+  "stage3_postfix_recheck": {
+    "recorded_at": "2026-12-27T08:38:51.279Z",
+    "ab_candidate_head": "98afdd2",
+    "dogfood_and_trace_candidate_head": "285072c",
+    "ab_mini_app_search_300s": {
+      "fixture": "mini-app-search",
+      "host": "agy",
+      "model": "gemini-4-neon-medium",
+      "print_timeout_sec": 300,
+      "stackpowers": {
+        "verdict": "PASS",
+        "elapsed_ms": 142186,
+        "turns": 13,
+        "completed_tool_calls": 18,
+        "tokens_in": 68966,
+        "tokens_out": 8919,
+        "total_tokens": 77885,
+        "cache_read_tokens": 521506,
+        "cost_usd": "unavailable",
+        "independent_verifier": "4/4 PASS",
+        "extended_checks": "8/8 PASS",
+        "tests_added": 11,
+        "defects_escaped": 0,
+        "out_of_scope_lines": 0
+      },
+      "vanilla": {
+        "verdict": "PASS",
+        "elapsed_ms": 160957,
+        "turns": 16,
+        "completed_tool_calls": 21,
+        "tokens_in": 73254,
+        "tokens_out": 8980,
+        "total_tokens": 82234,
+        "cache_read_tokens": 668082,
+        "cost_usd": "unavailable",
+        "independent_verifier": "4/4 PASS",
+        "extended_checks": "8/8 PASS",
+        "tests_added": 8,
+        "defects_escaped": 0,
+        "out_of_scope_lines": 0
+      },
+      "delta": {
+        "elapsed_ms": -18771,
+        "elapsed_pct": -11.7,
+        "turns": -3,
+        "total_tokens": -4349,
+        "total_tokens_pct": -5.3,
+        "tests_added": 3
+      },
+      "confounds": ["host-global-config-bleed"]
+    },
+    "dogfood_5x_postfix": {
+      "candidate_head": "285072c",
+      "scenarios_passed": 5,
+      "scenarios_total": 5,
+      "total_checks_passed": 75,
+      "total_checks": 75,
+      "p0_bugs": 0,
+      "false_blocks": 0,
+      "scenarios": [
+        { "scenario": "backend-greenfield", "passed": true, "checks_passed": 21, "checks_total": 21 },
+        { "scenario": "async-race-bug", "passed": true, "checks_passed": 12, "checks_total": 12 },
+        { "scenario": "frontend-ui-visual", "passed": true, "checks_passed": 14, "checks_total": 14 },
+        { "scenario": "pr-review-triage", "passed": true, "checks_passed": 14, "checks_total": 14 },
+        { "scenario": "multi-task-stack", "passed": true, "checks_passed": 14, "checks_total": 14 }
+      ]
+    },
+    "multi_host_trace_diagnose": {
+      "candidate_head": "285072c",
+      "hosts_passed": 3,
+      "hosts_total": 3,
+      "hosts": {
+        "agy": { "probe_exit_code": 3, "diagnose_exit_code": 0, "parse_errors": 0, "status": "attention", "events_analyzed": 1, "host_errors_count": 1, "host_error_codes": ["E10_TIMEOUT"], "e03_loops": 0, "pass": true },
+        "claude": { "probe_exit_code": 1, "diagnose_exit_code": 0, "parse_errors": 0, "status": "attention", "events_analyzed": 2, "host_errors_count": 2, "host_error_codes": ["E10_AUTH_FAILED", "E10_API_ERROR"], "e03_loops": 0, "pass": true },
+        "codex": { "probe_exit_code": 1, "diagnose_exit_code": 0, "parse_errors": 0, "status": "attention", "events_analyzed": 7, "host_errors_count": 7, "host_error_codes": ["E10_AUTH_FAILED"], "e03_loops": 0, "pass": true }
+      }
     }
   }
 }
