@@ -89,6 +89,21 @@ export function isProtectedContractOrStateDir(targetPath) {
   return isProtectedStateDir(targetPath) || isProtectedContractFile(targetPath);
 }
 
+export function readReplaceableClosedContract(filePath) {
+  if (!filePath || typeof filePath !== 'string') return null;
+  const absPath = path.resolve(filePath);
+  const st = fs.lstatSync(absPath, { throwIfNoEntry: false });
+  if (!st || st.isSymbolicLink() || !st.isFile()) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(absPath, 'utf8'));
+    if (!isValidClosedContract(parsed)) return null;
+    if (!resolveAuthority({ contract: parsed }).ok) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 function inspectContractAt(dir) {
   if (!dir) return { exists: false, active: false, readOnly: false, contract: null, root: null, reason: null };
   const contractFile = path.join(dir, '.stackpowers', 'contract.json');
@@ -232,11 +247,17 @@ export function guardCliWritePath(
       };
     }
     if (isProtectedContractFile(candidate)) {
-      const exists = Boolean(
-        fs.lstatSync(lexicalAbs, { throwIfNoEntry: false }) ||
-        fs.lstatSync(canonicalAbs, { throwIfNoEntry: false }),
-      );
-      if (!allowNewContractInit || exists || anyActiveContract) {
+      const lexStat = fs.lstatSync(lexicalAbs, { throwIfNoEntry: false });
+      const canStat = fs.lstatSync(canonicalAbs, { throwIfNoEntry: false });
+      const exists = Boolean(lexStat || canStat);
+      const replaceableClosed =
+        allowNewContractInit &&
+        exists &&
+        !anyActiveContract &&
+        Boolean(lexStat?.isFile() && !lexStat.isSymbolicLink()) &&
+        Boolean(canStat?.isFile() && !canStat.isSymbolicLink()) &&
+        Boolean(readReplaceableClosedContract(canonicalAbs));
+      if (!allowNewContractInit || anyActiveContract || (exists && !replaceableClosed)) {
         return {
           ok: false,
           verdict: 'BLOCKED',

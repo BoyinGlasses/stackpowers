@@ -6,7 +6,8 @@ import { ENDPOINT_ORDER } from '../authority.mjs';
 import { inspectPromptAuthority, routePreflight } from '../trigger-lint.mjs';
 import { readStoredBaseSha, resolveRepoBaseSha, resolveSpCliCommand } from './git-meta.mjs';
 import { inferAllowedPaths, inspectPolyglotRepo, normalizePathList } from './repo-inspect.mjs';
-import { guardCliWritePath } from '../verifier/out-path.mjs';
+import { archiveClosedContract, writeFileAtomic } from './lifecycle.mjs';
+import { guardCliWritePath, readReplaceableClosedContract } from '../verifier/out-path.mjs';
 
 const VALID_ROUTES = [
   'investigation',
@@ -177,15 +178,7 @@ export function initContract({
     hasExplicitRoute && WRITABLE_VERIFIED_ROUTES.has(explicitRoute) && preflight.rigor === 'direct'
       ? 'verified'
       : preflight.rigor;
-  const isSearchLikeFeature =
-    effectiveRoute === 'feature' &&
-    baseRigor === 'verified' &&
-    /\b(?:search|filter|query|tim\s*kiem|truy\s*van)\b/i.test(cleanPrompt);
-  const inferredRigor =
-    isSearchLikeFeature && (polyRepo?.signals || []).some((s) => s === 'database' || s === 'access-control')
-      ? 'engineered'
-      : baseRigor;
-  const effectiveRigor = explicitRigor || inferredRigor;
+  const effectiveRigor = explicitRigor || baseRigor;
 
   const explicitId = typeof id === 'string' && /^[a-z0-9][a-z0-9._-]*$/.test(id.trim()) ? id.trim() : null;
 
@@ -196,10 +189,11 @@ export function initContract({
     ? path.resolve(outPath)
     : path.join(resolvedRepo || process.cwd(), '.stackpowers', 'contract.json');
 
+  const existingClosed = readReplaceableClosedContract(targetOut);
   const storedBaseSha =
     baseSha !== undefined
       ? (typeof baseSha === 'string' && baseSha.trim() ? baseSha.trim() : null)
-      : (outPath ? readStoredBaseSha(targetOut) : undefined) ??
+      : (outPath && !existingClosed ? readStoredBaseSha(targetOut) : undefined) ??
         (preflight.active_contract && resolvedRepo
           ? readStoredBaseSha(path.join(resolvedRepo, '.stackpowers', 'contract.json'))
           : undefined);
@@ -226,7 +220,7 @@ export function initContract({
         ? `Deliver accurate ${effectiveEndpoint} output grounded in repository evidence with zero product writes (E15)`
         : `Real product path satisfies "${cleanPrompt}" and passes fresh HEAD verification (E06, E07)`,
       ...(preflight.quality_constraints?.includes('performance')
-        ? ['Record the representative search workload and measured baseline before claiming that the speed constraint is met (E18).']
+        ? ['Record the representative workload and measured baseline before claiming that the performance constraint is met (E18).']
         : []),
     ],
     verification: {
@@ -262,6 +256,7 @@ export function initContract({
   let hint = null;
   let guardCode = null;
   let guardVerdict = null;
+  let archivedContractPath = null;
   if (preflight.authority_conflict) {
     if (dryRun) hint = preflight.authority_conflict;
     else error = preflight.authority_conflict;
@@ -278,13 +273,30 @@ export function initContract({
     } else if (preflight.active_contract) {
       error = 'An active contract already exists. Close or revise it instead of reinitializing.';
     } else {
-      try {
-        fs.mkdirSync(path.dirname(targetOut), { recursive: true });
-        fs.writeFileSync(targetOut, `${JSON.stringify(contract, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
-        saved = true;
-      } catch (cause) {
-        if (cause.code !== 'EEXIST') throw cause;
-        error = 'A contract output already exists. Choose a new path; initialization never replaces a file.';
+      const targetStat = fs.lstatSync(targetOut, { throwIfNoEntry: false });
+      if (!targetStat) {
+        try {
+          fs.mkdirSync(path.dirname(targetOut), { recursive: true });
+          fs.writeFileSync(targetOut, `${JSON.stringify(contract, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
+          saved = true;
+        } catch (cause) {
+          if (cause.code !== 'EEXIST') throw cause;
+          error = 'A contract output already exists. Choose a new path; initialization only replaces a valid closed contract.';
+        }
+      } else {
+        const replaceableClosed = readReplaceableClosedContract(targetOut);
+        if (!replaceableClosed) {
+          error = 'A contract output already exists. Choose a new path; initialization only replaces a valid closed contract.';
+        } else {
+          try {
+            const archiveResult = archiveClosedContract(targetOut, replaceableClosed);
+            archivedContractPath = archiveResult.archivePath;
+            writeFileAtomic(targetOut, `${JSON.stringify(contract, null, 2)}\n`, '.contract.init');
+            saved = true;
+          } catch (cause) {
+            error = `Failed to archive closed contract before reinitializing: ${cause.message}`;
+          }
+        }
       }
     }
   } else if (preflight.active_contract) {
@@ -306,6 +318,7 @@ export function initContract({
     ...(hint ? { hint } : {}),
     ...(dryRun ? { dry_run: true, would_write: hint ? null : targetOut } : {}),
     ...(saved ? { contract_file: targetOut } : {}),
+    ...(archivedContractPath ? { archived_contract: archivedContractPath } : {}),
     duration_ms: durationMs,
     route: effectiveRoute,
     rigor: effectiveRigor,

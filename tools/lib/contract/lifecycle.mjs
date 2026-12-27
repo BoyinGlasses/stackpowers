@@ -1,11 +1,101 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { matchesReceiptIntent } from '../contract-identity.mjs';
-import { isReadOnlyContract } from '../authority.mjs';
-import { RECEIPT_FILE_RE } from '../contract-root.mjs';
+import { isReadOnlyContract, resolveAuthority } from '../authority.mjs';
+import { isValidClosedContract, RECEIPT_FILE_RE } from '../contract-root.mjs';
 import { checkFreshness, validateReceipt } from '../evidence.mjs';
 import { matchesDeclaredBlockedDriver } from '../witness.mjs';
+
+function sanitizeArchiveSegment(value, fallback = 'contract') {
+  const cleaned = String(value || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]+/g, '-')
+    .replace(/^\.+|\.+$/g, '');
+  return cleaned || fallback;
+}
+
+export function writeFileAtomic(targetPath, content, prefix = '.contract') {
+  const absTarget = path.resolve(targetPath);
+  const dir = path.dirname(absTarget);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = path.join(dir, `${prefix}.${process.pid}.${Date.now()}.${randomBytes(4).toString('hex')}.tmp`);
+  try {
+    fs.writeFileSync(tmpPath, content, 'utf8');
+    fs.renameSync(tmpPath, absTarget);
+  } finally {
+    if (fs.existsSync(tmpPath)) {
+      try { fs.rmSync(tmpPath, { force: true }); } catch { /* ignore cleanup error */ }
+    }
+  }
+}
+
+export function buildContractArchivePath(contractFilePath, contract, timestamp = null) {
+  const absContract = path.resolve(contractFilePath);
+  const contractsDir = path.join(path.dirname(absContract), 'contracts');
+  const rev = Number.isInteger(contract?.revision) ? contract.revision : 1;
+  const tsSource =
+    (typeof timestamp === 'string' && timestamp.trim()) ||
+    (typeof contract?.closed_at === 'string' && contract.closed_at.trim()) ||
+    new Date().toISOString();
+  const safeTs = sanitizeArchiveSegment(tsSource.replace(/[:.]/g, '-'), 'ts');
+  const safeId = sanitizeArchiveSegment(contract?.id, 'contract');
+  return path.join(contractsDir, `${safeId}-rev${rev}-${safeTs}.json`);
+}
+
+function isSameArchivedContract(existingArchivePath, contract) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(existingArchivePath, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    const sameId = parsed.id === contract?.id;
+    const sameRev = (Number.isInteger(parsed.revision) ? parsed.revision : 1) === (Number.isInteger(contract?.revision) ? contract.revision : 1);
+    const sameClosedAt = !parsed.closed_at || !contract?.closed_at || parsed.closed_at === contract.closed_at;
+    return sameId && sameRev && sameClosedAt;
+  } catch {
+    return false;
+  }
+}
+
+export function archiveClosedContract(contractFilePath, contract, { timestamp = null, dryRun = false } = {}) {
+  const basePath = buildContractArchivePath(contractFilePath, contract, timestamp);
+  const contractsDir = path.dirname(basePath);
+  const dirStat = fs.lstatSync(contractsDir, { throwIfNoEntry: false });
+  if (dirStat && (dirStat.isSymbolicLink() || !dirStat.isDirectory())) {
+    throw new Error(`Archive directory is not a regular directory: ${contractsDir}`);
+  }
+
+  let candidatePath = basePath;
+  for (let suffix = 1; suffix <= 100; suffix += 1) {
+    const existingStat = fs.lstatSync(candidatePath, { throwIfNoEntry: false });
+    if (!existingStat) break;
+    if (existingStat.isSymbolicLink() || !existingStat.isFile()) {
+      throw new Error(`Archive path is not a regular file: ${candidatePath}`);
+    }
+    if (isSameArchivedContract(candidatePath, contract)) {
+      return { archivePath: candidatePath, alreadyArchived: true, written: false };
+    }
+    candidatePath = basePath.replace(/\.json$/, `-${suffix + 1}.json`);
+  }
+
+  if (dryRun) {
+    return { archivePath: candidatePath, alreadyArchived: false, written: false };
+  }
+
+  fs.mkdirSync(contractsDir, { recursive: true });
+  const serialized = `${JSON.stringify(contract, null, 2)}\n`;
+  try {
+    fs.writeFileSync(candidatePath, serialized, { encoding: 'utf8', flag: 'wx' });
+    return { archivePath: candidatePath, alreadyArchived: false, written: true };
+  } catch (err) {
+    if (err.code === 'EEXIST') {
+      const existingStat = fs.lstatSync(candidatePath, { throwIfNoEntry: false });
+      if (existingStat?.isFile() && !existingStat.isSymbolicLink() && isSameArchivedContract(candidatePath, contract)) {
+        return { archivePath: candidatePath, alreadyArchived: true, written: false };
+      }
+    }
+    throw err;
+  }
+}
 
 export function loadContract(contractPath) {
   const absPath = path.resolve(contractPath);
@@ -120,10 +210,11 @@ function findQualifyingCloseReceipt(contract, contractPath, repoDir, receiptPath
     return { ok: false, reason: `Receipt file not found: ${receiptPath}` };
   }
   const contractDir = path.dirname(path.resolve(contractPath));
-  const baseDir = repoDir ? path.resolve(repoDir) : contractDir;
-  const driverBaseDir = repoDir
+  const inferredRepoDir = repoDir
     ? path.resolve(repoDir)
-    : (path.basename(contractDir) === '.stackpowers' ? path.dirname(contractDir) : contractDir);
+    : (path.basename(contractDir) === '.stackpowers' ? path.dirname(contractDir) : null);
+  const baseDir = inferredRepoDir || contractDir;
+  const driverBaseDir = baseDir;
   let lastReason = 'No valid receipt bound to this contract was found.';
   for (const candidatePath of candidates) {
     let receipt;
@@ -164,7 +255,7 @@ function findQualifyingCloseReceipt(contract, contractPath, repoDir, receiptPath
       const freshness = checkFreshness({
         receipt,
         contract,
-        repoDir: repoDir ? path.resolve(repoDir) : null,
+        repoDir: inferredRepoDir,
         verifierBaseDir: baseDir,
       });
       if (freshness.fresh) {
@@ -207,8 +298,12 @@ export function closeContract({
     const fromCwd = path.resolve(contractPath);
     if (fs.existsSync(fromCwd)) targetContract = fromCwd;
   }
-  if (!fs.existsSync(targetContract)) {
+  const targetStat = fs.lstatSync(targetContract, { throwIfNoEntry: false });
+  if (!targetStat) {
     return fail(`Contract not found: ${targetContract}`);
+  }
+  if (targetStat.isSymbolicLink() || !targetStat.isFile()) {
+    return fail(`Refusing to close non-regular contract file: ${targetContract}`);
   }
   let existing;
   try {
@@ -238,14 +333,14 @@ export function closeContract({
   }
 
   const closedAt = new Date().toISOString();
-  const safeTs = closedAt.replace(/[:.]/g, '-');
-  const rev = Number.isInteger(existing.revision) ? existing.revision : 1;
-  const archivePath = archive
-    ? path.join(path.dirname(targetContract), 'contracts', `${existing.id}-rev${rev}-${safeTs}.json`)
-    : null;
+  const normalizedIntent =
+    typeof existing.intent === 'string' && existing.intent.trim()
+      ? existing.intent
+      : (typeof existing.goal === 'string' && existing.goal.trim() ? existing.goal : existing.intent);
 
   const closed = {
     ...existing,
+    ...(normalizedIntent ? { intent: normalizedIntent } : {}),
     active: false,
     closed_at: closedAt,
     ...(cleanReason ? { close_reason: cleanReason } : {}),
@@ -253,21 +348,23 @@ export function closeContract({
     ...(receiptEvidence ? { close_receipt: receiptEvidence } : {}),
   };
 
+  if (!isValidClosedContract(closed) || !resolveAuthority({ contract: closed }).ok) {
+    return fail(`Cannot close invalid contract at ${targetContract}: missing required id, intent, or valid authority.`);
+  }
+
+  let archivePath = null;
+  if (archive) {
+    try {
+      const archiveResult = archiveClosedContract(targetContract, closed, { timestamp: closedAt, dryRun });
+      archivePath = archiveResult.archivePath;
+    } catch (err) {
+      return fail(`Failed to archive closed contract: ${err.message}`);
+    }
+  }
+
   if (!dryRun) {
     const serialized = `${JSON.stringify(closed, null, 2)}\n`;
-    if (archivePath) {
-      fs.mkdirSync(path.dirname(archivePath), { recursive: true });
-      fs.writeFileSync(archivePath, `${JSON.stringify(existing, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
-    }
-    const tmpPath = path.join(path.dirname(targetContract), `.contract.close.${process.pid}.${Date.now()}.tmp`);
-    try {
-      fs.writeFileSync(tmpPath, serialized, 'utf8');
-      fs.renameSync(tmpPath, targetContract);
-    } finally {
-      if (fs.existsSync(tmpPath)) {
-        try { fs.rmSync(tmpPath, { force: true }); } catch { /* ignore cleanup error */ }
-      }
-    }
+    writeFileAtomic(targetContract, serialized, '.contract.close');
   }
 
   return {
