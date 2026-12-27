@@ -56,7 +56,6 @@ export function resolveGitHead(repoDir) {
       }
     }
   } catch {
-    // fall back to git rev-parse
   }
   try {
     const out = execFileSync('git', ['-C', absRepo, 'rev-parse', 'HEAD'], {
@@ -111,7 +110,6 @@ function resolveCommonRepoRoot(worktreeDir) {
       return path.dirname(commonDir);
     }
   } catch {
-    // ignore non-git worktree
   }
   return null;
 }
@@ -152,7 +150,6 @@ export function isAutoLinkedWorktreeDep(worktreeDir, porcelainLine) {
 
 const repoPrefixCache = new Map();
 
-// Porcelain paths are relative to the Git top level; a contract project may live in a subdirectory.
 function resolveRepoPrefix(repoDir) {
   if (!repoDir) return '';
   const key = path.resolve(repoDir);
@@ -175,7 +172,6 @@ function resolveRepoPrefix(repoDir) {
 
 export function isIgnorableUntrackedStateLine(porcelainLine, repoDir = null) {
   const raw = String(porcelainLine || '');
-  // Tracked modifications are ALWAYS dirty (including inside .stackpowers/); only untracked state artifacts are ignored.
   if (!raw.startsWith('?? ')) return false;
   if (repoDir && isAutoLinkedWorktreeDep(repoDir, raw)) {
     return true;
@@ -192,17 +188,13 @@ export function isIgnorableUntrackedStateLine(porcelainLine, repoDir = null) {
   }
   const rel = prefix ? fullRel.slice(prefix.length) : fullRel;
   const lower = rel.toLowerCase();
-  // Stackpowers untracked control-plane data/log files under the project's .stackpowers/ (never executable scripts)
   if (lower.startsWith('.stackpowers/') && /\.(?:json|diff|patch|log|txt|md|ya?ml|tsv)$/.test(lower)) {
     return true;
   }
-  // Tool-generated starter/scaffolded verifiers under .stackpowers/verify/ and .stackpowers/verifiers/
   if (/^\.stackpowers\/(?:verify|verifiers)\//.test(lower)) {
     return true;
   }
-  // swarm-runner writes this one ledger in the integration repo, not the worker.
   if (rel === '.stackpowers/runs/dispatch-ledger.jsonl') return true;
-  // trace-ledger appends to per-run trace.jsonl under .stackpowers/runs/<run>/.
   if (/^\.stackpowers\/runs\/[A-Za-z0-9._-]+\/trace\.jsonl$/.test(rel)) return true;
   return false;
 }
