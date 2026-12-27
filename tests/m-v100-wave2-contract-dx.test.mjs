@@ -313,3 +313,58 @@ test('P1-9: inferAllowedPaths handles root filenames, excludes URLs/semver/prose
   const explicitInit = initContract({ prompt: 'Fix bug in server.mjs', allowPaths: 'server.mjs', dryRun: true });
   assert.deepEqual(explicitInit.contract.scope.allowed_paths, ['server.mjs']);
 });
+
+test('v2.0.0 A1: initContract replaces closed contracts with archival deduplication and uses workload-agnostic E18 wording', (t) => {
+  // 1. Workload-agnostic E18 acceptance phrasing (no hardcoded search wording)
+  const perfInit = initContract({
+    prompt: 'Add fast search filter for invoices in src/export.mjs',
+    dryRun: true,
+  });
+  assert.equal(perfInit.ok, true);
+  assert.ok(
+    perfInit.contract.acceptance.includes(
+      'Record the representative workload and measured baseline before claiming that the performance constraint is met (E18).',
+    ),
+    `Expected workload-agnostic E18 acceptance: ${JSON.stringify(perfInit.contract.acceptance)}`,
+  );
+  assert.doesNotMatch(perfInit.contract.acceptance.join(' '), /representative search workload/i);
+
+  // 2. Closed contract replacement without --archive archives closed record automatically
+  const repo = makeGitRepo(t);
+  const first = initContract({ prompt: 'Fix timeout in server.mjs', repoDir: repo });
+  assert.equal(first.ok, true);
+  assert.equal(first.saved, true);
+
+  const passReceipt = writeReceipt(repo, first.contract, { verdict: 'PASS', relPath: '.stackpowers/runs/t1/receipt.json' });
+  const closed = closeContract({ repoDir: repo, receiptPath: passReceipt, reason: 'done' });
+  assert.equal(closed.ok, true);
+
+  const second = initContract({ prompt: 'Add retry helper in server.mjs', repoDir: repo });
+  assert.equal(second.ok, true, second.error);
+  assert.equal(second.saved, true);
+  assert.ok(second.archived_contract && fs.existsSync(second.archived_contract));
+  const archivedDoc = JSON.parse(fs.readFileSync(second.archived_contract, 'utf8'));
+  assert.equal(archivedDoc.id, first.contract.id);
+  assert.equal(archivedDoc.active, false);
+  assert.equal(archivedDoc.close_receipt?.verdict, 'PASS');
+
+  // 3. Closed contract with --archive is NOT duplicated on subsequent initContract
+  const passReceipt2 = writeReceipt(repo, second.contract, { verdict: 'PASS', relPath: '.stackpowers/runs/t2/receipt.json' });
+  const closed2 = closeContract({ repoDir: repo, receiptPath: passReceipt2, reason: 'done2', archive: true });
+  assert.equal(closed2.ok, true);
+  assert.ok(closed2.archive_file && fs.existsSync(closed2.archive_file));
+
+  const third = initContract({ prompt: 'Add logging in server.mjs', repoDir: repo });
+  assert.equal(third.ok, true, third.error);
+  assert.equal(third.archived_contract, closed2.archive_file);
+  const archives = fs.readdirSync(path.join(repo, '.stackpowers', 'contracts')).filter((f) => f.endsWith('.json'));
+  assert.equal(archives.length, 2);
+
+  // 4. Non-contract file at --out is never overwritten
+  const arbitrary = path.join(repo, '.stackpowers', 'arbitrary.json');
+  fs.writeFileSync(arbitrary, '{"keep":true}\n', 'utf8');
+  const blockedArbitrary = initContract({ prompt: 'Add helper in server.mjs', repoDir: repo, outPath: arbitrary });
+  assert.equal(blockedArbitrary.ok, false);
+  assert.equal(blockedArbitrary.exitCode, 2);
+  assert.equal(fs.readFileSync(arbitrary, 'utf8'), '{"keep":true}\n');
+});
