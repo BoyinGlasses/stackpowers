@@ -212,6 +212,7 @@ export function stageCodexBundle(srcRoot, dstRoot, outDirAbs) {
     srcRoot,
     outDirAbs,
   });
+  copyFileIfPresent(srcRoot, dstRoot, 'hooks/pre-compact.mjs');
   finalizeHostBundle(dstRoot, 'codex');
 }
 
