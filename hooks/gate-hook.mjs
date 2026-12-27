@@ -194,17 +194,31 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
     const hasFileRefs = Array.isArray(shell.fileRefs) && shell.fileRefs.length > 0;
     if (!baseContractHit && !mayHopDirectory && !isWriteTool && !isReadTool && !ambiguous && !hasFileRefs && !hasNonReadOnlyMcp) return allowPayload;
     if (!isWriteTool && !isReadTool && !shell.hasShellMutation && !hasFileRefs && !hasNonReadOnlyMcp) return allowPayload;
-    if (ambiguous) return invalidInput(null);
+
+    const workspaceDirs = ambiguous
+      ? input.workspacePaths
+          .filter((p) => typeof p === 'string' && p.trim())
+          .map((p) => path.resolve(p.trim()))
+      : [];
+    const targetDirOf = (targetPath) => {
+      try {
+        if (fs.statSync(targetPath, { throwIfNoEntry: false })?.isDirectory()) return targetPath;
+      } catch {
+        // fall through to dirname
+      }
+      return path.dirname(targetPath);
+    };
 
     // Intersect the event, tool and destination ceilings. Only the operator's
     // global override applies to all roots; local warnings must come last.
     const policies = new Map();
     if (baseContractHit) policies.set(baseContractHit.repoRoot, baseContractHit);
     const dirs = new Set([
+      ...workspaceDirs,
       entryCwd,
       ...(typeof args?.repo_dir === 'string' && args.repo_dir.trim() ? [path.resolve(entryCwd, args.repo_dir.trim())] : []),
-      ...writeTargets.map(p => path.dirname(p)),
-      ...readTargets.map(p => path.dirname(p)),
+      ...writeTargets.map(targetDirOf),
+      ...readTargets.map(targetDirOf),
       ...shell.fileRefs.map(r => (r.archiveExtract ? r.path : path.dirname(r.path))),
       ...shell.candidateDirs,
     ]);
@@ -221,6 +235,16 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
     const policyMode = hit => String(hit.contract.gate_hook_mode || '').trim().toLowerCase();
     const active = [...policies.values()].filter(hit => policyMode(hit) !== 'off');
     active.sort((a, b) => Number(policyMode(a) === 'warn') - Number(policyMode(b) === 'warn'));
+
+    if (ambiguous) {
+      // Multi-root workspace without explicit cwd: allow cleanly when no active
+      // contract governs any workspace root or target dir; fail closed if any
+      // active contract applies or workspacePaths contains invalid entries.
+      if (workspaceDirs.length < input.workspacePaths.length || active.length > 0) {
+        return invalidInput(active[0] || null);
+      }
+      return allowPayload;
+    }
 
     for (const hit of active) {
       const { contract, repoRoot } = hit;
