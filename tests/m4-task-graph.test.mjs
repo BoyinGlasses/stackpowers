@@ -17,6 +17,7 @@ import {
   validateTaskGraph,
 } from '../tools/lib/task-graph.mjs';
 import { createReceipt } from '../tools/lib/evidence.mjs';
+import { computeExecutionWitness } from '../tools/lib/witness.mjs';
 import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -848,9 +849,11 @@ test('P1-1: transitionTask requires PASS receipt for ACCEPTED+ and repo/CI integ
     assert.equal(fs.readFileSync(detached, 'utf8'), before);
   }
 
+  const staleReceipt = { ...receipt, contract_revision: 2 };
+  staleReceipt.execution_witness = computeExecutionWitness(staleReceipt);
   const stale = transitionTask({
     graph: mkGraph('ACCEPTED', receiptPath), id: 'A', to: 'MERGE_READY', baseDir: repoDir,
-    receipt: { ...receipt, contract_revision: 2 },
+    receipt: staleReceipt,
   });
   assert.equal(stale.exitCode, 1);
   assert.ok(stale.violations.some((m) => m.field === 'contract_revision'));
