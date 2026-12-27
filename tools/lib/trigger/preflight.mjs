@@ -429,15 +429,21 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
     }
   }
 
-  // Rigor escalation for architectural redesign, stakeholder traceability, and access control (E29 guarded)
+  // Rigor escalation for architectural redesign, stakeholder traceability, security vulnerabilities, and access control (E29 guarded)
   const hasHeavyArchitecturalScope =
     /\b(?:stakeholders?|multi[- ]stakeholder|multi[- ]team|product[- ]engineering|cross[- ]team\s+traceability|requirement\s+traceability|redesign|rearchitect|across\s+services|cross[- ]service|multi[- ]service|multi[- ]tenant|distributed|token\s+storage|security\s+model)\b/.test(
       lower,
     );
+  const hasSecurityVulnerabilityScope =
+    /\b(?:sqli|sql\s+injection|nosql\s+injection|command\s+injection|code\s+injection|ldap\s+injection|template\s+injection|ssti|xss|cross[- ]site\s+scripting|csrf|xsrf|cross[- ]site\s+request\s+forgery|ssrf|xxe|idor|rce|remote\s+code\s+execution|path\s+traversal|directory\s+traversal|prototype\s+pollution|deserialization\s+(?:bug|flaw|vuln\w*|exploit)|auth(?:entication|orization)?\s+bypass|privilege\s+escalation|vulnerabilit(?:y|ies)|cve(?:-\d{4}-\d{4,7})?|zero[- ]day|security\s+(?:exploit|vuln\w*|flaw|hole|patch|fix|issue|bug|bypass)|exploit(?:able)?\s+(?:fix|patch|bug|flaw|vuln\w*)|(?:fix|patch|mitigate|prevent|remediate)\s+(?:an?\s+|the\s+|this\s+)?(?:security\s+)?exploit)\b/.test(
+      lower,
+    ) ||
+    /\b(?:lo\s+hong\s+bao\s+mat|tiem\s+sql|vuot\s+quyen|khai\s+thac\s+bao\s+mat)\b/.test(folded);
   const isPrincipleMentionOnTrivial =
     /\bprinciple\b/.test(lower) &&
     /\b(typo|whitespace|comment|trivial|one-line)\b/.test(lower) &&
-    !hasHeavyArchitecturalScope;
+    !hasHeavyArchitecturalScope &&
+    !hasSecurityVulnerabilityScope;
   if (writeAllowed && !isPrincipleMentionOnTrivial) {
     if (/\b(?:stakeholders?|multi[- ]stakeholder|multi[- ]team|product[- ]engineering|cross[- ]team\s+traceability|requirement\s+traceability)\b/.test(lower)) {
       if (rigor === 'direct' || rigor === 'verified' || rigor === 'engineered') {
@@ -450,6 +456,9 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
     ) {
       rigor = 'engineered';
       notes.push('Escalated rigor to engineered due to cross-service/architectural redesign scope.');
+    } else if ((rigor === 'direct' || rigor === 'verified') && hasSecurityVulnerabilityScope) {
+      rigor = 'engineered';
+      notes.push('Escalated rigor to engineered due to security vulnerability/exploit scope.');
     } else if (
       rigor === 'direct' &&
       /\b(?:access[- ]control|permission|auth|rbac|acl|security|tenant)\b/.test(lower)
