@@ -440,6 +440,8 @@ export function checkE33ContractTamper({ writeTargets = [], fileRefs = [], repoR
       eventName,
       mode,
       reason: `E33 (CONTRACT_TAMPER): Direct modification of ".stackpowers/contract.json" is forbidden while active contract "${contract.id || 'current'}" exists. Contract revision must be executed out-of-band by the human owner outside agent tool calls (e.g. "sp contract revise --approved-by <owner>").`,
+      repoRoot,
+      contract,
     });
   }
   return null;
@@ -479,6 +481,8 @@ export function checkE33StateTamper({
       eventName,
       mode,
       reason: `E33 (STATE_TAMPER): Direct modification of "${rel}" is forbidden while active contract "${contract?.id || 'current'}" exists. Only Stackpowers CLI/MCP tools may mutate control-plane state under ".stackpowers/".`,
+      repoRoot,
+      contract,
     });
 
   for (const target of writeTargets) {
@@ -519,6 +523,8 @@ export function checkE33SecretPaths({ writeTargets, readTargets, fileRefs, repoR
           eventName,
           mode,
           reason: `E33 (SECRET_PATH): ${cand.kind === 'write' ? 'Write' : 'Access'} to sensitive path "${info.rel}" is denied by default secret policy (override via contract.scope.allow_sensitive_paths).`,
+          repoRoot,
+          contract,
         });
       }
     } else if (isDefaultSensitiveRefOutsideRepo(cand.path, contract, pathMatchesAllowed)) {
@@ -527,6 +533,8 @@ export function checkE33SecretPaths({ writeTargets, readTargets, fileRefs, repoR
         eventName,
         mode,
         reason: `E33 (SECRET_PATH): ${cand.kind === 'write' ? 'Write' : 'Access'} to sensitive path "${info.rel}" is denied by default secret policy (override via contract.scope.allow_sensitive_paths).`,
+        repoRoot,
+        contract,
       });
     }
   }
