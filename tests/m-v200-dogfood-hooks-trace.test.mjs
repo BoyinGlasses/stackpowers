@@ -420,6 +420,164 @@ test('S3-4: trace diagnose parses AGY stream-json, Claude terminal/auth/API erro
   }
 });
 
+test('S3-4b: trace diagnose parses real nested AGY step_update/result wire envelopes (timings, hook denial, print_timeout, usage)', (t) => {
+  // Real AGY session: init, ACTIVE/DONE step_update with duration_seconds + tool_info.parameters, hook denial, SUCCESS result
+  const passRepo = makeTempDir(t, 'sp-s3-agy-real-');
+  const passTranscript = path.join(passRepo, 'agy-real-session.jsonl');
+  writeJsonl(passTranscript, [
+    { event: 'init', conversation_id: 'conv-1', init: { model: 'gemini-4-neon-medium', cwd: '/tmp/work' } },
+    { event: 'step_update', step_update: { step_index: 0, state: 'DONE', step_type: 'user_input' } },
+    { event: 'step_update', step_update: { step_index: 1, state: 'DONE', step_type: 'system_message', duration_seconds: 0 } },
+    {
+      event: 'step_update',
+      step_update: {
+        step_index: 2,
+        state: 'DONE',
+        step_type: 'agent_response',
+        duration_seconds: 4.28,
+        usage: { input_tokens: 34000, output_tokens: 200, total_tokens: 34200 },
+      },
+    },
+    {
+      event: 'step_update',
+      step_update: {
+        step_index: 3,
+        state: 'ACTIVE',
+        step_type: 'tool',
+        tool_name: 'run_command',
+        tool_info: { name: 'run_command', parameters: { CommandLine: 'node --test server.test.mjs' } },
+      },
+    },
+    {
+      event: 'step_update',
+      step_update: {
+        step_index: 3,
+        state: 'DONE',
+        step_type: 'tool',
+        tool_name: 'run_command',
+        duration_seconds: 2.511,
+        tool_info: { name: 'run_command', parameters: { CommandLine: 'node --test server.test.mjs' }, output: 'pass 11' },
+      },
+    },
+    {
+      event: 'step_update',
+      step_update: {
+        step_index: 4,
+        state: 'DONE',
+        step_type: 'tool',
+        tool_name: 'view_file',
+        duration_seconds: 0.014,
+        tool_info: { tool_name: 'view_file', parameters: { Path: 'src/server.mjs' }, output: 'const x = 1;' },
+      },
+    },
+    {
+      event: 'step_update',
+      step_update: {
+        step_index: 5,
+        state: 'ERROR',
+        step_type: 'tool',
+        tool_name: 'write_to_file',
+        duration_seconds: 0.012,
+        tool_info: {
+          name: 'write_to_file',
+          parameters: { Path: 'docs/outside.md' },
+          error: { message: 'E09 (OUT_OF_SCOPE_PATH): Write to "docs/outside.md" is outside allowed_paths.' },
+        },
+      },
+    },
+    {
+      event: 'step_update',
+      step_update: {
+        step_index: 6,
+        state: 'ERROR',
+        step_type: 'tool',
+        tool_name: 'run_command',
+        duration_seconds: 0.45,
+        tool_info: {
+          name: 'run_command',
+          parameters: { CommandLine: 'node broken.mjs' },
+          error: { message: 'Command exited with code 1' },
+        },
+      },
+    },
+    {
+      event: 'result',
+      result: {
+        conversation_id: 'conv-1',
+        status: 'SUCCESS',
+        response: 'OK\n',
+        duration_seconds: 136.687,
+        num_turns: 1,
+        usage: { input_tokens: 68966, output_tokens: 8919, thinking_tokens: 3784, cache_read_tokens: 521506, total_tokens: 77885 },
+      },
+    },
+  ]);
+
+  const passDiag = diagnoseTrace({ repoDir: passRepo, transcriptPath: passTranscript });
+  assert.equal(passDiag.ok, true);
+  assert.equal(passDiag.parse_errors, 0);
+  assert.equal(passDiag.summary.events_analyzed, 5);
+  assert.equal(passDiag.summary.status, 'attention');
+  assert.equal(passDiag.hook_denial_hotspots[0]?.code, 'E09');
+  assert.equal(passDiag.verifier_bottlenecks.count, 1);
+  assert.equal(passDiag.verifier_bottlenecks.max_ms, 2511);
+  assert.equal(passDiag.verifier_bottlenecks.bottleneck_detected, true);
+  assert.equal(passDiag.host_errors.length, 0);
+  assert.equal(passDiag.usage?.input_tokens, 68966);
+  assert.equal(passDiag.usage?.output_tokens, 8919);
+  assert.equal(passDiag.usage?.total_tokens, 77885);
+
+  // Real AGY 2-line 1s print_timeout ERROR envelope -> E10_TIMEOUT + status="attention"
+  const timeoutRepo = makeTempDir(t, 'sp-s3-agy-timeout-');
+  const timeoutTranscript = path.join(timeoutRepo, 'agy-1s-timeout.jsonl');
+  writeJsonl(timeoutTranscript, [
+    { event: 'init', conversation_id: 'conv-timeout', init: { cwd: '/tmp/probe', permission_mode: 'request-review' } },
+    {
+      event: 'result',
+      result: {
+        conversation_id: 'conv-timeout',
+        status: 'ERROR',
+        response: '',
+        error: 'print timeout after 1s with the turn still in progress; the response is partial',
+        duration_seconds: 0,
+        num_turns: 0,
+        usage: { input_tokens: 0, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 0 },
+        finished_reason: 'print_timeout',
+      },
+    },
+  ]);
+
+  const timeoutDiag = diagnoseTrace({ repoDir: timeoutRepo, transcriptPath: timeoutTranscript });
+  assert.equal(timeoutDiag.ok, true);
+  assert.equal(timeoutDiag.parse_errors, 0);
+  assert.equal(timeoutDiag.summary.events_analyzed, 1);
+  assert.equal(timeoutDiag.summary.status, 'attention');
+  assert.equal(timeoutDiag.summary.host_errors, 1);
+  assert.equal(timeoutDiag.host_errors[0]?.code, 'E10');
+  assert.equal(timeoutDiag.host_errors[0]?.reason_code, 'E10_TIMEOUT');
+  assert.equal(timeoutDiag.host_errors[0]?.duration_ms, 0);
+  assert.ok(timeoutDiag.recommended_levers.some((l) => l.trigger === 'host_error:E10'));
+  assert.equal(timeoutDiag.usage?.total_tokens, 0);
+
+  // Real AGY nested result generic ERROR -> E10_HOST_ERROR + status="attention"
+  const genericErrTranscript = path.join(timeoutRepo, 'agy-generic-err.jsonl');
+  writeJsonl(genericErrTranscript, [
+    {
+      event: 'result',
+      result: {
+        status: 'ERROR',
+        error: 'unexpected runtime abort',
+        duration_seconds: 1.25,
+      },
+    },
+  ]);
+  const genericDiag = diagnoseTrace({ repoDir: timeoutRepo, transcriptPath: genericErrTranscript });
+  assert.equal(genericDiag.summary.status, 'attention');
+  assert.equal(genericDiag.host_errors.length, 1);
+  assert.equal(genericDiag.host_errors[0]?.reason_code, 'E10_HOST_ERROR');
+  assert.equal(genericDiag.host_errors[0]?.duration_ms, 1250);
+});
+
 // ============================================================================
 // 5. Plan Preview Static Assets & plan init test/ vs tests/
 // ============================================================================
