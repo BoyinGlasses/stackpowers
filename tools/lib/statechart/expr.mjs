@@ -260,11 +260,3 @@ export function evalAst(node, env = {}) {
 export function evalExpr(source, env = {}) {
   return evalAst(parseExpr(source), env);
 }
-
-export function evalExprSafe(source, env = {}) {
-  try {
-    return { ok: true, value: evalExpr(source, env) };
-  } catch (err) {
-    return { ok: false, error: err.message };
-  }
-}
