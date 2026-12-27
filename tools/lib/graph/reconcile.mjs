@@ -129,8 +129,6 @@ export function reconcileGraph(graph, { repoDir = null, baseDir = null, nodeIds 
               }
             }
 
-            // A missing active branch already has a drift. Detached graphs still
-            // need a freshness check: reading a receipt does not establish HEAD.
             const missingBranch = nodeRepoDir && isNonEmptyString(node.branch) && !branchSha;
             if (node.state === 'MERGED' ? absRepo : !missingBranch) {
               let effectiveHeadSha = branchSha;

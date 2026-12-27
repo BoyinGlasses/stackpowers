@@ -149,7 +149,6 @@ function probePhysicalSideEffectMs(node, repoDir) {
       try {
         consider(fs.statSync(evPath).mtimeMs);
       } catch {
-        // ignore stat race
       }
     }
   }
@@ -168,7 +167,6 @@ function probePhysicalSideEffectMs(node, repoDir) {
       }).trim();
       if (iso) consider(new Date(iso).getTime());
     } catch {
-      // ignore missing branch during stall probe
     }
   }
 
@@ -236,7 +234,6 @@ export function detectWaitVsStall(graph, { ciData = null, stallThresholdMs = 300
 
   const ciPendingAppliesToNode = (node) => {
     if (!ciPending || node.state !== 'VERIFYING') return false;
-    // Active local reviewer claim means this node is running local review, not waiting on remote CI.
     if (node.reviewer_claim || isNonEmptyString(node.reviewer_dispatch_id)) return false;
     if (ciScope.hasExplicitScope) {
       if (isNonEmptyString(node.id) && ciScope.taskIds.has(node.id.trim())) return true;

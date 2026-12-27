@@ -52,8 +52,6 @@ export function isNonEmptyString(val) {
   return typeof val === 'string' && val.trim().length > 0;
 }
 
-// Only branch refs can be integration targets. Resolve with show-ref --verify:
-// rev-parse can select a tag ahead of the same-named branch or expand a revision.
 export function canonicalTrunkRef(trunk) {
   if (!isNonEmptyString(trunk)) return null;
   const name = trunk.trim();
@@ -64,7 +62,6 @@ export function canonicalTrunkRef(trunk) {
 }
 
 export function matchesReadyCandidate(node, headSha, trunkRef) {
-  // Graphs written before the readiness pins still require independent landing proof.
   if (!Object.hasOwn(node, 'ready_into') && !Object.hasOwn(node, 'ready_sha')) return true;
   return Boolean(headSha && trunkRef && node.ready_sha === headSha && canonicalTrunkRef(node.ready_into) === trunkRef);
 }

@@ -163,7 +163,6 @@ export function validateTaskGraph(graph, { repoDir = null, baseDir = null } = {}
     }
   }
 
-  // Dependency reference & self-dependency checks
   for (const node of graph.nodes) {
     if (!node || !isNonEmptyString(node.id) || !Array.isArray(node.depends_on)) continue;
     for (const dep of node.depends_on) {
@@ -219,7 +218,6 @@ export function validateTaskGraph(graph, { repoDir = null, baseDir = null } = {}
     }
   }
 
-  // 3-color DFS cycle detection (0=unvisited, 1=visiting, 2=visited)
   const color = new Map();
   const stack = [];
   for (const node of graph.nodes) {
