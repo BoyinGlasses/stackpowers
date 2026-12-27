@@ -40,6 +40,8 @@ const BOOLEAN_FLAGS = new Set([
   'tree-equivalence',
   'archive',
   'update-feature-map',
+  'no-open',
+  'once',
 ]);
 
 const REPEATABLE_FLAGS = new Set(['allow-paths', 'denied-paths']);
@@ -221,6 +223,7 @@ export const COMMAND_EXAMPLES = {
     'sp plan init --repo . --dry-run --json',
     'sp plan validate --plan .stackpowers/plan.json --contract .stackpowers/contract.json --json',
     'sp plan to-graph --plan .stackpowers/plan.json --out .stackpowers/task-graph.json --json',
+    'sp plan preview --plan .stackpowers/plan.json --no-open --once --json',
   ],
   arena: [
     'sp arena prepare --candidates a,b --repo . --dry-run --json',
@@ -377,6 +380,7 @@ export function usageText() {
     '  plan init [--repo <dir>] [--contract <path>] [--out <path>] [--design <path>] [--dry-run] [--json]',
     '  plan validate [--repo <dir>] [--plan <path>] [--contract <path>] [--json]',
     '  plan to-graph [--repo <dir>] [--plan <path>] [--contract <path>] [--out <path>] [--trunk <branch>] [--dry-run] [--json]',
+    '  plan preview [--repo <dir>] [--file <path> | --plan <path>] [--host <addr>] [--port <n>] [--no-open] [--once] [--dry-run] [--json]',
     '  arena prepare --candidates <a,b[,c]> [--id <id>] [--repo <dir>] [--dry-run] [--json]',
     '  arena evaluate --arena <id|path> [--contract <path>] [--driver <cmd>] [--perf-cmd <cmd>] [--trials <n>] [--out <path>] [--repo <dir>] [--dry-run] [--json]',
     '  arena cleanup --arena <id|path> [--repo <dir>] [--dry-run] [--json]',
