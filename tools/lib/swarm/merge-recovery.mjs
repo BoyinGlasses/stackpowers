@@ -74,8 +74,6 @@ export function retainWorkerEvidence(
   }
   if (inspectOnly || source === dest) return receipt;
 
-  // Publish referenced files first via atomic temp-file + exclusive link so an
-  // interrupted transfer never leaves partial destination files or loses source proof.
   for (const ref of orderedRefs) {
     const from = sourceFile(ref);
     const to = path.resolve(dest, ref);
@@ -228,8 +226,6 @@ export function mergeSwarm({
     : isNonEmptyString(graph.integration_branch)
       ? graph.integration_branch.trim()
       : 'main';
-  // Git checks out a fully qualified ref detached. Validate the exact local
-  // target first, then switch using only the branch name.
   const targetRef = canonicalTrunkRef(effectiveTarget);
   const targetHeadRes = targetRef?.startsWith('refs/heads/')
     ? runGit(absRepo, ['show-ref', '--verify', '--hash', targetRef])
@@ -247,7 +243,6 @@ export function mergeSwarm({
   const decisions = (graph.nodes || []).filter((node) => node && (node.state === 'MERGED' || node.state === 'MERGE_READY'));
   const historical = decisions.filter((node) => node.state === 'MERGED');
 
-  // Target-first inspection of MERGED / ACCEPTED / MERGE_READY nodes to detect interrupted merges cleanly.
   const knownGraphMergedShas = new Set();
   for (const h of historical) {
     let hSha = isNonEmptyString(h.merged_sha) ? h.merged_sha.trim() : null;
@@ -260,7 +255,6 @@ export function mergeSwarm({
             hSha = rec.artifact.identity.trim();
           }
         } catch {
-          // ignored; validated by reconcileGraph below
         }
       }
     }
@@ -304,7 +298,6 @@ export function mergeSwarm({
     recoveryByNode.set(node.id, { action: 'merge', head: branchSha });
   }
 
-  // A local opt-out skips CI, never supplies a passing CI check to a stricter slice.
   const graphCi = contractRes.contract.verification?.require_ci;
   const report = parseCiReport(ciData ?? ciPath, absRepo);
   if (!report.ok) return { ok: false, exitCode: 2, status: 'BLOCKED', error: report.error };
@@ -331,7 +324,6 @@ export function mergeSwarm({
     return uncertainRecovery;
   }
 
-  // Check every recorded MERGED / MERGE_READY decision against this target before checkout.
   if (decisions.length) {
     const prior = reconcileGraph(
       { ...graph, integration_branch: targetRef },
@@ -396,8 +388,6 @@ export function mergeSwarm({
       error: 'The graph requires named passing CI checks' };
   }
 
-  // A worker snapshot cannot grant more than the control-plane agreement.
-  // Bind that same agreement to audit and both transitions after checkout.
   const byId = new Map(graph.nodes.map((node) => [node.id, node]));
   const candidates = new Map();
   for (const item of plan) {
@@ -416,8 +406,6 @@ export function mergeSwarm({
           blocked_task: id, error: 'Worker and control-plane contracts disagree' };
       }
     }
-    // A readiness-equivalent proof is not necessarily retainable for this
-    // exact Git head. Check the entire batch without copying any files.
     const head = runGit(absRepo, ['show-ref', '--verify', '--hash', `refs/heads/${node.branch}`]).stdout;
     if (getNodeRequiredCodeInputs(node).length > 0 && head) {
       const depInputCheck = inspectBaseInputs(graph, node, { repoDir: absRepo, candidateSha: head });

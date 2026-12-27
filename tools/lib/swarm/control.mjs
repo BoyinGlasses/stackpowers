@@ -151,7 +151,6 @@ export function cancelSwarmTask({
     ? resolveKillablePid(canceledDispatchId || liveDoc?.dispatch_id || null, latestLive)
     : null;
 
-  // 2. Mark matching live file canceled and write WORKER_CANCELED before signaling the child process.
   if (matchesLiveForCancel) {
     try {
       const nowIso = new Date().toISOString();
@@ -171,7 +170,6 @@ export function cancelSwarmTask({
         )}\n`,
       );
     } catch {
-      // non-fatal
     }
   }
 

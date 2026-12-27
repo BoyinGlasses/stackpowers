@@ -19,7 +19,6 @@ export function resolveGitLockPath(absRepo, runsDir) {
       }
     }
   } catch {
-    // Non-git directory fallback
   }
   return path.join(runsDir, 'git-worktree.lock');
 }
@@ -144,9 +143,6 @@ export function countTaskAttempts(ledgerPath, taskId, role = 'worker-owner', nod
   const { records } = readNdjsonSafe(ledgerPath);
   const ignoredIndices = getIgnoredDispatchResultIndices(records, taskId);
 
-  // Group physical invocations by root dispatch ID so an infra_failed primary +
-  // successful/failed infra_fallback counts as 1 product attempt (not 0 or 2),
-  // while pure transport failures (infra_failed only) count as 0.
   const countedRoots = new Set();
   for (let i = 0; i < records.length; i++) {
     const r = records[i];
@@ -227,7 +223,6 @@ export function markRetryBudgetExhausted({ absGraph, absRepo, graphId, ledgerPat
         return trans.graph;
       });
     } catch {
-      // non-fatal if another caller updated node concurrently
     }
     if (transitioned) {
       appendDecisionLog({

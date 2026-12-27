@@ -108,7 +108,6 @@ export function releaseReviewerClaim(claim) {
       return latest;
     });
   } catch {
-    // ignore release errors if graph already moved on
   }
 }
 

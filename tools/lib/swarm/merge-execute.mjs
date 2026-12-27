@@ -108,7 +108,6 @@ export function executeMergePlan({
       }
     }
 
-    // Run integration.mjs:postMergeAudit to verify trunk ancestry
     const auditRes = postMergeAudit({
       repoDir: absRepo,
       trunk: branchCheck.value,
@@ -131,7 +130,6 @@ export function executeMergePlan({
       };
     }
 
-    // Transition ACCEPTED -> MERGE_READY -> MERGED cleanly per ALLOWED_TRANSITIONS, then revalidate retained proof before cleanup
     if (node.state === 'ACCEPTED') {
       const promoteRes = transitionTask({
         graphPath: absGraph,
@@ -194,7 +192,6 @@ export function executeMergePlan({
     }
 
     if (effectiveCleanupWorktrees && wtPath) {
-      // Revalidate retained repo-local proof before removing the source worktree.
       const preCleanupGraph = JSON.parse(fs.readFileSync(absGraph, 'utf8'));
       const preCleanupNode = preCleanupGraph.nodes?.find((n) => n && n.id === node.id);
       const preCleanupRec = preCleanupNode
@@ -258,7 +255,6 @@ export function executeMergePlan({
     }
   }
 
-  // Crash window 3: clean up leftover worktrees on already-MERGED nodes ONLY when retained proof reconciles cleanly.
   if (effectiveCleanupWorktrees && leftoverMergedWorktrees.length > 0) {
     const snapGraph = JSON.parse(fs.readFileSync(absGraph, 'utf8'));
     for (const histNode of leftoverMergedWorktrees) {
@@ -307,7 +303,6 @@ export function executeMergePlan({
     }
   }
 
-  // A successful batch need not have landed the entire persisted stack.
   const latest = JSON.parse(fs.readFileSync(absGraph, 'utf8'));
   const postDecisions = (latest.nodes || []).filter((n) => n && (n.state === 'MERGED' || n.state === 'MERGE_READY'));
   if (postDecisions.length > 0) {

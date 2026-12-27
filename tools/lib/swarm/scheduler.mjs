@@ -203,7 +203,6 @@ export async function runSwarm({
         break;
       }
 
-      // Recover any provably dead worker/reviewer claims before scheduling the wave.
       const { liveDir } = resolveGraphAndLedgerPaths(absRepo, absGraph);
       let recoveredAny = false;
       const justRecoveredVerifying = new Set();
@@ -358,7 +357,6 @@ export async function runSwarm({
         break;
       }
 
-      // Promise.race: immediately react as soon as ANY slot finishes!
       const finished = await Promise.race([...inFlight.values()]);
       inFlight.delete(finished.taskId);
       results.push(finished);
@@ -392,7 +390,6 @@ export async function runSwarm({
       }
     }
   } finally {
-    // Drain any remaining in-flight slots cleanly (e.g. if Andon hold tripped or an error was thrown mid-wave)
     if (inFlight.size > 0) {
       const settled = await Promise.allSettled([...inFlight.values()]);
       for (const s of settled) {
@@ -456,11 +453,9 @@ export function readLiveWorkers(liveDir) {
           };
         }
       } catch {
-        // ignore partial/corrupt live status file
       }
     }
   } catch {
-    // ignore missing liveDir
   }
   return byTask;
 }
