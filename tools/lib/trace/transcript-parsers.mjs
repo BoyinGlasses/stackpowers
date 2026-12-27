@@ -88,6 +88,13 @@ function parseDurationMs(...candidates) {
   return null;
 }
 
+function parseDurationSecondsMs(...candidates) {
+  for (const v of candidates) {
+    if (typeof v === 'number' && Number.isFinite(v) && v >= 0) return Math.round(v * 1000);
+  }
+  return null;
+}
+
 function durationFromTimestamps(start, end) {
   if (typeof start !== 'string' || typeof end !== 'string') return null;
   const a = Date.parse(start);
@@ -249,13 +256,14 @@ function normalizeCodexItem(raw, ctx) {
 }
 
 function normalizeAgyStepUpdate(raw, ctx) {
-  const step = isObj(raw.step) ? raw.step : raw;
+  const step = isObj(raw.step_update) ? raw.step_update : (isObj(raw.step) ? raw.step : raw);
   const toolInfo = isObj(step.tool_info) ? step.tool_info
     : (isObj(raw.tool_info) ? raw.tool_info : (isObj(step.toolInfo) ? step.toolInfo : (isObj(raw.toolInfo) ? raw.toolInfo : null)));
   const toolName = toolInfo?.name || toolInfo?.tool_name || step.tool_name || raw.tool_name || step.name || null;
-  const status = String(toolInfo?.status || step.status || raw.status || '').trim().toLowerCase();
+  const status = String(toolInfo?.status || step.status || step.state || raw.status || raw.state || '').trim().toLowerCase();
   const cmd = String(
-    toolInfo?.command || toolInfo?.args?.CommandLine || toolInfo?.args?.command ||
+    toolInfo?.command || toolInfo?.parameters?.CommandLine || toolInfo?.parameters?.command ||
+    toolInfo?.args?.CommandLine || toolInfo?.args?.command ||
     toolInfo?.input?.CommandLine || toolInfo?.input?.command || '',
   ).trim();
   const errText = (extractText(toolInfo?.error) || extractText(step.error) || extractText(raw.error)).trim();
@@ -266,18 +274,21 @@ function normalizeAgyStepUpdate(raw, ctx) {
       toolInfo?.latency_ms, step.latency_ms, raw.latency_ms,
       toolInfo?.elapsed_ms, step.elapsed_ms, raw.elapsed_ms,
     ) ??
+    parseDurationSecondsMs(toolInfo?.duration_seconds, step.duration_seconds, raw.duration_seconds) ??
     durationFromTimestamps(toolInfo?.started_at ?? step.started_at ?? step.start_time, toolInfo?.completed_at ?? step.completed_at ?? step.end_time);
   const timestamp = raw.timestamp || step.timestamp || toolInfo?.completed_at || null;
   const isVerify = /\bsp\s+verify\b|verify\/|node\s+--test/i.test(cmd) || /\bsp_verify/i.test(String(toolName || ''));
   const isMcp = /^mcp_|^sp_/i.test(String(toolName || '')) || Boolean(toolInfo?.mcp_server);
   const parsedErr = parseJsonObject(errText) || parseJsonObject(outputText);
   const hookText = errText || outputText;
+  const isStepFail = status === 'error' || status === 'failed';
   const isHookDeny =
     Boolean(parsedErr?.hookSpecificOutput?.permissionDecision === 'deny' ||
       ['deny', 'block', 'continue'].includes(String(parsedErr?.decision || '').toLowerCase())) ||
     status === 'denied' || status === 'blocked' ||
     HOOK_DENIAL_TEXT_RE.test(errText) ||
-    (Boolean(errText) && HOOK_CODE_TEXT_RE.test(errText));
+    (Boolean(errText) && HOOK_CODE_TEXT_RE.test(errText)) ||
+    (isStepFail && (HOOK_DENIAL_TEXT_RE.test(outputText) || HOOK_CODE_TEXT_RE.test(outputText)));
 
   if (isHookDeny) {
     const hookEv = parsedErr?.hookSpecificOutput?.hookEventName ||
@@ -290,7 +301,7 @@ function normalizeAgyStepUpdate(raw, ctx) {
       tool_name: toolName || cmd || null, host: 'agy',
     }, ctx)];
   }
-  if (errText || status === 'error' || status === 'failed') {
+  if (errText || isStepFail) {
     if (!toolInfo && !toolName) {
       return [normalizeEvent({
         timestamp, event_type: 'agy_step_error', decision: 'FAIL',
@@ -302,13 +313,13 @@ function normalizeAgyStepUpdate(raw, ctx) {
       timestamp,
       event_type: isVerify ? 'verify_run' : (isMcp ? 'mcp_tool' : 'agy_tool'),
       decision: 'FAIL',
-      reason: errText || `${toolName || 'tool'} failed`,
+      reason: errText || outputText || `${toolName || 'tool'} failed`,
       duration_ms: durationMs,
       tool_name: cmd || toolName || null,
       host: 'agy',
     }, ctx)];
   }
-  if (status === 'running' || status === 'in_progress' || status === 'pending' || status === 'started') return [];
+  if (status === 'active' || status === 'running' || status === 'in_progress' || status === 'pending' || status === 'started') return [];
   if (durationMs !== null && (toolInfo || toolName || isVerify || isMcp)) {
     return [normalizeEvent({
       timestamp,
