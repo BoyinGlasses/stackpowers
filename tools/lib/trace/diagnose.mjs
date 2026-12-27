@@ -1,3 +1,5 @@
+// Session forensics & self-diagnosis (`sp trace diagnose`).
+// Zero runtime dependencies; deterministic JSON report over trace ledgers, checkpoint, and transcripts.
 import fs from 'node:fs';
 import path from 'node:path';
 import { traceFilePath } from './ledger.mjs';

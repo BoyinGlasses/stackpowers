@@ -1,3 +1,5 @@
+// Multi-host transcript and trace JSONL envelope parsers for `sp trace diagnose`.
+// Supports Stackpowers trace ledger, Antigravity (agy) stream-json, Claude stream-json, and Codex exec --json.
 import fs from 'node:fs';
 
 const HOOK_EVENT_RE = /^(?:hook[_:-]|pretooluse$|stop$|posttooluse$)/i;
