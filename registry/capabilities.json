@@ -2445,6 +2445,16 @@
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
       "activation_cues": ["reviewScope", "Missing Extra Misunderstood", "scope contradiction checks"]
+    },
+    {
+      "id": "runtime-forensics",
+      "kind": "playbook",
+      "path": "playbooks/runtime-forensics.md",
+      "routes": ["performance", "bug-fix", "investigation"],
+      "rigor_min": "engineered",
+      "executor": "adaptive",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend"
     }
   ]
 }
