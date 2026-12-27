@@ -17,6 +17,7 @@ Deliver minimal, authorized code changes via TDD, causal debugging, 2-failure pr
 - **Hard boundaries:** Never weaken/delete failing assertions (`E05`), edit outside `contract.scope.allowed_paths`, or mutate verifiers to mask product bugs (`E04`).
 
 ## Execution Capabilities
+- **Fast-Start Discipline:** Batch target file + test reads on turn 1; skip extra reference reads on small scoped edits so turn budget stays tight.
 - **TDD (`test-driven-development`):** Follow [test-driven-development.md](../../playbooks/test-driven-development.md); pair with real-path `T0` drivers ([create-verifier.md](../../playbooks/create-verifier.md)) for CLI/UI/API/DB persistence (`E06`).
 - **Debugging & `root-cause-analysis` (`systematic-debugging`):** Follow [systematic-debugging.md](../../playbooks/systematic-debugging.md)—reproduce on real path first, trace to `file:line`, isolate test pollution via `sp verify bisect-polluter`,
   inspect runs via `sp trace summary` / `sp trace diagnose`, and apply the smallest repair ([laziness-protocol.md](../../principles/laziness-protocol.md)).
