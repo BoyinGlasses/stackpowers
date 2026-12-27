@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { appendTraceEvent, diagnoseTrace, readTraceEvents } from '../tools/lib/trace-ledger.mjs';
 import { evaluateGate } from '../tools/lib/gate.mjs';
 import { createReceipt } from '../tools/lib/evidence.mjs';
+import { computeExecutionWitness } from '../tools/lib/witness.mjs';
 
 const SP_BIN = path.resolve('bin/sp.mjs');
 const REPO_ROOT = path.resolve('.');
@@ -506,26 +507,30 @@ test('evaluateGate: appends trace events on every early return and never writes 
     authority: { allow_write: true, allow_merge: false, allow_deploy: false, owner: 'alice' },
     budget: 'normal',
   };
-  const makeReceipt = (overrides = {}) => ({
-    ...createReceipt({
-      contractId: baseContract.id,
-      contractRevision: baseContract.revision,
-      artifactKind: 'git-commit',
-      artifactIdentity: headSha,
-      verifierId: 'test-v',
-      verifierRevision: '1',
-      scenario: 'gate trace test',
-      properties: ['gate-trace'],
-      command: 'node --test',
-      exitStatus: 0,
-      expected: 'pass',
-      observed: 'pass',
-      artifacts: ['.stackpowers/verify.log'],
-      verdict: 'PASS',
-      actor: 'verifier-bot',
-    }),
-    ...overrides,
-  });
+  const makeReceipt = (overrides = {}) => {
+    const receipt = {
+      ...createReceipt({
+        contractId: baseContract.id,
+        contractRevision: baseContract.revision,
+        artifactKind: 'git-commit',
+        artifactIdentity: headSha,
+        verifierId: 'test-v',
+        verifierRevision: '1',
+        scenario: 'gate trace test',
+        properties: ['gate-trace'],
+        command: 'node --test',
+        exitStatus: 0,
+        expected: 'pass',
+        observed: 'pass',
+        artifacts: ['.stackpowers/verify.log'],
+        verdict: 'PASS',
+        actor: 'verifier-bot',
+      }),
+      ...overrides,
+    };
+    receipt.execution_witness = computeExecutionWitness(receipt);
+    return receipt;
+  };
 
   // 1. CONTRACT_INVALID
   evaluateGate({ contract: { ...baseContract, goal: '' }, receipt: makeReceipt(), repoDir: repo, baseDir: repo });

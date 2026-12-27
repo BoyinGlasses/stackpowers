@@ -5,25 +5,25 @@ description: Adaptive engineering router and policy entrypoint for software task
 
 # Using Stackpowers
 
-Route work to the smallest route, rigor, and real-product proof—no ceremony on trivial edits.
-- **Skip / `<SUBAGENT-STOP>`:** Scoped subagents follow their brief directly; never expand scope.
-- **T0 CLI:** Use `sp` (`node "$STACKPOWERS_CLI"` externally); run `sp route-preflight` if intent/rigor is unclear.
+Smallest route, rigor, and real proof; no ceremony on trivial edits.
+- **`<SUBAGENT-STOP>`:** Scoped subagents follow their brief only.
+- **T0 CLI:** `sp` (`node "$STACKPOWERS_CLI"` externally); run `sp route-preflight` when unsure.
+
+## 10-Step Adaptive Router
+1. Read request & minimal context.
+2. Identify goal, endpoint, & authority (`E13`, `E15`).
+3. Inspect repo facts & host capabilities.
+4. Pick rigor (`direct` -> `verified` -> `engineered` -> `orchestrated` / `product-engineering`) & route.
+5. Clarify blocking ambiguity or state bounded assumption.
+6. Load only decision-relevant refs.
+7. Execute verifiable slice with real proof (`E06`).
+8. On 2 same-premise fails: `attack-the-premise`.
+9. Gate on fresh `HEAD`/contract/verifier (`E07`); no test weakening (`E05`) or extra refactors (`E29`).
+10. Stop at authorized endpoint; missing metrics = `"unavailable"` (never `0`).
 
 ## 7 Tier-1 Core Commands
-- `sp contract` (`init|revise|close`) — intent, scope, endpoint, authority.
-- `sp verify` (`scaffold|run|fault-probe|check-drift`) — real-product drivers.
-- `sp gate` (`evaluate`) — fresh proof (`INCONCLUSIVE`/`BLOCKED` != `PASS`).
-- `sp scope` (`review`) — diff vs `allowed_paths`.
-- `sp garden` (`audit`) — bloat/slop check.
-- `sp graph` / `sp task` — DAG, ready queue, holds, transitions.
-- `sp trace` (`summary|diagnose`) — run summaries & diagnosis.
-
-## Rigor & Boundaries
-- **Rigor:** `direct` -> `verified` -> `engineered` -> `orchestrated` / `product-engineering`.
-- **Read-only (`E15`):** `explain`/`plan`/`review` = zero writes (no task state).
-- **Authority (`E13`):** Match direct user request; never silently advance `accepted` -> `merge-ready` -> `merged` -> `deployed`.
-- **Proof (`E05`, `E06`, `E07`, `E29`):** Real paths (`E06`), fresh `HEAD`/contract/verifier (`E07`), no weakened tests (`E05`), no reference-driven refactors (`E29`); 2 same-premise fails -> `attack-the-premise`.
-- **Honesty:** Missing telemetry = `"unavailable"` (never `0`); report missing host capabilities honestly.
+- `sp contract` (`init|revise|close`), `sp verify` (`scaffold|run|fault-probe|check-drift`), `sp gate` (`evaluate`), `sp scope` (`review`), `sp garden` (`audit`), `sp graph` / `sp task`, `sp trace` (`summary|diagnose`).
+- **Boundaries:** `explain`/`plan`/`review` = zero writes (`E15`); `INCONCLUSIVE`/`BLOCKED` != `PASS`; never silently advance `accepted` -> `merge-ready` -> `merged` -> `deployed`.
 
 ## References
 [Adaptive Router](references/adaptive-router.md) | [11 Routes](references/routes.md) | [5 Rigor Modes](references/rigor-modes.md)
