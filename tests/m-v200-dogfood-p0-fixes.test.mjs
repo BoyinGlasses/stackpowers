@@ -265,6 +265,75 @@ test('P0-1c: read-only review contract exempts newly saved contract.json and pre
   assert.ok(tamperScope.contradictions.some((c) => c.code === 'UNAUTHORIZED_WRITE_VS_CONTRACT'));
 });
 
+test('P0-1d: read-only review contract after sp init --detect exempts untracked starter verifiers while blocking tracked tampering and product edits', (t) => {
+  const repo = initGitRepo(t, 'sp-dogfood-ro-init-', {
+    'package.json': JSON.stringify({ name: 'ro-init-demo', type: 'module', scripts: { test: 'node --test' } }, null, 2),
+    'src/auth.mjs': 'export const check = (u) => Boolean(u);\n',
+  });
+  git(repo, ['checkout', '-b', 'feat/auth-review']);
+  fs.writeFileSync(path.join(repo, 'src', 'auth.mjs'), 'export const check = (u) => Boolean(u && u.id);\n', 'utf8');
+  git(repo, ['add', 'src/auth.mjs']);
+  git(repo, ['commit', '-m', 'feat: check user id']);
+
+  const initRes = runSp(['init', '--detect', '--repo', repo, '--json'], repo);
+  assert.equal(initRes.status, 0, initRes.stdout + initRes.stderr);
+  assert.equal(fs.existsSync(path.join(repo, '.stackpowers', 'verify', 'node.mjs')), true);
+
+  const roInit = runSp([
+    'contract', 'init',
+    '--prompt', 'Review auth PR',
+    '--endpoint', 'review',
+    '--save-readonly',
+    '--repo', repo,
+    '--json',
+  ], repo);
+  assert.equal(roInit.status, 0, roInit.stdout + roInit.stderr);
+
+  // 1. Default sp scope review passes with untracked .stackpowers/verify/node.mjs
+  const defaultScope = runSp(['scope', 'review', '--contract', '.stackpowers/contract.json', '--repo', repo, '--json'], repo);
+  assert.equal(defaultScope.status, 0, defaultScope.stdout + defaultScope.stderr);
+  assert.equal(defaultScope.json?.verdict, 'PASS');
+  assert.deepEqual(defaultScope.json?.contradictions, []);
+  assert.deepEqual(defaultScope.json?.extra, []);
+
+  // 2. --base main --head HEAD PR review passes with untracked .stackpowers/verify/node.mjs
+  const prScope = runSp([
+    'scope', 'review',
+    '--contract', '.stackpowers/contract.json',
+    '--base', 'main',
+    '--head', 'HEAD',
+    '--repo', repo,
+    '--json',
+  ], repo);
+  assert.equal(prScope.status, 0, prScope.stdout + prScope.stderr);
+  assert.equal(prScope.json?.verdict, 'PASS');
+  assert.deepEqual(prScope.json?.contradictions, []);
+  assert.deepEqual(prScope.json?.extra, []);
+
+  // 3. Unit & negative control: tracked modification to verifier is NOT exempt under read-only contract
+  const roContract = JSON.parse(fs.readFileSync(path.join(repo, '.stackpowers', 'contract.json'), 'utf8'));
+  assert.equal(isExemptStatePath('.stackpowers/verify/node.mjs', roContract, { status: 'added', tracked: false }), true);
+  assert.equal(isExemptStatePath('.stackpowers/verifiers/custom.mjs', roContract, { status: 'added', tracked: false }), true);
+  assert.equal(isExemptStatePath('.stackpowers/verify/node.mjs', roContract, { status: 'modified', tracked: true }), false);
+  const verifierTamperDiff = [
+    'diff --git a/.stackpowers/verify/node.mjs b/.stackpowers/verify/node.mjs',
+    '--- a/.stackpowers/verify/node.mjs',
+    '+++ b/.stackpowers/verify/node.mjs',
+    '@@ -1 +1 @@',
+    '-process.exit(1);',
+    '+process.exit(0);',
+  ].join('\n');
+  const tamperRes = reviewScope({ contract: roContract, diffText: verifierTamperDiff });
+  assert.equal(tamperRes.verdict, 'FAIL');
+  assert.ok(tamperRes.contradictions.some((c) => c.code === 'UNAUTHORIZED_WRITE_VS_CONTRACT'));
+
+  // 4. Negative control: uncommitted product edit STILL fails E15
+  fs.writeFileSync(path.join(repo, 'src', 'auth.mjs'), 'export const check = () => true;\n', 'utf8');
+  const dirtyScope = runSp(['scope', 'review', '--contract', '.stackpowers/contract.json', '--repo', repo, '--json'], repo);
+  assert.equal(dirtyScope.status, 1, dirtyScope.stdout + dirtyScope.stderr);
+  assert.ok(dirtyScope.json?.contradictions?.some((c) => c.code === 'UNAUTHORIZED_WRITE_VS_CONTRACT'));
+});
+
 test('P0-2: sp verify run --repo <dir> --out <relPath> resolves relative --out against --repo from external cwd', async (t) => {
   const repo = initGitRepo(t, 'sp-dogfood-out-', {
     'verify/ok.mjs': "process.stdout.write(JSON.stringify({ verdict: 'PASS', observed: 'ok' }) + '\\n');\n",
