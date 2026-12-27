@@ -253,3 +253,234 @@ test('CLI: sp trace diagnose works in JSON and human modes, preserves sp trace s
     assert.ok(lineCount <= 450, `${rel} has ${lineCount} lines (> 450)`);
   }
 });
+
+test('diagnoseTrace: detects repeated dirty-tree verify_run failures (head_sha: null, reason_code: null) as premise traps', (t) => {
+  const repo = makeTempRepo(t, 'sp-v130-dirty-trap-');
+  const runFile = path.join(repo, '.stackpowers', 'runs', 'default', 'trace.jsonl');
+  writeJsonl(runFile, [
+    { timestamp: '2026-12-27T01:00:01Z', event_type: 'verify_run', decision: 'FAIL', reason_code: null, head_sha: null, contract_id: 'c-dirty', duration_ms: 120 },
+    { timestamp: '2026-12-27T01:00:02Z', event_type: 'verify_run', decision: 'FAIL', reason_code: null, head_sha: null, contract_id: 'c-dirty', duration_ms: 140 },
+    { timestamp: '2026-12-27T01:00:03Z', event_type: 'verify_run', decision: 'FAIL', reason_code: null, head_sha: null, contract_id: null, duration_ms: 90 },
+    { timestamp: '2026-12-27T01:00:04Z', event_type: 'verify_run', decision: 'FAIL', reason_code: null, head_sha: null, contract_id: null, duration_ms: 95 },
+  ]);
+
+  const res = diagnoseTrace({ repoDir: repo });
+  assert.equal(res.ok, true);
+  assert.equal(res.summary.status, 'attention');
+  assert.equal(res.premise_traps.length, 2);
+  assert.ok(res.premise_traps.some((p) => p.source === 'repeated_failure' && p.code === 'E03' && p.detail.includes('dirty:c-dirty')));
+  assert.ok(res.premise_traps.some((p) => p.source === 'repeated_failure' && p.code === 'E03' && p.detail.includes('dirty:tree')));
+});
+
+test('diagnoseTrace: parses real Claude stream-json (hook_response + message.content[] tool_result errors/denials)', (t) => {
+  const repo = makeTempRepo(t, 'sp-v130-claude-stream-');
+  const transcriptPath = path.join(repo, 'claude-stream.jsonl');
+  writeJsonl(transcriptPath, [
+    { type: 'system', subtype: 'init', session_id: 's1' },
+    { type: 'system', subtype: 'hook_started', hook_name: 'PreToolUse:Write' },
+    {
+      type: 'system',
+      subtype: 'hook_response',
+      hook_name: 'PreToolUse:Read',
+      hook_event: 'PreToolUse',
+      stdout: '{}',
+      stderr: '',
+      exit_code: 0,
+      outcome: 'success',
+    },
+    {
+      type: 'system',
+      subtype: 'hook_response',
+      hook_name: 'PreToolUse:Write',
+      hook_event: 'PreToolUse',
+      stdout: JSON.stringify({
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          permissionDecision: 'deny',
+          permissionDecisionReason: 'E09 (OUT_OF_SCOPE_PATH): Write to "docs/outside.md" is outside allowed_paths.',
+        },
+      }),
+      stderr: '',
+      exit_code: 0,
+      outcome: 'success',
+    },
+    {
+      type: 'system',
+      subtype: 'hook_response',
+      hook_name: 'Stop',
+      hook_event: 'Stop',
+      stdout: JSON.stringify({ decision: 'block', reason: 'E07/E31: Missing evidence receipt for active contract.' }),
+      stderr: '',
+      exit_code: 0,
+    },
+    {
+      type: 'system',
+      subtype: 'hook_response',
+      hook_name: 'PreToolUse:Edit',
+      hook_event: 'PreToolUse',
+      stdout: '',
+      stderr: 'E33 (STATE_TAMPER): Direct modification of .stackpowers/receipt.json is forbidden.',
+      exit_code: 2,
+      outcome: 'error',
+    },
+    {
+      type: 'assistant',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'Attempting edit.' }, { type: 'tool_use', id: 'tu_1', name: 'Write', input: {} }] },
+    },
+    {
+      type: 'user',
+      message: {
+        role: 'user',
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: 'tu_1',
+            is_error: true,
+            content: 'PreToolUse:Write hook error: E09 (OUT_OF_SCOPE_PATH): Write to "README.md" denied.',
+          },
+          {
+            type: 'tool_result',
+            tool_use_id: 'tu_2',
+            is_error: true,
+            content: [{ type: 'text', text: 'AssertionError: expected 1 to equal 2' }],
+          },
+          {
+            type: 'tool_result',
+            tool_use_id: 'tu_3',
+            is_error: false,
+            content: 'File read ok',
+          },
+        ],
+      },
+    },
+    {
+      type: 'user',
+      message: {
+        role: 'user',
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: 'tu_2',
+            is_error: true,
+            content: [{ type: 'text', text: 'AssertionError: expected 1 to equal 2' }],
+          },
+        ],
+      },
+    },
+    { type: 'result', subtype: 'success', is_error: false, result: 'Done' },
+  ]);
+
+  const res = diagnoseTrace({ repoDir: repo, transcriptPath });
+  assert.equal(res.ok, true);
+  assert.equal(res.parse_errors, 0);
+  assert.equal(res.summary.status, 'attention');
+  const byCode = Object.fromEntries(res.hook_denial_hotspots.map((h) => [h.code, h]));
+  assert.equal(byCode.E09?.count, 2);
+  assert.equal(byCode.E07?.count, 1);
+  assert.equal(byCode.E33?.count, 1);
+  assert.ok(res.premise_traps.some((p) => p.source === 'repeated_failure' && /tool_result/.test(p.detail)));
+  assert.ok(res.scope_and_weakening_events.length >= 2);
+});
+
+test('diagnoseTrace: parses real Codex exec --json (item.completed commands, exit codes, hook denials, mcp_tool_call)', (t) => {
+  const repo = makeTempRepo(t, 'sp-v130-codex-exec-');
+  const transcriptPath = path.join(repo, 'codex-exec.jsonl');
+  writeJsonl(transcriptPath, [
+    { type: 'thread.started', thread_id: 'thr_1' },
+    { type: 'turn.started' },
+    { type: 'item.started', item: { id: 'i1', type: 'command_execution', command: 'git status', status: 'in_progress' } },
+    { type: 'item.completed', item: { id: 'i0', type: 'agent_message', text: 'Running checks...' } },
+    { type: 'item.completed', item: { id: 'i1', type: 'command_execution', command: 'git status', aggregated_output: 'clean', exit_code: 0, status: 'completed', duration_ms: 40 } },
+    {
+      type: 'item.completed',
+      item: {
+        id: 'i2',
+        type: 'command_execution',
+        command: 'node verify/run.mjs',
+        aggregated_output: 'FAIL: expected 42',
+        exit_code: 1,
+        status: 'failed',
+        duration_ms: 5200,
+      },
+    },
+    {
+      type: 'item.completed',
+      item: {
+        id: 'i3',
+        type: 'command_execution',
+        command: 'node verify/run.mjs',
+        aggregated_output: 'FAIL: expected 42',
+        exit_code: 1,
+        status: 'failed',
+        duration_ms: 5400,
+      },
+    },
+    {
+      type: 'item.completed',
+      item: {
+        id: 'i4',
+        type: 'command_execution',
+        command: 'git push origin main',
+        aggregated_output: JSON.stringify({
+          hookSpecificOutput: {
+            hookEventName: 'PreToolUse',
+            permissionDecision: 'deny',
+            permissionDecisionReason: 'E07/E31: Missing evidence receipt before push.',
+          },
+        }),
+        exit_code: 2,
+        status: 'declined',
+      },
+    },
+    {
+      type: 'item.completed',
+      item: {
+        id: 'i5',
+        type: 'command_execution',
+        command: 'echo x > .env',
+        aggregated_output: 'E33 (SECRET_PATH): Write to sensitive path ".env" is denied.',
+        exit_code: 2,
+        status: 'failed',
+      },
+    },
+    { type: 'item.completed', item: { id: 'i6', type: 'mcp_tool_call', tool: 'sp_gate_evaluate', status: 'completed', duration_ms: 3100 } },
+    { type: 'turn.completed', usage: { input_tokens: 100, output_tokens: 50 } },
+  ]);
+
+  const res = diagnoseTrace({ repoDir: repo, transcriptPath });
+  assert.equal(res.ok, true);
+  assert.equal(res.parse_errors, 0);
+  assert.equal(res.summary.status, 'attention');
+  const byCode = Object.fromEntries(res.hook_denial_hotspots.map((h) => [h.code, h]));
+  assert.equal(byCode.E07?.count, 1);
+  assert.equal(byCode.E33?.count, 1);
+  assert.ok(res.premise_traps.some((p) => p.source === 'repeated_failure' && p.detail.includes('EXIT_1')));
+  assert.equal(res.verifier_bottlenecks.bottleneck_detected, true);
+  assert.equal(res.verifier_bottlenecks.by_type.verify_run.count, 2);
+  assert.equal(res.verifier_bottlenecks.by_type.mcp_tool.count, 1);
+});
+
+test('diagnoseTrace: parseErrors > 0 ALWAYS returns summary.status = "parse_error" (never "clean")', (t) => {
+  const repo = makeTempRepo(t, 'sp-v130-parse-err-');
+  const transcriptPath = path.join(repo, 'corrupt.jsonl');
+  writeJsonl(transcriptPath, [
+    { timestamp: '2026-12-27T02:00:00Z', event_type: 'verify_run', decision: 'PASS', duration_ms: 50 },
+    '{not-json',
+    '[1, 2, 3]',
+  ]);
+
+  const res = diagnoseTrace({ repoDir: repo, transcriptPath });
+  assert.equal(res.ok, true);
+  assert.equal(res.parse_errors, 2);
+  assert.equal(res.summary.parse_errors, 2);
+  assert.equal(res.summary.status, 'parse_error');
+  assert.notEqual(res.summary.status, 'clean');
+
+  // Even a repo with ONLY malformed checkpoint.json and zero events returns parse_error
+  const cpRepo = makeTempRepo(t, 'sp-v130-bad-cp-');
+  fs.mkdirSync(path.join(cpRepo, '.stackpowers'), { recursive: true });
+  fs.writeFileSync(path.join(cpRepo, '.stackpowers', 'checkpoint.json'), '{broken checkpoint', 'utf8');
+  const cpRes = diagnoseTrace({ repoDir: cpRepo });
+  assert.equal(cpRes.parse_errors, 1);
+  assert.equal(cpRes.summary.status, 'parse_error');
+});
