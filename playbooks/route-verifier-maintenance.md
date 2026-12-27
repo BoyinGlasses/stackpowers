@@ -38,4 +38,4 @@ Repair stale drivers, `feature-map.json` mappings, or formal-model traceability 
 - [Verifier Role](../roles/verifier.md), [Reviewer Role](../roles/reviewer.md)
 - [Verification Gap Lens](../lenses/verification-gap.md), [Scope Integrity Lens](../lenses/scope-integrity.md)
 - [Prove It Works](../principles/prove-it-works.md), [Test Behavior](../principles/test-behavior.md), [Cross-Cutting Policies](../principles/policies.md)
-- Canonical skills/tools (M2.3+): `design-verification` (`skills/design-verification/SKILL.md`), `review-work` (`skills/review-work/SKILL.md`), `sp verify run` (`tools/lib/verifier-runner.mjs`)
+- Canonical skills/tools: `design-verification` (`skills/design-verification/SKILL.md`), `review-work` (`skills/review-work/SKILL.md`), `sp verify run` (`tools/lib/verifier-runner.mjs`)
