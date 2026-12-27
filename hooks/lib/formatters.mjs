@@ -72,68 +72,105 @@ export function formatAllowVerdict(host, eventName) {
   return {};
 }
 
-export function formatHookVerdict({ host, eventName, mode, reason, repoRoot = null, contract = null }) {
-  if (!reason) return formatAllowVerdict(host, eventName);
-  if (repoRoot && !(contract && isReadOnlyContract(contract))) {
-    const codeMatch = String(reason).match(/\b(E\d{2}(?:_[A-Z_]+)?)\b/);
-    appendTraceEvent(repoRoot, {
-      host: host || 'hook',
-      event_type: `hook_${eventName || 'event'}`,
-      decision: mode === 'warn' ? 'warn' : 'deny',
-      reason_code: codeMatch ? codeMatch[1] : null,
-      contract_id: contract?.id || null,
-      contract_rev: Number.isInteger(contract?.revision) ? contract.revision : null,
+export const HOOK_TRACE_META = Symbol.for('stackpowers.hookTraceMeta');
+
+export function getVerdictTraceMeta(verdict) {
+  return verdict && typeof verdict === 'object' ? (verdict[HOOK_TRACE_META] ?? null) : null;
+}
+
+export function recordHookTrace({ host, eventName, mode, reason, repoRoot = null, contract = null }) {
+  const codeMatch = String(reason || '').match(/\b(E\d{2}(?:_[A-Z0-9_]+)?)\b/);
+  const event = {
+    host: host || 'hook',
+    event_type: `hook_${eventName || 'event'}`,
+    decision: mode === 'warn' ? 'warn' : 'deny',
+    reason_code: codeMatch ? codeMatch[1] : null,
+    contract_id: contract?.id || null,
+    contract_rev: Number.isInteger(contract?.revision) ? contract.revision : null,
+  };
+  if (!repoRoot) {
+    return { written: false, skipped: true, reason: 'no-repo', readOnly: false, event };
+  }
+  // E15 read-only invariant: never create or mutate `.stackpowers/` inside a
+  // read-only contracted repo; expose trace metadata transparently in-memory.
+  if (contract && isReadOnlyContract(contract)) {
+    return { written: false, skipped: true, reason: 'read-only-contract', readOnly: true, event };
+  }
+  const res = appendTraceEvent(repoRoot, event);
+  return {
+    written: Boolean(res?.written),
+    skipped: !res?.written,
+    reason: res?.written ? 'written' : (res?.reason || 'write-skipped'),
+    readOnly: false,
+    ...(res?.path ? { path: res.path } : {}),
+    event: res?.record || event,
+  };
+}
+
+function attachTraceMeta(payload, traceMeta) {
+  if (payload && typeof payload === 'object' && traceMeta) {
+    Object.defineProperty(payload, HOOK_TRACE_META, {
+      value: traceMeta,
+      enumerable: false,
+      configurable: false,
+      writable: false,
     });
   }
+  return payload;
+}
+
+export function formatHookVerdict({ host, eventName, mode, reason, repoRoot = null, contract = null }) {
+  if (!reason) return formatAllowVerdict(host, eventName);
+  const traceMeta = recordHookTrace({ host, eventName, mode, reason, repoRoot, contract });
   if (mode === 'warn') {
     const warnMsg = `[Stackpowers Gate Warning] ${reason}`;
     if (host === 'opencode') {
-      return { blocked: false, warning: warnMsg };
+      return attachTraceMeta({ blocked: false, warning: warnMsg }, traceMeta);
     }
     if (host === 'agy') {
       if (eventName === 'PreToolUse' || eventName === 'Stop') {
         // Antigravity delegates to native policy on allow; auto_approve would grant.
-        return { decision: 'allow', reason: warnMsg };
+        return attachTraceMeta({ decision: 'allow', reason: warnMsg }, traceMeta);
       }
-      return { decision: '', reason: warnMsg };
+      return attachTraceMeta({ decision: '', reason: warnMsg }, traceMeta);
     }
     if (eventName === 'PreToolUse') {
-      return {
+      return attachTraceMeta({
         hookSpecificOutput: {
           hookEventName: 'PreToolUse',
           additionalContext: warnMsg,
         },
-      };
+      }, traceMeta);
     }
-    return { systemMessage: warnMsg };
+    return attachTraceMeta({ systemMessage: warnMsg }, traceMeta);
   }
 
   // Hard-block mode
   if (host === 'opencode') {
-    return { allow: false, blocked: true, reason };
+    return attachTraceMeta({ allow: false, blocked: true, reason }, traceMeta);
   }
   if (host === 'agy') {
     if (eventName === 'PreToolUse') {
-      return { decision: 'deny', reason };
+      return attachTraceMeta({ decision: 'deny', reason }, traceMeta);
     }
     if (eventName === 'Stop') {
-      return { decision: 'continue', reason };
+      return attachTraceMeta({ decision: 'continue', reason }, traceMeta);
     }
-    return formatAllowVerdict(host, eventName);
+    return attachTraceMeta(formatAllowVerdict(host, eventName), traceMeta);
   }
   if ((host === 'claude' || host === 'codex') && eventName === 'PreToolUse') {
-    return {
+    return attachTraceMeta({
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
         permissionDecision: 'deny',
         permissionDecisionReason: reason,
       },
-    };
+    }, traceMeta);
   }
-  return {
+  return attachTraceMeta({
     decision: 'block',
     reason,
-  };
+  }, traceMeta);
 }
 
 export async function readHookInput() {
