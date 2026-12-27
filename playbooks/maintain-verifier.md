@@ -40,4 +40,4 @@ Repair stale verification harnesses, `feature-map.json` entries, or formal model
 - [Verifier Role](../roles/verifier.md), [Reviewer Role](../roles/reviewer.md)
 - [Prove It Works](../principles/prove-it-works.md), [Test Behavior](../principles/test-behavior.md), [Cross-Cutting Policies](../principles/policies.md)
 - [Feature Map Template](../templates/feature-map.json), [Evidence Receipt Template](../templates/evidence-receipt.json), [Deferred Work Template](../templates/deferred-work.md)
-- Canonical skills/tools (M2.3+): `design-verification` (`skills/design-verification/SKILL.md`), `review-work` (`skills/review-work/SKILL.md`), `sp verify run` (`tools/lib/verifier-runner.mjs`)
+- Canonical skills/tools: `design-verification` (`skills/design-verification/SKILL.md`), `review-work` (`skills/review-work/SKILL.md`), `sp verify run` (`tools/lib/verifier-runner.mjs`)
