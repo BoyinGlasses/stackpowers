@@ -19,12 +19,18 @@ Optimize latency, throughput, or memory (`slow`, `latency`, `memory`, `optimize`
 1. **Guard `E18` (`frame-task`):** Missing workload/metric? Clarify via `frame-task`
    (`skills/frame-task/SKILL.md`, [adaptive-router.md](../skills/using-stackpowers/references/adaptive-router.md)).
    Report missing telemetry as `"unavailable"`, never `0`.
-2. **Baseline (`sp perf vet`):** Measure unchanged baseline ([explain-the-number.md](../principles/explain-the-number.md)).
-   Record `limiter`, `prod_config_parity: true`, `component_share`, `error_count: 0`,
+2. **Profile & baseline ([runtime-forensics.md](runtime-forensics.md), `sp perf vet`):**
+   Profile **target application runtime** CPU, heap, memory leaks, or browser frames via
+   [runtime-forensics.md](runtime-forensics.md) (Node/V8, Python, Go, Browser) to pin the exact
+   `file:line` hotspot and physical `limiter` before editing code. Do **not** use `sp trace diagnose`
+   here (`sp trace diagnose` diagnoses agent/hook/gate session telemetry, not app runtime).
+   Measure unchanged baseline ([explain-the-number.md](../principles/explain-the-number.md)) and
+   record `limiter`, `prod_config_parity: true`, `component_share`, `error_count: 0`,
    `end_to_end_weight`, and `work_counter > 0`.
 3. **Compare or hillclimb:** Use [architecture-spike.md](architecture-spike.md) or
-   [compare-solutions.md](compare-solutions.md); for `hillclimb`, calibrate first,
-   require `min_rounds >= 3`, log `kept` and `reverted` attempts.
+   [compare-solutions.md](compare-solutions.md); for `hillclimb`, ground each hypothesis in a
+   profiled `file:line` limiter from [runtime-forensics.md](runtime-forensics.md), calibrate first,
+   require `min_rounds >= 3`, and log `kept` and `reverted` attempts.
 4. **Minimal fix (`execute-work`):** Smallest optimization via `skills/execute-work/SKILL.md`
    ([laziness-protocol.md](../principles/laziness-protocol.md)), keeping auth guards (`E20`).
 5. **Interleaved A/B (`sp perf vet`):** Run `>= 5` `A-B-A-B` rounds on `HEAD` (`E07`),
@@ -35,5 +41,5 @@ Optimize latency, throughput, or memory (`slow`, `latency`, `memory`, `optimize`
 - Exit with reproducible before/after `T0` proof, zero regressions, and fresh receipt (`E07`, `E18`).
 
 ## References
-- [routes.md](../skills/using-stackpowers/references/routes.md), [policies.md](../principles/policies.md),
-  [verification-gap.md](../lenses/verification-gap.md)
+- [runtime-forensics.md](runtime-forensics.md), [routes.md](../skills/using-stackpowers/references/routes.md),
+  [policies.md](../principles/policies.md), [verification-gap.md](../lenses/verification-gap.md)
