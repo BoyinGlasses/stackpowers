@@ -54,7 +54,6 @@ function inspectHookFile(rootDir, relPath, parseJson = false) {
   }
 }
 
-// Linked worktrees inherit the main checkout's contract (same rule as hooks).
 export function contractRootFor(repoDir) {
   try {
     return findContractRepoRoot(repoDir) || repoDir;
@@ -72,13 +71,11 @@ export function loadJsonStrict(filePath, label) {
   try {
     return { ok: true, data: JSON.parse(fs.readFileSync(filePath, 'utf8')) };
   } catch {
-    // Do not echo raw JSON.parse error snippets, which may contain file secrets.
     return { ok: false, error: `Invalid JSON in ${label}: ${filePath}` };
   }
 }
 
 // E15: an active read-only contract forbids every write-producing tool. Fail closed
-// when the active contract cannot be located, parsed, or declares no endpoint/authority.
 export function denyReadOnlyContract(contract, tool, contractPath = null) {
   const deny = (error, extra = {}) => ({ payload: { ok: false, verdict: 'BLOCKED', code: 'E15', tool, error, ...extra }, isError: true });
   if (!isPlainObject(contract)) {
@@ -169,7 +166,6 @@ function resolveGitExcludePath(absRepo) {
         }
       }
     } catch {
-      // fall back to gitDir
     }
   }
   return path.join(commonDir, 'info', 'exclude');
@@ -197,7 +193,6 @@ export function runInitRepo({ repoDir = process.cwd(), dryRun = false, cliPath =
   const excludeRaw = excludeExisted ? fs.readFileSync(excludePath, 'utf8') : '';
   const hasIgnore = hasRunsIgnoreLine(gitignoreRaw) || hasRunsIgnoreLine(excludeRaw);
 
-  // In git repos, prefer .git/info/exclude so `sp init` never dirties tracked .gitignore.
   const targetIgnorePath = excludePath || gitignorePath;
   const targetIgnoreExisted = excludePath ? excludeExisted : gitignoreExisted;
   const targetIgnoreRaw = excludePath ? excludeRaw : gitignoreRaw;
