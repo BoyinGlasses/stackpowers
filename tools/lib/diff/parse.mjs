@@ -256,9 +256,10 @@ const EXEMPT_CONTRACT_PATH_RE = /^\.stackpowers\/contract\.json$/i;
 export function isExemptStatePath(filePath, contract, options = null) {
   const norm = normalizePosix(filePath);
   if (isReadOnlyContract(contract)) {
-    // Allow newly saved (untracked/added) .stackpowers/contract.json from --save-readonly,
-    // while still failing tracked modifications/deletions/renames (contract tampering).
-    if (EXEMPT_CONTRACT_PATH_RE.test(norm)) {
+    // Allow newly saved (untracked/added) .stackpowers/contract.json from --save-readonly
+    // and untracked/added starter verifiers (.stackpowers/verify/* or verifiers/*),
+    // while still failing tracked modifications/deletions/renames (contract/verifier tampering).
+    if (EXEMPT_CONTRACT_PATH_RE.test(norm) || EXEMPT_VERIFIER_RE.test(norm)) {
       if (options && (options.tracked === true || (options.status && options.status !== 'added'))) {
         return false;
       }
