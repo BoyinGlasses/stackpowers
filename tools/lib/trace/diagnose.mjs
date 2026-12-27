@@ -84,7 +84,7 @@ function analyzePremiseTraps(events, checkpoint) {
   }
   const failGroups = new Map();
   for (const ev of events) {
-    if (ev.is_hook || !FAIL_DECISIONS.has(ev.decision_lower)) continue;
+    if (ev.is_hook || ev.is_host_error || !FAIL_DECISIONS.has(ev.decision_lower)) continue;
     if (PREMISE_RE.test(`${ev.reason_code || ''} ${ev.detail || ''}`)) continue;
     const sigReason = ev.reason_code || ev.detail || '';
     const sigTarget = ev.head_sha || (ev.event_type === 'verify_run' ? `dirty:${ev.contract_id || 'tree'}` : (ev.tool_name || ''));
