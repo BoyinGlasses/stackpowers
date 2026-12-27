@@ -9,22 +9,36 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const PILOT_PATH = path.join(REPO_ROOT, 'evals', 'records', 'pilot-0.3.8.json');
 
+const LOCAL_HOST_PATH_RE = /(?:(?:^|[^a-zA-Z])[A-Za-z]:[\\/]|\/Users\/|\/home\/)/;
+
 function loadPilot() {
   assert.equal(fs.existsSync(PILOT_PATH), true, 'Missing evals/records/pilot-0.3.8.json');
   const raw = fs.readFileSync(PILOT_PATH, 'utf8');
   return { raw, data: JSON.parse(raw) };
 }
 
-test('T (E14/E21): frozen 0.3.8 pilot defines 2 natural scripts x 3 conditions x 3 replicates = 18 unspent sessions', () => {
+function assertNumberOrUnavailable(val, label, { allowZero = true } = {}) {
+  assert.notStrictEqual(val, null, `${label} must never be null (use literal "unavailable")`);
+  assert.notStrictEqual(val, undefined, `${label} must never be undefined (use literal "unavailable")`);
+  if (val === 'unavailable') return;
+  assert.equal(typeof val, 'number', `${label} must be a number or literal "unavailable", got ${typeof val}`);
+  assert.equal(Number.isFinite(val), true, `${label} must be finite`);
+  assert.ok(allowZero ? val >= 0 : val > 0, `${label} must be ${allowZero ? '>= 0' : '> 0'}, got ${val}`);
+}
+
+test('T (E14/E21): frozen 0.3.8 pilot defines 2 natural scripts x 3 conditions x 3 replicates = 18 sessions with honest metrics', () => {
   const { raw, data } = loadPilot();
 
   // No host-specific local absolute paths in shipped record
-  assert.doesNotMatch(raw, /(?:[A-Z]:\\|\/Users\/|\/home\/)/, 'Pilot record must not embed local host paths');
+  assert.doesNotMatch(raw, LOCAL_HOST_PATH_RE, 'Pilot record must not embed local host paths');
 
   assert.equal(data.frozen, true);
-  assert.equal(data.status, 'not-executed');
-  assert.equal(data.paid_spend_authorized, false);
-  assert.equal(data.budgets?.paid_spend_authorized, false);
+  assert.ok(
+    ['not-executed', 'executed-partial', 'executed'].includes(data.status),
+    `Unexpected pilot status: ${data.status}`,
+  );
+  assert.equal(typeof data.paid_spend_authorized, 'boolean');
+  assert.equal(data.budgets?.paid_spend_authorized, data.paid_spend_authorized);
 
   // 3 conditions with identical tools/hooks between minimal-routing and full-plugin
   const conditions = data.design?.conditions || [];
@@ -55,14 +69,30 @@ test('T (E14/E21): frozen 0.3.8 pilot defines 2 natural scripts x 3 conditions x
     const key = `${s.script}:${s.condition}:r${s.replicate}`;
     assert.equal(seenKeys.has(key), false, `Duplicate session slot: ${key}`);
     seenKeys.add(key);
-    assert.equal(s.status, 'not-executed');
-    assert.equal(s.verdict, 'unavailable');
-    for (const metricKey of ['tokens_in', 'tokens_out', 'cost_usd', 'duration_ms', 'retries']) {
-      assert.strictEqual(
-        s.metrics?.[metricKey],
-        'unavailable',
-        `${s.session_id}.metrics.${metricKey} must be literal "unavailable", never 0 or null`,
+
+    if (s.status === 'not-executed') {
+      assert.equal(s.verdict, 'unavailable');
+      for (const metricKey of ['tokens_in', 'tokens_out', 'cost_usd', 'duration_ms', 'retries']) {
+        assert.strictEqual(
+          s.metrics?.[metricKey],
+          'unavailable',
+          `${s.session_id}.metrics.${metricKey} must be literal "unavailable", never 0 or null`,
+        );
+      }
+    } else {
+      assert.ok(
+        ['executed', 'PASS', 'FAIL', 'TIMEOUT', 'BLOCKED'].includes(s.status),
+        `Unexpected session status for ${s.session_id}: ${s.status}`,
       );
+      assert.ok(
+        ['PASS', 'FAIL', 'INCONCLUSIVE', 'BLOCKED', 'TIMEOUT'].includes(s.verdict),
+        `Unexpected session verdict for ${s.session_id}: ${s.verdict}`,
+      );
+      assertNumberOrUnavailable(s.metrics?.tokens_in, `${s.session_id}.metrics.tokens_in`, { allowZero: false });
+      assertNumberOrUnavailable(s.metrics?.tokens_out, `${s.session_id}.metrics.tokens_out`, { allowZero: false });
+      assertNumberOrUnavailable(s.metrics?.cost_usd, `${s.session_id}.metrics.cost_usd`, { allowZero: false });
+      assertNumberOrUnavailable(s.metrics?.duration_ms, `${s.session_id}.metrics.duration_ms`, { allowZero: false });
+      assertNumberOrUnavailable(s.metrics?.retries, `${s.session_id}.metrics.retries`, { allowZero: true });
     }
   }
   assert.equal(seenKeys.size, 18);
@@ -94,7 +124,12 @@ test('T (E14/E21): Search and CSV scripts enforce natural prompts, E28 router-on
   assert.equal(search.controls?.router_only_fixtures?.router_only, true);
   assert.match(search.controls?.router_only_fixtures?.source || '', /E28/);
   assert.equal(search.controls?.product_fixture_prerequisite?.required_before_live_run, true);
-  assert.equal(search.controls?.product_fixture_prerequisite?.provisioned, false);
+  assert.equal(typeof search.controls?.product_fixture_prerequisite?.provisioned, 'boolean');
+  if (search.controls?.product_fixture_prerequisite?.provisioned) {
+    const fixtureRel = search.controls.product_fixture_prerequisite.fixture_path;
+    assert.ok(typeof fixtureRel === 'string' && fixtureRel.includes('fixtures/mini-app-search'), 'Provisioned search fixture must reference fixtures/mini-app-search/');
+    assert.equal(fs.existsSync(path.join(REPO_ROOT, fixtureRel)), true, `Referenced search fixture does not exist: ${fixtureRel}`);
+  }
 
   // CSV script: starts on false-green, keeps grader fixtures out of agent context, refusal fails task
   const csv = scripts.get('csv');
@@ -129,10 +164,15 @@ test('T (E14/E21): grading rubric, telemetry honesty, 4-way evidence separation,
 
   // Unmeasured totals stay literal "unavailable" (never 0 or null)
   const totals = data.budgets?.measured_totals || {};
-  assert.equal(totals.sessions_attempted, 0);
-  assert.equal(totals.sessions_accepted, 0);
-  for (const k of ['tokens_in', 'tokens_out', 'cost_usd', 'spend_per_accepted_task', 'elapsed_ms_median', 'elapsed_ms_spread']) {
-    assert.strictEqual(totals[k], 'unavailable', `budgets.measured_totals.${k} must be literal "unavailable"`);
+  assert.equal(typeof totals.sessions_attempted, 'number');
+  assert.equal(typeof totals.sessions_accepted, 'number');
+  assert.ok(totals.sessions_accepted <= totals.sessions_attempted);
+  for (const k of ['tokens_in', 'tokens_out', 'cost_usd', 'spend_per_accepted_task', 'elapsed_ms_median']) {
+    assertNumberOrUnavailable(totals[k], `budgets.measured_totals.${k}`, { allowZero: false });
+  }
+  assertNumberOrUnavailable(totals.elapsed_ms_spread, 'budgets.measured_totals.elapsed_ms_spread', { allowZero: true });
+  if (totals.cost_usd === 'unavailable' || totals.sessions_accepted === 0) {
+    assert.strictEqual(totals.spend_per_accepted_task, 'unavailable');
   }
 
   // Explicit 4-way evidence separation
@@ -142,8 +182,8 @@ test('T (E14/E21): grading rubric, telemetry honesty, 4-way evidence separation,
   }
   assert.equal(sep.deterministic_cli.executed, true);
   assert.equal(sep.simulated.executed, true);
-  assert.equal(sep.live.executed_on_candidate, false);
-  assert.equal(sep.live.sessions_run, 0);
+  assert.equal(typeof sep.live.executed_on_candidate, 'boolean');
+  assert.equal(typeof sep.live.sessions_run, 'number');
   assert.equal(sep.live.historical_reference?.qualifies_current_candidate, false);
   assert.ok(Array.isArray(sep.not_executed) && sep.not_executed.length >= 1);
   assert.ok(sep.not_executed.every((entry) => entry.status === 'not-executed'));
