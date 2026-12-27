@@ -187,7 +187,6 @@ export function prepareVerifierExecution({
   if (commandForm?.kind === 'node-script') {
     const commandScript = resolvePathAgainst(baseResolveDir, commandForm.script);
     if (commandScript && (!runtime || runtime === 'node') && fs.existsSync(commandScript) && fs.statSync(commandScript).isFile()) {
-      // Run the script as a driver so the receipt binds its file digest, not a spec digest.
       verifySpec = null;
       driverPath = commandForm.script;
       runtime = 'node';
@@ -211,7 +210,6 @@ export function prepareVerifierExecution({
   }
   const hasVerifySpec = Boolean(verifySpec && typeof verifySpec === 'object' && typeof verifySpec.command === 'string' && verifySpec.command.trim());
   const features = Array.isArray(featureMap?.features) ? featureMap.features : [];
-  // A declared surface names the claims its single driver must demonstrate.
   const featureIds = (surface ? surface.properties : features.map((f) => f?.id))
     .filter((id) => typeof id === 'string' && id.trim());
   const specs = features.map(featureDriver);
@@ -219,7 +217,6 @@ export function prepareVerifierExecution({
   const explicit = resolvePathAgainst(baseResolveDir, driverPath);
   let mapRoot = baseResolveDir;
   if (featureMap !== null || featureMapPath) {
-    // Without --repo, resolve a portable map from its own project, never by suffix.
     if (!resolvedRepo && featureMapPath) {
       const dir = path.dirname(path.resolve(featureMapPath));
       mapRoot = path.basename(dir) === '.stackpowers' ? path.dirname(dir) : dir;

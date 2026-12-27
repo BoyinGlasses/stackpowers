@@ -53,7 +53,6 @@ export function persistBlockedReceipt({
   if (!checkReadOnlyActiveContract([resolvedRepo, logDir], 'sp verify run').ok) return null;
   if (!validateVerifierOutPath(outPath, { repoDir: resolvedRepo, contractPath }).ok) return null;
 
-  // Probe git state before writing verify.log so the log itself does not dirty status.
   const gitState = resolvedRepo ? probeGitState(resolvedRepo) : null;
   const dirtyRepoFiles = gitState?.isGitRepo
     ? gitState.dirtyFiles.filter((line) => !isIgnorableUntrackedStateLine(line, resolvedRepo))
@@ -151,7 +150,6 @@ export function parseJsonFromStdout(stdout) {
         try {
           return JSON.parse(lines[i]);
         } catch {
-          // continue searching earlier lines
         }
       }
     }
@@ -219,7 +217,6 @@ export function evaluateNegativeControlResult(ctx, driverOutcome, negRun) {
   let negDetails = '';
   if (ctx.absNeg) {
     const neg = interpretChildResult(negRun);
-    // Preserve legacy Node value comparisons, not generic assert.ok setup checks.
     const comparison = ctx.posInv.runtime === 'node' && !neg.parsedJson &&
       /^AssertionError \[ERR_ASSERTION\]/m.test(negRun.stderr) &&
       /^\s+operator: '(strictEqual|deepStrictEqual|notStrictEqual|notDeepStrictEqual|match|doesNotMatch)'/m.exec(negRun.stderr);
@@ -229,7 +226,6 @@ export function evaluateNegativeControlResult(ctx, driverOutcome, negRun) {
     const observed = neg.parsedJson?.receipt?.observed ?? neg.parsedJson?.observed;
     if (typeof observed === 'string') negDetails += '\nnegative_observed=' + sanitizeSecrets(observed);
     if (!negativeControlCaught && overallVerdict === 'PASS') {
-      // A clean pass on broken input disproves the verifier. A broken run does not.
       overallVerdict = neg.verdict === 'BLOCKED' ? 'BLOCKED' : 'INCONCLUSIVE';
       if (neg.verdict === 'PASS') overallVerdict = 'FAIL';
       overallExitCode = overallVerdict === 'FAIL' ? 1 : 2;
@@ -242,7 +238,6 @@ export function writeLogAndPrepareArtifacts(ctx, driverProc, driverOutcome, negS
   let { overallVerdict, overallExitCode } = negState;
 
   // A single-purpose driver may omit properties on a conclusive run. A
-  // shared driver must name the mapped features it actually checked.
   const reported = driverOutcome.parsedJson?.properties;
   const claims = Array.isArray(reported) && reported.every((id) => typeof id === 'string' && id.trim())
     ? reported : [];
@@ -256,7 +251,6 @@ export function writeLogAndPrepareArtifacts(ctx, driverProc, driverOutcome, negS
     overallExitCode = 2;
   }
 
-  // Probe git cleanliness after driver run and before writing verify.log
   const gitState = ctx.resolvedRepo ? probeGitState(ctx.resolvedRepo) : null;
   const dirtyRepoFiles = gitState?.isGitRepo
     ? gitState.dirtyFiles.filter((line) => !isIgnorableUntrackedStateLine(line, ctx.resolvedRepo))
@@ -272,13 +266,11 @@ export function writeLogAndPrepareArtifacts(ctx, driverProc, driverOutcome, negS
     logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-verify-'));
   }
   fs.mkdirSync(logDir, { recursive: true });
-  // Raw output goes to a content-addressed blob; the log and receipt keep bounded tails.
   const stdoutText = sanitizeSecrets(String(driverProc.stdout || '').trim());
   const stderrText = sanitizeSecrets(String(driverProc.stderr || '').trim());
   const rawOutput = `--- stdout ---\n${String(driverProc.stdout || '')}\n--- stderr ---\n${String(driverProc.stderr || '')}\n`;
   const blob = ctx.resolvedRepo ? storeBlob(ctx.resolvedRepo, rawOutput) : null;
   const excerpt = blob ? blob.excerpt : tailExcerpt(sanitizeSecrets(rawOutput));
-  // Surface receipts share one directory, so each keeps its own log.
   const logPath = path.join(logDir, ctx.surfaceId ? `${ctx.surfaceId}.verify.log` : 'verify.log');
   const logLines = [
     `driver=${ctx.absDriver || ctx.effectiveDriverArg}`,
@@ -348,15 +340,9 @@ export function finalizeVerifierExecution(ctx, driverOutcome, state, cleanupExit
   const artifactKind = headSha && !state.isDirtyGitRepo ? 'git-commit' : 'working-tree';
   const artifactIdentity = headSha ? (state.isDirtyGitRepo ? `working-tree@${headSha}` : headSha) : 'working-tree';
 
-  // The receipt requires a nonempty property, even for a blocked run.
   const observedProperties = ctx.featureIds.length ? state.covered : state.claims;
   const properties = observedProperties.length ? observedProperties : ['driver-exit-status'];
 
-  // Freshness compares command strings. Keep plain tokens unchanged but
-  // distinguish one argument containing spaces from multiple arguments.
-  // The negative control is a runner phase, not a driver argument: keep it out
-  // of the command so the receipt still matches the declared driver. Scenario
-  // and observed record that the control ran and was caught.
   const tokens = ctx.hasVerifySpec
     ? [ctx.effectiveDriverArg, ...ctx.baseExtraArgs]
     : [ctx.posInv.runtime, ...ctx.preArgs, ctx.effectiveDriverArg, ...ctx.baseExtraArgs];

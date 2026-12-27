@@ -19,7 +19,6 @@ function normalizeFileKey(absPath) {
   try {
     canonical = fs.realpathSync.native(canonical);
   } catch {
-    // Keep resolved path when file does not exist yet
   }
   return process.platform === 'win32' ? canonical.toLowerCase() : canonical;
 }
@@ -138,7 +137,6 @@ export function resolveBisectCommand(cmdTemplate = DEFAULT_BISECT_CMD, { baseDir
   const resolvedArgs = [...inv.args];
   let insertAt = Math.min(extraPrefixCount + rawArgInsert, resolvedArgs.length);
 
-  // Enforce sequential order for `node --test` unless caller already pinned concurrency.
   if (parsed.bin === 'node' && resolvedArgs.includes('--test') && !hasNodeConcurrencyFlag(resolvedArgs)) {
     const testFlagIdx = resolvedArgs.indexOf('--test');
     resolvedArgs.splice(testFlagIdx + 1, 0, '--test-concurrency=1');
@@ -301,7 +299,6 @@ export function bisectPolluter({
       SP_BISECT_RUN_ID: String(runIndex),
       SP_BISECT_PHASE: phase,
     };
-    // Prevent nested `node --test` invocations from inheriting a parent runner context and silently exiting 0.
     delete childEnv.NODE_TEST_CONTEXT;
     const start = Date.now();
     const proc = spawnSync(inv.command, argv, {
@@ -342,7 +339,6 @@ export function bisectPolluter({
     runs,
   });
 
-  // 1. Verify target passes in isolation
   const baseline = executeBatch('baseline', [targetRunnerPath]);
   if (baseline.spawnFailed) {
     return makeErrorResult(`Failed to spawn test runner: ${baseline.spawnError}`, {
@@ -362,7 +358,6 @@ export function bisectPolluter({
     };
   }
 
-  // 2. Verify full candidate set reproduces the failure
   const fullRun = executeBatch('full', [...candidateList, targetRunnerPath]);
   if (fullRun.spawnFailed) {
     return makeErrorResult(`Failed to spawn test runner: ${fullRun.spawnError}`, {
@@ -382,7 +377,6 @@ export function bisectPolluter({
     };
   }
 
-  // 3. Binary search to isolate the polluting candidate in O(log N) runs
   let pool = [...candidateList];
   let lastFailedPool = candidateList;
 
@@ -408,7 +402,6 @@ export function bisectPolluter({
   const suspect = pool[0];
   const alreadyConfirmed = lastFailedPool.length === 1 && lastFailedPool[0] === suspect;
 
-  // 4. Confirm the isolated suspect reproduces the failure alone with target
   if (!alreadyConfirmed) {
     const confirm = executeBatch('confirm', [suspect, targetRunnerPath]);
     if (confirm.spawnFailed) {

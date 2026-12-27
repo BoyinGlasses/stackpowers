@@ -47,7 +47,6 @@ export function canonicalizeTargetPath(targetPath) {
       try {
         return path.join(fs.realpathSync.native(cursor), ...suffix.reverse());
       } catch {
-        // walk up to nearest existing ancestor
       }
     }
   }
@@ -216,7 +215,6 @@ export function guardCliWritePath(
   const lexicalAbs = path.resolve(outPath);
   const canonicalAbs = canonicalizeTargetPath(lexicalAbs);
 
-  // 1. Fail closed if any enclosing repo has an active Read-Only or tampered contract.
   const roCheck = checkReadOnlyActiveContract([repoDir, path.dirname(canonicalAbs), path.dirname(lexicalAbs)], toolName);
   if (!roCheck.ok) return roCheck;
 
@@ -235,7 +233,6 @@ export function guardCliWritePath(
     Boolean(repoContractRoot && hasActiveContractAt(repoContractRoot)) ||
     Boolean(targetContractRoot && hasActiveContractAt(targetContractRoot));
 
-  // 2. Block protected .stackpowers/contract.json (unless new contract init) and sensitive paths.
   for (const candidate of [lexicalAbs, canonicalAbs]) {
     if (isProtectedStateDir(candidate)) {
       return {
@@ -293,7 +290,6 @@ export function guardCliWritePath(
     }
   }
 
-  // 3. Enforce .stackpowers/ confinement when required (verify/checkpoint).
   if (confineToStackpowers) {
     const vRes = validateVerifierOutPath(outPath, { repoDir, contractPath });
     if (!vRes.ok) {
@@ -307,7 +303,6 @@ export function guardCliWritePath(
     }
   }
 
-  // 4. Enforce active writable contract scope.allowed_paths / scope.denied_paths for in-repo targets outside .stackpowers/.
   const checkedRoots = new Set();
   for (const root of [repoContractRoot, targetContractRoot]) {
     if (!root) continue;

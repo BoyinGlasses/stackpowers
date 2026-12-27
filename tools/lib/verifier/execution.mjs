@@ -114,13 +114,11 @@ export function spawnAsync(command, args, { cwd, env, timeout = 30000 } = {}) {
         try {
           child.kill('SIGTERM');
         } catch {
-          // ignore
         }
         killTimer = setTimeout(() => {
           try {
             child.kill('SIGKILL');
           } catch {
-            // ignore
           }
         }, 250);
         killTimer.unref?.();
@@ -160,7 +158,6 @@ export function runVerifier(options = {}) {
   if (prep.earlyReturn) return prep.earlyReturn;
   const { ctx } = prep;
 
-  // Phase 1: Doctor preflight (environment/port/DB/service check -> BLOCKED exit 2 on failure)
   if (ctx.absDoctor) {
     const docInv = resolveRuntimeInvocation(ctx.absDoctor);
     if (!docInv.ok) return buildDoctorBlockResponse(ctx, docInv.error);
@@ -175,7 +172,6 @@ export function runVerifier(options = {}) {
     if (docFail) return buildDoctorBlockResponse(ctx, docFail.error, docFail);
   }
 
-  // Phase 2: Execute positive driver deterministically (shell: false)
   const driverStartMs = performance.now();
   const driverProc = spawnSync(ctx.posInv.command, ctx.posInv.args, {
     cwd: ctx.execCwd,
@@ -187,7 +183,6 @@ export function runVerifier(options = {}) {
   const driverDurationMs = Math.max(1, Math.round(performance.now() - driverStartMs));
   const driverOutcome = { ...interpretChildResult(driverProc), durationMs: driverDurationMs };
 
-  // Phase 3: Negative control calibration (Mode A — driver must catch negative control itself)
   let negRun = null;
   if (ctx.absNeg) {
     const controlArg = ctx.posInv.runtime === 'node' && /\.[cm]?js$/i.test(ctx.absNeg)
@@ -205,7 +200,6 @@ export function runVerifier(options = {}) {
   const negState = evaluateNegativeControlResult(ctx, driverOutcome, negRun);
   const logState = writeLogAndPrepareArtifacts(ctx, driverProc, driverOutcome, negState);
 
-  // Phase 4: Optional Cleanup hook
   let cleanupExitStatus = null;
   if (ctx.absCleanup) {
     const cleanInv = resolveRuntimeInvocation(ctx.absCleanup);
@@ -229,7 +223,6 @@ export async function runVerifierAsync(options = {}) {
   if (prep.earlyReturn) return prep.earlyReturn;
   const { ctx } = prep;
 
-  // Phase 1: Doctor preflight (non-blocking)
   if (ctx.absDoctor) {
     const docInv = resolveRuntimeInvocation(ctx.absDoctor);
     if (!docInv.ok) return buildDoctorBlockResponse(ctx, docInv.error);
@@ -242,7 +235,6 @@ export async function runVerifierAsync(options = {}) {
     if (docFail) return buildDoctorBlockResponse(ctx, docFail.error, docFail);
   }
 
-  // Phase 2: Execute positive driver deterministically without blocking the event loop
   const driverStartMs = performance.now();
   const driverProc = await spawnAsync(ctx.posInv.command, ctx.posInv.args, {
     cwd: ctx.execCwd,
@@ -252,7 +244,6 @@ export async function runVerifierAsync(options = {}) {
   const driverDurationMs = Math.max(1, Math.round(performance.now() - driverStartMs));
   const driverOutcome = { ...interpretChildResult(driverProc), durationMs: driverDurationMs };
 
-  // Phase 3: Negative control calibration (non-blocking)
   let negRun = null;
   if (ctx.absNeg) {
     const controlArg = ctx.posInv.runtime === 'node' && /\.[cm]?js$/i.test(ctx.absNeg)
@@ -268,7 +259,6 @@ export async function runVerifierAsync(options = {}) {
   const negState = evaluateNegativeControlResult(ctx, driverOutcome, negRun);
   const logState = writeLogAndPrepareArtifacts(ctx, driverProc, driverOutcome, negState);
 
-  // Phase 4: Optional Cleanup hook (non-blocking)
   let cleanupExitStatus = null;
   if (ctx.absCleanup) {
     const cleanInv = resolveRuntimeInvocation(ctx.absCleanup);
