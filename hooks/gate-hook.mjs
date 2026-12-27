@@ -3,7 +3,6 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isReadOnlyContract, isMergeAuthorized } from '../tools/lib/authority.mjs';
 import { findContractRepoRoot, loadTaskGraphSafe, findLatestReceiptPath } from '../tools/lib/contract-root.mjs';
-import { matchesDeclaredBlockedDriver, verifyExecutionWitness } from '../tools/lib/witness.mjs';
 import {
   canonicalizePath, normPathKey, resolveTargetWorktreeRoot, resolveSpCliCommand,
   extractHookCwd, resolveReceiptBaseDir, loadActiveContract, insideRoot, makeRelResolver,
@@ -20,7 +19,6 @@ import {
   isOptionalPathMcpWriteToolName, isFileWriteToolName, extractTargetWritePaths, isFileReadToolName,
   extractTargetReadPaths, checkE33ContractTamper, checkE33StateTamper, checkE33SecretPaths,
 } from './lib/path-policy.mjs';
-import { isDagWaveBoundaryStopAllowed, evaluateDagWaveMerge } from './lib/dag-gate.mjs';
 
 export {
   findContractRepoRoot, findLatestReceiptPath, resolveSpCliCommand, detectHost,
@@ -52,9 +50,9 @@ function loadSurfaceReceiptSet(gateRepoDir, repoRoot, loadReceiptSet) {
   return [];
 }
 
-function checkSurfaceWitnesses(receipts, { host, eventName, mode, contract, repoRoot = null }) {
+async function checkSurfaceWitnesses(receipts, { host, eventName, mode, contract, repoRoot = null }) {
   for (const entry of receipts) {
-    const verdict = checkReceiptWitness(entry.receipt, {
+    const verdict = await checkReceiptWitness(entry.receipt, {
       host,
       eventName,
       mode,
@@ -67,7 +65,8 @@ function checkSurfaceWitnesses(receipts, { host, eventName, mode, contract, repo
   return null;
 }
 
-function checkReceiptWitness(receipt, { host, eventName, mode, contract, repoRoot = null, label = 'Evidence receipt' }) {
+async function checkReceiptWitness(receipt, { host, eventName, mode, contract, repoRoot = null, label = 'Evidence receipt' }) {
+  const { verifyExecutionWitness } = await import('../tools/lib/witness.mjs');
   const witness = verifyExecutionWitness(receipt);
   if (!witness.present) {
     return formatHookVerdict({
@@ -214,7 +213,9 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
       e.cwd !== effectiveCwd ||
       /\b(?:cd|chdir|set-location|push-location|sl)\b|(?:^|[\s"'])-[a-zA-Z0-9]*[CD]|--(?:work-tree|chdir|git-dir)/i.test(e.command),
     );
-    const shell = analyzeShellCommands(commandEntries);
+    const shell = commandEntries.length > 0
+      ? analyzeShellCommands(commandEntries)
+      : { actions: [], candidateDirs: [], hasShellMutation: false, fileRefs: [] };
     const hasFileRefs = Array.isArray(shell.fileRefs) && shell.fileRefs.length > 0;
     if (!baseContractHit && !mayHopDirectory && !isWriteTool && !isReadTool && !ambiguous && !hasFileRefs && !hasNonReadOnlyMcp) return allowPayload;
     if (!isWriteTool && !isReadTool && !shell.hasShellMutation && !hasFileRefs && !hasNonReadOnlyMcp) return allowPayload;
@@ -518,6 +519,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
         const gateRepoDir = resolveTargetWorktreeRoot(act.dir, repoRoot);
 
         if (isMergeCmd) {
+          const { evaluateDagWaveMerge } = await import('./lib/dag-gate.mjs');
           const dagMerge = evaluateDagWaveMerge({ act, repoRoot: gateRepoDir, controlRoot: repoRoot, contract, evaluateGate });
           if (dagMerge.handled) {
             if (dagMerge.ok) continue;
@@ -577,7 +579,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
               contract,
             });
           }
-          const witnessVerdict = checkSurfaceWitnesses(receipts, { host, eventName, mode, contract, repoRoot });
+          const witnessVerdict = await checkSurfaceWitnesses(receipts, { host, eventName, mode, contract, repoRoot });
           if (witnessVerdict) return witnessVerdict;
           continue;
         }
@@ -629,7 +631,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
             contract,
           });
         }
-        const witnessVerdict = checkReceiptWitness(receipt, { host, eventName, mode, contract, repoRoot });
+        const witnessVerdict = await checkReceiptWitness(receipt, { host, eventName, mode, contract, repoRoot });
         if (witnessVerdict) return witnessVerdict;
       }
     }
@@ -666,6 +668,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
       return allowPayload;
     }
 
+    const { isDagWaveBoundaryStopAllowed } = await import('./lib/dag-gate.mjs');
     if (await isDagWaveBoundaryStopAllowed(repoRoot, contract)) {
       return allowPayload;
     }
@@ -705,7 +708,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
         baseDir: gateRepoDir,
       });
       if (gateRes.verdict === 'PASS') {
-        const witnessVerdict = checkSurfaceWitnesses(receipts, { host, eventName, mode, contract, repoRoot });
+        const witnessVerdict = await checkSurfaceWitnesses(receipts, { host, eventName, mode, contract, repoRoot });
         if (witnessVerdict) return witnessVerdict;
         return allowPayload;
       }
@@ -717,6 +720,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
         gateRes.surfaces.every((s) => s.verdict === 'PASS' || s.verdict === 'BLOCKED') &&
         gateRes.surfaces.some((s) => s.verdict === 'BLOCKED')
       ) {
+        const { matchesDeclaredBlockedDriver } = await import('../tools/lib/witness.mjs');
         const bySurface = new Map(receipts.map((entry) => [entry.receipt?.surface_id, entry]));
         for (const s of gateRes.surfaces) {
           if (s.verdict !== 'BLOCKED') continue;
@@ -742,7 +746,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
             });
           }
         }
-        const witnessVerdict = checkSurfaceWitnesses(receipts, { host, eventName, mode, contract, repoRoot });
+        const witnessVerdict = await checkSurfaceWitnesses(receipts, { host, eventName, mode, contract, repoRoot });
         if (witnessVerdict) return witnessVerdict;
         return allowPayload;
       }
@@ -811,6 +815,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
           contract,
         });
       }
+      const { matchesDeclaredBlockedDriver } = await import('../tools/lib/witness.mjs');
       if (!matchesDeclaredBlockedDriver(receipt, contract, gateRepoDir)) {
         return formatHookVerdict({
           host,
@@ -821,7 +826,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
           contract,
         });
       }
-      const witnessVerdict = checkReceiptWitness(receipt, {
+      const witnessVerdict = await checkReceiptWitness(receipt, {
         host,
         eventName,
         mode,
@@ -853,7 +858,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
         contract,
       });
     }
-    const witnessVerdict = checkReceiptWitness(receipt, { host, eventName, mode, contract, repoRoot });
+    const witnessVerdict = await checkReceiptWitness(receipt, { host, eventName, mode, contract, repoRoot });
     if (witnessVerdict) return witnessVerdict;
     return allowPayload;
   }
@@ -863,7 +868,18 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
 
 export async function main(argv = process.argv, env = process.env) {
   const host = detectHost(argv, env);
-  const input = await readHookInput();
+  let input;
+  if (typeof globalThis.__STACKPOWERS_HOOK_STDIN__ === 'string') {
+    const rawPreRead = globalThis.__STACKPOWERS_HOOK_STDIN__;
+    delete globalThis.__STACKPOWERS_HOOK_STDIN__;
+    try {
+      input = rawPreRead.trim() ? JSON.parse(rawPreRead) : null;
+    } catch {
+      input = null;
+    }
+  } else {
+    input = await readHookInput();
+  }
   const eventName =
     parseEventFlag(argv) ||
     input?.hook_event_name ||
