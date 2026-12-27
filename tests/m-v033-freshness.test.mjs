@@ -4,6 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { buildContractFixture, makeTempDir, makeTempGitRepo, runCmd, runSp, writeJson } from './e2e/_helpers.mjs';
 import { runVerifier } from '../tools/lib/verifier-runner.mjs';
+import { computeExecutionWitness } from '../tools/lib/witness.mjs';
 import { evaluateGateHook } from '../hooks/gate-hook.mjs';
 
 const contract = buildContractFixture({
@@ -135,8 +136,9 @@ test('E07: legacy command binds a file-only driver across every acceptance path'
   writeJson(contractPath, declared('verify.mjs'));
   const suite = runCmd(process.execPath, ['--test', 'verify.mjs', 'twin.mjs'], { cwd: repo });
   assert.equal(suite.status, 0, suite.stderr || suite.stdout);
-  const { execution_witness: _unusedWitness, ...legacyWithoutWitness } = legacy;
-  writeJson(proofPath, { ...legacyWithoutWitness, command: 'node --test verify.mjs twin.mjs' });
-  assert.equal(cli('evidence', 'validate', '--base-dir', repo).valid, true, 'old receipts remain readable');
+  const ambiguousReceipt = { ...legacy, command: 'node --test verify.mjs twin.mjs' };
+  ambiguousReceipt.execution_witness = computeExecutionWitness(ambiguousReceipt);
+  writeJson(proofPath, ambiguousReceipt);
+  assert.equal(cli('evidence', 'validate', '--base-dir', repo).valid, true, 'witnessed receipt with ambiguous command stays structurally valid');
   assert.equal(cli('gate', 'evaluate').verdict, 'FAIL', 'ambiguous selection is not one file');
 });
