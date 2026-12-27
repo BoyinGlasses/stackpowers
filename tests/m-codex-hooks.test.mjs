@@ -28,7 +28,7 @@ test('Codex-only package runs native hook fixtures without Claude bootstrap', as
   assert.ok(!fs.existsSync(path.join(plugin, 'hooks', 'hooks.json')));
   const file = path.join(plugin, manifest.hooks);
   const { hooks } = readJson(file);
-  assert.deepEqual(Object.keys(hooks).sort(), ['PreToolUse', 'SessionStart', 'Stop']);
+  assert.deepEqual(Object.keys(hooks).sort(), ['PreCompact', 'PreToolUse', 'SessionStart', 'Stop']);
   const matcher = new RegExp(hooks.PreToolUse[0].matcher);
   for (const tool of [
     'Bash', 'PowerShell', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit',
