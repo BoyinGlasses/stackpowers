@@ -578,6 +578,33 @@ test('S3-4b: trace diagnose parses real nested AGY step_update/result wire envel
   assert.equal(genericDiag.host_errors[0]?.duration_ms, 1250);
 });
 
+test('S3-4c: repeated host reconnect/auth errors are counted only in host_errors and excluded from E03 premise loops', (t) => {
+  const repo = makeTempDir(t, 'sp-s3-codex-reconnect-');
+  const transcript = path.join(repo, 'codex-reconnect.jsonl');
+  writeJsonl(transcript, [
+    { type: 'thread.started', thread_id: 'thr_reconn' },
+    { type: 'turn.started' },
+    { type: 'error', message: 'Reconnecting... 401 unauthorized: 402 deactivated_workspace' },
+    { type: 'error', message: 'Reconnecting... 401 unauthorized: 402 deactivated_workspace' },
+    { type: 'error', message: 'Reconnecting... 401 unauthorized: 402 deactivated_workspace' },
+    { type: 'error', message: 'Reconnecting... 401 unauthorized: 402 deactivated_workspace' },
+    { type: 'error', message: 'Reconnecting... 401 unauthorized: 402 deactivated_workspace' },
+    { type: 'error', message: 'Reconnecting... 401 unauthorized: 402 deactivated_workspace' },
+    { type: 'turn.failed', error: { message: '401 unauthorized: 402 deactivated_workspace' } },
+  ]);
+
+  const diag = diagnoseTrace({ repoDir: repo, transcriptPath: transcript });
+  assert.equal(diag.ok, true);
+  assert.equal(diag.parse_errors, 0);
+  assert.equal(diag.summary.status, 'attention');
+  assert.equal(diag.host_errors.length, 7);
+  assert.equal(diag.summary.host_errors, 7);
+  assert.ok(diag.host_errors.every((e) => e.code === 'E10' && e.reason_code === 'E10_AUTH_FAILED'));
+  assert.equal(diag.premise_traps.length, 0, JSON.stringify(diag.premise_traps));
+  assert.equal(diag.summary.e03_loops, 0);
+  assert.ok(diag.recommended_levers.some((l) => l.trigger === 'host_error:E10'));
+});
+
 // ============================================================================
 // 5. Plan Preview Static Assets & plan init test/ vs tests/
 // ============================================================================
