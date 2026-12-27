@@ -53,17 +53,19 @@ import { spawnSync } from 'node:child_process';
 const command = ${JSON.stringify(command)};
 const args = ${JSON.stringify(args)};
 const noTests = ${JSON.stringify(noTests)};
-// npm/npx are .cmd shims on Windows and need a shell; the command line is fixed above.
-const shell = process.platform === 'win32' && (command === 'npm' || command === 'npx');
-const run = spawnSync(command === 'node' ? process.execPath : command, args, {
+// npm/npx are .cmd shims on Windows; invoke via ComSpec with shell: false to avoid Node DEP0190.
+const useCmdShim = process.platform === 'win32' && (command === 'npm' || command === 'npx');
+const spawnCmd = useCmdShim ? (process.env.ComSpec || 'cmd.exe') : (command === 'node' ? process.execPath : command);
+const spawnArgs = useCmdShim ? ['/d', '/s', '/c', command, ...args] : args;
+const run = spawnSync(spawnCmd, spawnArgs, {
   cwd: process.cwd(),
   encoding: 'utf8',
-  shell,
+  shell: false,
   maxBuffer: 64 * 1024 * 1024,
 });
 const tail = (text) => String(text || '').trim().slice(-2000);
 // ENOENT, or cmd.exe's 9009 "not recognized", means the runtime is missing: BLOCKED, never FAIL.
-const missing = run.error || run.status === null || (shell && run.status === 9009);
+const missing = run.error || run.status === null || (useCmdShim && run.status === 9009);
 const verdict = missing ? 'BLOCKED' : run.status === 0 ? 'PASS' : noTests.includes(run.status) ? 'INCONCLUSIVE' : 'FAIL';
 const observed = missing
   ? \`runtime unavailable: \${run.error ? run.error.message : \`exit \${run.status}\`}\`
