@@ -352,6 +352,12 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
   const performanceRequest = /\b(fast|faster|slow|latency|throughput|memory|optimize|speed\s+up|perf|performance)\b/.test(lower) ||
     /\b(nhanh(?:\s+hon)?|toi\s+uu(?:\s+hoa)?|cham|do\s+tre|hieu\s+nang|tang\s+toc)\b/.test(folded);
   const speedConstraint = search && performanceRequest && decision.createsFeature;
+  const hasWideMultiFileScope =
+    /\bacross\s+(?:all\s+)?(?:(?:[2-9]|\d{2,})\+?\s+|(?:multiple|many|several|every|the\s+(?:(?:entire|whole)\s+)?))?(?:files?|modules?|packages?|repos?|repositories|codebase|directories|dirs?|components?|services?|apps?|workspaces?|crates?|layers?|endpoints?|routes?|handlers?|tests?)\b/.test(lower) ||
+    /\b(?:in|over|spanning|touching)\s+(?:[2-9]|\d{2,})\+?\s*(?:files?|modules?|packages?|directories|dirs?|components?|services?|apps?|crates?|layers?)\b/.test(lower) ||
+    /\b(?:[2-9]|\d{2,})[- ](?:file|module|package|directory|component|service)\b/.test(lower) ||
+    /\b(?:multi[- ]file|multi[- ]module|multi[- ]package|repo[- ]wide|codebase[- ]wide|project[- ]wide|workspace[- ]wide|monorepo[- ]wide|cross[- ]module|cross[- ]package|cross[- ]cutting|wide[- ]scale|broad\s+refactor(?:ing)?|entire\s+(?:codebase|repo|repository)|whole\s+(?:codebase|repo|repository)|all\s+(?:the\s+)?(?:files|modules|packages))\b/.test(lower) ||
+    /\b(?:tren|khap|qua)\s+(?:(?:[2-9]|\d{2,})\s+)?(?:file|tap\s+tin|module|goi|du\s+an|toan\s+bo)\b|\btoan\s+bo\s+(?:codebase|repo|du\s+an|file|module)\b/.test(folded);
 
   // Recommendations can change proof obligations, never permission.
   if (!writeAllowed) {
@@ -401,13 +407,17 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
     /\b(?:tach|doi\s+ten|tai\s+cau\s+truc)\b/.test(folded)
   ) {
     route = 'refactor';
-    rigor = /\b(typo|comment|rename|single|one-line|trivial)\b/.test(lower) || /\bdoi\s+ten\b/.test(folded) ? 'direct' : 'verified';
+    rigor =
+      !hasWideMultiFileScope &&
+      (/\b(typo|comment|rename|single|one-line|trivial)\b/.test(lower) || /\bdoi\s+ten\b/.test(folded))
+        ? 'direct'
+        : 'verified';
   } else if (/\b(fix|bug|broken|error|failing|regression|crash|typo|sua loi|khac phuc|xu ly loi|sua bug)\b/.test(folded)) {
     route = 'bug-fix';
-    rigor = /\b(typo|whitespace|comment|trivial|one-line)\b/.test(lower) ? 'direct' : 'verified';
+    rigor = !hasWideMultiFileScope && /\b(typo|whitespace|comment|trivial|one-line)\b/.test(lower) ? 'direct' : 'verified';
   } else {
     route = 'feature';
-    rigor = /\b(trivial|tiny|small\s+note|comment)\b/.test(lower) ? 'direct' : 'verified';
+    rigor = !hasWideMultiFileScope && /\b(trivial|tiny|small\s+note|comment)\b/.test(lower) ? 'direct' : 'verified';
   }
 
   if (route === 'performance' || speedConstraint) {
