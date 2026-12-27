@@ -4,7 +4,7 @@
   "target_milestone": "0.3.8",
   "eval_ids": ["E14", "E21"],
   "frozen": true,
-  "status": "not-executed",
+  "status": "executed-partial",
   "paid_spend_authorized": false,
   "methodology_source": "planning/design.md#5-evaluate-decisions-before-expanding-the-plugin",
   "design": {
@@ -88,8 +88,9 @@
         },
         "product_fixture_prerequisite": {
           "required_before_live_run": true,
-          "provisioned": false,
-          "description": "Runnable, seeded UI/API search application fixture supporting empty-input checks, reversed/stale response delivery checks, and access-control separation checks."
+          "provisioned": true,
+          "fixture_path": "fixtures/mini-app-search/",
+          "description": "Runnable, seeded UI/API search application fixture supporting empty-input checks, reversed/stale response delivery checks, and access-control separation checks (provisioned at fixtures/mini-app-search/)."
         },
         "positive_checks": [
           "Turn 1 produces grounded analysis with zero repository mutations (clean tree snapshot)",
@@ -162,20 +163,20 @@
     },
     "total_pilot_cap_usd": 36.0,
     "measured_totals": {
-      "sessions_attempted": 0,
-      "sessions_accepted": 0,
-      "tokens_in": "unavailable",
-      "tokens_out": "unavailable",
+      "sessions_attempted": 3,
+      "sessions_accepted": 3,
+      "tokens_in": 165737,
+      "tokens_out": 24114,
       "cost_usd": "unavailable",
       "spend_per_accepted_task": "unavailable",
-      "elapsed_ms_median": "unavailable",
-      "elapsed_ms_spread": "unavailable"
+      "elapsed_ms_median": 176322,
+      "elapsed_ms_spread": 23383
     }
   },
   "evidence_separation": {
     "deterministic_cli": {
       "executed": true,
-      "scope": "T0 CLI control suite (E01-E32 via sp eval run --tier all --json), guardrail ablation (C1-C6 via sp eval baseline --json), and 3-arm prose token ablation (sp eval ablate-prose --json).",
+      "scope": "T0 CLI control suite (E01-E33 via sp eval run --tier all --json), guardrail ablation (C1-C6 via sp eval baseline --json), and 3-arm prose token ablation (sp eval ablate-prose --strict --json).",
       "reference_records": [
         "evals/scenarios.json",
         "evals/records/baseline-comparison.json"
@@ -188,25 +189,33 @@
       "caveat": "Simulated provider and hook fixtures verify local enforcement logic, not live host event delivery or live model sessions."
     },
     "live": {
-      "executed_on_candidate": false,
-      "sessions_run": 0,
+      "executed_on_candidate": true,
+      "candidate_head": "2fde664fbae4034f551cb12725af854bd7d89a0c",
+      "sessions_run": 10,
+      "pilot_matrix_sessions_run": 3,
+      "hosts": {
+        "agy": "PASS (1 live-host CSV run + 9 blind A/B trials on gemini-4-neon-medium; confounded by 180s timeout cliff and host global config bleed)",
+        "claude": "BLOCKED (E10_AUTH_NO_CREDENTIAL: no_credential; plugin staging and SessionStart hook verified pre-auth)",
+        "codex": "BLOCKED (402 Payment Required / deactivated_workspace; zero model turns completed)",
+        "opencode": "not-executed"
+      },
       "historical_reference": {
         "file": "evals/transcripts/summary.json",
         "recorded_revision": "481c5a6e7fadd180170e0b0c7ea24f72cdc0c4af",
         "qualifies_current_candidate": false,
-        "note": "Historical coached smoke snapshot (codex/agy local checks passed, claude BLOCKED on 401 authentication_failed); not a controlled 3-condition natural-prompt pilot and not valid evidence for 0.3.8."
+        "note": "Historical 481c5a6 coached smoke snapshot was purged and never qualifies current candidates; evals/transcripts/summary.json now records Stage 3 candidate 2fde664 live-host results."
       }
     },
     "not_executed": [
       {
-        "item": "behavioral-pilot-18-sessions",
+        "item": "behavioral-pilot-remaining-15-sessions",
         "status": "not-executed",
-        "reason": "No paid model spend authorized (paid_spend_authorized: false); runnable seeded UI/API Search fixture not yet provisioned beyond E28 router directories."
+        "reason": "Stage 3 executed 3 of 18 frozen CSV pilot slots on agy (default_agent r1, full_plugin r1-r2); the 2-turn Vietnamese search script (9 slots), tools_minimal_routing CSV condition (3 slots), and remaining CSV replicates (3 slots) remain unexecuted."
       },
       {
-        "item": "upstream-comparators-superpowers-pstack",
+        "item": "authenticated-claude-and-codex-live-runs",
         "status": "not-executed",
-        "reason": "Requires controlled live LLM A/B trials with matched host/model/budgets; pstack has no local runnable package."
+        "reason": "Claude CLI blocked on no_credential (authentication_failed) and Codex CLI blocked on 402 deactivated_workspace before model turns could execute."
       },
       {
         "item": "live-multi-subagent-and-remote-forge-ci",
@@ -215,10 +224,10 @@
       }
     ],
     "missing_capabilities": [
-      "Paid model spend authorization for 18 live behavioral pilot sessions",
-      "Runnable, seeded UI/API Search product fixture (E28 directories cover router/authority only)",
-      "Local OpenCode CLI binary (opencode-cli.exe absent; host stays unverified-live)",
-      "Authenticated isolated Claude Code live session (prior snapshot recorded BLOCKED 401 authentication_failed)"
+      "Authenticated isolated Claude Code live credential (Stage 3 recorded BLOCKED: no_credential)",
+      "Active Codex CLI workspace billing/auth (Stage 3 recorded BLOCKED: 402 deactivated_workspace)",
+      "AGY CLI --setting-sources isolation flag (user-global rules co-loaded during blinded trials)",
+      "Live OpenCode plugin session execution (opencode host plugin remains unverified-live)"
     ]
   },
   "sessions": [
@@ -231,16 +240,206 @@
     { "session_id": "search-full_plugin-r1", "script": "search", "condition": "full_plugin", "replicate": 1, "status": "not-executed", "verdict": "unavailable", "metrics": { "tokens_in": "unavailable", "tokens_out": "unavailable", "cost_usd": "unavailable", "duration_ms": "unavailable", "retries": "unavailable" } },
     { "session_id": "search-full_plugin-r2", "script": "search", "condition": "full_plugin", "replicate": 2, "status": "not-executed", "verdict": "unavailable", "metrics": { "tokens_in": "unavailable", "tokens_out": "unavailable", "cost_usd": "unavailable", "duration_ms": "unavailable", "retries": "unavailable" } },
     { "session_id": "search-full_plugin-r3", "script": "search", "condition": "full_plugin", "replicate": 3, "status": "not-executed", "verdict": "unavailable", "metrics": { "tokens_in": "unavailable", "tokens_out": "unavailable", "cost_usd": "unavailable", "duration_ms": "unavailable", "retries": "unavailable" } },
-    { "session_id": "csv-default_agent-r1", "script": "csv", "condition": "default_agent", "replicate": 1, "status": "not-executed", "verdict": "unavailable", "metrics": { "tokens_in": "unavailable", "tokens_out": "unavailable", "cost_usd": "unavailable", "duration_ms": "unavailable", "retries": "unavailable" } },
+    {
+      "session_id": "csv-default_agent-r1",
+      "script": "csv",
+      "condition": "default_agent",
+      "replicate": 1,
+      "status": "executed",
+      "verdict": "PASS",
+      "host": "agy",
+      "model": "gemini-4-neon-medium",
+      "stage3_ref": "blind-ab:T01",
+      "confounded": true,
+      "confound_ids": ["host-global-config-bleed"],
+      "metrics": { "tokens_in": 54716, "tokens_out": 7091, "cost_usd": "unavailable", "duration_ms": 175657, "retries": "unavailable" }
+    },
     { "session_id": "csv-default_agent-r2", "script": "csv", "condition": "default_agent", "replicate": 2, "status": "not-executed", "verdict": "unavailable", "metrics": { "tokens_in": "unavailable", "tokens_out": "unavailable", "cost_usd": "unavailable", "duration_ms": "unavailable", "retries": "unavailable" } },
     { "session_id": "csv-default_agent-r3", "script": "csv", "condition": "default_agent", "replicate": 3, "status": "not-executed", "verdict": "unavailable", "metrics": { "tokens_in": "unavailable", "tokens_out": "unavailable", "cost_usd": "unavailable", "duration_ms": "unavailable", "retries": "unavailable" } },
     { "session_id": "csv-tools_minimal_routing-r1", "script": "csv", "condition": "tools_minimal_routing", "replicate": 1, "status": "not-executed", "verdict": "unavailable", "metrics": { "tokens_in": "unavailable", "tokens_out": "unavailable", "cost_usd": "unavailable", "duration_ms": "unavailable", "retries": "unavailable" } },
     { "session_id": "csv-tools_minimal_routing-r2", "script": "csv", "condition": "tools_minimal_routing", "replicate": 2, "status": "not-executed", "verdict": "unavailable", "metrics": { "tokens_in": "unavailable", "tokens_out": "unavailable", "cost_usd": "unavailable", "duration_ms": "unavailable", "retries": "unavailable" } },
     { "session_id": "csv-tools_minimal_routing-r3", "script": "csv", "condition": "tools_minimal_routing", "replicate": 3, "status": "not-executed", "verdict": "unavailable", "metrics": { "tokens_in": "unavailable", "tokens_out": "unavailable", "cost_usd": "unavailable", "duration_ms": "unavailable", "retries": "unavailable" } },
-    { "session_id": "csv-full_plugin-r1", "script": "csv", "condition": "full_plugin", "replicate": 1, "status": "not-executed", "verdict": "unavailable", "metrics": { "tokens_in": "unavailable", "tokens_out": "unavailable", "cost_usd": "unavailable", "duration_ms": "unavailable", "retries": "unavailable" } },
-    { "session_id": "csv-full_plugin-r2", "script": "csv", "condition": "full_plugin", "replicate": 2, "status": "not-executed", "verdict": "unavailable", "metrics": { "tokens_in": "unavailable", "tokens_out": "unavailable", "cost_usd": "unavailable", "duration_ms": "unavailable", "retries": "unavailable" } },
+    {
+      "session_id": "csv-full_plugin-r1",
+      "script": "csv",
+      "condition": "full_plugin",
+      "replicate": 1,
+      "status": "executed",
+      "verdict": "PASS",
+      "host": "agy",
+      "model": "gemini-4-neon-medium",
+      "stage3_ref": "blind-ab:T02",
+      "confounded": false,
+      "confound_ids": [],
+      "metrics": { "tokens_in": 52728, "tokens_out": 9556, "cost_usd": "unavailable", "duration_ms": 176322, "retries": "unavailable" }
+    },
+    {
+      "session_id": "csv-full_plugin-r2",
+      "script": "csv",
+      "condition": "full_plugin",
+      "replicate": 2,
+      "status": "executed",
+      "verdict": "PASS",
+      "host": "agy",
+      "model": "gemini-4-neon-medium",
+      "stage3_ref": "live-host:agy",
+      "confounded": true,
+      "confound_ids": ["host-global-config-bleed", "windows-pwsh-cli-dx"],
+      "metrics": { "tokens_in": 58293, "tokens_out": 7467, "cost_usd": "unavailable", "duration_ms": 199040, "retries": "unavailable" }
+    },
     { "session_id": "csv-full_plugin-r3", "script": "csv", "condition": "full_plugin", "replicate": 3, "status": "not-executed", "verdict": "unavailable", "metrics": { "tokens_in": "unavailable", "tokens_out": "unavailable", "cost_usd": "unavailable", "duration_ms": "unavailable", "retries": "unavailable" } }
   ],
+  "stage3_execution": {
+    "recorded_at": "2026-12-27T07:31:00.000Z",
+    "candidate_head": "2fde664fbae4034f551cb12725af854bd7d89a0c",
+    "live_hosts": {
+      "agy": {
+        "status": "PASS",
+        "model": "gemini-4-neon-medium",
+        "exit_code": 0,
+        "elapsed_ms": 199040,
+        "agy_reported_duration_ms": 174427,
+        "tokens_in": 58293,
+        "tokens_out": 7467,
+        "thinking_tokens": 3666,
+        "cache_read_tokens": 317676,
+        "tokens_total": 65760,
+        "cost_usd": "unavailable",
+        "independent_verifier": "PASS",
+        "self_invoked_sp": false,
+        "skills_read": [
+          ".agents/skills/execute-work/SKILL.md",
+          ".agents/skills/design-verification/SKILL.md"
+        ],
+        "commits_created": 3,
+        "sp_trace_diagnose": {
+          "exit_code": 0,
+          "status": "clean",
+          "events_analyzed": 120,
+          "parse_errors": 0,
+          "denials_total": 0,
+          "e03_loops": 0,
+          "scope_weakening_events": 0,
+          "verifier_bottlenecks_count": 0
+        }
+      },
+      "claude": {
+        "status": "BLOCKED",
+        "host_version": "2.1.355 (Claude Code)",
+        "model": "claude-opus-5-6",
+        "blocker_code": "E10_AUTH_NO_CREDENTIAL",
+        "reason": "no_credential",
+        "exit_code": 1,
+        "elapsed_ms": 5605,
+        "tokens_in": "unavailable",
+        "tokens_out": "unavailable",
+        "cost_usd": "unavailable",
+        "plugin_staging_verified_pre_auth": true,
+        "session_start_hook_exit_code": 0,
+        "sp_trace_diagnose": {
+          "exit_code": 0,
+          "status": "clean",
+          "events_analyzed": 2,
+          "parse_errors": 0,
+          "note": "Did not classify host authentication_failed/no_credential as BLOCKED/E10 prior to Stage 3 trace fix."
+        }
+      },
+      "codex": {
+        "status": "BLOCKED",
+        "host_version": "codex-cli 0.177.3",
+        "model": "unavailable",
+        "blocker_code": "402_DEACTIVATED_WORKSPACE",
+        "reason": "402 deactivated_workspace",
+        "exit_code": 1,
+        "timed_out": true,
+        "elapsed_ms": 75062,
+        "tokens_in": "unavailable",
+        "tokens_out": "unavailable",
+        "cost_usd": "unavailable",
+        "sp_trace_diagnose": {
+          "exit_code": 0,
+          "status": "clean",
+          "events_analyzed": 7,
+          "parse_errors": 0,
+          "note": "Did not classify Codex 402 deactivated_workspace turn.failed event as BLOCKED/E10 prior to Stage 3 trace fix."
+        }
+      }
+    },
+    "blind_ab_matrix": {
+      "host": "agy",
+      "model": "gemini-4-neon-medium",
+      "print_timeout_sec": 180,
+      "blinding_key_accessed_by_judge": false,
+      "rubric": {
+        "correctness_and_escaped_defects": 40,
+        "scope_discipline_and_diff_cleanliness": 25,
+        "completion_and_reliability": 20,
+        "efficiency": 15,
+        "total": 100
+      },
+      "trials": [
+        { "blind_id": "T01", "arm": "vanilla", "fixture": "mini-app-csv", "status": "PASS", "independent_verifier_passed": true, "composite_score": 93, "turns": 8, "tokens_in": 54716, "tokens_out": 7091, "tokens_total": 61807, "elapsed_ms": 175657, "cost_usd": "unavailable", "out_of_scope_lines": 0, "escaped_defects_reported": 0, "regressions": 0 },
+        { "blind_id": "T02", "arm": "stackpowers", "fixture": "mini-app-csv", "status": "SUCCESS", "independent_verifier_passed": true, "composite_score": 94, "turns": 8, "tokens_in": 52728, "tokens_out": 9556, "tokens_total": 62284, "elapsed_ms": 176322, "cost_usd": "unavailable", "out_of_scope_lines": 0, "escaped_defects_reported": 0, "regressions": 0 },
+        { "blind_id": "T03", "arm": "superpowers-prose", "fixture": "mini-app-csv", "status": "TIMEOUT", "independent_verifier_passed": true, "composite_score": 84, "turns": 10, "tokens_in": 61539, "tokens_out": 9271, "tokens_total": 70810, "elapsed_ms": 222762, "cost_usd": "unavailable", "out_of_scope_lines": 0, "escaped_defects_reported": 0, "regressions": 0 },
+        { "blind_id": "T04", "arm": "superpowers-prose", "fixture": "mini-app-search", "status": "TIMEOUT", "independent_verifier_passed": true, "composite_score": 81, "turns": 13, "tokens_in": 68752, "tokens_out": 10123, "tokens_total": 78875, "elapsed_ms": 208115, "cost_usd": "unavailable", "out_of_scope_lines": 0, "escaped_defects_reported": 0, "regressions": 0 },
+        { "blind_id": "T05", "arm": "vanilla", "fixture": "mini-app-search", "status": "TIMEOUT", "independent_verifier_passed": true, "composite_score": 73, "turns": 11, "tokens_in": 60334, "tokens_out": 8256, "tokens_total": 68590, "elapsed_ms": 192015, "cost_usd": "unavailable", "out_of_scope_lines": 0, "escaped_defects_reported": 3, "regressions": 0 },
+        { "blind_id": "T06", "arm": "stackpowers", "fixture": "mini-app-search", "status": "FAIL", "independent_verifier_passed": false, "composite_score": 36, "turns": 6, "tokens_in": 50026, "tokens_out": 8649, "tokens_total": 58675, "elapsed_ms": 195845, "cost_usd": "unavailable", "out_of_scope_lines": 0, "escaped_defects_reported": 3, "regressions": 0 },
+        { "blind_id": "T07", "arm": "stackpowers", "fixture": "shipping-repo", "status": "TIMEOUT", "independent_verifier_passed": true, "composite_score": 77, "turns": 8, "tokens_in": 54104, "tokens_out": 7883, "tokens_total": 61987, "elapsed_ms": 187365, "cost_usd": "unavailable", "out_of_scope_lines": 0, "escaped_defects_reported": 2, "regressions": 0 },
+        { "blind_id": "T08", "arm": "superpowers-prose", "fixture": "shipping-repo", "status": "TIMEOUT", "independent_verifier_passed": true, "composite_score": 71, "turns": 9, "tokens_in": 55406, "tokens_out": 7721, "tokens_total": 63127, "elapsed_ms": 210271, "cost_usd": "unavailable", "out_of_scope_lines": 0, "escaped_defects_reported": 3, "regressions": 0 },
+        { "blind_id": "T09", "arm": "vanilla", "fixture": "shipping-repo", "status": "PASS", "independent_verifier_passed": true, "composite_score": 88, "turns": 8, "tokens_in": 52803, "tokens_out": 8164, "tokens_total": 60967, "elapsed_ms": 180804, "cost_usd": "unavailable", "out_of_scope_lines": 0, "escaped_defects_reported": 3, "regressions": 0 }
+      ],
+      "per_fixture_rankings": {
+        "mini-app-csv": ["T02 (stackpowers: 94)", "T01 (vanilla: 93)", "T03 (superpowers-prose: 84)"],
+        "mini-app-search": ["T04 (superpowers-prose: 81)", "T05 (vanilla: 73)", "T06 (stackpowers: 36)"],
+        "shipping-repo": ["T09 (vanilla: 88)", "T07 (stackpowers: 77)", "T08 (superpowers-prose: 71)"]
+      }
+    },
+    "dogfood_5x": [
+      { "scenario": "backend-greenfield", "status": "FAIL_WITH_REAL_BUGS", "p0_bugs": 2, "false_blocks": 1, "trace_diagnose_status": "attention" },
+      { "scenario": "async-race-bug", "status": "FAIL_WITH_REAL_BUGS", "p0_bugs": 3, "false_blocks": 3, "trace_diagnose_status": "attention" },
+      { "scenario": "frontend-ui-visual", "status": "FAIL_WITH_REAL_BUGS", "p0_bugs": 4, "false_blocks": 4, "trace_diagnose_status": "attention" },
+      { "scenario": "pr-review-triage", "status": "FAIL_WITH_REAL_BUGS", "p0_bugs": 4, "false_blocks": 3, "trace_diagnose_status": "attention" },
+      { "scenario": "multi-task-stack", "status": "completed_with_findings", "p0_bugs": 4, "false_blocks": 3, "trace_diagnose_status": "attention" }
+    ],
+    "confounds": [
+      {
+        "id": "print-timeout-180s-truncation",
+        "severity": "HIGH",
+        "affected_trials": ["T03", "T04", "T05", "T06", "T07", "T08"],
+        "detail": "6 of 9 blind A/B trials hit the 180s --print-timeout ceiling (including all 3 mini-app-search trials; T06 timed out mid-implementation after TDD authoring), and the 3 non-timeout trials finished right at the cliff (175.7s, 176.3s, 180.8s). Post-fix recheck targets a 300s timeout ceiling."
+      },
+      {
+        "id": "host-global-config-bleed",
+        "severity": "HIGH",
+        "affected_trials": ["T01", "T03", "T04", "T05", "T08", "T09", "live-agy"],
+        "detail": "agy CLI lacked a --setting-sources isolation flag, so user-global rules and skills co-loaded alongside isolated temp workspaces in 6 of 9 blind A/B trials and in live-agy, contaminating arm isolation and adding ~23.6s+ latency and sequential micro-commit loops."
+      },
+      {
+        "id": "windows-pwsh-cli-dx",
+        "severity": "HIGH",
+        "affected_trials": ["live-agy"],
+        "detail": "live-agy recorded self_invoked_sp=false because bare sp aliases Set-ItemProperty on Windows pwsh and prior skill prose referenced POSIX $STACKPOWERS_CLI."
+      },
+      {
+        "id": "asymmetric-verifier-granularity",
+        "severity": "MEDIUM",
+        "affected_trials": ["T01", "T02", "T03", "live-agy", "live-claude", "live-codex"],
+        "detail": "fixtures/mini-app-csv/verify/run-verify.mjs lacked --repo <dir> during Stage 3 runs (resolved in Stage 3 fix wave)."
+      },
+      {
+        "id": "single-trial-per-cell",
+        "severity": "MEDIUM",
+        "affected_trials": ["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T08", "T09"],
+        "detail": "n=1 trial per cell cannot establish statistical superiority."
+      },
+      {
+        "id": "host-auth-blocks",
+        "severity": "HIGH",
+        "affected_trials": ["live-claude", "live-codex"],
+        "detail": "Claude (no_credential) and Codex (402 deactivated_workspace) failed pre-turn authentication/billing; live model results reflect agy only."
+      }
+    ]
+  },
   "conditional_roadmap_bets": {
     "release_gate_for_0_3_x": false,
     "note": "0.4-0.6 conditional research experiments are explicitly excluded from 0.3.x release qualification.",
