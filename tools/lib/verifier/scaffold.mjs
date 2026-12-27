@@ -37,7 +37,7 @@ const SURFACE_PROFILES = {
     description: 'Run end-to-end browser flow against rendered UI route and assert DOM and persisted state',
     preconditions: ['Local dev/preview server and browser runner (e.g. Playwright)'],
     commandHint: 'npx playwright test',
-    watchedPaths: ['src/**', 'app/**', 'web/**', 'pages/**', 'components/**'],
+    watchedPaths: ['index.html', 'src/**', 'app/**', 'web/**', 'pages/**', 'components/**'],
     observableState: ['Rendered DOM assertions', 'Zero uncaught page or console errors'],
     expected: 'UI flow renders expected state without console or navigation errors',
     negObserved: 'UI contract mismatch caught by negative control fixture',
