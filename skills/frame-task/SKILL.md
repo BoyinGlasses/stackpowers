@@ -31,6 +31,7 @@ Lock immutable `intent`, `goal`, `non_goals[]`, `invariants[]`, `acceptance[]`, 
 5. **Validate (`requirement-validation`, `E16`):** Confirm every acceptance check is observable and matches `intent`.
 6. **Plan handoff (`sp plan`):** For multi-slice work, run `sp plan init --repo . --json` to scaffold
    `.stackpowers/design.md` and `.stackpowers/plan.json`, then gate with `sp plan validate` and compile via `sp plan to-graph`.
+7. **Repo onboarding & host checks (`T0`):** On a fresh or upgraded repo, use `sp init --repo . --dry-run --json`, `sp doctor --repo . --json`, `sp migrate --check --repo . --json`, and `sp mcp --list-tools --json` (read-only diagnostics before writes).
 
 ## Revise or close a known task (`E07`, `E16`)
 `sp contract init` only creates. `sp contract revise` and `sp contract close` are human out-of-band commands run on a real
