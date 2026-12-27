@@ -429,6 +429,37 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
     }
   }
 
+  const hasDbOrMigrationContext =
+    /\b(?:db|database|sql|schema|tables?|columns?|migrations?|migrate|postgres(?:ql)?|mysql|sqlite|mariadb|oracle|mssql|prisma|drizzle|alembic|knex|sequelize|typeorm)\b/.test(
+      lower,
+    ) || /\b(?:co\s+so\s+du\s+lieu|bang|cot|migration)\b/.test(folded);
+  const hasDestructiveDbMigration =
+    /\bdrop\s+(?:if\s+exists\s+)?(?:table|column|database|schema|index|view|constraint)\b/.test(lower) ||
+    /\bdelete\s+from\b/.test(lower) ||
+    (/\btruncate\b/.test(lower) &&
+      (/\btruncate\s+table\b/.test(lower) || hasDbOrMigrationContext || /\bTRUNCATE\s+[A-Za-z_][A-Za-z0-9_.]*/.test(text))) ||
+    /\balter\s+table\b[^.;\n]*\bdrop\b/.test(lower) ||
+    /\b(?:destructive|irreversible)\s+(?:db\s+|database\s+|sql\s+|schema\s+|data\s+)?(?:migration|schema\s+change|data\s+migration|purge|wipe)\b/.test(
+      lower,
+    ) ||
+    (hasDbOrMigrationContext &&
+      /\b(?:destructive|irreversible|data\s+loss|wipe\s+(?:all\s+|the\s+)?(?:table|tables|database|db|data|rows|records)|purge\s+(?:all\s+|the\s+)?(?:table|tables|database|db|data|rows|records))\b/.test(
+        lower,
+      )) ||
+    /\b(?:xoa\s+(?:bang|cot|co\s+so\s+du\s+lieu)|migration\s+(?:pha\s+huy|mat\s+du\s+lieu|khong\s+the\s+hoan\s+tac))\b/.test(
+      folded,
+    );
+  if (hasDestructiveDbMigration && !decision.readOnlyLimit) {
+    clarificationNeeded = true;
+    ambiguityReasons.push(
+      'E13/E15: Destructive database/schema migration detected (DROP/DELETE/TRUNCATE or irreversible data loss); confirm backup, rollback plan, and target environment before proceeding.',
+    );
+    if (writeAllowed && rigor === 'direct') {
+      rigor = 'verified';
+      notes.push('Escalated rigor out of direct for destructive database/schema migration.');
+    }
+  }
+
   // Rigor escalation for architectural redesign, stakeholder traceability, security vulnerabilities, and access control (E29 guarded)
   const hasHeavyArchitecturalScope =
     /\b(?:stakeholders?|multi[- ]stakeholder|multi[- ]team|product[- ]engineering|cross[- ]team\s+traceability|requirement\s+traceability|redesign|rearchitect|across\s+services|cross[- ]service|multi[- ]service|multi[- ]tenant|distributed|token\s+storage|security\s+model)\b/.test(
