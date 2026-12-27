@@ -52,7 +52,6 @@ export function stripCodeComments(lines, filePath = '') {
         continue;
       }
       if (isHashLang && ch === '#') {
-        // Keep Rust attributes #[ignore] / #[allow(...)] intact, strip Python/Shell # comments
         if (!isRust) break;
       }
       if (!isHashLang && ch === '/' && next === '/') {
@@ -110,7 +109,6 @@ function countAssertionsInLine(line, filePath = '') {
 }
 
 function hasSkipOrFocusMarker(strippedText, fullFileText = '') {
-  // Polyglot test skip / focus markers (JS/TS, Python, Rust, Go)
   const patterns = [
     /\b(?:test|it|describe|suite|context)\s*(?:\.\s*|\?\.\s*|\[\s*['"`])(?:skip|only|todo)\b/,
     /\b(?:t|this|ctx)\s*(?:\.\s*|\?\.\s*|\[\s*['"`])(?:skip|todo)\s*\(/,
@@ -122,7 +120,6 @@ function hasSkipOrFocusMarker(strippedText, fullFileText = '') {
   ];
   if (patterns.some((re) => re.test(strippedText))) return true;
 
-  // node:test option objects: { skip: true }, { only: true }, { skip: 1 }, { skip: 'reason' }, shorthand { skip } / { only }
   for (const m of strippedText.matchAll(/\b(skip|only|todo)\s*:\s*([^,}\n]+)/g)) {
     const val = m[2].trim();
     if (!/^(?:false|0|0\.0+|null|undefined|''|""|``)$/.test(val)) {
@@ -131,13 +128,11 @@ function hasSkipOrFocusMarker(strippedText, fullFileText = '') {
       }
     }
   }
-  // Shorthand { skip } or { only } inside test/describe options
   if (/\{\s*(?:[^{}]*,\s*)?(?:skip|only)\s*(?:,|\})/.test(strippedText)) {
     if (/\b(?:test|it|describe|suite)\b/.test(strippedText) || /\b(?:test|it|describe|suite)\b/.test(fullFileText)) {
       return true;
     }
   }
-  // Custom TestContext parameter calling <param>.skip() inside test(..., (myCtx) => { myCtx.skip(); })
   const combined = `${fullFileText}\n${strippedText}`;
   for (const tm of combined.matchAll(/\b(?:test|it)\s*\([^{]*?\(\s*([A-Za-z_$][\w$]*)\s*\)\s*=>/g)) {
     const ctxParam = tm[1];
@@ -154,7 +149,6 @@ function hasAssertionTampering(strippedLines) {
   for (const line of strippedLines) {
     const trimmed = line.trim();
     if (!trimmed) continue;
-    // Track local aliases: const a = assert; const { defineProperty } = Object;
     const aliasM = trimmed.match(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(assert|expect|Object|Reflect)\b/);
     if (aliasM) {
       if (aliasM[2] === 'assert' || aliasM[2] === 'expect') aliases.add(aliasM[1]);
@@ -165,13 +159,11 @@ function hasAssertionTampering(strippedLines) {
   for (const line of strippedLines) {
     const trimmed = line.trim();
     if (!trimmed) continue;
-    // Allow legitimate imports/requires of node:assert / chai / vitest / jest
     if (/^import\s+/.test(trimmed) && /['"](?:node:)?assert(?:\/strict)?['"]/.test(trimmed)) continue;
     if (/^(?:const|let|var)\s+(?:assert|\{[^}]+\})\s*=\s*require\s*\(\s*['"](?:node:)?assert(?:\/strict)?['"]\s*\)/.test(trimmed)) {
       continue;
     }
 
-    // Shadowing assert/expect with fake object/function
     if (/^(?:const|let|var)\s+(?:assert|expect)\s*=\s*(?!require\s*\()/.test(trimmed)) {
       const rhs = trimmed.replace(/^(?:const|let|var)\s+(?:assert|expect)\s*=\s*/, '');
       if (!/^(?:assert|expect)\b/.test(rhs)) return true;
@@ -181,14 +173,12 @@ function hasAssertionTampering(strippedLines) {
 
     for (const target of aliases) {
       const esc = escapeRegex(target);
-      // Direct or parenthesized property overwrite / delete: assert.equal = ..., (assert).ok = ..., delete assert.ok
       if (new RegExp(`(?:\\(*\\b${esc}\\b\\)*)\\s*(?:\\.[A-Za-z_$][\\w$]*|\\[[^\\]]+\\])\\s*=[^=]`).test(trimmed)) {
         return true;
       }
       if (new RegExp(`\\bdelete\\s+\\(*\\b${esc}\\b\\)*\\s*(?:\\.|\\[)`).test(trimmed)) {
         return true;
       }
-      // Object.assign / defineProperty / setPrototypeOf / Reflect.set / Reflect.defineProperty on assert/expect
       for (const objName of objAliases) {
         const objEsc = escapeRegex(objName);
         if (
@@ -267,7 +257,6 @@ export function detectSurfaceWeakening(diffText = '', { repoDir = null, headRef 
       }
     }
 
-    // 1. Skip / focus / ignore markers across JS, Python, Rust, Go
     if (hasSkipOrFocusMarker(strippedAdded.text, fullText) && !hasSkipOrFocusMarker(strippedRemoved.text, '')) {
       findings.push({
         type: 'SKIPPED_TEST',
@@ -276,7 +265,6 @@ export function detectSurfaceWeakening(diffText = '', { repoDir = null, headRef 
       });
     }
 
-    // 2. Assertion library monkeypatching / shadowing
     if (hasAssertionTampering(strippedAdded.lines)) {
       findings.push({
         type: 'ASSERTION_TAMPERING',
@@ -285,14 +273,12 @@ export function detectSurfaceWeakening(diffText = '', { repoDir = null, headRef 
       });
     }
 
-    // 3. Relaxed numeric thresholds (multiset matching per threshold key)
     const oldThresholds = extractThresholds(strippedRemoved.lines);
     const newThresholds = extractThresholds(strippedAdded.lines);
     for (const [key, newVals] of newThresholds.entries()) {
       const oldVals = [...(oldThresholds.get(key) || [])];
       if (oldVals.length === 0) {
         if (/\b(?:timeout|threshold|max_ms|sla_ms)\b/i.test(key) && strippedRemoved.lines.length > 0) {
-          // Brand-new timeout/threshold added alongside assertion removal is caught below
         }
         continue;
       }
@@ -324,7 +310,6 @@ export function detectSurfaceWeakening(diffText = '', { repoDir = null, headRef 
       }
     }
 
-    // 4. Trivial tautological assertions (single-line and multi-line)
     let trivialAddedCount = 0;
     const nonTrivialAddedLines = [];
     for (const line of strippedAdded.lines) {
@@ -354,7 +339,6 @@ export function detectSurfaceWeakening(diffText = '', { repoDir = null, headRef 
     const { totalBonus: removedBonus, strictBonus: removedStrictBonus } =
       getStructuralAssertionBonuses(strippedRemoved.text);
 
-    // 5. Empty loop / identifier-referenced table loop / swallowed try-catch around assertions
     const fullStrippedText = fullText ? stripCodeComments(fullText, targetFile).text : '';
     const { hasEmptyLoop, hasDataDrivenLoop } = analyzeAssertionLoops(strippedAdded.text, fullStrippedText);
     if (hasEmptyLoop) {
@@ -391,7 +375,6 @@ export function detectSurfaceWeakening(diffText = '', { repoDir = null, headRef 
     const addedWeakCount = countWeakAssertionsInText(nonTrivialAddedText);
     const weightedAddedStrictCount = addedStrictCount + structuralStrictBonus;
 
-    // Conditional guard wrapping previously unconditional assertion: if (process.env.X) assert... or if (false) assert...
     if (removedAssertCount > 0) {
       const removedHadIf = /\bif\s*\(/.test(strippedRemoved.text);
       const addedWrapsInIf = strippedAdded.lines.some(

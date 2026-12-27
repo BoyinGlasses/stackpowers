@@ -1,4 +1,3 @@
-// Assertion-weighting and semantic-downgrade helpers for detectSurfaceWeakening.
 
 const WEAK_TYPEOF_RE =
   /^typeof\s+[\s\S]+?\s*(?:===?|!==?)\s*['"`](?:undefined|object|boolean|number|bigint|string|symbol|function)['"`]$/;
