@@ -263,7 +263,6 @@ export async function handleOpsCommand({ cmd, sub, flags, jsonMode, dryRun }) {
       }
       const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'garden audit');
       const sinceRef = requireNonEmptyFlag(flags, 'since', jsonMode, 'garden audit');
-      // Fail closed: an unresolvable --since would silently audit nothing and report PASS.
       if (sinceRef !== null && !sinceRef.startsWith('-') && spawnSync('git', ['rev-parse', '--verify', '--quiet', `${sinceRef}^{commit}`], {
         cwd: repoDir || process.cwd(), stdio: 'ignore',
       }).status !== 0) {

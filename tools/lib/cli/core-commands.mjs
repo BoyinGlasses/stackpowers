@@ -19,7 +19,6 @@ import {
 const READ_ONLY_ENDPOINTS = new Set(['explain', 'plan', 'review']);
 const READ_ONLY_ROUTES = new Set(['investigation', 'review-only']);
 
-// Explicit, approved revision of an existing contract. id, intent and base_sha never change; revision always advances.
 function reviseContractCommand(flags, jsonMode, dryRun) {
   const name = 'contract revise';
   const fail = (error) => {

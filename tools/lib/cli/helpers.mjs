@@ -69,7 +69,6 @@ export function parseArgs(argv) {
       if (eqIdx > 2) {
         const key = token.slice(2, eqIdx);
         const value = token.slice(eqIdx + 1);
-        // --json=false / --dry-run=0 switch a boolean flag off; unknown values stay strings.
         const bool = BOOLEAN_FLAGS.has(key) ? parseBooleanFlag(value) : null;
         setFlag(key, bool === null ? value : bool);
       } else {
@@ -109,7 +108,6 @@ export function readJsonFile(filePath, baseDir = null) {
   return JSON.parse(fs.readFileSync(abs, 'utf8'));
 }
 
-// Relative state paths prefer --repo (then cwd) so `--repo X --receipt .stackpowers/r.json` reads X's receipt.
 export function resolveRepoRelativePath(rawPath, repoDir) {
   const fromCwd = path.resolve(rawPath);
   if (path.isAbsolute(rawPath) || !repoDir) return fromCwd;
