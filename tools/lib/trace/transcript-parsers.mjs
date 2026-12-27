@@ -100,31 +100,20 @@ export function normalizeEvent(raw, { source, runId }) {
   const hookObj = isObj(raw.hookSpecificOutput) ? raw.hookSpecificOutput : null;
   const hookEvent = raw.hook_event || hookObj?.hookEventName || null;
   const toolName = raw.tool_name || raw.tool || raw.name || null;
-  let eventType =
-    (typeof raw.event_type === 'string' && raw.event_type.trim()) ||
-    (hookEvent ? `hook_${String(hookEvent).trim()}` : '') ||
-    (typeof raw.type === 'string' && raw.type.trim()) ||
-    'event';
+  let eventType = (typeof raw.event_type === 'string' && raw.event_type.trim()) ||
+    (hookEvent ? `hook_${String(hookEvent).trim()}` : '') || (typeof raw.type === 'string' && raw.type.trim()) || 'event';
   if (eventType === 'event' && typeof toolName === 'string' && /^sp_/i.test(toolName)) eventType = 'mcp_tool';
-  const decision =
-    (typeof raw.decision === 'string' && raw.decision.trim()) ||
+  const decision = (typeof raw.decision === 'string' && raw.decision.trim()) ||
     (typeof hookObj?.permissionDecision === 'string' && hookObj.permissionDecision.trim()) ||
-    (raw.blocked === true ? 'deny' : '') ||
-    (raw.isError === true ? 'FAIL' : '') ||
-    (typeof raw.status === 'string' && raw.status.trim()) ||
-    'unknown';
+    (raw.blocked === true ? 'deny' : '') || (raw.isError === true ? 'FAIL' : '') ||
+    (typeof raw.status === 'string' && raw.status.trim()) || 'unknown';
   const detail = extractDetail(raw);
   const rawCode = extractRawCode(raw, detail);
-  const durationMs = parseDurationMs(raw.duration_ms, raw.latency_ms, raw.elapsed_ms);
   return {
     timestamp: typeof raw.timestamp === 'string' ? raw.timestamp : null,
-    event_type: eventType,
-    decision,
-    decision_lower: decision.toLowerCase(),
-    reason_code: rawCode,
-    canonical_code: canonicalCode(rawCode || detail),
-    detail,
-    duration_ms: durationMs,
+    event_type: eventType, decision, decision_lower: decision.toLowerCase(),
+    reason_code: rawCode, canonical_code: canonicalCode(rawCode || detail), detail,
+    duration_ms: parseDurationMs(raw.duration_ms, raw.latency_ms, raw.elapsed_ms),
     contract_id: typeof raw.contract_id === 'string' ? raw.contract_id : null,
     head_sha: typeof raw.head_sha === 'string' ? raw.head_sha : null,
     tool_name: typeof toolName === 'string' ? toolName : null,
@@ -132,8 +121,7 @@ export function normalizeEvent(raw, { source, runId }) {
     is_hook: Boolean(hookEvent) || HOOK_EVENT_RE.test(eventType),
     is_host_error: raw.is_host_error === true,
     usage: isObj(raw.usage) ? raw.usage : null,
-    source,
-    run_id: runId || null,
+    source, run_id: runId || null,
   };
 }
 
@@ -147,23 +135,16 @@ function normalizeHookResponse(raw, ctx) {
   let decision = hookObj?.permissionDecision || outObj?.decision || raw.decision || '';
   if (!decision) {
     decision = (exitCode === 2 || outcome === 'blocked' || outcome === 'denied' || outcome === 'error')
-      ? 'deny'
-      : ((exitCode === 0 || outcome === 'success') ? 'allow' : 'unknown');
+      ? 'deny' : ((exitCode === 0 || outcome === 'success') ? 'allow' : 'unknown');
   }
   const detail = hookObj?.permissionDecisionReason || outObj?.reason || outObj?.systemMessage ||
     (typeof raw.stderr === 'string' && raw.stderr.trim()) ||
     (typeof raw.stdout === 'string' && raw.stdout.trim()) ||
     (typeof raw.output === 'string' && raw.output.trim()) || '';
   return [normalizeEvent({
-    timestamp: raw.timestamp,
-    event_type: `hook_${hookEvent}`,
-    hook_event: hookEvent,
-    decision,
-    reason: detail,
-    reason_code: raw.reason_code || outObj?.reason_code || null,
-    duration_ms: raw.duration_ms,
-    tool_name: raw.hook_name || raw.tool_name || null,
-    contract_id: raw.contract_id || null,
+    timestamp: raw.timestamp, event_type: `hook_${hookEvent}`, hook_event: hookEvent, decision, reason: detail,
+    reason_code: raw.reason_code || outObj?.reason_code || null, duration_ms: raw.duration_ms,
+    tool_name: raw.hook_name || raw.tool_name || null, contract_id: raw.contract_id || null,
   }, ctx)];
 }
 
@@ -346,36 +327,22 @@ function normalizeAgyResult(raw, ctx) {
   const status = String(raw.status || '').trim().toUpperCase();
   const errCode = String(raw.error_code || raw.reason || raw.error?.code || '').trim();
   const errMsg = (typeof raw.error === 'string' ? raw.error : extractText(raw.error) || String(raw.error_message || raw.message || '')).trim();
-  const isErr =
-    raw.is_error === true ||
-    status === 'ERROR' || status === 'FAILED' || status === 'TIMEOUT' ||
-    (Boolean(errCode) && !/^(?:ok|success|completed)$/i.test(errCode)) ||
-    Boolean(errMsg);
+  const isErr = raw.is_error === true || status === 'ERROR' || status === 'FAILED' || status === 'TIMEOUT' ||
+    (Boolean(errCode) && !/^(?:ok|success|completed)$/i.test(errCode)) || Boolean(errMsg);
   const durationMs = parseDurationMs(raw.duration_ms, raw.elapsed_ms, raw.latency_ms);
   const usage = isObj(raw.usage) ? raw.usage : null;
   if (isErr) {
     const detail = [status, errCode, errMsg].filter(Boolean).join(': ') || 'AGY result ERROR';
     return [normalizeEvent({
-      timestamp: raw.timestamp,
-      event_type: 'agy_result',
-      decision: 'FAIL',
-      reason_code: classifyHostErrorCode(`${errCode} ${errMsg} ${status}`),
-      reason: detail,
-      duration_ms: durationMs,
-      is_host_error: true,
-      host: 'agy',
-      usage,
+      timestamp: raw.timestamp, event_type: 'agy_result', decision: 'FAIL',
+      reason_code: classifyHostErrorCode(`${errCode} ${errMsg} ${status}`), reason: detail,
+      duration_ms: durationMs, is_host_error: true, host: 'agy', usage,
     }, ctx)];
   }
   if (usage || durationMs !== null) {
     return [normalizeEvent({
-      timestamp: raw.timestamp,
-      event_type: 'agy_result',
-      decision: 'PASS',
-      reason: status || 'OK',
-      duration_ms: durationMs,
-      host: 'agy',
-      usage,
+      timestamp: raw.timestamp, event_type: 'agy_result', decision: 'PASS',
+      reason: status || 'OK', duration_ms: durationMs, host: 'agy', usage,
     }, ctx)];
   }
   return [];
@@ -386,22 +353,14 @@ function normalizeClaudeResult(raw, ctx) {
   const terminalReason = typeof raw.terminal_reason === 'string' ? raw.terminal_reason.trim() : '';
   const rawErr = (typeof raw.error === 'string' ? raw.error : extractText(raw.error) || String(raw.error?.type || '')).trim();
   const resultText = extractText(raw.result).trim();
-  const isErr =
-    raw.is_error === true ||
-    /^error/i.test(subtype) ||
-    Boolean(rawErr) ||
+  const isErr = raw.is_error === true || /^error/i.test(subtype) || Boolean(rawErr) ||
     (Boolean(terminalReason) && /error|fail|timeout|auth|abort/i.test(terminalReason));
   if (!isErr) return [];
   const detail = [rawErr, terminalReason, resultText, subtype].filter(Boolean).join(': ') || 'claude_result error';
   return [normalizeEvent({
-    timestamp: raw.timestamp,
-    event_type: 'claude_result',
-    decision: 'FAIL',
-    reason_code: classifyHostErrorCode(detail),
-    reason: detail,
-    duration_ms: raw.duration_ms,
-    is_host_error: true,
-    host: 'claude',
+    timestamp: raw.timestamp, event_type: 'claude_result', decision: 'FAIL',
+    reason_code: classifyHostErrorCode(detail), reason: detail,
+    duration_ms: raw.duration_ms, is_host_error: true, host: 'claude',
   }, ctx)];
 }
 
