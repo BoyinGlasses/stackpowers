@@ -209,18 +209,19 @@ function analyzePremiseTraps(events, checkpoint) {
     if (ev.is_hook || !FAIL_DECISIONS.has(ev.decision_lower)) continue;
     if (PREMISE_RE.test(`${ev.reason_code || ''} ${ev.detail || ''}`)) continue;
     const sigReason = ev.reason_code || ev.detail || '';
-    if (!sigReason && !ev.head_sha) continue;
-    const key = `${ev.run_id || ''}|${ev.event_type}|${sigReason}|${ev.head_sha || ''}`;
-    const entry = failGroups.get(key) || { ev, count: 0 };
+    const sigTarget = ev.head_sha || (ev.event_type === 'verify_run' ? `dirty:${ev.contract_id || 'tree'}` : '');
+    if (!sigReason && !sigTarget) continue;
+    const key = `${ev.run_id || ''}|${ev.event_type}|${sigReason}|${sigTarget}`;
+    const entry = failGroups.get(key) || { ev, count: 0, sig: sigReason || sigTarget };
     entry.count += 1;
     failGroups.set(key, entry);
   }
-  for (const { ev, count } of failGroups.values()) {
+  for (const { ev, count, sig } of failGroups.values()) {
     if (count >= 2) {
       traps.push({
         source: 'repeated_failure', code: 'E03', attempts: count, run_id: ev.run_id, timestamp: ev.timestamp,
         contract_id: ev.contract_id,
-        detail: `${ev.event_type} failed ${count}x with identical signature (${ev.reason_code || ev.head_sha})`,
+        detail: `${ev.event_type} failed ${count}x with identical signature (${sig})`,
       });
     }
   }
