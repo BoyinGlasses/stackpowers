@@ -6,6 +6,7 @@ import { checkVerifierDrift, resolveContractDriverOptions, runSurfaces, runVerif
 import { runFaultProbe } from '../fault-probe.mjs';
 import { checkStatechartPreservation } from '../statechart-check.mjs';
 import { scaffoldVerifier } from '../verifier/scaffold.mjs';
+import { bisectPolluter } from '../verifier/bisect-polluter.mjs';
 import { loadCheckpoint, reconcileCheckpoint, saveCheckpoint } from '../checkpoint.mjs';
 import {
   emit, emitCommandHelp, inferGitRepoFromStateFile, parseIntFlag, readJsonFile,
@@ -15,6 +16,11 @@ import {
 const VERIFY_RUN_FLAGS = new Set([
   'driver', 'runtime', 'doctor', 'cleanup', 'negative-control', 'contract',
   'feature-map', 'repo', 'out', 'surface', 'run', 'actor', 'scenario',
+  'dry-run', 'json', 'help',
+]);
+
+const VERIFY_BISECT_FLAGS = new Set([
+  'target', 'candidates', 'dir', 'cmd', 'repo', 'timeout-ms',
   'dry-run', 'json', 'help',
 ]);
 
@@ -178,7 +184,7 @@ export async function handleVerifyCommand({ cmd, sub, flags, jsonMode, dryRun })
           ok: false,
           status: 'UNIMPLEMENTED',
           command: 'verify',
-          message: 'Bare "sp verify" requires a subcommand; use scaffold|run|fault-probe|check-drift|statechart-check.',
+          message: 'Bare "sp verify" requires a subcommand; use scaffold|run|fault-probe|check-drift|statechart-check|bisect-polluter.',
           hint: 'node bin/sp.mjs verify run --driver verify/run.mjs --json',
         };
         emit(payload, jsonMode, [payload.message]);
@@ -399,6 +405,56 @@ export async function handleVerifyCommand({ cmd, sub, flags, jsonMode, dryRun })
           `verify statechart-check: verdict=${res.verdict} exit=${res.exitCode}${res.format ? ` format=${res.format}` : ''}`,
           ...(res.error ? [`  ERROR: ${res.error}`] : []),
           ...(res.violations || []).map((v) => `  VIOLATION [${v.code}] ${v.message}`),
+        ]);
+        return res.exitCode;
+      }
+
+      if (sub === 'bisect-polluter') {
+        const unknownFlags = Object.keys(flags).filter((k) => !VERIFY_BISECT_FLAGS.has(k));
+        if (unknownFlags.length > 0) {
+          const hint = `Allowed flags: ${[...VERIFY_BISECT_FLAGS].map((k) => `--${k}`).join(', ')}`;
+          const error = `Unknown flag(s) for verify bisect-polluter: ${unknownFlags.map((k) => `--${k}`).join(', ')}. ${hint}`;
+          emit(
+            {
+              ok: false,
+              verdict: 'BLOCKED',
+              exitCode: 2,
+              code: 'E06_UNKNOWN_FLAG',
+              unknown_flags: unknownFlags,
+              error,
+              hint,
+            },
+            jsonMode,
+            [`Error [E06_UNKNOWN_FLAG]: ${error}`],
+          );
+          return 2;
+        }
+        const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'verify bisect-polluter') || process.cwd();
+        const target = requireNonEmptyFlag(flags, 'target', jsonMode, 'verify bisect-polluter');
+        if (!target) {
+          const hint = 'node bin/sp.mjs verify bisect-polluter --target tests/failing.test.mjs --dir tests --json';
+          emit({ ok: false, verdict: 'BLOCKED', exitCode: 2, error: 'verify bisect-polluter requires --target <testFile>', hint }, jsonMode, [
+            'Error: --target <testFile> is required',
+            `Hint: ${hint}`,
+          ]);
+          return 2;
+        }
+        const candidates = requireNonEmptyFlag(flags, 'candidates', jsonMode, 'verify bisect-polluter');
+        const dir = requireNonEmptyFlag(flags, 'dir', jsonMode, 'verify bisect-polluter');
+        const cmdTemplate = requireNonEmptyFlag(flags, 'cmd', jsonMode, 'verify bisect-polluter') || undefined;
+        const timeoutMs = parseIntFlag(flags, 'timeout-ms', jsonMode, 'verify bisect-polluter', { min: 100 });
+        const res = bisectPolluter({
+          target,
+          candidates: candidates ?? undefined,
+          dir: dir ?? undefined,
+          cmd: cmdTemplate,
+          repoDir,
+          ...(timeoutMs !== null ? { timeoutMs } : {}),
+          dryRun,
+        });
+        emit(res, jsonMode, [
+          `verify bisect-polluter: verdict=${res.verdict}${res.polluter ? ` polluter=${res.polluter}` : ''}${res.runs_executed !== undefined ? ` runs=${res.runs_executed}` : ''}${res.dry_run ? ` planned_max_runs=${res.planned_max_runs} (dry-run)` : ''}`,
+          ...(res.error ? [`  ERROR: ${res.error}`] : []),
         ]);
         return res.exitCode;
       }
