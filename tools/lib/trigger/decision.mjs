@@ -480,7 +480,19 @@ export function requestDecision(text) {
   if (!allowWrite) {
     // Read-only goals may follow context or a leading prohibition. Resolving
     // them here cannot turn a conditional or an embedded request into a grant.
-    const trailingReview = hasReadOnlyProhibition && rest.some((part) => isReviewRequest.test(part) || viReviewRequest.test(part));
+    const hasLeadingProhibition = hasReadOnlyProhibition || mergeForbidden || deployForbidden;
+    const trailingParts = rest.length
+      ? rest
+      : folded.split(/(?:\s*[—–]\s*|\s+-\s+|\b(?:but|yet|instead)\b)\s*/).slice(1);
+    const isTrailingReviewPart = (part) => {
+      const sub = stripPrefix(part)
+        .replace(/^(?:(?:but|yet|instead)\s+)+/, '')
+        .replace(/^(?:just|only|simply|chi)\s+/, '');
+      return /^(?:review|audit|inspect\s+(?:the\s+)?(?:changes|diff|pr)|ra\s+soat)\b/.test(sub) ||
+        isReviewRequest.test(part) || viReviewRequest.test(part);
+    };
+    const trailingReview = hasLeadingProhibition && !hasMutatingAction && !conflict &&
+      trailingParts.some(isTrailingReviewPart);
     const trailingExplanation = /^(?:if|when)\b/.test(lead) && rest.some((part) =>
       readOnlyExplainStart.test(part) || viExplainStart.test(part));
     const endpoint = readEndpoint || (trailingReview ? 'review' : 'explain');
@@ -488,16 +500,16 @@ export function requestDecision(text) {
     if (pendingApproval) reason = 'E13: Approval is still pending. Confirm authorization before taking action.';
     else if (conflict) reason = 'E15/E13: Contradictory instructions; clarify the authorized action before changes.';
     else if (deploy && !merge) reason = 'E13: Deployment does not imply permission to merge. Clarify the integration boundary.';
-    else if (!readEndpoint && !trailingExplanation && !hasReadOnlyProhibition && !noAction) reason = 'E15: No clear change request. Confirm the action and scope.';
+    else if (!readEndpoint && !trailingReview && !trailingExplanation && !hasReadOnlyProhibition && !noAction) reason = 'E15: No clear change request. Confirm the action and scope.';
     return {
       endpoint,
       authority,
       reason,
       pendingApproval,
       promptConflict: conflict,
-      readOnlyLimit: Boolean(readLimit || readEndpoint || trailingExplanation || noAction),
+      readOnlyLimit: Boolean(readLimit || readEndpoint || trailingReview || trailingExplanation || noAction),
       noAction,
-      neutral: Boolean(!readEndpoint && !trailingExplanation && !hasReadOnlyProhibition && !noAction && !pendingApproval && !conflict && !(deploy && !merge)),
+      neutral: Boolean(!readEndpoint && !trailingReview && !trailingExplanation && !hasReadOnlyProhibition && !noAction && !pendingApproval && !conflict && !(deploy && !merge)),
     };
   }
 
