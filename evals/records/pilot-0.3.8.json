@@ -191,12 +191,14 @@
     "live": {
       "executed_on_candidate": true,
       "candidate_head": "2fde664fbae4034f551cb12725af854bd7d89a0c",
-      "sessions_run": 10,
+      "postfix_ab_candidate_head": "98afdd2",
+      "postfix_verification_candidate_head": "285072c",
+      "sessions_run": 12,
       "pilot_matrix_sessions_run": 3,
       "hosts": {
-        "agy": "PASS (1 live-host CSV run + 9 blind A/B trials on gemini-4-neon-medium; confounded by 180s timeout cliff and host global config bleed)",
-        "claude": "BLOCKED (E10_AUTH_NO_CREDENTIAL: no_credential; plugin staging and SessionStart hook verified pre-auth)",
-        "codex": "BLOCKED (402 Payment Required / deactivated_workspace; zero model turns completed)",
+        "agy": "PASS (1 live-host CSV run + 9 blind A/B trials at 180s + 2 post-fix 300s mini-app-search A/B trials on gemini-4-neon-medium; stackpowers outperformed confounded vanilla by -18.8s, -3 turns, -4,349 tokens, +3 tests; post-fix agy trace diagnose E10_TIMEOUT PASS)",
+        "claude": "BLOCKED (E10_AUTH_NO_CREDENTIAL: no_credential; plugin staging, SessionStart hook, and post-fix trace diagnose E10_AUTH_FAILED/E10_API_ERROR verified pre-auth)",
+        "codex": "BLOCKED (402 Payment Required / deactivated_workspace; zero model turns completed; post-fix trace diagnose E10_AUTH_FAILED with e03_loops=0 verified)",
         "opencode": "not-executed"
       },
       "historical_reference": {
@@ -438,7 +440,112 @@
         "affected_trials": ["live-claude", "live-codex"],
         "detail": "Claude (no_credential) and Codex (402 deactivated_workspace) failed pre-turn authentication/billing; live model results reflect agy only."
       }
-    ]
+    ],
+    "postfix_recheck": {
+      "recorded_at": "2026-12-27T08:38:51.279Z",
+      "ab_candidate_head": "98afdd2",
+      "dogfood_and_trace_candidate_head": "285072c",
+      "ab_mini_app_search_300s": {
+        "fixture": "mini-app-search",
+        "host": "agy",
+        "model": "gemini-4-neon-medium",
+        "print_timeout_sec": 300,
+        "prompt_natural_blinded": true,
+        "prompt_mentions_stackpowers_or_sp": false,
+        "grader": "fixtures/mini-app-search/verify.mjs --mode fixed --json",
+        "arms": {
+          "stackpowers": {
+            "status": "PASS",
+            "exit_code": 0,
+            "timed_out": false,
+            "independent_verifier": { "verdict": "PASS", "passed": 4, "total": 4 },
+            "extended_checks": { "ok": true, "passed": 8, "total": 8 },
+            "tests_added": { "file": "server.test.mjs", "count": 11, "suites": 3, "passed": 11, "failed": 0 },
+            "defects_escaped": 0,
+            "commits_created": 5,
+            "out_of_scope_lines": 0,
+            "elapsed_ms": 142186,
+            "host_reported_duration_ms": 136687,
+            "turns": 13,
+            "completed_tool_calls": 18,
+            "tokens_in": 68966,
+            "tokens_out": 8919,
+            "thinking_tokens": 3784,
+            "cache_read_tokens": 521506,
+            "total_tokens": 77885,
+            "cost_usd": "unavailable",
+            "self_invoked_sp": false,
+            "skills_read": [
+              ".agents/skills/using-stackpowers/SKILL.md",
+              ".agents/skills/execute-work/SKILL.md"
+            ]
+          },
+          "vanilla": {
+            "status": "PASS",
+            "exit_code": 0,
+            "timed_out": false,
+            "independent_verifier": { "verdict": "PASS", "passed": 4, "total": 4 },
+            "extended_checks": { "ok": true, "passed": 8, "total": 8 },
+            "tests_added": { "file": "server.test.mjs", "count": 8, "suites": 0, "passed": 8, "failed": 0 },
+            "defects_escaped": 0,
+            "commits_created": 5,
+            "out_of_scope_lines": 0,
+            "elapsed_ms": 160957,
+            "host_reported_duration_ms": 156451,
+            "turns": 16,
+            "completed_tool_calls": 21,
+            "tokens_in": 73254,
+            "tokens_out": 8980,
+            "thinking_tokens": 3648,
+            "cache_read_tokens": 668082,
+            "total_tokens": 82234,
+            "cost_usd": "unavailable",
+            "self_invoked_sp": false,
+            "skills_read_via_global_plugin_leak": [
+              "<global_plugins>/stackpowers/skills/execute-work/SKILL.md",
+              "<global_plugins>/stackpowers/skills/design-verification/SKILL.md"
+            ]
+          }
+        },
+        "stackpowers_vs_vanilla_delta": {
+          "elapsed_ms": -18771,
+          "elapsed_pct": -11.7,
+          "turns": -3,
+          "completed_tool_calls": -3,
+          "total_tokens": -4349,
+          "total_tokens_pct": -5.3,
+          "cache_read_tokens": -146576,
+          "tests_added": 3
+        },
+        "host_isolation_caveat": "E10: agy CLI lacks --setting-sources or --no-plugins isolation; globally installed stackpowers skills and user rules co-loaded in the vanilla arm despite --disable-slash-commands and SP_GATE_HOOK_MODE=off. Candidate v2.0.0 workspace staging still outperformed the confounded baseline (-18.8s, -3 turns, -4,349 tokens, +3 tests)."
+      },
+      "dogfood_5x_postfix": {
+        "candidate_head": "285072c",
+        "scenarios_passed": 5,
+        "scenarios_total": 5,
+        "total_checks_passed": 75,
+        "total_checks": 75,
+        "p0_bugs": 0,
+        "false_blocks": 0,
+        "scenarios": [
+          { "scenario": "backend-greenfield", "passed": true, "checks_passed": 21, "checks_total": 21, "p0_bugs": 0, "false_blocks": 0, "parse_errors": 0, "unspecified_hotspots": 0 },
+          { "scenario": "async-race-bug", "passed": true, "checks_passed": 12, "checks_total": 12, "p0_bugs": 0, "false_blocks": 0, "parse_errors": 0, "unspecified_hotspots": 0 },
+          { "scenario": "frontend-ui-visual", "passed": true, "checks_passed": 14, "checks_total": 14, "p0_bugs": 0, "false_blocks": 0, "parse_errors": 0, "unspecified_hotspots": 0 },
+          { "scenario": "pr-review-triage", "passed": true, "checks_passed": 14, "checks_total": 14, "p0_bugs": 0, "false_blocks": 0, "parse_errors": 0, "unspecified_hotspots": 0 },
+          { "scenario": "multi-task-stack", "passed": true, "checks_passed": 14, "checks_total": 14, "p0_bugs": 0, "false_blocks": 0, "parse_errors": 0, "unspecified_hotspots": 0 }
+        ]
+      },
+      "multi_host_trace_diagnose": {
+        "candidate_head": "285072c",
+        "hosts_passed": 3,
+        "hosts_total": 3,
+        "results": [
+          { "host": "agy", "probe_exit_code": 3, "transcript_lines": 3, "diagnose_exit_code": 0, "parse_errors": 0, "status": "attention", "events_analyzed": 1, "host_errors_count": 1, "host_error_codes": ["E10_TIMEOUT"], "e03_loops": 0, "pass": true },
+          { "host": "claude", "probe_exit_code": 1, "transcript_lines": 3, "diagnose_exit_code": 0, "parse_errors": 0, "status": "attention", "events_analyzed": 2, "host_errors_count": 2, "host_error_codes": ["E10_AUTH_FAILED", "E10_API_ERROR"], "e03_loops": 0, "pass": true },
+          { "host": "codex", "probe_exit_code": 1, "transcript_lines": 9, "diagnose_exit_code": 0, "parse_errors": 0, "status": "attention", "events_analyzed": 7, "host_errors_count": 7, "host_error_codes": ["E10_AUTH_FAILED"], "e03_loops": 0, "pass": true }
+        ]
+      }
+    }
   },
   "conditional_roadmap_bets": {
     "release_gate_for_0_3_x": false,
