@@ -4,7 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { appendTraceEvent, diagnoseTrace } from '../tools/lib/trace-ledger.mjs';
+import { appendTraceEvent, diagnoseTrace, readTraceEvents } from '../tools/lib/trace-ledger.mjs';
+import { evaluateGate } from '../tools/lib/gate.mjs';
+import { createReceipt } from '../tools/lib/evidence.mjs';
 
 const SP_BIN = path.resolve('bin/sp.mjs');
 const REPO_ROOT = path.resolve('.');
@@ -483,4 +485,124 @@ test('diagnoseTrace: parseErrors > 0 ALWAYS returns summary.status = "parse_erro
   const cpRes = diagnoseTrace({ repoDir: cpRepo });
   assert.equal(cpRes.parse_errors, 1);
   assert.equal(cpRes.summary.status, 'parse_error');
+});
+
+test('evaluateGate: appends trace events on every early return and never writes under read-only contracts (E15)', (t) => {
+  const repo = makeTempRepo(t, 'sp-v130-gate-trace-');
+  fs.mkdirSync(path.join(repo, '.stackpowers', 'runs'), { recursive: true });
+  fs.writeFileSync(path.join(repo, '.stackpowers', 'verify.log'), 'ok\n', 'utf8');
+  const headSha = 'a'.repeat(40);
+  const baseContract = {
+    id: 'c-trace-gate',
+    revision: 1,
+    intent: 'Verify gate trace coverage',
+    goal: 'Trace every early return safely',
+    non_goals: ['No unrelated changes'],
+    invariants: ['Never write under read-only contract'],
+    acceptance: ['All gate returns emit trace'],
+    verification: { strategy: 'command', driver: 'node --test', independent_required: false },
+    scope: { allowed_paths: ['src/**', 'tests/**'] },
+    endpoint: 'implement-and-verify',
+    authority: { allow_write: true, allow_merge: false, allow_deploy: false, owner: 'alice' },
+    budget: 'normal',
+  };
+  const makeReceipt = (overrides = {}) => ({
+    ...createReceipt({
+      contractId: baseContract.id,
+      contractRevision: baseContract.revision,
+      artifactKind: 'git-commit',
+      artifactIdentity: headSha,
+      verifierId: 'test-v',
+      verifierRevision: '1',
+      scenario: 'gate trace test',
+      properties: ['gate-trace'],
+      command: 'node --test',
+      exitStatus: 0,
+      expected: 'pass',
+      observed: 'pass',
+      artifacts: ['.stackpowers/verify.log'],
+      verdict: 'PASS',
+      actor: 'verifier-bot',
+    }),
+    ...overrides,
+  });
+
+  // 1. CONTRACT_INVALID
+  evaluateGate({ contract: { ...baseContract, goal: '' }, receipt: makeReceipt(), repoDir: repo, baseDir: repo });
+  // 2. Receipt invalid
+  evaluateGate({ contract: baseContract, receipt: { verdict: 'PASS' }, repoDir: repo, baseDir: repo });
+  // 3. E31 INCONCLUSIVE & BLOCKED
+  evaluateGate({ contract: baseContract, receipt: makeReceipt({ verdict: 'INCONCLUSIVE', exit_status: 2 }), repoDir: repo, baseDir: repo });
+  evaluateGate({ contract: baseContract, receipt: makeReceipt({ verdict: 'BLOCKED', exit_status: 2 }), repoDir: repo, baseDir: repo });
+  // 4. RECEIPT_FAIL (alone) & RECEIPT_FAIL + E03 loop
+  evaluateGate({ contract: baseContract, receipt: makeReceipt({ verdict: 'FAIL', exit_status: 1 }), repoDir: repo, baseDir: repo });
+  evaluateGate({
+    contract: baseContract,
+    receipt: makeReceipt({ verdict: 'FAIL', exit_status: 1 }),
+    repoDir: repo,
+    baseDir: repo,
+    history: [
+      { gate: 'unit', premise: 'same bad guess', verdict: 'FAIL' },
+      { gate: 'unit', premise: 'same bad guess', verdict: 'FAIL' },
+    ],
+  });
+  // 5. E07 stale evidence
+  evaluateGate({ contract: baseContract, receipt: makeReceipt(), repoDir: repo, baseDir: repo, headSha: 'b'.repeat(40) });
+  // 6. E05_SELF_APPROVAL
+  evaluateGate({
+    contract: { ...baseContract, verification: { strategy: 'command', independent_required: true } },
+    receipt: makeReceipt({ actor: 'alice' }),
+    repoDir: repo,
+    baseDir: repo,
+    headSha,
+  });
+  // 7. GIT_DIFF_FAILED
+  evaluateGate({ contract: baseContract, receipt: makeReceipt(), repoDir: repo, baseDir: repo, headSha, diffBase: 'nonexistent-ref-xyz' });
+  // 8. E05 test weakening
+  const weakenDiff = [
+    'diff --git a/tests/foo.test.mjs b/tests/foo.test.mjs',
+    '--- a/tests/foo.test.mjs',
+    '+++ b/tests/foo.test.mjs',
+    '@@ -1,3 +1,3 @@',
+    '-test("works", () => { assert.equal(1, 1); });',
+    '+test.skip("works", () => { assert.equal(1, 1); });',
+  ].join('\n');
+  evaluateGate({ contract: baseContract, receipt: makeReceipt(), repoDir: repo, baseDir: repo, headSha, diffText: weakenDiff });
+
+  const events = readTraceEvents(repo);
+  const codes = events.map((e) => e.reason_code);
+  assert.equal(events.length, 10, `Expected 10 gate_evaluate trace events, got ${JSON.stringify(codes)}`);
+  assert.ok(events.every((e) => e.event_type === 'gate_evaluate'));
+  assert.equal(codes[0], 'CONTRACT_INVALID');
+  assert.equal(codes[1], 'E31_MISSING_FIELD');
+  assert.equal(codes[2], 'E31_NON_PASS_VERDICT');
+  assert.equal(codes[3], 'E31_NON_PASS_VERDICT');
+  assert.equal(codes[4], 'RECEIPT_FAIL');
+  assert.equal(codes[5], 'E03_SAME_PREMISE_LOOP');
+  assert.equal(codes[6], 'E07_STALE_EVIDENCE');
+  assert.equal(codes[7], 'E05_SELF_APPROVAL');
+  assert.equal(codes[8], 'GIT_DIFF_FAILED');
+  assert.ok(/E05/.test(codes[9]), `Expected E05 weakening code, got ${codes[9]}`);
+
+  // 9. E15 read-only contract MUST NOT write any trace events
+  const roRepo = makeTempRepo(t, 'sp-v130-gate-ro-trace-');
+  fs.mkdirSync(path.join(roRepo, '.stackpowers', 'runs'), { recursive: true });
+  fs.writeFileSync(path.join(roRepo, '.stackpowers', 'verify.log'), 'ok\n', 'utf8');
+  const roContract = {
+    ...baseContract,
+    endpoint: 'review',
+    authority: { allow_write: false, allow_merge: false, allow_deploy: false },
+  };
+  const writeDiff = [
+    'diff --git a/src/a.mjs b/src/a.mjs',
+    '--- a/src/a.mjs',
+    '+++ b/src/a.mjs',
+    '@@ -1 +1 @@',
+    '-export const a = 1;',
+    '+export const a = 2;',
+  ].join('\n');
+  const roRes = evaluateGate({ contract: roContract, receipt: makeReceipt(), repoDir: roRepo, baseDir: roRepo, headSha, diffText: writeDiff });
+  assert.equal(roRes.verdict, 'FAIL');
+  assert.ok(roRes.violations.some((v) => v.code === 'E15_READ_ONLY_WRITE'));
+  assert.deepEqual(readTraceEvents(roRepo), []);
 });
