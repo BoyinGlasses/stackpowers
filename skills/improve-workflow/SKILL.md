@@ -30,7 +30,7 @@ Measure workflows against frozen benchmarks, encode recurring failures at the lo
   mechanical work with a tested `--json` `T0` script (positive + negative controls).
 - **`write-skill` ([capabilities.schema.json](../../schemas/capabilities.schema.json), `E22`):** 2-key YAML
   frontmatter (`name`, `description`); metadata in `registry/capabilities.json`; pass `sp validate --strict --json`.
-- **`evaluate-skill` (`E22`):** Test activation (`sp route-preflight`), controls (`sp eval run`), and cost;
+- **`evaluate-skill` (`E22`):** Test activation (`sp route-preflight`), controls (`sp eval list`, `sp eval run`), prose token budgets (`sp eval ablate-prose`), and cost;
   lexical lint alone never proves semantic routing.
 - **`evaluate-agents` ([explain-the-number.md](../../principles/explain-the-number.md), `E11`):** Matched
   task snapshots via `sp eval baseline`; report `"unavailable"` for omitted metrics.
