@@ -349,7 +349,7 @@ export function guardCliWritePath(
 
 export function validateVerifierOutPath(outPath, { repoDir = null, contractPath = null } = {}) {
   if (!outPath || typeof outPath !== 'string' || !outPath.trim()) return { ok: true };
-  const lexicalAbs = path.resolve(outPath);
+  const lexicalAbs = resolvePathAgainst(repoDir, outPath);
   const canonicalAbs = canonicalizeTargetPath(lexicalAbs);
 
   for (const candidate of [lexicalAbs, canonicalAbs]) {
