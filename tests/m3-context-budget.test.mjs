@@ -12,6 +12,7 @@ import {
   routeBudget,
 } from '../tools/lib/budget.mjs';
 import { compileBrief, recallContext } from '../tools/lib/context-compiler.mjs';
+import { computeExecutionWitness } from '../tools/lib/witness.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -249,7 +250,11 @@ test('checkEvidenceReuseEligibility enforces E24 freshness, non-self-approval, a
   fs.writeFileSync(logFile, 'PASS\n', 'utf8');
 
   const contract = { id: 'c1', revision: 1, owner: 'worker-1' };
-  const baseReceipt = {
+  const withWitness = (receipt) => ({
+    ...receipt,
+    execution_witness: computeExecutionWitness(receipt),
+  });
+  const baseReceipt = withWitness({
     contract_id: 'c1',
     contract_revision: 1,
     artifact: { kind: 'git-commit', identity: 'sha-1' },
@@ -264,7 +269,7 @@ test('checkEvidenceReuseEligibility enforces E24 freshness, non-self-approval, a
     artifacts: ['verify.log'],
     verdict: 'PASS',
     actor: 'verifier-1',
-  };
+  });
 
   const freshRes = checkEvidenceReuseEligibility({
     receipt: baseReceipt,
@@ -313,7 +318,7 @@ test('checkEvidenceReuseEligibility enforces E24 freshness, non-self-approval, a
   assert.equal(selfApprovedRes.reusable, false);
 
   const failVerdictRes = checkEvidenceReuseEligibility({
-    receipt: { ...baseReceipt, verdict: 'FAIL', exit_status: 1 },
+    receipt: withWitness({ ...baseReceipt, verdict: 'FAIL', exit_status: 1 }),
     contract,
     headSha: 'sha-1',
     verifierRevision: 'vrev-1',
