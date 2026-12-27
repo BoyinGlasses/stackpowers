@@ -234,7 +234,7 @@ export function getHeavyRouteRegexes() {
 function directive(clause) {
   if (/^(?:merge|hop nhat|gop)\s+(?:(?:the|this|that|a|my|our)\s+)?(?:pr|pull request|#\d+|branch|nhanh)\b/.test(clause)) return 'merge';
   if (/^(?:deploy(?:\s+(?:it|this|the|to|len|production|prod|staging)\b|$)|trien khai (?:len|toi) (?:production|prod|staging)\b)/.test(clause)) return 'deploy';
-  if (/^(?:(?:prepare|finish|babysit|ship|chuan bi)\s+(?:(?:the|this|that|a|my|our)\s+)?(?:pr|pull request|#\d+)|(?:get|make) (?:the |this |that |a |my |our )?(?:pr|pull request|#\d+)(?: #\d+)? (?:merge[- ])?ready|fix ci|resolve review)\b/.test(clause)) return 'prepare';
+  if (/^(?:(?:prepare|finish|babysit|ship|chuan bi)\s+(?:(?:the|this|that|a|my|our)\s+)?(?:draft\s+)?(?:pr|pull request|#\d+)|(?:get|make|mark|set)\s+(?:(?:the|this|that|a|my|our)\s+)?(?:draft\s+)?(?:pr|pull request|#\d+)(?:\s+#\d+)?\s+(?:as\s+)?(?:merge[- ])?ready|danh dau\s+(?:pr|pull request|#\d+)(?:\s+nay)?\s+(?:da\s+)?san sang|fix ci|resolve review)\b/.test(clause)) return 'prepare';
   if (/^(?:orchestrate|coordinate)\s+\S/.test(clause)) return 'coordinate';
   if (/^(?:run (?:an? |the )?eval|evaluate (?:skill|agent|workflow)|benchmark skill|hillclimb)\b/.test(clause)) return 'evaluate';
   if (/^run\b.*\b(?:overnight|unattended|autonomous loop)\b/.test(clause)) return 'run';
