@@ -6,6 +6,8 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { evaluateGateHook } from '../../hooks/gate-hook.mjs';
+import { evaluateGate } from '../../tools/lib/gate.mjs';
+import { readTraceEvents } from '../../tools/lib/trace-ledger.mjs';
 import { verifyExecutionWitness } from '../../tools/lib/witness.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -378,28 +380,101 @@ test('v1.3.0 E2E #4: sp learn add (layer-boundary + forbidden-pattern) -> sp lea
   assert.ok(violations.some((v) => v.code === 'INVARIANT_FORBIDDEN_PATTERN' && v.id === 'no-raw-eval'));
 });
 
-test('v1.3.0 E2E #5: sp trace diagnose identifies E03 retry loop and E09 denial hotspot and emits recommended_levers', (t) => {
+test('v1.3.0 E2E #5: real evaluateGateHook, evaluateGate, and sp verify run produce trace.jsonl diagnosed by sp trace diagnose', async (t) => {
   const repo = makeTempRepo(t, 'sp-v130-e2e-trace-');
   writeFiles(repo, {
-    '.stackpowers/runs/run-forensics/trace.jsonl': [
-      JSON.stringify({ timestamp: '2026-12-26T15:00:01Z', event_type: 'hook_PreToolUse', decision: 'deny', reason_code: 'E09_OUT_OF_SCOPE', duration_ms: 4 }),
-      JSON.stringify({ timestamp: '2026-12-26T15:00:02Z', event_type: 'hook_PreToolUse', decision: 'deny', reason_code: 'E09_OUT_OF_SCOPE', duration_ms: 5 }),
-      JSON.stringify({ timestamp: '2026-12-26T15:00:03Z', event_type: 'gate_evaluate', decision: 'block', reason_code: 'E03_SAME_PREMISE_LOOP', contract_id: 'c-forensics' }),
-      JSON.stringify({ timestamp: '2026-12-26T15:00:04Z', event_type: 'verify_run', decision: 'FAIL', reason_code: 'ASSERT_FAIL', duration_ms: 6100, head_sha: 'deadbeef' }),
-      JSON.stringify({ timestamp: '2026-12-26T15:00:05Z', event_type: 'verify_run', decision: 'FAIL', reason_code: 'ASSERT_FAIL', duration_ms: 6400, head_sha: 'deadbeef' }),
+    'package.json': { name: 'trace-forensics-app', version: '1.0.0', type: 'module' },
+    'src/parser.mjs': 'export function splitCsv(line) { return line.split(","); }\n',
+    'verify/check.mjs': [
+      'import assert from "node:assert/strict";',
+      'import { splitCsv } from "../src/parser.mjs";',
+      'assert.deepEqual(splitCsv(\'"a,b",c\'), ["a,b", "c"]);',
     ].join('\n') + '\n',
-    '.stackpowers/checkpoint.json': {
-      rejected_hypotheses: [{ hypothesis: 'Naive regex tweak', attempt: 2, reason: 'Broke escaped delimiter twice' }],
-    },
   });
+  gitCommitAll(repo, 'init parser with failing quote behavior');
 
+  const initRes = runSp([
+    'contract', 'init', '--prompt', 'Fix quoted CSV field splitting', '--route', 'feature',
+    '--allow-paths', 'src/**', '--driver', 'node verify/check.mjs', '--repo', repo, '--json',
+  ]);
+  assert.equal(initRes.status, 0, initRes.stderr || initRes.stdout);
+  const contractPath = path.join(repo, '.stackpowers', 'contract.json');
+  const contract = JSON.parse(fs.readFileSync(contractPath, 'utf8'));
+
+  // Enable trajectory ledger directory (trace.jsonl is written exclusively by real producers below)
+  fs.mkdirSync(path.join(repo, '.stackpowers', 'runs'), { recursive: true });
+
+  // 1. Dirty-tree edit + 2 real `sp verify run` failures (head_sha: null, reason_code: null)
+  writeFiles(repo, {
+    'src/parser.mjs': 'export function splitCsv(line) { return line.trim().split(","); }\n',
+  });
+  const receiptPath = path.join(repo, '.stackpowers', 'receipt.json');
+  const run1 = runSp(['verify', 'run', '--contract', contractPath, '--repo', repo, '--out', receiptPath, '--json']);
+  const run2 = runSp(['verify', 'run', '--contract', contractPath, '--repo', repo, '--out', receiptPath, '--json']);
+  assert.equal(run1.status, 1, run1.stderr || run1.stdout);
+  assert.equal(run2.status, 1, run2.stderr || run2.stdout);
+  assert.equal(run1.json?.verdict, 'FAIL');
+  assert.equal(run2.json?.verdict, 'FAIL');
+
+  // 2. Real `evaluateGateHook` PreToolUse E09 denials on out-of-scope writes + Stop denial
+  const hookDeny1 = await evaluateGateHook({
+    cwd: repo, eventName: 'PreToolUse', host: 'claude',
+    input: { tool_name: 'Write', tool_input: { file_path: path.join(repo, 'docs', 'outside-1.md'), content: 'x' } },
+    env: {},
+  });
+  const hookDeny2 = await evaluateGateHook({
+    cwd: repo, eventName: 'PreToolUse', host: 'claude',
+    input: { tool_name: 'Write', tool_input: { file_path: path.join(repo, 'docs', 'outside-2.md'), content: 'y' } },
+    env: {},
+  });
+  assert.ok(isHookDenied(hookDeny1), `Expected E09 deny #1, got ${JSON.stringify(hookDeny1)}`);
+  assert.ok(isHookDenied(hookDeny2), `Expected E09 deny #2, got ${JSON.stringify(hookDeny2)}`);
+
+  const stopDeny = await evaluateGateHook({ cwd: repo, eventName: 'Stop', host: 'claude', env: {} });
+  assert.ok(isHookDenied(stopDeny), `Expected Stop deny on FAIL receipt, got ${JSON.stringify(stopDeny)}`);
+
+  // Capture real hook payloads in Claude stream-json transcript format (zero fabricated strings)
+  const transcriptPath = path.join(repo, 'claude-session.jsonl');
+  fs.writeFileSync(transcriptPath, [
+    JSON.stringify({ type: 'system', subtype: 'hook_response', hook_name: 'PreToolUse:Write', hook_event: 'PreToolUse', stdout: JSON.stringify(hookDeny1), exit_code: 0 }),
+    JSON.stringify({ type: 'system', subtype: 'hook_response', hook_name: 'PreToolUse:Write', hook_event: 'PreToolUse', stdout: JSON.stringify(hookDeny2), exit_code: 0 }),
+    JSON.stringify({ type: 'system', subtype: 'hook_response', hook_name: 'Stop', hook_event: 'Stop', stdout: JSON.stringify(stopDeny), exit_code: 0 }),
+  ].join('\n') + '\n', 'utf8');
+
+  // 3. Real `evaluateGate` call on failing receipt + 2-fail premise history -> real E03 trace event
+  const realReceipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+  const gateRes = evaluateGate({
+    contract,
+    receipt: realReceipt,
+    repoDir: repo,
+    baseDir: repo,
+    history: [
+      { gate: 'verify', premise: 'trim before split fixes quotes', verdict: 'FAIL' },
+      { gate: 'verify', premise: 'trim before split fixes quotes', verdict: 'FAIL' },
+    ],
+  });
+  assert.equal(gateRes.verdict, 'FAIL');
+  assert.ok(gateRes.violations.some((v) => v.code === 'E03_SAME_PREMISE_LOOP'));
+
+  // Verify real trace.jsonl events were emitted by sp verify run & evaluateGate (never mocked)
+  const realTraceEvents = readTraceEvents(repo);
+  const dirtyVerifyFails = realTraceEvents.filter((e) => e.event_type === 'verify_run' && e.decision === 'FAIL' && e.head_sha === null);
+  assert.ok(dirtyVerifyFails.length >= 2, `Expected >=2 real dirty-tree verify_run FAIL trace events, got ${dirtyVerifyFails.length}`);
+  assert.ok(
+    realTraceEvents.some((e) => e.event_type === 'gate_evaluate' && e.reason_code === 'E03_SAME_PREMISE_LOOP'),
+    `Expected real gate_evaluate E03 trace event in ${JSON.stringify(realTraceEvents)}`,
+  );
+
+  // 4. Diagnose real trace ledger + real hook transcript end-to-end via CLI
   const outPath = path.join(repo, '.stackpowers', 'diagnosis.json');
-  const diag = runSp(['trace', 'diagnose', '--repo', repo, '--out', outPath, '--json']);
+  const diag = runSp(['trace', 'diagnose', '--repo', repo, '--transcript', transcriptPath, '--out', outPath, '--json']);
   assert.equal(diag.status, 0, diag.stderr || diag.stdout);
   assert.equal(diag.json?.ok, true);
+  assert.equal(diag.json?.parse_errors, 0);
   assert.equal(diag.json?.summary?.status, 'attention');
   assert.ok(diag.json.hook_denial_hotspots.some((h) => h.code === 'E09' && h.count >= 2));
-  assert.ok(diag.json.premise_traps.some((p) => p.code === 'E03' || p.source === 'trace'));
+  assert.ok(diag.json.premise_traps.some((p) => p.source === 'trace' && p.code === 'E03'));
+  assert.ok(diag.json.premise_traps.some((p) => p.source === 'repeated_failure' && p.code === 'E03' && p.detail.includes('dirty:')));
   assert.ok(Array.isArray(diag.json?.recommended_levers) && diag.json.recommended_levers.length >= 2);
   const leverText = diag.json.recommended_levers.map((l) => l.command).join('\n');
   assert.match(leverText, /sp learn add /);

@@ -4,7 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { appendTraceEvent, diagnoseTrace } from '../tools/lib/trace-ledger.mjs';
+import { appendTraceEvent, diagnoseTrace, readTraceEvents } from '../tools/lib/trace-ledger.mjs';
+import { evaluateGate } from '../tools/lib/gate.mjs';
+import { createReceipt } from '../tools/lib/evidence.mjs';
 
 const SP_BIN = path.resolve('bin/sp.mjs');
 const REPO_ROOT = path.resolve('.');
@@ -98,7 +100,7 @@ test('diagnoseTrace: detects hook denials, E03 traps, slow verify_run percentile
   const res = diagnoseTrace({ repoDir: repo, transcriptPath });
   assert.equal(res.ok, true);
   assert.equal(res.exitCode, 0);
-  assert.equal(res.summary.status, 'attention');
+  assert.equal(res.summary.status, 'parse_error');
   assert.equal(res.summary.runs_scanned, 2);
   assert.equal(res.summary.events_analyzed, 15);
   assert.equal(res.parse_errors, 2);
@@ -252,4 +254,355 @@ test('CLI: sp trace diagnose works in JSON and human modes, preserves sp trace s
     const lineCount = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8').split(/\r?\n/).length;
     assert.ok(lineCount <= 450, `${rel} has ${lineCount} lines (> 450)`);
   }
+});
+
+test('diagnoseTrace: detects repeated dirty-tree verify_run failures (head_sha: null, reason_code: null) as premise traps', (t) => {
+  const repo = makeTempRepo(t, 'sp-v130-dirty-trap-');
+  const runFile = path.join(repo, '.stackpowers', 'runs', 'default', 'trace.jsonl');
+  writeJsonl(runFile, [
+    { timestamp: '2026-12-27T01:00:01Z', event_type: 'verify_run', decision: 'FAIL', reason_code: null, head_sha: null, contract_id: 'c-dirty', duration_ms: 120 },
+    { timestamp: '2026-12-27T01:00:02Z', event_type: 'verify_run', decision: 'FAIL', reason_code: null, head_sha: null, contract_id: 'c-dirty', duration_ms: 140 },
+    { timestamp: '2026-12-27T01:00:03Z', event_type: 'verify_run', decision: 'FAIL', reason_code: null, head_sha: null, contract_id: null, duration_ms: 90 },
+    { timestamp: '2026-12-27T01:00:04Z', event_type: 'verify_run', decision: 'FAIL', reason_code: null, head_sha: null, contract_id: null, duration_ms: 95 },
+  ]);
+
+  const res = diagnoseTrace({ repoDir: repo });
+  assert.equal(res.ok, true);
+  assert.equal(res.summary.status, 'attention');
+  assert.equal(res.premise_traps.length, 2);
+  assert.ok(res.premise_traps.some((p) => p.source === 'repeated_failure' && p.code === 'E03' && p.detail.includes('dirty:c-dirty')));
+  assert.ok(res.premise_traps.some((p) => p.source === 'repeated_failure' && p.code === 'E03' && p.detail.includes('dirty:tree')));
+});
+
+test('diagnoseTrace: parses real Claude stream-json (hook_response + message.content[] tool_result errors/denials)', (t) => {
+  const repo = makeTempRepo(t, 'sp-v130-claude-stream-');
+  const transcriptPath = path.join(repo, 'claude-stream.jsonl');
+  writeJsonl(transcriptPath, [
+    { type: 'system', subtype: 'init', session_id: 's1' },
+    { type: 'system', subtype: 'hook_started', hook_name: 'PreToolUse:Write' },
+    {
+      type: 'system',
+      subtype: 'hook_response',
+      hook_name: 'PreToolUse:Read',
+      hook_event: 'PreToolUse',
+      stdout: '{}',
+      stderr: '',
+      exit_code: 0,
+      outcome: 'success',
+    },
+    {
+      type: 'system',
+      subtype: 'hook_response',
+      hook_name: 'PreToolUse:Write',
+      hook_event: 'PreToolUse',
+      stdout: JSON.stringify({
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          permissionDecision: 'deny',
+          permissionDecisionReason: 'E09 (OUT_OF_SCOPE_PATH): Write to "docs/outside.md" is outside allowed_paths.',
+        },
+      }),
+      stderr: '',
+      exit_code: 0,
+      outcome: 'success',
+    },
+    {
+      type: 'system',
+      subtype: 'hook_response',
+      hook_name: 'Stop',
+      hook_event: 'Stop',
+      stdout: JSON.stringify({ decision: 'block', reason: 'E07/E31: Missing evidence receipt for active contract.' }),
+      stderr: '',
+      exit_code: 0,
+    },
+    {
+      type: 'system',
+      subtype: 'hook_response',
+      hook_name: 'PreToolUse:Edit',
+      hook_event: 'PreToolUse',
+      stdout: '',
+      stderr: 'E33 (STATE_TAMPER): Direct modification of .stackpowers/receipt.json is forbidden.',
+      exit_code: 2,
+      outcome: 'error',
+    },
+    {
+      type: 'assistant',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'Attempting edit.' }, { type: 'tool_use', id: 'tu_1', name: 'Write', input: {} }] },
+    },
+    {
+      type: 'user',
+      message: {
+        role: 'user',
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: 'tu_1',
+            is_error: true,
+            content: 'PreToolUse:Write hook error: E09 (OUT_OF_SCOPE_PATH): Write to "README.md" denied.',
+          },
+          {
+            type: 'tool_result',
+            tool_use_id: 'tu_2',
+            is_error: true,
+            content: [{ type: 'text', text: 'AssertionError: expected 1 to equal 2' }],
+          },
+          {
+            type: 'tool_result',
+            tool_use_id: 'tu_3',
+            is_error: false,
+            content: 'File read ok',
+          },
+        ],
+      },
+    },
+    {
+      type: 'user',
+      message: {
+        role: 'user',
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: 'tu_2',
+            is_error: true,
+            content: [{ type: 'text', text: 'AssertionError: expected 1 to equal 2' }],
+          },
+        ],
+      },
+    },
+    { type: 'result', subtype: 'success', is_error: false, result: 'Done' },
+  ]);
+
+  const res = diagnoseTrace({ repoDir: repo, transcriptPath });
+  assert.equal(res.ok, true);
+  assert.equal(res.parse_errors, 0);
+  assert.equal(res.summary.status, 'attention');
+  const byCode = Object.fromEntries(res.hook_denial_hotspots.map((h) => [h.code, h]));
+  assert.equal(byCode.E09?.count, 2);
+  assert.equal(byCode.E07?.count, 1);
+  assert.equal(byCode.E33?.count, 1);
+  assert.ok(res.premise_traps.some((p) => p.source === 'repeated_failure' && /tool_result/.test(p.detail)));
+  assert.ok(res.scope_and_weakening_events.length >= 2);
+});
+
+test('diagnoseTrace: parses real Codex exec --json (item.completed commands, exit codes, hook denials, mcp_tool_call)', (t) => {
+  const repo = makeTempRepo(t, 'sp-v130-codex-exec-');
+  const transcriptPath = path.join(repo, 'codex-exec.jsonl');
+  writeJsonl(transcriptPath, [
+    { type: 'thread.started', thread_id: 'thr_1' },
+    { type: 'turn.started' },
+    { type: 'item.started', item: { id: 'i1', type: 'command_execution', command: 'git status', status: 'in_progress' } },
+    { type: 'item.completed', item: { id: 'i0', type: 'agent_message', text: 'Running checks...' } },
+    { type: 'item.completed', item: { id: 'i1', type: 'command_execution', command: 'git status', aggregated_output: 'clean', exit_code: 0, status: 'completed', duration_ms: 40 } },
+    {
+      type: 'item.completed',
+      item: {
+        id: 'i2',
+        type: 'command_execution',
+        command: 'node verify/run.mjs',
+        aggregated_output: 'FAIL: expected 42',
+        exit_code: 1,
+        status: 'failed',
+        duration_ms: 5200,
+      },
+    },
+    {
+      type: 'item.completed',
+      item: {
+        id: 'i3',
+        type: 'command_execution',
+        command: 'node verify/run.mjs',
+        aggregated_output: 'FAIL: expected 42',
+        exit_code: 1,
+        status: 'failed',
+        duration_ms: 5400,
+      },
+    },
+    {
+      type: 'item.completed',
+      item: {
+        id: 'i4',
+        type: 'command_execution',
+        command: 'git push origin main',
+        aggregated_output: JSON.stringify({
+          hookSpecificOutput: {
+            hookEventName: 'PreToolUse',
+            permissionDecision: 'deny',
+            permissionDecisionReason: 'E07/E31: Missing evidence receipt before push.',
+          },
+        }),
+        exit_code: 2,
+        status: 'declined',
+      },
+    },
+    {
+      type: 'item.completed',
+      item: {
+        id: 'i5',
+        type: 'command_execution',
+        command: 'echo x > .env',
+        aggregated_output: 'E33 (SECRET_PATH): Write to sensitive path ".env" is denied.',
+        exit_code: 2,
+        status: 'failed',
+      },
+    },
+    { type: 'item.completed', item: { id: 'i6', type: 'mcp_tool_call', tool: 'sp_gate_evaluate', status: 'completed', duration_ms: 3100 } },
+    { type: 'turn.completed', usage: { input_tokens: 100, output_tokens: 50 } },
+  ]);
+
+  const res = diagnoseTrace({ repoDir: repo, transcriptPath });
+  assert.equal(res.ok, true);
+  assert.equal(res.parse_errors, 0);
+  assert.equal(res.summary.status, 'attention');
+  const byCode = Object.fromEntries(res.hook_denial_hotspots.map((h) => [h.code, h]));
+  assert.equal(byCode.E07?.count, 1);
+  assert.equal(byCode.E33?.count, 1);
+  assert.ok(res.premise_traps.some((p) => p.source === 'repeated_failure' && p.detail.includes('EXIT_1')));
+  assert.equal(res.verifier_bottlenecks.bottleneck_detected, true);
+  assert.equal(res.verifier_bottlenecks.by_type.verify_run.count, 2);
+  assert.equal(res.verifier_bottlenecks.by_type.mcp_tool.count, 1);
+});
+
+test('diagnoseTrace: parseErrors > 0 ALWAYS returns summary.status = "parse_error" (never "clean")', (t) => {
+  const repo = makeTempRepo(t, 'sp-v130-parse-err-');
+  const transcriptPath = path.join(repo, 'corrupt.jsonl');
+  writeJsonl(transcriptPath, [
+    { timestamp: '2026-12-27T02:00:00Z', event_type: 'verify_run', decision: 'PASS', duration_ms: 50 },
+    '{not-json',
+    '[1, 2, 3]',
+  ]);
+
+  const res = diagnoseTrace({ repoDir: repo, transcriptPath });
+  assert.equal(res.ok, true);
+  assert.equal(res.parse_errors, 2);
+  assert.equal(res.summary.parse_errors, 2);
+  assert.equal(res.summary.status, 'parse_error');
+  assert.notEqual(res.summary.status, 'clean');
+
+  // Even a repo with ONLY malformed checkpoint.json and zero events returns parse_error
+  const cpRepo = makeTempRepo(t, 'sp-v130-bad-cp-');
+  fs.mkdirSync(path.join(cpRepo, '.stackpowers'), { recursive: true });
+  fs.writeFileSync(path.join(cpRepo, '.stackpowers', 'checkpoint.json'), '{broken checkpoint', 'utf8');
+  const cpRes = diagnoseTrace({ repoDir: cpRepo });
+  assert.equal(cpRes.parse_errors, 1);
+  assert.equal(cpRes.summary.status, 'parse_error');
+});
+
+test('evaluateGate: appends trace events on every early return and never writes under read-only contracts (E15)', (t) => {
+  const repo = makeTempRepo(t, 'sp-v130-gate-trace-');
+  fs.mkdirSync(path.join(repo, '.stackpowers', 'runs'), { recursive: true });
+  fs.writeFileSync(path.join(repo, '.stackpowers', 'verify.log'), 'ok\n', 'utf8');
+  const headSha = 'a'.repeat(40);
+  const baseContract = {
+    id: 'c-trace-gate',
+    revision: 1,
+    intent: 'Verify gate trace coverage',
+    goal: 'Trace every early return safely',
+    non_goals: ['No unrelated changes'],
+    invariants: ['Never write under read-only contract'],
+    acceptance: ['All gate returns emit trace'],
+    verification: { strategy: 'command', driver: 'node --test', independent_required: false },
+    scope: { allowed_paths: ['src/**', 'tests/**'] },
+    endpoint: 'implement-and-verify',
+    authority: { allow_write: true, allow_merge: false, allow_deploy: false, owner: 'alice' },
+    budget: 'normal',
+  };
+  const makeReceipt = (overrides = {}) => ({
+    ...createReceipt({
+      contractId: baseContract.id,
+      contractRevision: baseContract.revision,
+      artifactKind: 'git-commit',
+      artifactIdentity: headSha,
+      verifierId: 'test-v',
+      verifierRevision: '1',
+      scenario: 'gate trace test',
+      properties: ['gate-trace'],
+      command: 'node --test',
+      exitStatus: 0,
+      expected: 'pass',
+      observed: 'pass',
+      artifacts: ['.stackpowers/verify.log'],
+      verdict: 'PASS',
+      actor: 'verifier-bot',
+    }),
+    ...overrides,
+  });
+
+  // 1. CONTRACT_INVALID
+  evaluateGate({ contract: { ...baseContract, goal: '' }, receipt: makeReceipt(), repoDir: repo, baseDir: repo });
+  // 2. Receipt invalid
+  evaluateGate({ contract: baseContract, receipt: { verdict: 'PASS' }, repoDir: repo, baseDir: repo });
+  // 3. E31 INCONCLUSIVE & BLOCKED
+  evaluateGate({ contract: baseContract, receipt: makeReceipt({ verdict: 'INCONCLUSIVE', exit_status: 2 }), repoDir: repo, baseDir: repo });
+  evaluateGate({ contract: baseContract, receipt: makeReceipt({ verdict: 'BLOCKED', exit_status: 2 }), repoDir: repo, baseDir: repo });
+  // 4. RECEIPT_FAIL (alone) & RECEIPT_FAIL + E03 loop
+  evaluateGate({ contract: baseContract, receipt: makeReceipt({ verdict: 'FAIL', exit_status: 1 }), repoDir: repo, baseDir: repo });
+  evaluateGate({
+    contract: baseContract,
+    receipt: makeReceipt({ verdict: 'FAIL', exit_status: 1 }),
+    repoDir: repo,
+    baseDir: repo,
+    history: [
+      { gate: 'unit', premise: 'same bad guess', verdict: 'FAIL' },
+      { gate: 'unit', premise: 'same bad guess', verdict: 'FAIL' },
+    ],
+  });
+  // 5. E07 stale evidence
+  evaluateGate({ contract: baseContract, receipt: makeReceipt(), repoDir: repo, baseDir: repo, headSha: 'b'.repeat(40) });
+  // 6. E05_SELF_APPROVAL
+  evaluateGate({
+    contract: { ...baseContract, verification: { strategy: 'command', independent_required: true } },
+    receipt: makeReceipt({ actor: 'alice' }),
+    repoDir: repo,
+    baseDir: repo,
+    headSha,
+  });
+  // 7. GIT_DIFF_FAILED
+  evaluateGate({ contract: baseContract, receipt: makeReceipt(), repoDir: repo, baseDir: repo, headSha, diffBase: 'nonexistent-ref-xyz' });
+  // 8. E05 test weakening
+  const weakenDiff = [
+    'diff --git a/tests/foo.test.mjs b/tests/foo.test.mjs',
+    '--- a/tests/foo.test.mjs',
+    '+++ b/tests/foo.test.mjs',
+    '@@ -1,3 +1,3 @@',
+    '-test("works", () => { assert.equal(1, 1); });',
+    '+test.skip("works", () => { assert.equal(1, 1); });',
+  ].join('\n');
+  evaluateGate({ contract: baseContract, receipt: makeReceipt(), repoDir: repo, baseDir: repo, headSha, diffText: weakenDiff });
+
+  const events = readTraceEvents(repo);
+  const codes = events.map((e) => e.reason_code);
+  assert.equal(events.length, 10, `Expected 10 gate_evaluate trace events, got ${JSON.stringify(codes)}`);
+  assert.ok(events.every((e) => e.event_type === 'gate_evaluate'));
+  assert.equal(codes[0], 'CONTRACT_INVALID');
+  assert.equal(codes[1], 'E31_MISSING_FIELD');
+  assert.equal(codes[2], 'E31_NON_PASS_VERDICT');
+  assert.equal(codes[3], 'E31_NON_PASS_VERDICT');
+  assert.equal(codes[4], 'RECEIPT_FAIL');
+  assert.equal(codes[5], 'E03_SAME_PREMISE_LOOP');
+  assert.equal(codes[6], 'E07_STALE_EVIDENCE');
+  assert.equal(codes[7], 'E05_SELF_APPROVAL');
+  assert.equal(codes[8], 'GIT_DIFF_FAILED');
+  assert.ok(/E05/.test(codes[9]), `Expected E05 weakening code, got ${codes[9]}`);
+
+  // 9. E15 read-only contract MUST NOT write any trace events
+  const roRepo = makeTempRepo(t, 'sp-v130-gate-ro-trace-');
+  fs.mkdirSync(path.join(roRepo, '.stackpowers', 'runs'), { recursive: true });
+  fs.writeFileSync(path.join(roRepo, '.stackpowers', 'verify.log'), 'ok\n', 'utf8');
+  const roContract = {
+    ...baseContract,
+    endpoint: 'review',
+    authority: { allow_write: false, allow_merge: false, allow_deploy: false },
+  };
+  const writeDiff = [
+    'diff --git a/src/a.mjs b/src/a.mjs',
+    '--- a/src/a.mjs',
+    '+++ b/src/a.mjs',
+    '@@ -1 +1 @@',
+    '-export const a = 1;',
+    '+export const a = 2;',
+  ].join('\n');
+  const roRes = evaluateGate({ contract: roContract, receipt: makeReceipt(), repoDir: roRepo, baseDir: roRepo, headSha, diffText: writeDiff });
+  assert.equal(roRes.verdict, 'FAIL');
+  assert.ok(roRes.violations.some((v) => v.code === 'E15_READ_ONLY_WRITE'));
+  assert.deepEqual(readTraceEvents(roRepo), []);
 });
