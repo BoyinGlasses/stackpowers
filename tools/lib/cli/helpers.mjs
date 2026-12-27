@@ -212,38 +212,28 @@ export const COMMAND_EXAMPLES = {
     'sp scope review --contract .stackpowers/contract.json --base HEAD~1 --head HEAD --repo . --json',
   ],
   verify: [
-    'sp verify scaffold --surface cli --id smoke --update-feature-map --repo . --dry-run --json',
     'sp verify run --driver verify/run.mjs --negative-control verify/bad.mjs --out .stackpowers/receipt.json --json',
     'sp verify fault-probe --driver verify/test_app.py --runtime python --mode base-red --repo . --json',
-    'sp verify check-drift --feature-map .stackpowers/feature-map.json --repo . --json',
-    'sp verify statechart-check --model verify/model.json --max-states 10000 --bridge off --json',
-    'sp verify bisect-polluter --target tests/failing.test.mjs --dir tests --dry-run --json',
   ],
   plan: [
     'sp plan init --repo . --dry-run --json',
-    'sp plan validate --plan .stackpowers/plan.json --contract .stackpowers/contract.json --json',
-    'sp plan to-graph --plan .stackpowers/plan.json --out .stackpowers/task-graph.json --json',
     'sp plan preview --plan .stackpowers/plan.json --no-open --once --json',
   ],
   arena: [
     'sp arena prepare --candidates a,b --repo . --dry-run --json',
     'sp arena evaluate --arena <id> --driver "node --test" --repo . --json',
-    'sp arena cleanup --arena <id> --repo . --json',
   ],
   learn: [
     'sp learn add --kind forbidden-pattern --pattern "eval\\\\(" --message "Avoid eval" --positive-sample "eval(x)" --negative-sample "parse(x)" --repo . --dry-run --json',
-    'sp learn list --repo . --json',
     'sp learn verify --repo . --json',
   ],
   checkpoint: [
     'sp checkpoint save --contract .stackpowers/contract.json --repo . --json',
-    'sp checkpoint save --contract .stackpowers/contract.json --dry-run --json',
     'sp checkpoint reconcile --repo . --strict --json',
   ],
   context: [
     'sp context compile --task task-1 --repo . --json',
     'sp context recall --git --symbol evaluateGate --repo . --json',
-    'sp context pack --repo . --max-tokens 500 --json',
   ],
   'pr-packet': [
     'sp pr-packet --contract .stackpowers/contract.json --receipts .stackpowers/runs --repo . --json',
@@ -254,7 +244,6 @@ export const COMMAND_EXAMPLES = {
   trace: [
     'sp trace summary --repo . --json',
     'sp trace diagnose --repo . --json',
-    'sp trace diagnose --repo . --run <id> --transcript session.jsonl --out .stackpowers/diagnosis.json --json',
   ],
   budget: [
     'sp budget route --step-type tool --risk low --json',
@@ -274,8 +263,6 @@ export const COMMAND_EXAMPLES = {
   ],
   eval: [
     'sp eval run --tier all --json',
-    'sp eval baseline --json',
-    'sp eval ablate-prose --json',
     'sp eval ablate-prose --strict --json',
   ],
   garden: [
@@ -284,10 +271,7 @@ export const COMMAND_EXAMPLES = {
   ],
   contract: [
     'sp contract init --prompt "Fix CSV escaping bug" --repo . --json',
-    'sp contract init --prompt "Add search endpoint" --route feature --allow-paths src/,tests/ --driver "node --test" --dry-run --json',
-    'sp contract init --prompt "Review auth flow" --save-readonly --repo . --json',
     'sp contract revise --repo . --allowed-paths src/,tests/ --approved-by alice --reason "Add tests dir" --dry-run --json',
-    'sp contract close --repo . --reason "Verified and merged" --archive --json',
   ],
   perf: [
     'sp perf vet --report .stackpowers/perf-report.json --json',
@@ -300,16 +284,7 @@ export const COMMAND_EXAMPLES = {
   ],
   swarm: [
     'sp swarm doctor --repo . --json',
-    'sp swarm configure --worker opencode:provider/model#high --explorer opencode:provider/model#medium --reviewer codex:gpt-5.4#max --scope user --json',
-    'sp swarm explore --prompt "Map auth flow and existing tests" --paths src/,tests/ --explorer opencode:provider/model#medium --repo . --json',
-    'sp swarm prepare --graph .stackpowers/task-graph.json --worker claude:sonnet#medium --repo . --json',
-    'sp swarm exec --graph .stackpowers/task-graph.json --task slice-1 --role worker-owner --worker claude:sonnet --repo . --json',
-    'sp swarm run --graph .stackpowers/task-graph.json --worker opencode:deepseek/r1#high --reviewer codex:gpt-5.4#max --max-concurrency 3 --stagger-ms 1000 --repo . --json',
-    'sp swarm status --graph .stackpowers/task-graph.json --board --repo .',
-    'sp swarm steer --task slice-1 --note "Export createStore instead of Store class" --repo . --json',
-    'sp swarm cancel --task slice-1 --reason "Stalled worker" --repo . --json',
-    'sp swarm recover --task slice-1 --repo . --dry-run --json',
-    'sp swarm merge --graph .stackpowers/task-graph.json --repo . --dry-run --json',
+    'sp swarm run --graph .stackpowers/task-graph.json --max-concurrency 3 --repo . --json',
   ],
 };
 
