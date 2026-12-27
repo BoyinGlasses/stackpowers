@@ -112,7 +112,6 @@ function safeRmSync(dir) {
       trackedTempDirs.delete(dir);
     }
   } catch {
-    // Keep in trackedTempDirs so process exit hook retries once locks release
   }
 }
 
@@ -196,7 +195,6 @@ export function initTempGitRepo(dir, setupFn = null, context = {}) {
   return readGitMainHead(dir);
 }
 
-// Gate fixtures exercise receipt binding, not a generated application's own test suite.
 export function seedGateVerifier(dir, relative = 'verify/run-verify.mjs') {
   const file = path.join(dir, relative);
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -227,7 +225,6 @@ export async function runMiniAppVerify(rootDir, variant, logDir) {
         return mod.verifyVariant({ variant, logDir });
       }
     } catch {
-      // fall through to subprocess fallback
     }
   }
   const cleanEnv = { ...process.env };
@@ -251,7 +248,6 @@ export async function runMiniAppVerify(rootDir, variant, logDir) {
       try {
         return JSON.parse(stdout);
       } catch {
-        // fall through
       }
     }
     return {
