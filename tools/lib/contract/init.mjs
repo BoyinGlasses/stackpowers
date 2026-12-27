@@ -178,15 +178,7 @@ export function initContract({
     hasExplicitRoute && WRITABLE_VERIFIED_ROUTES.has(explicitRoute) && preflight.rigor === 'direct'
       ? 'verified'
       : preflight.rigor;
-  const isSearchLikeFeature =
-    effectiveRoute === 'feature' &&
-    baseRigor === 'verified' &&
-    /\b(?:search|filter|query|tim\s*kiem|truy\s*van)\b/i.test(cleanPrompt);
-  const inferredRigor =
-    isSearchLikeFeature && (polyRepo?.signals || []).some((s) => s === 'database' || s === 'access-control')
-      ? 'engineered'
-      : baseRigor;
-  const effectiveRigor = explicitRigor || inferredRigor;
+  const effectiveRigor = explicitRigor || baseRigor;
 
   const explicitId = typeof id === 'string' && /^[a-z0-9][a-z0-9._-]*$/.test(id.trim()) ? id.trim() : null;
 
@@ -228,7 +220,7 @@ export function initContract({
         ? `Deliver accurate ${effectiveEndpoint} output grounded in repository evidence with zero product writes (E15)`
         : `Real product path satisfies "${cleanPrompt}" and passes fresh HEAD verification (E06, E07)`,
       ...(preflight.quality_constraints?.includes('performance')
-        ? ['Record the representative search workload and measured baseline before claiming that the speed constraint is met (E18).']
+        ? ['Record the representative workload and measured baseline before claiming that the performance constraint is met (E18).']
         : []),
     ],
     verification: {
