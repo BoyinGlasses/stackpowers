@@ -28,7 +28,6 @@ export function applyInvalidationInPlace(targetGraph, id, reason, ts) {
     };
   }
 
-  // Build reverse dependency map: upstream -> direct dependents
   const dependentsByUpstream = new Map();
   const nodeById = new Map();
   for (const n of targetGraph.nodes) {
@@ -44,7 +43,6 @@ export function applyInvalidationInPlace(targetGraph, id, reason, ts) {
     }
   }
 
-  // BFS over transitive downstream dependents
   const queue = [...(dependentsByUpstream.get(id) || [])];
   const visited = new Set([id]);
   const invalidatedIds = [];

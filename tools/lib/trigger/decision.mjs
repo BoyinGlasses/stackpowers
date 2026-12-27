@@ -229,8 +229,6 @@ export function getHeavyRouteRegexes() {
   return cachedHeavyRouteRegexes;
 }
 
-// These are actions only at the head of a request clause, not an inventory of
-// words found anywhere in a report, a quotation, or a subordinate objective.
 function directive(clause) {
   if (/^(?:merge|hop nhat|gop)\s+(?:(?:the|this|that|a|my|our)\s+)?(?:pr|pull request|#\d+|branch|nhanh)\b/.test(clause)) return 'merge';
   if (/^(?:deploy(?:\s+(?:it|this|the|to|len|production|prod|staging)\b|$)|trien khai (?:len|toi) (?:production|prod|staging)\b)/.test(clause)) return 'deploy';
@@ -243,7 +241,6 @@ function directive(clause) {
   return null;
 }
 
-// Future consent cannot be represented by an unconditional grant in a contract.
 function awaitsApproval(text) {
   const condSplitRe = /\b(after|once|when|if|until|before|unless|pending|subject to|wait for|as soon as|sau khi|khi|neu|cho(?!\s+phep\b)|doi|chi khi)\s+/;
   const subSplitRe = /\s*(?:[,;]|\.(?=\s|$)|\b(?:and(?:\s+then)?|or|then|va|roi|sau\s+do)\b)\s*/;
@@ -298,7 +295,6 @@ function awaitsApproval(text) {
 export function requestDecision(text) {
   const lower = text.toLowerCase()
     .replace(/[\u2018\u2019]/g, "'")
-    // Hide quoted instructions, but retain a quoted object for prohibitions such as do not modify `auth.js`.
     .replace(/`{3}[\s\S]*?`{3}|`[^`\n]*`|"[^"\n]*"|“[^”\n]*”|(?<!\w)'[^'\n]*'(?!\w)|^\s*>[^\n]*/gm, ' "quoted" ');
   const folded = foldDiacritics(lower);
   const {

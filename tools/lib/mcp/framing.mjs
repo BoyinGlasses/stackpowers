@@ -1,7 +1,5 @@
 import { isPlainObject } from './tools.mjs';
 
-// One JSON-RPC message may not exceed 4 MiB; pending input stays bounded so a
-// peer that never terminates a frame cannot grow the buffer until OOM.
 export const MAX_FRAME_BYTES = 4 * 1024 * 1024;
 export const MAX_HEADER_BYTES = 8 * 1024;
 export const MAX_SKIP_BYTES = MAX_FRAME_BYTES * 4;
@@ -71,7 +69,6 @@ export function extractFrames(inputBuf) {
       const bodyStart = headerEnd + sepLen;
       if (!Number.isSafeInteger(len) || len > MAX_FRAME_BYTES) {
         frames.push({ raw: null, framing: 'content-length', error: FRAME_TOO_LARGE });
-        // Absurdly huge declared lengths never enter discard mode so the session cannot be locked until EOF.
         if (!Number.isSafeInteger(len) || len > MAX_SKIP_BYTES) {
           buf = buf.subarray(bodyStart);
           continue;

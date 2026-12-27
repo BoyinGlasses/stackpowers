@@ -100,11 +100,9 @@ export async function execSwarmTask({
     });
   }
 
-  // --- WORKER PATH ---
   const scope = workerScope(absRepo, contract, node);
   if (!scope.ok) return scope;
 
-  // Verify required upstream code inputs are present on the selected base (or reused worktree/branch) BEFORE claiming RUNNING.
   if (getNodeRequiredCodeInputs(node).length > 0) {
     const wtProbe = resolveExternalWorktreePath(absRepo, taskId, worktreeRoot);
     const reusedWt =
@@ -399,7 +397,6 @@ export async function execSwarmTask({
     };
   };
 
-  // Distinguish transport/infrastructure failure from a product fix attempt:
   // pure infra_failed does NOT consume product retries or trip E03 same-premise loops.
   if (!dispatchRes.ok && dispatchRes.status === 'infra_failed') {
     const consecutiveInfra = countConsecutiveInfraFailures(ledgerPath, taskId, 'worker-owner');
@@ -430,7 +427,6 @@ export async function execSwarmTask({
   }
 
   // Non-product dispatch block (e.g. E10 missing binary or unverified read-only):
-  // transition to BLOCKED cleanly without calling handleT0Failure or incrementing product_attempts.
   if (!dispatchRes.ok && dispatchRes.status === 'blocked') {
     const summaryText = dispatchRes.error || dispatchRes.stderr_excerpt || 'Worker dispatch blocked';
     const moved = moveWorker(claim, 'BLOCKED', summaryText);
@@ -492,7 +488,6 @@ export async function execSwarmTask({
     });
   }
 
-  // runVerifier writes verify.log beside the receipt, so isolate both by graph, task, and attempt.
   const relReceipt = buildRunReceiptRelPath(graph.graph_id, taskId, attempt, claim.id);
   const absReceipt = path.join(wtPath, relReceipt);
   const verifyOpts = {
@@ -519,7 +514,6 @@ export async function execSwarmTask({
     );
   }
 
-  // Publish the receipt and open review together, only for the same attempt.
   const persistedAttempts = Math.max(consumedBefore + 1, countTaskAttempts(ledgerPath, taskId, 'worker-owner', node));
   const verified = moveWorker(claim, 'VERIFYING', 'Worker passed T0; awaiting independent review', relReceipt, {
     productAttempts: persistedAttempts,

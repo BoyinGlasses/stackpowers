@@ -144,7 +144,6 @@ export async function executeReviewerPath({
       });
     }
 
-    // Bounded transport/infrastructure retry for reviewer (matching worker branch) before escalating to NEEDS_DECISION.
     if (!dispatchRes.ok && dispatchRes.status === 'infra_failed') {
       const consecutiveInfra = countConsecutiveInfraFailures(ledgerPath, taskId, 'reviewer');
       const maxInfraAttempts = Math.max(1, Number(profiles.defaults?.max_infra_retries ?? 3) + 1);
@@ -331,7 +330,6 @@ export async function executeReviewerPath({
       };
     }
 
-    // INCONCLUSIVE or BLOCKED -> NEEDS_DECISION (never PASS!)
     const done = finishReviewer(reviewClaim, {
       to: 'NEEDS_DECISION',
       wtPath,

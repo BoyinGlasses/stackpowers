@@ -54,7 +54,6 @@ function readPackedRef(gitDir, refRel) {
       if (ref === refRel && HEX_SHA_RE.test(sha)) return sha;
     }
   } catch {
-    // ignore packed-refs read errors
   }
   return null;
 }
@@ -114,7 +113,6 @@ export function resolveRepoBaseSha(repoDir) {
       }
     }
   } catch {
-    // fall back to git rev-parse
   }
   try {
     const out = execFileSync('git', ['-C', absRepo, 'rev-parse', '--verify', '--quiet', 'HEAD'], {
@@ -137,7 +135,6 @@ export function readStoredBaseSha(filePath) {
       return typeof parsed.base_sha === 'string' && parsed.base_sha.trim() ? parsed.base_sha.trim() : null;
     }
   } catch {
-    // ignore unreadable existing contract
   }
   return undefined;
 }

@@ -110,8 +110,6 @@ export function unescapeJsonUnicode(text) {
 }
 
 export function conflictingApproval(raw, decision, preface, decisionSource = raw) {
-  // JSON.parse keeps only the last duplicate key. Count declarations in the
-  // terminal decision (including escaped field names) and check non-quoted preface separately.
   const decodedDecision = unescapeJsonUnicode(decisionSource);
   const decisionVerdicts = decodedDecision.match(/"verdict"\s*:|\bVERDICT\s*[:=]/gi) || [];
   const decisionBlockers = decodedDecision.match(/"blockers?"\s*:/gi) || [];
@@ -131,8 +129,6 @@ export function parseReviewVerdictFromText(text) {
   const raw = String(text || '').trim();
   if (!raw) return { verdict: 'INCONCLUSIVE', blockers: [], summary: 'Empty reviewer output' };
 
-  // The review brief asks for a terminal JSON decision. Keep standalone
-  // legacy markers, but never approve quoted, ambiguous or partial output.
   const unknown = { verdict: 'INCONCLUSIVE', blockers: [], summary: raw.slice(0, 300) };
   const marker = raw.match(/(?:^|\n)[ \t]*VERDICT[ \t]*[:=][ \t]*(PASS|FAIL|INCONCLUSIVE|BLOCKED)$/i);
   let decision;
@@ -143,7 +139,6 @@ export function parseReviewVerdictFromText(text) {
     decisionSource = marker[0];
     decision = { verdict: marker[1] };
   } else {
-    // A preceding code sample is not part of the terminal decision.
     const fence = raw.match(/(?:^|\n)[ \t]*```(?:json)?\s*(\{(?:(?!\n[ \t]*```)[\s\S])*\})\s*```$/i);
     try {
       if (fence) {

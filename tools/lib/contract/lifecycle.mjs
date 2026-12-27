@@ -136,7 +136,6 @@ export function reviseContract({
     const digest = createHash('sha256').update(fs.readFileSync(path.resolve(contractPath))).digest('hex');
     revised.revision_history = [...history.slice(0, -1), { ...last, prior_hash: `sha256:${digest}` }];
   }
-  // Never advance or drop an already-recorded base_sha during contract revision.
   if (Object.hasOwn(existing, 'base_sha')) {
     revised.base_sha = existing.base_sha;
   }

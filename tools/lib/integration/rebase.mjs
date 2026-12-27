@@ -112,7 +112,6 @@ export function checkTrunkDrift(
   const aheadRes = runGit(absRepo, ['rev-list', '--count', `${targetVerify.stdout}..${trunkVerify.stdout}`]);
   const aheadCount = aheadRes.ok ? Number.parseInt(aheadRes.stdout, 10) || 1 : 1;
 
-  // Compute Smart Rebase Impact: compare files changed on trunk vs PR branch since merge-base via 3-dot diff
   let overlappingFiles = [];
   let disjointChanges = false;
   const trunkFilesRes = runGit(absRepo, ['diff', '--name-only', `${targetVerify.stdout}...${trunkVerify.stdout}`]);
@@ -168,7 +167,6 @@ export function isIntraGraphBatchDriftOnly(absRepo, branchSha, trunk, intraGraph
   if (shasMatch(branchSha, trunkSha)) return false;
   if (runGit(absRepo, ['merge-base', '--is-ancestor', trunkSha, branchSha]).ok) return false;
   if (getNodeRequiredCodeInputs(node).length > 0) {
-    // Nodes declaring code input_dependencies / code_inputs must never waive trunk drift for unmerged inputs.
     return false;
   }
   const mbRes = runGit(absRepo, ['merge-base', branchSha, trunkSha]);

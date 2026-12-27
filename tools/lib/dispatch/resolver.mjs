@@ -146,7 +146,6 @@ export function loadLayeredProfiles({
     };
   }
 
-  // Trust-first boundary: untrusted repo .stackpowers/profiles.json cannot override security ceilings or inject arbitrary actors unless --trust-repo-profile is passed.
   const repoLoaded = !profilePath && repoProfilePath ? readJsonIfExists(repoProfilePath) : { exists: false, ok: true, data: null };
   if (!repoLoaded.ok) {
     return { ok: false, exitCode: 2, error: repoLoaded.error, sources };
@@ -167,7 +166,6 @@ export function loadLayeredProfiles({
         ...base,
         ...repoDoc,
         defaults: { ...(base.defaults || {}), ...(repoDoc.defaults || {}) },
-        // User ceilings still dominate!
         security_ceilings: mergeSecurityCeilings(base.security_ceilings, repoCeilings),
         actors: { ...(base.actors || {}), ...(repoDoc.actors || {}) },
         routes: { ...(base.routes || {}), ...(repoDoc.routes || {}) },

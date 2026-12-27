@@ -21,7 +21,6 @@ function iqrOrHalfRange(nums) {
 }
 
 function parseInterleavedRounds(report) {
-  // Form 1: flat alternating sequence [{ arm: 'A'|'B', value: number }, ...]
   if (Array.isArray(report.samples) && report.samples.length > 0) {
     const seq = report.samples;
     let alternating = seq.length >= 10;
@@ -36,7 +35,6 @@ function parseInterleavedRounds(report) {
       }
       if (i > 0) {
         const prevArm = String(seq[i - 1]?.arm || seq[i - 1]?.variant || '').toUpperCase();
-        // Allow A-B-A-B or A-B-B-A (ABBA) paired blocks, but reject batched AAAAA...BBBBB
         if (i >= 2) {
           const prev2Arm = String(seq[i - 2]?.arm || seq[i - 2]?.variant || '').toUpperCase();
           if (arm === prevArm && prevArm === prev2Arm) alternating = false;
@@ -61,7 +59,6 @@ function parseInterleavedRounds(report) {
     return { valid: true, interleaved: alternating, paired: strictlyPaired, pairs, aVals, bVals };
   }
 
-  // Form 2: paired rounds [{ a: number, b: number, order?: 'A-B'|'B-A' }, ...]
   if (Array.isArray(report.rounds) && report.rounds.length > 0) {
     if (report.interleaved === false) {
       return {
@@ -147,7 +144,6 @@ export function vetPerfBenchmark({ report = null, reportPath = null, paired = nu
     validLimiter ? `Named limiter: ${limiter}` : 'Missing or unknown physical limiter (must name CPU, memory, I/O, lock, network, or syscall bottleneck)',
   );
 
-  // Gate 2: Production config parity
   const prodParity = data.prod_config_parity === true;
   recordGate(
     '2_prod_config_parity',
@@ -155,7 +151,6 @@ export function vetPerfBenchmark({ report = null, reportPath = null, paired = nu
     prodParity ? 'Production configuration parity confirmed' : 'prod_config_parity must be true (debug builds, cold JIT without warmup disclosure, or toy flags invalidate benchmark)',
   );
 
-  // Gate 3: Amdahl ceiling plausibility
   const share = Number(data.component_share ?? data.amdahl_share ?? data.amdahl_ceiling);
   const shareValid = Number.isFinite(share) && share > 0 && share <= 1;
   recordGate(
@@ -164,7 +159,6 @@ export function vetPerfBenchmark({ report = null, reportPath = null, paired = nu
     shareValid ? `Component share / Amdahl ceiling recorded (${share})` : 'component_share / amdahl_ceiling must be a number in (0, 1]',
   );
 
-  // Gate 4: Zero error count
   const errorCount = data.error_count;
   const zeroErrors = typeof errorCount === 'number' && Number.isInteger(errorCount) && errorCount === 0;
   recordGate(
@@ -173,7 +167,6 @@ export function vetPerfBenchmark({ report = null, reportPath = null, paired = nu
     zeroErrors ? 'error_count === 0 verified' : `error_count must be integer 0 (got ${JSON.stringify(errorCount)}); fast failures corrupt latency/throughput`,
   );
 
-  // Gate 5: Interleaved A-B-A-B >= 5 paired rounds
   const parsedRounds = parseInterleavedRounds(data);
   const roundsOk = parsedRounds.valid && parsedRounds.interleaved && parsedRounds.pairs >= 5;
   recordGate(
@@ -184,7 +177,6 @@ export function vetPerfBenchmark({ report = null, reportPath = null, paired = nu
       : parsedRounds.reason || `Requires interleaved A-B-A-B execution with >= 5 paired rounds (got interleaved=${parsedRounds.interleaved}, pairs=${parsedRounds.pairs})`,
   );
 
-  // Gate 6: End-to-end weight recorded
   const e2eWeight = Number(data.end_to_end_weight);
   const e2eValid = Number.isFinite(e2eWeight) && e2eWeight > 0 && e2eWeight <= 1;
   recordGate(
@@ -193,7 +185,6 @@ export function vetPerfBenchmark({ report = null, reportPath = null, paired = nu
     e2eValid ? `end_to_end_weight recorded (${e2eWeight})` : 'end_to_end_weight must be recorded in (0, 1]',
   );
 
-  // Gate 7: Work counter > 0 (anti-DCE / missing-await proof)
   const workA = data.work_counter_a !== undefined ? Number(data.work_counter_a) : Number(data.work_counter);
   const workB = data.work_counter_b !== undefined ? Number(data.work_counter_b) : Number(data.work_counter);
   const workOk = Number.isFinite(workA) && workA > 0 && Number.isFinite(workB) && workB > 0 && workA === workB;
@@ -206,7 +197,6 @@ export function vetPerfBenchmark({ report = null, reportPath = null, paired = nu
     'E05_ZERO_WORK_COUNTER',
   );
 
-  // Optional Hillclimb ledger validation
   let hillclimbSummary = null;
   if (data.hillclimb !== undefined) {
     const hc = data.hillclimb;
@@ -239,7 +229,6 @@ export function vetPerfBenchmark({ report = null, reportPath = null, paired = nu
     );
   }
 
-  // Compute statistics & Amdahl / Noise overlap check when rounds are valid
   let stats = null;
   let noiseOverlap = false;
   if (parsedRounds.valid && parsedRounds.pairs >= 1) {
@@ -319,7 +308,6 @@ export function vetPerfBenchmark({ report = null, reportPath = null, paired = nu
         paired_speedup_ratio: Number(median(pairedSpeedups).toFixed(4)),
       };
     } else {
-      // Improvement must be positive and exceed combined noise floor
       if (Math.abs(effectiveDelta) <= effectiveNoise) {
         noiseOverlap = true;
       } else if (effectiveDelta < 0) {
@@ -331,7 +319,6 @@ export function vetPerfBenchmark({ report = null, reportPath = null, paired = nu
       }
     }
 
-    // Check Amdahl ceiling violation if share < 1
     if (shareValid && share < 1 && speedupRatio > 1) {
       const maxTheoreticalSpeedup = 1 / (1 - share);
       if (speedupRatio > maxTheoreticalSpeedup * 1.05) {

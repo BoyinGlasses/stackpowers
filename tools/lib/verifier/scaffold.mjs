@@ -76,7 +76,6 @@ function readProjectName(repoDir) {
     const pkg = JSON.parse(fs.readFileSync(path.join(repoDir, 'package.json'), 'utf8'));
     if (typeof pkg?.name === 'string' && pkg.name.trim()) return pkg.name.trim();
   } catch {
-    // fallback to directory basename
   }
   return path.basename(repoDir) || 'project';
 }

@@ -50,10 +50,8 @@ function inspectRepoContext(repoDir) {
         const parsed = JSON.parse(raw);
         if (parsed?.workspaces) context.isMonorepo = true;
       } catch {
-        // ignore malformed JSON
       }
     } catch {
-      // ignore unreadable package.json
     }
   };
   const scanPythonManifest = (filePath) => {
@@ -70,7 +68,6 @@ function inspectRepoContext(repoDir) {
         addSignal('access-control');
       }
     } catch {
-      // ignore unreadable Python manifest
     }
   };
   const scanGoMod = (filePath) => {
@@ -87,7 +84,6 @@ function inspectRepoContext(repoDir) {
         addSignal('access-control');
       }
     } catch {
-      // ignore unreadable go.mod
     }
   };
   const scanCargoToml = (filePath) => {
@@ -106,7 +102,6 @@ function inspectRepoContext(repoDir) {
         addSignal('access-control');
       }
     } catch {
-      // ignore unreadable Cargo.toml
     }
   };
 
@@ -148,11 +143,9 @@ function inspectRepoContext(repoDir) {
         scanName(entry.name.toLowerCase());
       }
     } catch {
-      // ignore unreadable source directory
     }
   }
 
-  // Inspect monorepo subpackages (bounded to 20 subpackages so preflight stays fast).
   let scannedSubpackages = 0;
   for (const container of workspaceContainerDirs) {
     let children;
@@ -232,7 +225,6 @@ function boundToActiveContract(request, repoDir) {
     if (!root) return request;
     contract = JSON.parse(fs.readFileSync(path.join(root, '.stackpowers', 'contract.json'), 'utf8'));
   } catch {
-    // Ambiguous repository metadata or a vanished contract cannot authorize a new task.
   }
   if (contract?.active === false) return request;
   const limit = resolveAuthority({ contract });
@@ -359,7 +351,6 @@ export function routePreflight({ prompt = '', repoDir = null, rootDir = null, ho
     /\b(?:multi[- ]file|multi[- ]module|multi[- ]package|repo[- ]wide|codebase[- ]wide|project[- ]wide|workspace[- ]wide|monorepo[- ]wide|cross[- ]module|cross[- ]package|cross[- ]cutting|wide[- ]scale|broad\s+refactor(?:ing)?|entire\s+(?:codebase|repo|repository)|whole\s+(?:codebase|repo|repository)|all\s+(?:the\s+)?(?:files|modules|packages))\b/.test(lower) ||
     /\b(?:tren|khap|qua)\s+(?:(?:[2-9]|\d{2,})\s+)?(?:file|tap\s+tin|module|goi|du\s+an|toan\s+bo)\b|\btoan\s+bo\s+(?:codebase|repo|du\s+an|file|module)\b/.test(folded);
 
-  // Recommendations can change proof obligations, never permission.
   if (!writeAllowed) {
     route = endpoint === 'review' ? 'review-only' : 'investigation';
     rigor = endpoint === 'review' && !/\b(trivial|small|tiny|minor|quick|typo|one-line|single[- ]file|readme|comment)\b/.test(lower)

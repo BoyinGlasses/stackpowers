@@ -22,7 +22,6 @@ export function linkWorktreeDependencies(mainRepoDir, worktreeDir) {
     try {
       const srcStat = fs.statSync(srcDep);
       if (!srcStat.isDirectory()) continue;
-      // Never auto-link git-tracked folders!
       if (runGit(absMain, ['ls-files', '--error-unmatch', '--', depName], 3000).ok) continue;
       fs.symlinkSync(srcDep, dstDep, linkType);
       linked.push(depName);
@@ -43,7 +42,6 @@ export function cleanupLinkedWorktreeDeps(worktreeDir) {
         fs.rmSync(p, { recursive: false, force: true });
       }
     } catch {
-      // ignore missing/non-link
     }
   }
 }
@@ -66,15 +64,12 @@ export function workerScope(repoDir, contract, node) {
     return blocked('Worker requires non-empty allowed_paths');
   }
   const opts = { deniedPatterns: deniedPaths };
-  // Either side can be narrower. Require a witness before dispatch; the
   // post-commit fence checks actual paths against both original policies.
   if (policies.length === 2) {
     const [parent, task] = policies;
     const directWitness = (list) => positives(list).some((p) =>
       pathMatchesAllowed(p, parent, opts) && pathMatchesAllowed(p, task, opts));
     if (!directWitness(parent) && !directWitness(task)) {
-      // Crossing globs (e.g. src/** and **/*.txt) can share concrete files
-      // without either pattern matching the other pattern literally.
       const tracked = runGit(repoDir, ['ls-files', '-z']);
       if (!tracked.ok || !tracked.stdout.split('\0').some((file) => file && policies.every((p) => pathMatchesAllowed(file, p, opts)))) {
         return blocked('No provable overlap between contract and task allowed_paths');

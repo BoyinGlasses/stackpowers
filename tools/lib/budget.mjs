@@ -121,7 +121,6 @@ export function computeCostMetrics(metricsInput = null) {
   let costPerAcceptedPr = TELEMETRY_UNAVAILABLE;
   let comparison = null;
 
-  // 1. Direct stage breakdown path
   if (stageBreakdown) {
     const accepted = pickFinite(metricsInput, ['accepted', 'accepted_prs']);
     if (stageBreakdown.allPresent && accepted !== null && accepted > 0) {
@@ -212,7 +211,6 @@ export function computeCostMetrics(metricsInput = null) {
     }
   }
 
-  // 3. candidates[] / runs[] path
   const pool = Array.isArray(metricsInput.candidates)
     ? metricsInput.candidates
     : Array.isArray(metricsInput.runs)

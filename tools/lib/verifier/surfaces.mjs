@@ -6,7 +6,6 @@ import { runVerifier } from './execution.mjs';
 
 const SURFACE_ID_RE = /^[a-z0-9][a-z0-9._-]*$/;
 
-// Read contract.verification.surfaces[] and report malformed or duplicate entries.
 export function declaredSurfaces(contract) {
   const list = contract?.verification?.surfaces;
   const surfaces = Array.isArray(list) ? list : [];
@@ -25,7 +24,6 @@ export function declaredSurfaces(contract) {
   return { surfaces, errors };
 }
 
-// Bind one surface's receipt to that surface's driver, not the contract-wide one.
 export function surfaceContract(contract, surface) {
   const verification = contract?.verification && typeof contract.verification === 'object'
     ? contract.verification
@@ -37,10 +35,7 @@ function blockedSurfaces(code, error, extra = {}) {
   return { ok: false, verdict: 'BLOCKED', exitCode: 2, code, error, ...extra };
 }
 
-// Run one declared surface (or all) and write one standard receipt per surface at
-// <repo>/.stackpowers/runs/<run>/surfaces/<id>.receipt.json. The default run ID
 // is keyed by HEAD and contract revision so a rerun on the same commit replaces
-// only the surfaces it re-verifies.
 export function runSurfaces({ contract, surface = 'all', repoDir = null, runId = null, ...options } = {}) {
   const { surfaces, errors } = declaredSurfaces(contract);
   if (!surfaces.length) return blockedSurfaces('E06_NO_SURFACES', 'Contract declares no verification.surfaces[]');

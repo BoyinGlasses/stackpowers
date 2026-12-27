@@ -207,7 +207,6 @@ function resolveBinaryOnPath(name, dirCache = new Map()) {
           try {
             if (fs.statSync(candidate).isFile()) return candidate;
           } catch {
-            // ignore inaccessible entry
           }
         }
       }
@@ -219,7 +218,6 @@ function resolveBinaryOnPath(name, dirCache = new Map()) {
         try {
           if (fs.statSync(candidate).isFile()) return candidate;
         } catch {
-          // ignore inaccessible entry
         }
       }
     }
@@ -234,7 +232,6 @@ function resolveBinaryOnPath(name, dirCache = new Map()) {
       fs.accessSync(candidate, fs.constants.X_OK);
       return candidate;
     } catch {
-      // ignore missing or non-executable entry
     }
   }
   return null;
@@ -282,13 +279,11 @@ function writeProbeDiskCache(updates) {
     if (!isSafeRegularOrMissingFile(cachePath)) return;
     fs.renameSync(tmpFile, cachePath);
   } catch {
-    // best-effort cache write; ignore EPERM/EBUSY/ENOENT under concurrency
   } finally {
     try {
       const st = fs.lstatSync(tmpFile);
       if (!st.isSymbolicLink() && st.isFile()) fs.rmSync(tmpFile, { force: true });
     } catch {
-      // ignore cleanup error
     }
   }
 }
@@ -307,7 +302,6 @@ function readStaticEchoShimVersion(shimPath) {
       }
     }
   } catch {
-    // ignore unreadable shim
   }
   return null;
 }
@@ -411,7 +405,6 @@ export function resolveDirectExecutableFromShim(binPath) {
   try {
     const raw = fs.readFileSync(resolved, 'utf8');
     const shimDir = path.dirname(resolved);
-    // Pattern 1: direct native executable invocation e.g. "C:\...\opencode.exe" %*
     const exeMatch = raw.match(/"([^"\r\n]+\.exe)"\s+%\*/i);
     if (exeMatch) {
       const candidate = exeMatch[1].replace(/%~dp0\\?/gi, `${shimDir}${path.sep}`).replace(/%dp0%\\?/gi, `${shimDir}${path.sep}`);
@@ -420,7 +413,6 @@ export function resolveDirectExecutableFromShim(binPath) {
         return { command: absExe, prefixArgs: [], direct: true };
       }
     }
-    // Pattern 2: npm node shim e.g. "%_prog%" "%dp0%\node_modules\...\codex.js" %*
     const jsMatch = raw.match(/"([^"\r\n]+\.(?:m?js|cjs))"\s+%\*/i);
     if (jsMatch) {
       const candidate = jsMatch[1].replace(/%~dp0\\?/gi, `${shimDir}${path.sep}`).replace(/%dp0%\\?/gi, `${shimDir}${path.sep}`);

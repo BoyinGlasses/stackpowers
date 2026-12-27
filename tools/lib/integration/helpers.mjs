@@ -65,7 +65,6 @@ export function extractCiSha(obj, expectedSha) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { present: false, value: null };
   const values = CI_SHA_KEYS.filter((key) => Object.hasOwn(obj, key)).map((key) => obj[key]);
   if (obj.commit && Object.hasOwn(obj.commit, 'oid')) values.push(obj.commit.oid);
-  // Keep a mismatch visible through rollup grouping and report evaluation.
   for (const value of values) {
     if (isNonEmptyString(expectedSha) && !shasMatch(value, expectedSha)) return { present: true, value };
   }

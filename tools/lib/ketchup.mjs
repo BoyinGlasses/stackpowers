@@ -6,7 +6,6 @@ import { resolveGitWorktreeRoot } from './diff-core.mjs';
 import { checkFreshness, resolveGitHead, validateReceipt } from './evidence.mjs';
 import { guardCliWritePath } from './verifier/out-path.mjs';
 
-// Keep receipt discovery identical to hooks/gate-hook.mjs.
 const RECEIPT_FILE_RE = /(?:receipt|evidence).*\.json$/i;
 
 function normPathKey(p) {
@@ -16,7 +15,6 @@ function normPathKey(p) {
   try {
     canon = fs.realpathSync.native(resolved);
   } catch {
-    // keep resolved path
   }
   return process.platform === 'win32' ? canon.toLowerCase() : canon;
 }
@@ -29,7 +27,6 @@ function resolveTargetRoot(startDir, contractRoot) {
   try {
     inherited = findContractRepoRoot(wtRoot);
   } catch {
-    // fall back to contractRoot
   }
   return inherited && normPathKey(inherited) === normPathKey(contractRoot) ? wtRoot : contractRoot;
 }
@@ -53,7 +50,6 @@ function discoverLatestReceipt(spDir) {
         candidates.push({ filePath: path.resolve(filePath), mtimeNs: st.mtimeNs, seq: ++seq });
       }
     } catch {
-      // ignore unreadable or racing candidate
     }
   };
 
@@ -63,7 +59,6 @@ function discoverLatestReceipt(spDir) {
       if (isReceiptFile(entry)) addCandidate(path.join(spDir, entry.name));
     }
   } catch {
-    // ignore missing or unreadable .stackpowers dir
   }
 
   const runsDir = path.join(spDir, 'runs');
@@ -82,7 +77,6 @@ function discoverLatestReceipt(spDir) {
     try {
       walk(runsDir);
     } catch {
-      // ignore partial runs directory scan
     }
   }
 
@@ -136,13 +130,10 @@ export function generateKetchupBrief({
       error: `Repository directory does not exist: ${repoDir || startDir}`,
     };
   }
-  // Find the contract from a subdirectory or a linked worktree, like the gate hook,
-  // while keeping HEAD and receipt discovery anchored to the active worktree first.
   let contractRoot = null;
   try {
     contractRoot = findContractRepoRoot(startDir);
   } catch {
-    // malformed .git metadata: fall back to the given directory
   }
   const targetRoot = resolveTargetRoot(startDir, contractRoot);
   const targetSpDir = path.join(targetRoot, '.stackpowers');

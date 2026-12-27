@@ -44,7 +44,6 @@ const SKIP_HOST_BIN_NAMES = [
 ];
 
 export const SKIP_HOST_BIN_PATTERN = `^(${SKIP_HOST_BIN_NAMES.join('|')})`;
-export const INCLUDE_WITHOUT_HOST_BIN_PATTERN = `^(?!(?:${SKIP_HOST_BIN_NAMES.join('|')}))`;
 
 function sortHeavyFirst(files) {
   return [...files].sort((a, b) => {

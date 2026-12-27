@@ -25,7 +25,6 @@ function tokenize(source) {
     const ch = s[i];
     if (/\s/.test(ch)) { i++; continue; }
 
-    // Two- and three-character operators
     const three = s.slice(i, i + 3);
     if (three === '===' || three === '!==') {
       tokens.push({ type: 'op', value: three, pos: i });
@@ -49,7 +48,6 @@ function tokenize(source) {
       continue;
     }
 
-    // String literals
     if (ch === '"' || ch === "'") {
       const quote = ch;
       const start = i;
@@ -74,7 +72,6 @@ function tokenize(source) {
       continue;
     }
 
-    // Numeric literals
     if (/[0-9]/.test(ch)) {
       const start = i;
       while (i < s.length && /[0-9]/.test(s[i])) i++;
@@ -86,7 +83,6 @@ function tokenize(source) {
       continue;
     }
 
-    // Identifiers and dotted actor/var references (e.g., a.state)
     if (/[A-Za-z_]/.test(ch)) {
       const start = i;
       while (i < s.length && /[A-Za-z0-9_.]/.test(s[i])) i++;
@@ -259,12 +255,4 @@ export function evalAst(node, env = {}) {
 
 export function evalExpr(source, env = {}) {
   return evalAst(parseExpr(source), env);
-}
-
-export function evalExprSafe(source, env = {}) {
-  try {
-    return { ok: true, value: evalExpr(source, env) };
-  } catch (err) {
-    return { ok: false, error: err.message };
-  }
 }

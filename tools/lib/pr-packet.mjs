@@ -1,5 +1,3 @@
-// Deterministic PR Proof Packet generator (`sp pr-packet`) and zero-dep CI gate (`sp ci-gate`).
-// Consumes contract.json, one or more 14-field evidence receipts, and scope-diff review.
 import fs from 'node:fs';
 import path from 'node:path';
 import { evaluateGate, evaluateGateReceipts, loadReceiptSet } from './gate.mjs';

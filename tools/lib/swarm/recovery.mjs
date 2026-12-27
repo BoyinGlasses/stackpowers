@@ -135,7 +135,6 @@ export function recoverSwarmTask({
         `${JSON.stringify({ ...postLive, pid: null, status: 'crashed', last_event: 'stale_recovered', updated_at: nowIso, finished_at: nowIso }, null, 2)}\n`,
       );
     } catch {
-      // non-fatal
     }
   }
 
@@ -376,7 +375,6 @@ export function removeWorktreeUnlocked(absRepo, wtPath) {
     cleanupLinkedWorktreeDeps(absWt);
     const rmRes = runGit(absRepo, ['worktree', 'remove', '--force', '--', absWt]);
     if (!rmRes.ok && fs.existsSync(absWt)) {
-      // Git declining removal is not permission to delete an arbitrary directory.
       return { ok: false, error: rmRes.stderr };
     }
   }

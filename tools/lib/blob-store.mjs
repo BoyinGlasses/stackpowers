@@ -1,6 +1,3 @@
-// Content-addressable store for raw verifier output (stdout, stderr, diffs).
-// Secrets are redacted before hashing, so the address names only scrubbed bytes
-// and identical output reuses one blob instead of growing the run directory.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,7 +6,6 @@ import { sanitizeSecrets } from './store-lock.mjs';
 export const EXCERPT_MAX_BYTES = 4096;
 export const BLOB_DIR = '.stackpowers/runs/blobs';
 
-// Keep the last maxBytes of UTF-8 text without splitting a multi-byte character.
 export function tailExcerpt(text, maxBytes = EXCERPT_MAX_BYTES) {
   const buf = Buffer.from(String(text ?? ''), 'utf8');
   if (buf.length <= maxBytes) return buf.toString('utf8');
@@ -51,7 +47,6 @@ export function storeBlob(repoDir, content, { excerptBytes = EXCERPT_MAX_BYTES }
   }
   if (!reused) {
     fs.mkdirSync(blobDir, { recursive: true });
-    // Exclusive random temp file + rename so crashes or concurrent writers never corrupt an address.
     const tmp = `${abs}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
     const fd = fs.openSync(tmp, 'wx', 0o600);
     try {

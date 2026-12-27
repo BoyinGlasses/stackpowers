@@ -154,13 +154,11 @@ export async function exploreSwarm({
       ledgerPath: fs.existsSync(ledgerPath) || fs.existsSync(absGraph) ? ledgerPath : null,
       attempt: 1,
       mockHandler,
-      // Safe inside isolated detached worktree because post-run fence verifies 0 mutations before accepting!
       allowUnverifiedReadOnly: true,
       dryRun: false,
       capabilities,
     });
 
-    // Verify zero filesystem/HEAD tampering inside the isolated explorer worktree
     const fence = evaluateWorkerScopeFence({
       repoDir: wtRes.worktreePath,
       baseSha: headSha,
@@ -259,7 +257,6 @@ export async function exploreSwarm({
     try {
       fs.rmSync(briefFile, { force: true });
     } catch {
-      // ignore temp brief cleanup failure
     }
     if (createdWt) {
       removeWorktreeLocked(absRepo, gitLockPath, wtRes.worktreePath);

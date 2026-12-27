@@ -30,7 +30,6 @@ export function checkPremiseLoop(history = []) {
       state.failed_attempts++;
       attempts.set(key, state);
     } else if (entry.verdict === 'PASS' && !state.falsified && state.failed_attempts < 2) {
-      // A successful retry can end a streak, but cannot substitute for a required premise test.
       attempts.delete(key);
     }
   }

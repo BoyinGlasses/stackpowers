@@ -4,11 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { detectHostCapabilities, resolveDirectExecutableFromShim } from '../trigger-lint.mjs';
-import { sanitizeSecrets, writeFileAtomicSync } from '../store-lock.mjs';
+import { sanitizeSecrets } from '../store-lock.mjs';
 import {
-  INFRA_ERROR_RE, TELEMETRY_UNAVAILABLE, RAW_FINAL_MESSAGE_MAX_CHARS,
-  MAX_STDOUT_BUF_CHARS, MAX_STDERR_BUF_CHARS, getAllowedEffortsForHarness,
-  serializeOutputSchema, registerSignalHandler, unregisterSignalHandler,
+  INFRA_ERROR_RE, RAW_FINAL_MESSAGE_MAX_CHARS,
+  MAX_STDOUT_BUF_CHARS, MAX_STDERR_BUF_CHARS,
+  registerSignalHandler, unregisterSignalHandler,
   isPlainObject, isNonEmptyString, toStrictPositiveOrUnavailable, killProcessTree,
 } from './helpers.mjs';
 import { stripReviewNonDecisionRegions, hasNegativeReview } from './parser.mjs';
@@ -139,8 +139,6 @@ export function spawnMonitoredCli({
     const onSignal = () => killAndMark('timeout', 'Interrupted by parent signal');
     registerSignalHandler(onSignal);
 
-    // Provisional text is only meaningful within its own complete turn.
-    // Keep the plain legacy format separate from event streams.
     let hasEvents = false;
     let invalidStream = false;
     let pendingResult = false;
@@ -198,7 +196,6 @@ export function spawnMonitoredCli({
         if (!pendingResult) {
           invalidStream = true;
         } else if (!isNonEmptyString(payload)) {
-          // Ignore empty/whitespace-only intermediate text chunks without poisoning the stream.
           return;
         } else if (hasDecision(finalMessage)) {
           invalidStream = true;
@@ -380,7 +377,6 @@ export function spawnMonitoredCli({
 
     if (stdinText !== null && child.stdin) {
       child.stdin.on('error', () => {
-        // ignore EPIPE if child exited early
       });
       child.stdin.end(stdinText, 'utf8');
     }

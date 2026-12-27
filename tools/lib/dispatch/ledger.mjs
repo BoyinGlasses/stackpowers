@@ -18,12 +18,10 @@ export function writeLiveStatusSafe(liveStatusPath, payload, { allowedDispatchId
           return;
         }
       } catch {
-        // overwrite corrupt live file only if caller still holds ownership
       }
     }
     writeFileAtomicSync(liveStatusPath, `${JSON.stringify(payload, null, 2)}\n`);
   } catch {
-    // Non-fatal: telemetry watchboard failure must never fail worker execution
   }
 }
 

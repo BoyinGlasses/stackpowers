@@ -224,7 +224,6 @@ export function reviewScope({
   const intentDivergence = [];
   const deferredSuggestions = [];
 
-  // 1. Contract contradiction guard (T2-F05-05)
   const acceptanceText = (Array.isArray(contract.acceptance) ? contract.acceptance : [contract.acceptance]).join('\n');
   const goalAndAcceptance = `${contract.goal || ''}\n${acceptanceText}`;
   const authorityResolution = resolveAuthority({ contract });

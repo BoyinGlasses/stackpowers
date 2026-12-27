@@ -79,7 +79,6 @@ export function prepareTransition({
     ...extra,
   });
 
-  // Andon hold cord enforcement: freeze write/advance transitions while hold is active
   if (workingGraph.hold && workingGraph.hold.active === true && to !== 'BLOCKED' && to !== 'NEEDS_DECISION') {
     return reject(
       2,
@@ -88,7 +87,6 @@ export function prepareTransition({
     );
   }
 
-  // Validate graph structural health first
   const graphBaseDir = inferGraphBaseDir(resolvedGraphPath);
   const wtValidationBase = baseDir ? path.resolve(baseDir) : repoDir ? path.resolve(repoDir) : graphBaseDir;
   const validation = validateTaskGraph(workingGraph, { baseDir: wtValidationBase });
@@ -131,7 +129,6 @@ export function prepareTransition({
     );
   }
 
-  // Resolve contract and receipt (prioritize control-plane repoDir over worker worktree so workers cannot tamper with contracts)
   const contractRepoDir = repoDir ? path.resolve(repoDir) : refRepoDir;
   let resolvedContract = contract;
   if (!resolvedContract && contractPath) {
@@ -239,13 +236,11 @@ export function prepareTransition({
     }
   }
 
-  // 3. State machine transition rule
   const allowedTargets = ALLOWED_TRANSITIONS[from];
   if (!allowedTargets || !allowedTargets.has(to)) {
     return reject(1, `Invalid state transition for "${id}": ${from} -> ${to} is not permitted.`);
   }
 
-  // 4. Dependency gating for READY/RUNNING/VERIFYING/ACCEPTED/MERGE_READY/MERGED
   if (['READY', 'RUNNING', 'VERIFYING', 'ACCEPTED', 'MERGE_READY', 'MERGED'].includes(to)) {
     const unmet = (node.depends_on || []).filter((depId) => {
       const dep = nodeById.get(depId);
@@ -274,7 +269,6 @@ export function prepareTransition({
     }
   }
 
-  // 5. Owner and branch/worktree lock validation
   const rawNextOwner = isNonEmptyString(owner) ? owner.trim() : node.owner;
   const nextOwner = isNonEmptyString(rawNextOwner) ? rawNextOwner.trim() : null;
   const nextBranch = isNonEmptyString(branch) ? branch.trim() : isNonEmptyString(node.branch) ? node.branch.trim() : node.branch;
@@ -308,7 +302,6 @@ export function prepareTransition({
     }
   }
 
-  // 6. Evidence & integration gate checks for VERIFYING->ACCEPTED or MERGE_READY/MERGED when context provided
   if (missingWorktreePath) {
     return reject(1, `Cannot transition "${id}" to ${to}: worktree "${missingWorktreePath}" does not exist on disk.`);
   }
@@ -539,8 +532,6 @@ export function prepareTransition({
       requireCi: !localDagCiOptional,
     });
     if (to === 'MERGED') {
-      // Check feature -> trunk in the integration repo, not the task worktree.
-      // A CI wait cannot mask known non-inclusion; an unknown HEAD stays blocked.
       const targetSha = resolveBranchSha(repoDir, trunkRef);
       const waitWithRefs = intRes.blocked && intRes.head_fresh && branchSha && targetSha;
       if ((intRes.exitCode === 0 || waitWithRefs) && !isCommitAncestor(repoDir, branchSha, targetSha)) {

@@ -27,7 +27,6 @@ function verifierMismatches({ receipt, contract, repoDir, verifierPath, verifier
       });
     }
   };
-  // Explicit inputs are additional constraints, never substitutes for a declared driver.
   if (verifierRevision) checkRevision(verifierRevision);
   const driver = contract?.verification?.driver;
   const declared = isNonEmptyString(driver) ? driver.trim() : null;
@@ -70,7 +69,6 @@ function verifierMismatches({ receipt, contract, repoDir, verifierPath, verifier
     testFile ||
     invocation?.[2] ||
     (declared && !isBarePolyglotCommand && (!/\s/.test(declared) || path.isAbsolute(declared)) ? declared : null);
-  // The digest authenticates the script, not the runtime or its arguments.
   // Normalize only a leading ./ (and Windows path separators) on the script; an empty argument list is binding.
   const normScriptToken = (tok) =>
     (process.platform === 'win32' ? String(tok).replace(/\\/g, '/') : String(tok)).replace(/^\.\//, '');
@@ -99,12 +97,9 @@ function verifierMismatches({ receipt, contract, repoDir, verifierPath, verifier
   const source = file ? path.resolve(base, file) : explicit || relative;
   if (!source) return issues;
   if (file && !invocation && !testFile && !isNonEmptyString(recorded)) {
-    // Pre-path receipts name the driver in the command. A matching digest alone
-    // cannot distinguish byte-identical files selected for different tasks.
     const script = observed?.[2] || /^(?:node\s+--test\s+|(?:go|exec)\s+)?((?!-)\S+)$/.exec(receipt?.command || '')?.[1];
     let invoked = script && path.resolve(base, script);
     if (invoked && !sameResolvedPath(source, invoked) && isContainedPath(safeRealPath(invoked), safeRealPath(base)) && !fs.existsSync(invoked)) {
-      // Nested projects may have recorded the invocation from their Git root.
       const root = resolveGitWorktreeRoot(base);
       if (root) invoked = path.resolve(root, script);
     }
@@ -123,7 +118,6 @@ function verifierMismatches({ receipt, contract, repoDir, verifierPath, verifier
     digest = computeGitBlobSha256({ base, source, verifierRef, expectedDigest: actual });
   } else {
     try {
-      // Automatic checks only inspect the candidate tree; external files need an explicit path.
       if ((explicit || isContainedPath(fs.realpathSync.native(source), fs.realpathSync.native(base))) && fs.statSync(source).isFile()) {
         const buf = fs.readFileSync(source);
         digest = computeBufferSha256(buf);
@@ -135,7 +129,6 @@ function verifierMismatches({ receipt, contract, repoDir, verifierPath, verifier
         }
       }
     } catch {
-      // An unreadable or missing driver cannot validate a prior result.
     }
   }
   if (digest) checkRevision(digest);
@@ -275,7 +268,6 @@ export function checkFreshness({
     }
   }
 
-  // Prefer an explicit verifier base (e.g. worker worktree or detached --base-dir) before repoDir.
   mismatches.push(...verifierMismatches({
     receipt, contract, repoDir: verifierBaseDir || repoDir, verifierPath, verifierRevision, verifierRef,
   }));
@@ -285,7 +277,6 @@ export function checkFreshness({
   }
 
   // Explicit equivalence justification may ONLY justify artifact.identity mismatch (e.g. docs-only commit per E24);
-  // it can NEVER bypass contract_id, contract_revision, verifier.revision, or dirty working-tree mismatches.
   const onlyIdentityMismatch = mismatches.every((m) => m.field === 'artifact.identity');
   const eq = receipt?.equivalence_justification;
   const disallowedApprovers = new Set([

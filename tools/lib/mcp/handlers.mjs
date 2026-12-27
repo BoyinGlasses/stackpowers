@@ -50,7 +50,6 @@ function confineInRepo(rawPath, repoDir, toolName, label) {
   return { path: resolved };
 }
 
-// Same attempt-log rules as `sp gate evaluate --history`.
 function historyError(history) {
   if (!Array.isArray(history)) return 'history_path requires a JSON array of attempts';
   for (const [index, entry] of history.entries()) {

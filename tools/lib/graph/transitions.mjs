@@ -17,7 +17,6 @@ export function transitionTask(opts = {}) {
   } = prep;
   let workingGraph = prep.workingGraph;
 
-  // All checks passed -> apply mutation and persist
   const ts = now || new Date().toISOString();
   const applyNodeTransition = (targetNode, currentFrom) => {
     const targetHasInvalidation = Array.isArray(targetNode.invalidated_by) && targetNode.invalidated_by.length > 0;
@@ -89,7 +88,6 @@ export function transitionTask(opts = {}) {
           });
         };
 
-        // Re-validate Andon hold inside the atomic lock
         if (latest.hold && latest.hold.active === true && to !== 'BLOCKED' && to !== 'NEEDS_DECISION') {
           abortReject(
             2,
@@ -98,7 +96,6 @@ export function transitionTask(opts = {}) {
           );
         }
 
-        // Re-validate structural graph health inside the atomic lock
         const latestVal = validateTaskGraph(latest, { baseDir: wtValidationBase });
         if (!latestVal.valid) {
           abortReject(1, latestVal.errors.map((e) => e.message).join('; '), {
@@ -106,7 +103,6 @@ export function transitionTask(opts = {}) {
           });
         }
 
-        // Protect MERGED nodes and guard against concurrent state changes (TOCTOU)
         if (latestNode.state === 'MERGED') {
           abortReject(1, `Invalid state transition for "${id}": MERGED -> ${to} is not permitted.`);
         }
@@ -124,7 +120,6 @@ export function transitionTask(opts = {}) {
 
         const latestNodeById = new Map(latest.nodes.filter((n) => n && isNonEmptyString(n.id)).map((n) => [n.id, n]));
 
-        // Re-validate invalidation state inside the atomic lock
         const latestHasInvalidation = Array.isArray(latestNode.invalidated_by) && latestNode.invalidated_by.length > 0;
         if (latestHasInvalidation && isAcceptOrShip) {
           const canClearNow = latestNode.state === 'VERIFYING' && to === 'ACCEPTED' && Boolean(resolvedReceipt) && resolvedReceipt.verdict === 'PASS';
@@ -150,7 +145,6 @@ export function transitionTask(opts = {}) {
           }
         }
 
-        // Re-validate dependencies inside the atomic lock
         if (['READY', 'RUNNING', 'VERIFYING', 'ACCEPTED', 'MERGE_READY', 'MERGED'].includes(to)) {
           const unmetLatest = (latestNode.depends_on || []).filter((depId) => {
             const dep = latestNodeById.get(depId);
@@ -186,7 +180,6 @@ export function transitionTask(opts = {}) {
           }
         }
 
-        // Re-validate readiness pins before MERGED inside the atomic lock
         if (to === 'MERGED' && (nextBranch !== latestNode.branch.trim() || !matchesReadyCandidate(latestNode, branchSha, trunkRef))) {
           abortReject(1, `E32: Task "${id}" head or target changed after MERGE_READY; recheck readiness.`);
         }

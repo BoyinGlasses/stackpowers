@@ -183,7 +183,6 @@ export async function runSingleAttempt({
         try {
           fs.rmSync(tempSchemaPath, { force: true });
         } catch {
-          // ignore temp schema cleanup error
         }
       }
     }
@@ -386,7 +385,6 @@ export async function executeDispatch({
     });
   }
 
-  // Automatic provider/model fallback on infrastructure failure (preserving primary row in ledger!)
   if (
     primaryRes.status === 'infra_failed' &&
     isNonEmptyString(actor.fallback_model) &&
@@ -556,7 +554,6 @@ export async function runSwarmDoctor({
       try {
         fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
       } catch {
-        // ignore cleanup warning
       }
     }
   }

@@ -55,7 +55,6 @@ export function computeWorktreeDiffStats(wtPath, baseSha) {
       if (Number.isFinite(r)) removed += r;
     }
   } catch {
-    // ignore diff error
   }
 
   try {
@@ -74,7 +73,6 @@ export function computeWorktreeDiffStats(wtPath, baseSha) {
       added += fs.readFileSync(abs, 'utf8').split(/\r?\n/).length;
     }
   } catch {
-    // ignore untracked error
   }
 
   return {

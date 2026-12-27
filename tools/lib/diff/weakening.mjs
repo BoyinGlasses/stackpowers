@@ -1,4 +1,3 @@
-// Assertion-weighting and semantic-downgrade helpers for detectSurfaceWeakening.
 
 const WEAK_TYPEOF_RE =
   /^typeof\s+[\s\S]+?\s*(?:===?|!==?)\s*['"`](?:undefined|object|boolean|number|bigint|string|symbol|function)['"`]$/;
@@ -165,10 +164,6 @@ export function countStrictAssertionsInText(text) {
   return count;
 }
 
-export function countStrictAssertionsInLine(line) {
-  return countStrictAssertionsInText(line);
-}
-
 export function countWeakAssertionsInText(text) {
   let count = 0;
   for (const m of text.matchAll(/\b(?:(assert)\s*\.\s*)?ok\s*\(/g)) {
@@ -193,10 +188,6 @@ export function countWeakAssertionsInText(text) {
     if (/^\s*\.\s*(?:toBeDefined|toBeTruthy)\s*\(\s*\)/.test(text.slice(parsed.endIdx + 1))) count++;
   }
   return count;
-}
-
-export function countWeakAssertionsInLine(line) {
-  return countWeakAssertionsInText(line);
 }
 
 export function extractMultilineTrivialAssertions(text, isTrivialLineFn) {

@@ -73,7 +73,6 @@ export function resolveDriverTarget(resolvedRepo, effectiveDriver, runtime = nul
     };
   }
 
-  // Preserve quoted single-file script command-form paths (e.g. `node "my verify/run check.mjs"`).
   const parsedCmd = parseCommandFormDriver(trimmed);
   if (parsedCmd) {
     if (parsedCmd.runtime === 'node' && parsedCmd.preArgs.includes('--test') && /[*?[\]{}]/.test(parsedCmd.target)) {
@@ -107,7 +106,6 @@ export function resolveDriverTarget(resolvedRepo, effectiveDriver, runtime = nul
     }
   }
 
-  // Legacy compatibility: `node -e ... <script.mjs>` falls back to DRIVER_NOT_FOUND.
   if (/^node\s+(?:-e|--eval|-p|--print)\b/i.test(trimmed) && /\.[cm]?js$/i.test(trimmed)) {
     return {
       kind: 'script',

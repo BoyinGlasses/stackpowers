@@ -55,7 +55,6 @@ function discoverReceiptsInRepo(repoDir, contract) {
         });
       }
     } catch {
-      // ignore malformed receipt during synthesis
     }
   }
   return items;
@@ -104,7 +103,6 @@ export function buildCheckpointFromContext({
   const defaultFiles = [];
   if (Array.isArray(contract?.scope?.allowed_paths)) {
     for (const p of contract.scope.allowed_paths) {
-      // Glob scopes such as "**" name no file a resumed worker can read.
       if (isNonEmptyString(p) && !/[*?[]/.test(p) && !defaultFiles.includes(p)) defaultFiles.push(p);
     }
   }
@@ -312,7 +310,6 @@ export function saveCheckpoint({
     };
   }
 
-  // An import must agree with both the declared contract and every destination,
   // including when --in omits --contract and is just converting file formats.
   const goal = checkpoint.goal_intent;
   const binding = contract ?? {

@@ -330,19 +330,11 @@ function renderPlanJsonHtml(plan, repoDir) {
   }
 
   const html = [
-    `<section class="panel">`,
-    `  <h1>Plan Preview: ${escapeHtml(plan.plan_id || 'stackpowers plan')}</h1>`,
-    plan.intent ? `  <p class="intent-lead"><strong>Intent:</strong> ${escapeHtml(plan.intent)}</p>` : '',
-    `  <div class="meta-grid">${metaItems}</div>`,
-    `</section>`,
-    `<section class="panel">`,
-    `  <h2>Slice Dependency Graph</h2>`,
-    `  <div class="mermaid-card" data-mermaid-index="1"><div class="mermaid-label">Mermaid DAG</div><pre class="mermaid">${escapeHtml(mermaidSrc)}</pre></div>`,
-    `</section>`,
-    `<section class="panel">`,
-    `  <h2>Vertical Slices (${slices.length})</h2>`,
-    `  <div class="slice-grid">${sliceCards}</div>`,
-    `</section>`,
+    `<section class="panel"><h1>Plan Preview: ${escapeHtml(plan.plan_id || 'stackpowers plan')}</h1>${
+      plan.intent ? `<p class="intent-lead"><strong>Intent:</strong> ${escapeHtml(plan.intent)}</p>` : ''
+    }<div class="meta-grid">${metaItems}</div></section>`,
+    `<section class="panel"><h2>Slice Dependency Graph</h2><div class="mermaid-card" data-mermaid-index="1"><div class="mermaid-label">Mermaid DAG</div><pre class="mermaid">${escapeHtml(mermaidSrc)}</pre></div></section>`,
+    `<section class="panel"><h2>Vertical Slices (${slices.length})</h2><div class="slice-grid">${sliceCards}</div></section>`,
     designSection,
   ]
     .filter(Boolean)
@@ -351,86 +343,29 @@ function renderPlanJsonHtml(plan, repoDir) {
   return { html, mermaidBlocks };
 }
 
-function buildHtmlShell({ title, kind, displayPath, bodyHtml, mermaidBlocks }) {
-  const mermaidScript =
-    mermaidBlocks > 0
-      ? `<script>
-(function(){
-  if (window.mermaid && typeof window.mermaid.run === 'function') {
-    window.mermaid.initialize({ startOnLoad: false, theme: document.documentElement.dataset.theme === 'dark' ? 'dark' : 'default' });
-    window.mermaid.run({ querySelector: '.mermaid' });
-  }
-})();
-</script>`
-      : '';
+const PREVIEW_CSS =
+  ':root{--bg:#f7f8fa;--fg:#18202c;--card:#fff;--muted:#5a6678;--border:#dde2ea;--accent:#2563eb;--code:#eef2f7}' +
+  '[data-theme="dark"]{--bg:#0f141c;--fg:#e6edf6;--card:#171e29;--muted:#97a5ba;--border:#2b3547;--accent:#60a5fa;--code:#1e293b}' +
+  '*{box-sizing:border-box}body{margin:0;font:15px/1.6 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--fg)}' +
+  'header.topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 20px;border-bottom:1px solid var(--border);background:var(--card);position:sticky;top:0;z-index:10}' +
+  '.badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;background:var(--code);color:var(--accent);text-transform:uppercase}' +
+  '.meta-path{color:var(--muted);font-family:ui-monospace,Consolas,monospace;font-size:13px;overflow-wrap:anywhere}' +
+  '.actions{display:flex;gap:8px;align-items:center}button,a.btn{padding:6px 12px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--fg);cursor:pointer;font-size:13px;text-decoration:none}' +
+  'main{max-width:980px;margin:24px auto;padding:0 20px 48px}.panel{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:20px 24px;margin-bottom:18px}' +
+  'h1,h2,h3{line-height:1.25;margin-top:0}code{font-family:ui-monospace,Consolas,monospace;background:var(--code);padding:1px 5px;border-radius:4px;font-size:.9em}' +
+  'pre.code-block,pre.mermaid{background:var(--code);padding:14px;border-radius:8px;overflow:auto;font-family:ui-monospace,Consolas,monospace;font-size:13px}' +
+  '.mermaid-card{border:1px dashed var(--accent);border-radius:8px;padding:12px;margin:14px 0;background:var(--bg)}.mermaid-label{font-size:12px;font-weight:600;color:var(--accent);margin-bottom:6px}' +
+  '.table-wrap{overflow-x:auto;margin:12px 0}table{width:100%;border-collapse:collapse;font-size:14px}th,td{border:1px solid var(--border);padding:8px 10px;text-align:left;vertical-align:top}th{background:var(--code)}' +
+  'blockquote{border-left:3px solid var(--accent);margin:12px 0;padding:6px 14px;color:var(--muted);background:var(--bg)}' +
+  '.meta-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-top:12px}.meta-pill{border:1px solid var(--border);border-radius:8px;padding:8px 12px;background:var(--bg)}.meta-pill span{display:block;font-size:11px;color:var(--muted);text-transform:uppercase}' +
+  '.slice-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px}.slice-card{border:1px solid var(--border);border-radius:8px;padding:14px;background:var(--bg)}.slice-card small{display:block;color:var(--muted);font-weight:400;font-size:13px}' +
+  '.slice-dl{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;font-size:13px;margin:10px 0 0}.slice-dl dt{color:var(--muted);font-weight:600}.slice-dl dd{margin:0;overflow-wrap:anywhere}.slice-notes{color:var(--muted);font-size:13px;margin-top:10px}.intent-lead{font-size:16px}';
 
-  return `<!doctype html>
-<html lang="en" data-theme="light">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>${escapeHtml(title)} — Stackpowers Plan Preview</title>
-  <style>
-    :root { --bg:#f7f8fa; --fg:#18202c; --card:#ffffff; --muted:#5a6678; --border:#dde2ea; --accent:#2563eb; --code:#eef2f7; }
-    [data-theme="dark"] { --bg:#0f141c; --fg:#e6edf6; --card:#171e29; --muted:#97a5ba; --border:#2b3547; --accent:#60a5fa; --code:#1e293b; }
-    * { box-sizing: border-box; }
-    body { margin:0; font: 15px/1.6 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background:var(--bg); color:var(--fg); }
-    header.topbar { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 20px; border-bottom:1px solid var(--border); background:var(--card); position:sticky; top:0; z-index:10; }
-    .badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:12px; font-weight:600; background:var(--code); color:var(--accent); text-transform:uppercase; }
-    .meta-path { color:var(--muted); font-family:ui-monospace, Consolas, monospace; font-size:13px; overflow-wrap:anywhere; }
-    .actions { display:flex; gap:8px; align-items:center; }
-    button, a.btn { padding:6px 12px; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--fg); cursor:pointer; font-size:13px; text-decoration:none; }
-    main { max-width:980px; margin:24px auto; padding:0 20px 48px; }
-    .panel { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:20px 24px; margin-bottom:18px; }
-    h1,h2,h3 { line-height:1.25; margin-top:0; }
-    code { font-family:ui-monospace, Consolas, monospace; background:var(--code); padding:1px 5px; border-radius:4px; font-size:0.9em; }
-    pre.code-block, pre.mermaid { background:var(--code); padding:14px; border-radius:8px; overflow:auto; font-family:ui-monospace, Consolas, monospace; font-size:13px; }
-    .mermaid-card { border:1px dashed var(--accent); border-radius:8px; padding:12px; margin:14px 0; background:var(--bg); }
-    .mermaid-label { font-size:12px; font-weight:600; color:var(--accent); margin-bottom:6px; }
-    .table-wrap { overflow-x:auto; margin:12px 0; }
-    table { width:100%; border-collapse:collapse; font-size:14px; }
-    th, td { border:1px solid var(--border); padding:8px 10px; text-align:left; vertical-align:top; }
-    th { background:var(--code); }
-    blockquote { border-left:3px solid var(--accent); margin:12px 0; padding:6px 14px; color:var(--muted); background:var(--bg); }
-    .meta-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:10px; margin-top:12px; }
-    .meta-pill { border:1px solid var(--border); border-radius:8px; padding:8px 12px; background:var(--bg); }
-    .meta-pill span { display:block; font-size:11px; color:var(--muted); text-transform:uppercase; }
-    .slice-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:14px; }
-    .slice-card { border:1px solid var(--border); border-radius:8px; padding:14px; background:var(--bg); }
-    .slice-card small { display:block; color:var(--muted); font-weight:400; font-size:13px; }
-    .slice-dl { display:grid; grid-template-columns:auto 1fr; gap:4px 10px; font-size:13px; margin:10px 0 0; }
-    .slice-dl dt { color:var(--muted); font-weight:600; }
-    .slice-dl dd { margin:0; overflow-wrap:anywhere; }
-    .slice-notes { color:var(--muted); font-size:13px; margin-top:10px; }
-    .intent-lead { font-size:16px; }
-  </style>
-</head>
-<body>
-  <header class="topbar">
-    <div>
-      <span class="badge">${escapeHtml(kind)}</span>
-      <span class="meta-path">${escapeHtml(displayPath)}</span>
-    </div>
-    <div class="actions">
-      <a class="btn" href="/raw">Raw</a>
-      <a class="btn" href="/health">JSON</a>
-      <button type="button" id="theme-toggle">Toggle Theme</button>
-    </div>
-  </header>
-  <main>
-    <div class="panel">${bodyHtml}</div>
-  </main>
-  <script>
-    (function(){
-      var root = document.documentElement;
-      if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) root.dataset.theme = 'dark';
-      var btn = document.getElementById('theme-toggle');
-      if (btn) btn.addEventListener('click', function(){ root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark'; });
-    })();
-  </script>
-  ${mermaidScript}
-</body>
-</html>`;
+function buildHtmlShell({ title, kind, displayPath, bodyHtml, mermaidBlocks }) {
+  const mermaidScript = mermaidBlocks > 0
+    ? `<script>(function(){if(window.mermaid&&typeof window.mermaid.run==='function'){window.mermaid.initialize({startOnLoad:false,theme:document.documentElement.dataset.theme==='dark'?'dark':'default'});window.mermaid.run({querySelector:'.mermaid'});}})();</script>`
+    : '';
+  return `<!doctype html><html lang="en" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)} — Stackpowers Plan Preview</title><style>${PREVIEW_CSS}</style></head><body><header class="topbar"><div><span class="badge">${escapeHtml(kind)}</span><span class="meta-path">${escapeHtml(displayPath)}</span></div><div class="actions"><a class="btn" href="/raw">Raw</a><a class="btn" href="/health">JSON</a><button type="button" id="theme-toggle">Toggle Theme</button></div></header><main><div class="panel">${bodyHtml}</div></main><script>(function(){var r=document.documentElement;if(window.matchMedia&&window.matchMedia('(prefers-color-scheme:dark)').matches)r.dataset.theme='dark';var b=document.getElementById('theme-toggle');if(b)b.addEventListener('click',function(){r.dataset.theme=r.dataset.theme==='dark'?'light':'dark';});})();</script>${mermaidScript}</body></html>`;
 }
 
 export function detectPreviewKind(filePath) {

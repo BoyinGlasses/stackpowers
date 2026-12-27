@@ -155,7 +155,6 @@ export function checkIntegration({
     );
   }
 
-  // Git head & remote checks
   let repoHead = null;
   let hasRemote = false;
   let headFresh = true;
@@ -320,7 +319,6 @@ export function checkIntegration({
     }
   }
 
-  // Live PR head SHA & review thread enforcement
   if (livePrReport) {
     if (livePrReport.head_ref_oid && resolvedPrSha && !shasMatch(livePrReport.head_ref_oid, resolvedPrSha)) {
       headFresh = false;
@@ -377,7 +375,6 @@ export function checkIntegration({
     isNonEmptyString(ciPath) ||
     Boolean(pr !== null && pr !== undefined && String(pr).trim() !== '') ||
     requireChecks;
-  // A file may supplement a live probe, never replace or certify it.
   const reports = livePrReport ? [liveCiData] : [];
   if (!livePrReport || ciData != null || isNonEmptyString(ciPath)) reports.push(ciLoaded.ciData);
   const evaluations = reports.map((data) => evaluateCiStatus(data, { expectedSha: resolvedPrSha, requireChecks }));
