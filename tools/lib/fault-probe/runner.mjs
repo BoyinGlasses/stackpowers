@@ -413,7 +413,6 @@ export function runFaultProbe({
     });
   }
 
-  // Modes requiring git history: base-red & hunk-revert
   const gitRoot = resolveGitWorktreeRoot(resolvedRepo);
   if (!gitRoot) {
     return {

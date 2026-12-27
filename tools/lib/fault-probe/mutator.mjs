@@ -68,7 +68,6 @@ export function maskLineForMutation(line, { isPy = false, isGo = false, isRust =
       continue;
     }
 
-    // Line comments
     if (isPy && ch === '#') {
       while (i < line.length) {
         noComments.push(' ');
@@ -86,7 +85,6 @@ export function maskLineForMutation(line, { isPy = false, isGo = false, isRust =
       break;
     }
 
-    // Block comments
     if (!isPy && ch === '/' && next === '*') {
       noComments.push(' ', ' ');
       codeOnly.push(' ', ' ');
@@ -95,10 +93,8 @@ export function maskLineForMutation(line, { isPy = false, isGo = false, isRust =
       continue;
     }
 
-    // String / char literals
     if (ch === '"' || ch === "'" || (!isPy && ch === '`')) {
       if (isRust && ch === "'") {
-        // Distinguish Rust char literal ('a', '\n') from lifetime annotation ('a, 'static)
         const charLit = line.slice(i).match(/^'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^'\\])'/);
         if (charLit) {
           for (let k = 0; k < charLit[0].length; k++) {
@@ -180,7 +176,6 @@ export function mutateProductContent(content, filePath = '', hunks = []) {
     }
   }
 
-  // Precompute per-line comment/string masks so block comments stay tracked accurately across lines
   const maskedLines = [];
   let inBlockComment = false;
   for (const line of lines) {
