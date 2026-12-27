@@ -61,7 +61,6 @@ export function reconcileCheckpoint({
       ignoreRepoRelPaths.push(rel);
     }
   } catch {
-    // ignore path normalization fallback
   }
   const git = probeGitState(targetRepo, { ignoreRepoRelPaths, ignoreCanonicalUntrackedState: true });
   if (!git.isGitRepo) {

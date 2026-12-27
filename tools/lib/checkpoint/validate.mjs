@@ -35,8 +35,6 @@ export function isNonEmptyString(v) {
   return typeof v === 'string' && v.trim().length > 0;
 }
 
-// The stored ID and revision are necessary but not sufficient. A subtask
-// narrows that binding; never infer one from a host session or a ledger.
 function matchesTaskBinding(binding, contract) {
   return isNonEmptyString(contract?.id) && binding?.contract_id === contract.id &&
     Number.isSafeInteger(contract.revision) && contract.revision >= 1 &&
@@ -461,8 +459,6 @@ export function validateCheckpoint(checkpoint) {
   return { valid: errors.length === 0, errors };
 }
 
-// JSON.parse validates syntax but discards earlier values of repeated keys.
-// Check each handoff object separately, skipping strings and decoding escaped keys.
 export function parseHandoffJson(raw) {
   const parsed = JSON.parse(raw);
   const stack = [];
