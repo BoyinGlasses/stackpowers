@@ -14,7 +14,8 @@ Apply [experience-first.md](../../../principles/experience-first.md) before disc
 3. For wireframes, design memos, or Mermaid flows, inspect the rendered experience early with `sp plan preview --file <path> --no-open --once` (or live browser preview) before writing production code.
 
 ## 2. Socratic Hidden-Assumption Interrogation
-Never dump a 15-question questionnaire. First inspect the repo (`sp context recall --git`, existing callers/tests) to answer non-blocking questions yourself. Ask **only** blocking questions whose answer changes `contract.intent`, `non_goals[]`, `acceptance[]`, or `scope`—ideally 1–3 focused questions at a time with concrete default proposals.
+Never dump a 15-question questionnaire. First inspect the repo (`sp context recall --git`, existing callers/tests) to answer non-blocking questions yourself.
+Ask **only** blocking questions whose answer changes `contract.intent`, `non_goals[]`, `acceptance[]`, or `scope`—ideally 1–3 focused questions at a time with concrete default proposals.
 
 ### Five Probe Axes
 | Axis | Hidden Assumption to Challenge | Concrete Socratic Question |
