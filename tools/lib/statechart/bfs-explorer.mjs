@@ -249,7 +249,6 @@ export function exploreBoundedModel(rawModel, options = {}) {
   const initVars = Object.fromEntries(varSpecs.map((v) => [v.name, v.initial]));
   const initActorStates = Object.fromEntries(actors.map((a) => [a.id, a.initial]));
 
-  // Validate initial state against invariants and variable domains
   const initBadInv = checkStateInvariants(invariants, initVars, initActorStates);
   if (initBadInv) {
     const trace = [{ step: 0, actor: null, event: 'INIT', from: null, to: null, vars: { ...initVars }, actor_states: { ...initActorStates } }];
