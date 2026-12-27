@@ -120,6 +120,7 @@ around missing browser), and `E31` (partial matrix marked `PASS` instead of `INC
 | "Update baselines automatically on diff." | Auto-accepting diffs hides visual regressions (`E05`). | Save diff PNGs and require explicit review before baseline update. |
 
 ## References
+- [Visual Parity Playbook](../../../playbooks/visual-parity.md)
 - [Visual Parity Checklist](visual-parity-checklist.md)
 - [Browser / Playwright Integration](../../../integrations/browser-playwright.md)
 - [Design Verification Skill](../SKILL.md)

@@ -86,6 +86,8 @@ Prove the UI verifier rejects real defects before trusting green output:
 3. Confirm structured `FAIL` (`exit 1`) citing the exact failing signal—not a crash.
 
 ## References
+- [Visual Parity Playbook](../../../playbooks/visual-parity.md)
+- [Browser QA Brief](browser-qa-brief.md)
 - [Design Verification Skill](../SKILL.md)
 - [Browser / Playwright Integration](../../../integrations/browser-playwright.md)
 - [Create Verifier Playbook](../../../playbooks/create-verifier.md)
