@@ -98,6 +98,7 @@ export function buildBootstrapText(pluginRoot = DEFAULT_PLUGIN_ROOT) {
 
   return [
     '<EXTREMELY_IMPORTANT>',
+    'You have Stackpowers.',
     `STACKPOWERS_CLI=${cliPath}`,
     `External repos: \`node "${cliPath}" <cmd>\` (entrypoint: \`using-stackpowers\`).`,
     body,
