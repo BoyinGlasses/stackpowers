@@ -37,7 +37,7 @@ const SURFACE_PROFILES = {
     description: 'Run end-to-end browser flow against rendered UI route and assert DOM and persisted state',
     preconditions: ['Local dev/preview server and browser runner (e.g. Playwright)'],
     commandHint: 'npx playwright test',
-    watchedPaths: ['src/**', 'app/**', 'web/**', 'pages/**', 'components/**'],
+    watchedPaths: ['index.html', 'src/**', 'app/**', 'web/**', 'pages/**', 'components/**'],
     observableState: ['Rendered DOM assertions', 'Zero uncaught page or console errors'],
     expected: 'UI flow renders expected state without console or navigation errors',
     negObserved: 'UI contract mismatch caught by negative control fixture',
@@ -111,15 +111,17 @@ function renderVerifierDriver({ id, surface, stack, profile }) {
   const args = ${JSON.stringify(stack.args || [])};
   const noTests = ${JSON.stringify(stack.noTests || [])};
   const display = ${JSON.stringify(displayCmd)};
-  const shell = process.platform === 'win32' && (command === 'npm' || command === 'npx');
-  const run = spawnSync(command === 'node' ? process.execPath : command, args, {
+  const useCmdShim = process.platform === 'win32' && (command === 'npm' || command === 'npx');
+  const spawnCmd = useCmdShim ? (process.env.ComSpec || 'cmd.exe') : (command === 'node' ? process.execPath : command);
+  const spawnArgs = useCmdShim ? ['/d', '/s', '/c', command, ...args] : args;
+  const run = spawnSync(spawnCmd, spawnArgs, {
     cwd: process.cwd(),
     encoding: 'utf8',
-    shell,
+    shell: false,
     maxBuffer: 64 * 1024 * 1024,
   });
   const tail = (text) => String(text || '').trim().slice(-1500);
-  const missing = Boolean(run.error || run.status === null || (shell && run.status === 9009));
+  const missing = Boolean(run.error || run.status === null || (useCmdShim && run.status === 9009));
   const verdict = missing ? 'BLOCKED' : run.status === 0 ? 'PASS' : noTests.includes(run.status) ? 'INCONCLUSIVE' : 'FAIL';
   const exitCode = verdict === 'PASS' ? 0 : verdict === 'FAIL' ? 1 : 2;
   const observed = missing

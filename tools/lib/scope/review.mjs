@@ -29,6 +29,36 @@ import {
 
 const REQUIRED_CONTRACT_FIELDS = ['id', 'revision', 'intent', 'goal', 'acceptance', 'endpoint'];
 
+function resolveCommitSha(repoRoot, ref) {
+  if (!repoRoot || typeof ref !== 'string') return null;
+  const clean = ref.trim();
+  if (!clean || clean.startsWith('-')) return null;
+  try {
+    const sha = execFileSync('git', ['-C', repoRoot, 'rev-parse', '--verify', '--quiet', `${clean}^{commit}`], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 5000,
+    }).trim();
+    return /^[0-9a-f]{40,64}$/i.test(sha) ? sha : null;
+  } catch {
+    return null;
+  }
+}
+
+function isCommitAncestor(repoRoot, ancestorRef, descendantRef) {
+  if (!repoRoot || !ancestorRef || !descendantRef) return false;
+  try {
+    execFileSync('git', ['-C', repoRoot, 'merge-base', '--is-ancestor', ancestorRef, descendantRef], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 5000,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function reviewScope({
   contract,
   repoDir = null,
@@ -70,6 +100,9 @@ export function reviewScope({
 
   let effectiveBase = base ? String(base).trim() : null;
   let effectiveHead = head ? String(head).trim() : null;
+  const explicitGitRange = typeof diffText !== 'string' && Boolean(effectiveBase || effectiveHead);
+  const isExemptDiffFile = (f) =>
+    isExemptStatePath(f.file, contract, { status: f.status, tracked: Boolean(f.oldFile || f.renameFrom) });
   let resolvedDiff = '';
 
   if (typeof diffText === 'string') {
@@ -132,9 +165,9 @@ export function reviewScope({
       : wtDiff;
     const wtParsed = parseUnifiedDiff(wtCombined);
     const hasNonExemptWtChanges = wtParsed.some((f) => {
-      if (!isExemptStatePath(f.file, contract)) return true;
+      if (!isExemptDiffFile(f)) return true;
       const oldPath = f.oldFile || f.renameFrom;
-      return Boolean(oldPath && oldPath !== f.file && !isExemptStatePath(oldPath, contract));
+      return Boolean(oldPath && oldPath !== f.file && !isExemptStatePath(oldPath, contract, { status: f.status, tracked: true }));
     });
     if (contractBaseSha) {
       effectiveBase = contractBaseSha;
@@ -210,8 +243,34 @@ export function reviewScope({
     misunderstood.push({ type: 'CONTRADICTORY_CONTRACT', detail: msg });
   }
 
-  const nonExemptFiles = parsedFiles.filter((f) => !isExemptStatePath(f.file, contract));
-  if (readOnlyContract && nonExemptFiles.length > 0) {
+  const nonExemptFiles = parsedFiles.filter((f) => !isExemptDiffFile(f));
+  const contractBaseCommit =
+    readOnlyContract && explicitGitRange && gitRoot && effectiveHead
+      ? resolveCommitSha(effectiveRepoRoot, contract?.base_sha)
+      : null;
+  const isPreContractReadOnlyInspection = Boolean(
+    contractBaseCommit && isCommitAncestor(effectiveRepoRoot, effectiveHead, contractBaseCommit),
+  );
+  let unauthorizedReadOnlyFiles = nonExemptFiles;
+  if (isPreContractReadOnlyInspection) {
+    // Historical PR commits at or before contract.base_sha are pre-existing; only working-tree writes violate E15.
+    unauthorizedReadOnlyFiles = [];
+    if (verifyGitRef(effectiveRepoRoot, 'HEAD').ok) {
+      const wtDiff = execFileSync(
+        'git',
+        ['-C', effectiveRepoRoot, '-c', 'core.quotePath=false', 'diff', '--find-renames', 'HEAD'],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10000 },
+      );
+      const wtUntracked = buildUntrackedDiffs(effectiveRepoRoot, wtDiff);
+      const wtCombined = wtUntracked
+        ? wtDiff
+          ? `${wtDiff.endsWith('\n') ? wtDiff : `${wtDiff}\n`}${wtUntracked}`
+          : wtUntracked
+        : wtDiff;
+      unauthorizedReadOnlyFiles = parseUnifiedDiff(wtCombined).filter((f) => !isExemptDiffFile(f));
+    }
+  }
+  if (readOnlyContract && unauthorizedReadOnlyFiles.length > 0) {
     const authDesc =
       typeof contract.authority === 'string'
         ? `"${contract.authority}"`
@@ -220,13 +279,15 @@ export function reviewScope({
           : contract.authority?.allow_write !== undefined
             ? contract.authority.allow_write
             : JSON.stringify(contract.authority ?? null);
-    const msg = `Contradictory/unauthorized write: contract endpoint="${contract.endpoint}" / authority=${authDesc} forbids code edits, but diff modifies ${nonExemptFiles.map((f) => f.file).join(', ')}`;
+    const msg = `Contradictory/unauthorized write: contract endpoint="${contract.endpoint}" / authority=${authDesc} forbids code edits, but diff modifies ${unauthorizedReadOnlyFiles.map((f) => f.file).join(', ')}`;
     contradictions.push({ code: 'UNAUTHORIZED_WRITE_VS_CONTRACT', message: msg });
     misunderstood.push({ type: 'UNAUTHORIZED_WRITE_VS_CONTRACT', detail: msg });
   }
 
   // 2. Classify deferred-work.md (E25) and check allowed_paths / denied_paths / forbidden_abstractions / non_goals (E02)
-  const hasAllowedPaths = Array.isArray(contract.scope?.allowed_paths);
+  const hasAllowedPaths =
+    Array.isArray(contract.scope?.allowed_paths) &&
+    !(isPreContractReadOnlyInspection && contract.scope.allowed_paths.length === 0);
   const allowedPaths = hasAllowedPaths ? contract.scope.allowed_paths : [];
   const deniedPaths = Array.isArray(contract.scope?.denied_paths)
     ? contract.scope.denied_paths.filter((p) => typeof p === 'string' && p.trim()).map((p) => p.trim())
@@ -250,18 +311,18 @@ export function reviewScope({
     Boolean(relPath && normalizedDenied.length > 0 && pathMatchesAllowed(relPath, normalizedDenied));
 
   const isMovedNonExemptToExempt = (f) => {
-    if (isExplicitlyDenied(f.file) || !isExemptStatePath(f.file, contract)) return false;
+    if (isExplicitlyDenied(f.file) || !isExemptDiffFile(f)) return false;
     const oldPath = f.oldFile || f.renameFrom;
-    return Boolean(oldPath && oldPath !== f.file && (isExplicitlyDenied(oldPath) || !isExemptStatePath(oldPath, contract)));
+    return Boolean(oldPath && oldPath !== f.file && (isExplicitlyDenied(oldPath) || !isExemptStatePath(oldPath, contract, { status: f.status, tracked: true })));
   };
 
   for (const f of parsedFiles) {
-    if (!isExplicitlyDenied(f.file) && isExemptStatePath(f.file, contract)) {
+    if (!isExplicitlyDenied(f.file) && isExemptDiffFile(f)) {
       if (isDeferredWorkPath(f.file)) {
         deferredSuggestions.push(...extractDeferredItems(f, effectiveRepoRoot));
       }
       const oldPath = f.oldFile || f.renameFrom;
-      if (oldPath && oldPath !== f.file && (isExplicitlyDenied(oldPath) || !isExemptStatePath(oldPath, contract))) {
+      if (oldPath && oldPath !== f.file && (isExplicitlyDenied(oldPath) || !isExemptStatePath(oldPath, contract, { status: f.status, tracked: true }))) {
         const oldCheck = evaluatePathScope(oldPath);
         if (!oldCheck.ok) {
           extra.push({
@@ -289,7 +350,7 @@ export function reviewScope({
       });
     }
     const oldPath = f.oldFile || f.renameFrom;
-    if (oldPath && oldPath !== f.file && (isExplicitlyDenied(oldPath) || !isExemptStatePath(oldPath, contract))) {
+    if (oldPath && oldPath !== f.file && (isExplicitlyDenied(oldPath) || !isExemptStatePath(oldPath, contract, { status: f.status, tracked: true }))) {
       const oldCheck = evaluatePathScope(oldPath);
       if (!oldCheck.ok) {
         extra.push({

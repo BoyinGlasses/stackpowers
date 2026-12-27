@@ -243,7 +243,10 @@ export async function handleVerifyCommand({ cmd, sub, flags, jsonMode, dryRun })
         const negativeControlPath = requireNonEmptyFlag(flags, 'negative-control', jsonMode, 'verify run');
         const contractArg = requireNonEmptyFlag(flags, 'contract', jsonMode, 'verify run');
         const featureMapArg = requireNonEmptyFlag(flags, 'feature-map', jsonMode, 'verify run');
-        const outPath = requireNonEmptyFlag(flags, 'out', jsonMode, 'verify run');
+        const rawOutPath = requireNonEmptyFlag(flags, 'out', jsonMode, 'verify run');
+        const outPath = rawOutPath && repoDir && !path.isAbsolute(rawOutPath)
+          ? path.resolve(repoDir, rawOutPath)
+          : rawOutPath;
         const actor = requireNonEmptyFlag(flags, 'actor', jsonMode, 'verify run') || 'verifier-runner';
         const scenario = requireNonEmptyFlag(flags, 'scenario', jsonMode, 'verify run');
         const surface = requireNonEmptyFlag(flags, 'surface', jsonMode, 'verify run');

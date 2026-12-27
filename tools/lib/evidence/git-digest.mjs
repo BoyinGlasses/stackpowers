@@ -196,6 +196,10 @@ export function isIgnorableUntrackedStateLine(porcelainLine, repoDir = null) {
   if (lower.startsWith('.stackpowers/') && /\.(?:json|diff|patch|log|txt|md|ya?ml|tsv)$/.test(lower)) {
     return true;
   }
+  // Tool-generated starter/scaffolded verifiers under .stackpowers/verify/ and .stackpowers/verifiers/
+  if (/^\.stackpowers\/(?:verify|verifiers)\//.test(lower)) {
+    return true;
+  }
   // swarm-runner writes this one ledger in the integration repo, not the worker.
   if (rel === '.stackpowers/runs/dispatch-ledger.jsonl') return true;
   // trace-ledger appends to per-run trace.jsonl under .stackpowers/runs/<run>/.
