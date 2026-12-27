@@ -3,6 +3,7 @@ import path from 'node:path';
 import { validateBundle } from '../manifest-validator.mjs';
 import { routePreflight } from '../trigger-lint.mjs';
 import { checkFreshness, createReceipt, validateReceipt } from '../evidence.mjs';
+import { isReadOnlyContract } from '../authority.mjs';
 import { closeContract, initContract, loadContract, reviseContract } from '../contract-init.mjs';
 import { hasValidIntentBinding } from '../contract-identity.mjs';
 import { MCP_TOOLS, runDoctor, runInitRepo, startMcpServer } from '../mcp-server.mjs';
@@ -14,6 +15,9 @@ import {
   CONTRACT_ENDPOINTS, DEFAULT_ROOT, ReportedUsageError, emit, emitCommandHelp, isPlainObject,
   parseBooleanFlag, parseIntFlag, readJsonFile, requireNonEmptyFlag, resolveOptionalRepoDir,
 } from './helpers.mjs';
+
+const READ_ONLY_ENDPOINTS = new Set(['explain', 'plan', 'review']);
+const READ_ONLY_ROUTES = new Set(['investigation', 'review-only']);
 
 // Explicit, approved revision of an existing contract. id, intent and base_sha never change; revision always advances.
 function reviseContractCommand(flags, jsonMode, dryRun) {
@@ -53,6 +57,7 @@ function reviseContractCommand(flags, jsonMode, dryRun) {
     updates.endpoint = endpoint;
     changed.push('endpoint');
   }
+  const driver = requireNonEmptyFlag(flags, 'driver', jsonMode, name);
 
   const authorityPatch = {};
   for (const key of ['write', 'merge', 'deploy']) {
@@ -61,10 +66,26 @@ function reviseContractCommand(flags, jsonMode, dryRun) {
     if (value === null) return fail(`--allow-${key} must be true or false`);
     authorityPatch[`allow_${key}`] = value;
   }
+
+  const targetEndpoint = endpoint !== null ? endpoint : String(existing.endpoint || '').trim();
+  const becomingWritable =
+    isReadOnlyContract(existing) &&
+    authorityPatch.allow_write !== false &&
+    ((endpoint !== null && !READ_ONLY_ENDPOINTS.has(endpoint)) ||
+      (authorityPatch.allow_write === true && !READ_ONLY_ENDPOINTS.has(targetEndpoint)));
+
+  if (becomingWritable && isPlainObject(existing.authority) && existing.authority.allow_write !== true && !('allow_write' in authorityPatch)) {
+    authorityPatch.allow_write = true;
+  }
   if (Object.keys(authorityPatch).length > 0) {
     if (!isPlainObject(existing.authority)) return fail('A string authority cannot be revised by flag; rewrite it as an object first');
     updates.authority = { ...existing.authority, ...authorityPatch };
     changed.push(...Object.keys(authorityPatch).map((k) => `authority.${k}`));
+  }
+
+  if (becomingWritable && READ_ONLY_ROUTES.has(String(existing.route || '').trim())) {
+    updates.route = 'feature';
+    changed.push('route');
   }
 
   const scopePatch = {};
@@ -74,7 +95,14 @@ function reviseContractCommand(flags, jsonMode, dryRun) {
   }
   const pathKeys = Object.keys(scopePatch);
   if (pathKeys.length > 0 && !isPlainObject(existing.scope)) return fail('A string scope cannot be revised by flag; rewrite it as an object first');
-  if ('allow_write' in authorityPatch && isPlainObject(existing.scope) && Object.hasOwn(existing.scope, 'forbidden_writes')) {
+  if (becomingWritable && isPlainObject(existing.scope)) {
+    if (typeof existing.scope.rule === 'string' && /read-?only/i.test(existing.scope.rule)) {
+      scopePatch.rule = 'authorized paths only';
+    }
+    if (existing.scope.forbidden_writes !== false) {
+      scopePatch.forbidden_writes = false;
+    }
+  } else if ('allow_write' in authorityPatch && isPlainObject(existing.scope) && Object.hasOwn(existing.scope, 'forbidden_writes')) {
     scopePatch.forbidden_writes = !authorityPatch.allow_write;
   }
   if (Object.keys(scopePatch).length > 0) {
@@ -82,8 +110,25 @@ function reviseContractCommand(flags, jsonMode, dryRun) {
     changed.push(...Object.keys(scopePatch).map((k) => `scope.${k}`));
   }
 
+  const verificationPatch = {};
+  if (becomingWritable && (existing.verification === undefined || isPlainObject(existing.verification))) {
+    if (!existing.verification?.strategy || existing.verification.strategy === 'read-only-evidence') {
+      verificationPatch.strategy = 'cli';
+    }
+  }
+  if (driver !== null) {
+    if (existing.verification !== undefined && !isPlainObject(existing.verification)) {
+      return fail('A string verification cannot be revised by flag; rewrite it as an object first');
+    }
+    verificationPatch.driver = driver;
+  }
+  if (Object.keys(verificationPatch).length > 0) {
+    updates.verification = { ...(isPlainObject(existing.verification) ? existing.verification : {}), ...verificationPatch };
+    changed.push(...Object.keys(verificationPatch).map((k) => `verification.${k}`));
+  }
+
   if (changed.length === 0) {
-    return fail('contract revise needs a change: --goal, --endpoint, --allow-write, --allow-merge, --allow-deploy, --allowed-paths or --denied-paths');
+    return fail('contract revise needs a change: --goal, --endpoint, --allow-write, --allow-merge, --allow-deploy, --allowed-paths, --denied-paths or --driver');
   }
   const reason = requireNonEmptyFlag(flags, 'reason', jsonMode, name);
   const previousRevision = Number.isInteger(existing.revision) ? existing.revision : 1;

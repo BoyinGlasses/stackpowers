@@ -36,6 +36,26 @@ function deriveAllowedPaths(contract) {
   return scopePaths.length > 0 ? scopePaths : ['src/', 'tests/'];
 }
 
+function deriveDefaultRedTest(allowedPaths, absRepo) {
+  const norm = (Array.isArray(allowedPaths) ? allowedPaths : [])
+    .map((p) => String(p || '').trim().replace(/\\/g, '/').replace(/^\.\//, ''))
+    .filter(Boolean);
+  const hasTopTests = norm.some((p) => /^tests(?:\/|$)/.test(p));
+  const hasTopTest = norm.some((p) => /^test(?:\/|$)/.test(p));
+  const repoHasTest = fs.statSync(path.join(absRepo, 'test'), { throwIfNoEntry: false })?.isDirectory();
+  const repoHasTests = fs.statSync(path.join(absRepo, 'tests'), { throwIfNoEntry: false })?.isDirectory();
+  if (hasTopTests && !hasTopTest) return 'tests/slice-1.test.mjs';
+  if (hasTopTest && !hasTopTests) return 'test/slice-1.test.mjs';
+  if (hasTopTests && hasTopTest) {
+    return repoHasTest && !repoHasTests ? 'test/slice-1.test.mjs' : 'tests/slice-1.test.mjs';
+  }
+  for (const p of norm) {
+    const m = /^(.+?\/)(tests?)(?:\/|$)/.exec(p);
+    if (m) return `${m[1]}${m[2]}/slice-1.test.mjs`;
+  }
+  return repoHasTest && !repoHasTests ? 'test/slice-1.test.mjs' : 'tests/slice-1.test.mjs';
+}
+
 function buildDesignMarkdown({ contract, contractId, intent, goal, acceptance }) {
   const nonGoals = Array.isArray(contract?.non_goals) && contract.non_goals.length > 0
     ? contract.non_goals.map((g) => `- ${g}`).join('\n')
@@ -132,6 +152,7 @@ export function initPlan({
     }
   }
 
+  const allowedPaths = deriveAllowedPaths(contract);
   const plan = {
     schema_version: PLAN_SCHEMA_VERSION,
     plan_id: planId,
@@ -145,8 +166,8 @@ export function initPlan({
         title: goal,
         goal,
         depends_on: [],
-        allowed_paths: deriveAllowedPaths(contract),
-        red_test: 'tests/slice-1.test.mjs',
+        allowed_paths: allowedPaths,
+        red_test: deriveDefaultRedTest(allowedPaths, absRepo),
         verify_driver: deriveVerifyDriver(contract),
         acceptance_refs: acceptance.map((_, idx) => idx),
         owner_role: 'worker-owner',

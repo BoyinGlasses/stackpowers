@@ -427,7 +427,7 @@ test('runtime trace emission records denials across gate-hook and path-policy si
   }
   assert.deepEqual(
     events.map((e) => e.reason_code),
-    ['E09', 'E09', 'E33', 'E33', 'E33', 'E33', 'E13', 'E15', null],
+    ['E09', 'E09', 'E33', 'E33', 'E33', 'E33', 'E13', 'E15', 'E07'],
   );
   assert.equal(events[8].event_type, 'hook_Stop');
 });

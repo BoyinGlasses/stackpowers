@@ -79,7 +79,10 @@ export function getVerdictTraceMeta(verdict) {
 }
 
 export function recordHookTrace({ host, eventName, mode, reason, repoRoot = null, contract = null }) {
-  const codeMatch = String(reason || '').match(/\b(E\d{2}(?:_[A-Z0-9_]+)?)\b/);
+  const reasonText = String(reason || '');
+  const codeMatch =
+    reasonText.match(/\b(E\d{2}(?:_[A-Z0-9_]+)?)\b/) ||
+    reasonText.match(/\b(RECEIPT_FAIL|OUT_OF_SCOPE_PATH)\b/);
   const event = {
     host: host || 'hook',
     event_type: `hook_${eventName || 'event'}`,
