@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { resolveRuntimeInvocation } from '../fault-probe.mjs';
@@ -175,6 +176,7 @@ export function runVerifier(options = {}) {
   }
 
   // Phase 2: Execute positive driver deterministically (shell: false)
+  const driverStartMs = performance.now();
   const driverProc = spawnSync(ctx.posInv.command, ctx.posInv.args, {
     cwd: ctx.execCwd,
     env: ctx.childEnv,
@@ -182,7 +184,8 @@ export function runVerifier(options = {}) {
     shell: false,
     timeout: ctx.timeoutMs,
   });
-  const driverOutcome = interpretChildResult(driverProc);
+  const driverDurationMs = Math.max(1, Math.round(performance.now() - driverStartMs));
+  const driverOutcome = { ...interpretChildResult(driverProc), durationMs: driverDurationMs };
 
   // Phase 3: Negative control calibration (Mode A — driver must catch negative control itself)
   let negRun = null;
@@ -240,12 +243,14 @@ export async function runVerifierAsync(options = {}) {
   }
 
   // Phase 2: Execute positive driver deterministically without blocking the event loop
+  const driverStartMs = performance.now();
   const driverProc = await spawnAsync(ctx.posInv.command, ctx.posInv.args, {
     cwd: ctx.execCwd,
     env: ctx.childEnv,
     timeout: ctx.timeoutMs,
   });
-  const driverOutcome = interpretChildResult(driverProc);
+  const driverDurationMs = Math.max(1, Math.round(performance.now() - driverStartMs));
+  const driverOutcome = { ...interpretChildResult(driverProc), durationMs: driverDurationMs };
 
   // Phase 3: Negative control calibration (non-blocking)
   let negRun = null;

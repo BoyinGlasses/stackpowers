@@ -432,13 +432,16 @@ export function finalizeVerifierExecution(ctx, driverOutcome, state, cleanupExit
   }
 
   if (ctx.resolvedRepo && !isReadOnlyContract(ctx.contract)) {
+    const durationMs = Number.isFinite(driverOutcome.durationMs)
+      ? Math.max(1, Math.round(driverOutcome.durationMs))
+      : 1;
     appendTraceEvent(ctx.resolvedRepo, {
       event_type: 'verify_run',
       decision: overallVerdict,
       contract_id: ctx.contract?.id || null,
       contract_rev: Number.isInteger(ctx.contract?.revision) ? ctx.contract.revision : null,
       head_sha: receipt.artifact?.kind === 'git-commit' ? receipt.artifact.identity : null,
-      duration_ms: driverOutcome.durationMs ?? 0,
+      duration_ms: durationMs,
     });
   }
 
