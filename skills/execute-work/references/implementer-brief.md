@@ -128,4 +128,5 @@ Every implementer subagent MUST end with this exact block:
 
 ## Canonical References
 - Playbooks: [test-driven-development.md](../../../playbooks/test-driven-development.md), [systematic-debugging.md](../../../playbooks/systematic-debugging.md), [create-verifier.md](../../../playbooks/create-verifier.md)
+- Debugging field guide: [debugging-techniques.md](debugging-techniques.md) (backward tracing, multi-layer guards, condition waits, `sp verify bisect-polluter`)
 - Principles & roles: [attack-the-premise.md](../../../principles/attack-the-premise.md), [laziness-protocol.md](../../../principles/laziness-protocol.md), [worker-owner.md](../../../roles/worker-owner.md), [deferred-work.md](../../../templates/deferred-work.md)
