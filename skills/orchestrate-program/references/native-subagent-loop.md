@@ -48,7 +48,7 @@ Spawn fresh, read-only native reviewers (zero file edits, never the implementer 
    - Verifies `Missing`, `Extra`, and `Misunderstood` against `contract.intent` and `non_goals[]`.
    - Emits terminal JSON verdict; Stage-2 starts **only** on `"verdict": "PASS"` with `"blockers": []`.
 2. **Stage-2 Engineering Quality:** Dispatch with [quality-reviewer-brief.md](../../review-work/references/quality-reviewer-brief.md).
-   - Audits correctness, verification gap (`E05`), Ponytail simplicity (`E29`), security, and blast radius.
+   - Audits correctness, verification gap (`E05`), simplicity (`E29`), security, and blast radius.
    - Emits terminal JSON verdict (`Must fix` blockers vs `Should fix` vs inline `deferred[]`).
 3. **Blocker Feedback Loop:** On any `FAIL`, return concrete `file:line` blockers and repros to a **fresh** implementer subagent (avoiding polluted transcripts, `E08`). Re-run Stage 1 -> Stage 2 `T0` Gate -> Stage 3 until both reviewers return `PASS`.
 
