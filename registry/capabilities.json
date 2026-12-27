@@ -2465,6 +2465,16 @@
       "executor": "adaptive",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend"
+    },
+    {
+      "id": "experience-first",
+      "kind": "principle",
+      "path": "principles/experience-first.md",
+      "routes": ["*"],
+      "rigor_min": "direct",
+      "executor": "adaptive",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend"
     }
   ]
 }
