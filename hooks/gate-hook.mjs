@@ -17,7 +17,7 @@ import { parseContractRevise, analyzeShellCommands } from './lib/shell-analyzer.
 import {
   isMcpToolName, isMcpMergeToolName, isMcpFileWriteToolName, isMcpReadOnlyToolName,
   isOptionalPathMcpWriteToolName, isFileWriteToolName, extractTargetWritePaths, isFileReadToolName,
-  extractTargetReadPaths, checkE33ContractTamper, checkE33StateTamper, checkE33SecretPaths,
+  extractTargetReadPaths, isAllowedAgentStateWriteRel, checkE33ContractTamper, checkE33StateTamper, checkE33SecretPaths,
 } from './lib/path-policy.mjs';
 
 export {
@@ -30,13 +30,43 @@ function hasDeclaredSurfaces(contract) {
   return Array.isArray(contract?.verification?.surfaces) && contract.verification.surfaces.length > 0;
 }
 
-function buildVerifyRunHint(spCli, contract) {
+function detectStarterDriverRel(repoRoot) {
+  if (!repoRoot) return '';
+  const verifyDir = path.join(repoRoot, '.stackpowers', 'verify');
+  try {
+    if (!fs.statSync(verifyDir, { throwIfNoEntry: false })?.isDirectory()) return '';
+    const files = fs
+      .readdirSync(verifyDir, { withFileTypes: true })
+      .filter((ent) => ent.isFile() && ent.name.endsWith('.mjs') && !ent.name.startsWith('.'))
+      .map((ent) => ent.name)
+      .sort((a, b) => a.localeCompare(b));
+    if (files.length === 0) return '';
+    const preferred = files.includes('node.mjs') ? 'node.mjs' : files[0];
+    return `.stackpowers/verify/${preferred}`;
+  } catch {
+    return '';
+  }
+}
+
+function buildVerifyRunHint(spCli, contract, { repoRoot = null, gateRepoDir = null, gateRes = null } = {}) {
+  const dirtyWorkingTree =
+    Array.isArray(gateRes?.violations) &&
+    gateRes.violations.some(
+      (v) =>
+        v?.code === 'E07_STALE_EVIDENCE' &&
+        (v?.field === 'artifact.working_tree' || /working tree|uncommitted|dirty/i.test(String(v?.message || ''))),
+    );
+  const commitPrefix = dirtyWorkingTree ? 'git add -A && git commit -m "chore: commit changes" && ' : '';
   if (hasDeclaredSurfaces(contract)) {
-    return `${spCli} verify run --contract .stackpowers/contract.json --surface all --repo . --json`;
+    return `${commitPrefix}${spCli} verify run --contract .stackpowers/contract.json --surface all --repo . --json`;
   }
   const rawDriver = typeof contract?.verification?.driver === 'string' ? contract.verification.driver.trim() : '';
-  const driverFlag = rawDriver ? ` --driver ${JSON.stringify(rawDriver)}` : '';
-  return `${spCli} verify run --contract .stackpowers/contract.json${driverFlag} --repo . --out .stackpowers/receipt.json --json`;
+  const effectiveDriver =
+    rawDriver ||
+    detectStarterDriverRel(gateRepoDir) ||
+    (repoRoot && repoRoot !== gateRepoDir ? detectStarterDriverRel(repoRoot) : '');
+  const driverFlag = effectiveDriver ? ` --driver ${JSON.stringify(effectiveDriver)}` : '';
+  return `${commitPrefix}${spCli} verify run --contract .stackpowers/contract.json${driverFlag} --repo . --out .stackpowers/receipt.json --json`;
 }
 
 function loadSurfaceReceiptSet(gateRepoDir, repoRoot, loadReceiptSet) {
@@ -446,7 +476,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
             if (!insideRoot(tKey, scopeKey)) continue;
             if (wtKeys.some((wk) => insideRoot(tKey, wk))) continue;
             const rel = path.relative(canonScopeRoot, canonTarget).replace(/\\/g, '/');
-            if (!archiveExtract && (!rel || rel === '.stackpowers' || isExemptStatePath(rel, contract))) continue;
+            if (!archiveExtract && (!rel || rel === '.stackpowers' || isExemptStatePath(rel, contract) || isAllowedAgentStateWriteRel(rel, contract))) continue;
             const checkRel = archiveExtract ? (rel ? `${rel}/__extract__` : '__extract__') : rel;
             if (normalizedDenied.length > 0 && pathMatchesAllowed(checkRel, normalizedDenied)) {
               return formatHookVerdict({
@@ -543,14 +573,14 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
               host,
               eventName,
               mode,
-              reason: `Evidence receipt set is unreadable: ${err.message}`,
+              reason: `E07/E31: Evidence receipt set is unreadable: ${err.message}`,
               repoRoot,
               contract,
             });
           }
           if (receipts.length === 0) {
             const spCli = resolveSpCliCommand(repoRoot, env);
-            const verifyCmd = buildVerifyRunHint(spCli, contract);
+            const verifyCmd = buildVerifyRunHint(spCli, contract, { repoRoot, gateRepoDir });
             return formatHookVerdict({
               host,
               eventName,
@@ -569,12 +599,12 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
           if (gateRes.verdict !== 'PASS') {
             const codes = (gateRes.violations || []).map((v) => v.code).join(', ') || gateRes.verdict;
             const spCli = resolveSpCliCommand(repoRoot, env);
-            const verifyCmd = buildVerifyRunHint(spCli, contract);
+            const verifyCmd = buildVerifyRunHint(spCli, contract, { repoRoot, gateRepoDir, gateRes });
             return formatHookVerdict({
               host,
               eventName,
               mode,
-              reason: `Surface gate evaluation ${gateRes.verdict} (${codes}) on active contract "${contract.id}". Re-verify current HEAD via "${verifyCmd}".`,
+              reason: `E07/E31: Surface gate evaluation ${gateRes.verdict} (${codes}) on active contract "${contract.id}". Re-verify current HEAD via "${verifyCmd}".`,
               repoRoot,
               contract,
             });
@@ -587,7 +617,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
         const receiptPath = findLatestReceiptPath(gateRepoDir) || (gateRepoDir !== repoRoot ? findLatestReceiptPath(repoRoot) : null);
         if (!receiptPath) {
           const spCli = resolveSpCliCommand(repoRoot, env);
-          const verifyCmd = buildVerifyRunHint(spCli, contract);
+          const verifyCmd = buildVerifyRunHint(spCli, contract, { repoRoot, gateRepoDir });
           return formatHookVerdict({
             host,
             eventName,
@@ -606,7 +636,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
             host,
             eventName,
             mode,
-            reason: `Evidence receipt at ${receiptPath} is unreadable JSON.`,
+            reason: `E07/E31: Evidence receipt at ${receiptPath} is unreadable JSON.`,
             repoRoot,
             contract,
           });
@@ -621,12 +651,12 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
         if (gateRes.verdict !== 'PASS') {
           const codes = (gateRes.violations || []).map((v) => v.code).join(', ') || gateRes.verdict;
           const spCli = resolveSpCliCommand(repoRoot, env);
-          const verifyCmd = buildVerifyRunHint(spCli, contract);
+          const verifyCmd = buildVerifyRunHint(spCli, contract, { repoRoot, gateRepoDir, gateRes });
           return formatHookVerdict({
             host,
             eventName,
             mode,
-            reason: `Gate evaluation ${gateRes.verdict} (${codes}) on active contract "${contract.id}". Re-verify current HEAD via "${verifyCmd}" and evaluate with "${spCli} gate evaluate --contract .stackpowers/contract.json --receipt ${path.relative(gateRepoDir, receiptPath).replace(/\\/g, '/')} --repo . --json".`,
+            reason: `E07/E31: Gate evaluation ${gateRes.verdict} (${codes}) on active contract "${contract.id}". Re-verify current HEAD via "${verifyCmd}" and evaluate with "${spCli} gate evaluate --contract .stackpowers/contract.json --receipt ${path.relative(gateRepoDir, receiptPath).replace(/\\/g, '/')} --repo . --json".`,
             repoRoot,
             contract,
           });
@@ -684,19 +714,19 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
           host,
           eventName,
           mode,
-          reason: `Evidence receipt set is unreadable: ${err.message}`,
+          reason: `E07/E31: Evidence receipt set is unreadable: ${err.message}`,
           repoRoot,
           contract,
         });
       }
       if (receipts.length === 0) {
         const spCli = resolveSpCliCommand(repoRoot, env);
-        const verifyCmd = buildVerifyRunHint(spCli, contract);
+        const verifyCmd = buildVerifyRunHint(spCli, contract, { repoRoot, gateRepoDir });
         return formatHookVerdict({
           host,
           eventName,
           mode,
-          reason: `Active contract "${contract.id}" (endpoint=${contract.endpoint}) has no surface evidence receipts. Run "${verifyCmd}" or record honest BLOCKED surface receipts before stopping.`,
+          reason: `E07/E31: Active contract "${contract.id}" (endpoint=${contract.endpoint}) has no surface evidence receipts. Run "${verifyCmd}" or record honest BLOCKED surface receipts before stopping.`,
           repoRoot,
           contract,
         });
@@ -752,12 +782,12 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
       }
       const codes = (gateRes.violations || []).map((v) => v.code).join(', ') || gateRes.verdict;
       const spCli = resolveSpCliCommand(repoRoot, env);
-      const verifyCmd = buildVerifyRunHint(spCli, contract);
+      const verifyCmd = buildVerifyRunHint(spCli, contract, { repoRoot, gateRepoDir, gateRes });
       return formatHookVerdict({
         host,
         eventName,
         mode,
-        reason: `Cannot close active contract "${contract.id}" with ${gateRes.verdict} surface gate (${codes}). Re-run verification on fresh HEAD via "${verifyCmd}" or emit honest BLOCKED surface receipts.`,
+        reason: `E07/E31: Cannot close active contract "${contract.id}" with ${gateRes.verdict} surface gate (${codes}). Re-run verification on fresh HEAD via "${verifyCmd}" or emit honest BLOCKED surface receipts.`,
         repoRoot,
         contract,
       });
@@ -765,12 +795,12 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
     const receiptPath = findLatestReceiptPath(gateRepoDir) || (gateRepoDir !== repoRoot ? findLatestReceiptPath(repoRoot) : null);
     if (!receiptPath) {
       const spCli = resolveSpCliCommand(repoRoot, env);
-      const verifyCmd = buildVerifyRunHint(spCli, contract);
+      const verifyCmd = buildVerifyRunHint(spCli, contract, { repoRoot, gateRepoDir });
       return formatHookVerdict({
         host,
         eventName,
         mode,
-        reason: `Active contract "${contract.id}" (endpoint=${contract.endpoint}) has no evidence receipt. Run "${verifyCmd}" or record an honest BLOCKED receipt before stopping.`,
+        reason: `E07/E31: Active contract "${contract.id}" (endpoint=${contract.endpoint}) has no evidence receipt. Run "${verifyCmd}" or record an honest BLOCKED receipt before stopping.`,
         repoRoot,
         contract,
       });
@@ -784,7 +814,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
         host,
         eventName,
         mode,
-        reason: `Evidence receipt at ${receiptPath} is unreadable JSON.`,
+        reason: `E07/E31: Evidence receipt at ${receiptPath} is unreadable JSON.`,
         repoRoot,
         contract,
       });
@@ -848,12 +878,12 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
     if (gateRes.verdict !== 'PASS') {
       const codes = (gateRes.violations || []).map((v) => v.code).join(', ') || gateRes.verdict;
       const spCli = resolveSpCliCommand(repoRoot, env);
-      const verifyCmd = buildVerifyRunHint(spCli, contract);
+      const verifyCmd = buildVerifyRunHint(spCli, contract, { repoRoot, gateRepoDir, gateRes });
       return formatHookVerdict({
         host,
         eventName,
         mode,
-        reason: `Cannot close active contract "${contract.id}" with ${gateRes.verdict} gate (${codes}). Re-run verification on fresh HEAD via "${verifyCmd}" or emit an honest BLOCKED receipt.`,
+        reason: `E07/E31: Cannot close active contract "${contract.id}" with ${gateRes.verdict} gate (${codes}). Re-run verification on fresh HEAD via "${verifyCmd}" or emit an honest BLOCKED receipt.`,
         repoRoot,
         contract,
       });
