@@ -777,9 +777,12 @@ test('RT3-CODEX-1: codex-hooks.json SessionStart, CLAUDE_PLUGIN_ROOT + highest S
 
   // Discovery picks SemVer-highest entry under ~/.codex/plugins/cache/*/stackpowers/*
   const cacheBase = path.join(fakeHome, '.codex', 'plugins', 'cache', 'local', 'stackpowers');
-  const verLow = path.join(cacheBase, '1.2.0');
-  const verHigh = path.join(cacheBase, '1.10.0');
-  for (const [dir, version] of [[verLow, '1.2.0'], [verHigh, '1.10.0']]) {
+  const pkgMajor = Number(String(JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')).version).split('.')[0]) || 2;
+  const lowVer = `${pkgMajor}.2.0`;
+  const highVer = `${pkgMajor}.10.0`;
+  const verLow = path.join(cacheBase, lowVer);
+  const verHigh = path.join(cacheBase, highVer);
+  for (const [dir, version] of [[verLow, lowVer], [verHigh, highVer]]) {
     fs.cpSync(codexDir, dir, { recursive: true });
     const pjPath = path.join(dir, '.codex-plugin', 'plugin.json');
     const pj = JSON.parse(fs.readFileSync(pjPath, 'utf8'));
