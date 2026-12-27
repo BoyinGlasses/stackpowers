@@ -19,6 +19,7 @@ Gate PR readiness, stack shipping, and post-merge audits on fresh `HEAD` receipt
 
 ## Capabilities
 - **`verification-before-completion` (`E07`, `E31`):** Check 14-field receipt ([evidence-receipt.schema.json](../../schemas/evidence-receipt.schema.json)) via `sp evidence check-freshness` and `sp gate evaluate`.
+- **PR evidence & CI gating:** Generate grounded PR summaries via `sp pr-packet` and verify PR head receipts in CI via `sp ci-gate`.
 - **`babysit-pr` (`E10`, `E26`):** `sp integration babysit --repo <dir> [--pr <num|url>]`; exit `2` = waiting/blocked; triage via [bot-review-triage.md](../../playbooks/bot-review-triage.md).
 - **`ship-pr` & Smart Rebase (`E07`, `E13`, `E32`):** `sp integration check --repo <dir> [--pr <num|url>] [--smart-rebase]`; strip slop from PR text.
 - **`ship-stack` (`E09`, `E27`):** `sp integration ship-stack` ([ship-pr-stack.md](../../playbooks/ship-pr-stack.md)).
