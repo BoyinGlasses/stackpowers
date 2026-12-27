@@ -44,23 +44,17 @@ function findLatestRunReceiptFiles(runsDir, { surfacesOnly = false } = {}) {
 
 function discoverReceiptFilesInDir(dirPath, allowStackpowersRecurse = true) {
   if (!isRegularNonSymlinkDir(dirPath)) return [];
-  // 1. <dir>/surfaces/*.receipt.json
   const fromSurfaces = listRegularReceiptFiles(path.join(dirPath, 'surfaces'), (f) => f.endsWith('.receipt.json'));
   if (fromSurfaces.length) return fromSurfaces.map((e) => e.path);
-  // 2. <dir>/*.receipt.json (explicit named surface receipts)
   const fromNamedDirect = listRegularReceiptFiles(dirPath, (f) => f.endsWith('.receipt.json'));
   if (fromNamedDirect.length) return fromNamedDirect.map((e) => e.path);
-  // 3. <dir>/runs/<latest-run>/surfaces/*.receipt.json wins over a bare <dir>/receipt.json
-  //    so a stale single-driver receipt.json cannot shadow fresh multi-surface runs.
   const runsDir = path.join(dirPath, 'runs');
   const fromRunSurfaces = findLatestRunReceiptFiles(runsDir, { surfacesOnly: true });
   if (fromRunSurfaces.length) return fromRunSurfaces;
-  // 4. <dir>/receipt.json or fallback <dir>/runs/<latest-run>/*receipt*.json
   const fromBare = listRegularReceiptFiles(dirPath, (f) => f === 'receipt.json');
   if (fromBare.length) return fromBare.map((e) => e.path);
   const fromRuns = findLatestRunReceiptFiles(runsDir);
   if (fromRuns.length) return fromRuns;
-  // 5. <dir>/.stackpowers (recursing with steps 1-4 if present)
   if (allowStackpowersRecurse) {
     const spDir = path.join(dirPath, '.stackpowers');
     if (isRegularNonSymlinkDir(spDir)) {
@@ -68,16 +62,12 @@ function discoverReceiptFilesInDir(dirPath, allowStackpowersRecurse = true) {
       if (fromSp.length) return fromSp;
     }
   }
-  // When caller passes a runs/ directory directly (e.g. --receipts .stackpowers/runs)
   if (path.basename(dirPath) === 'runs') {
     return findLatestRunReceiptFiles(dirPath);
   }
   return [];
 }
 
-// Load a claim-indexed receipt set from a directory (recursing across surfaces/,
-// direct receipts, latest runs/<run>/, or .stackpowers/) or a comma-separated
-// list of receipt files. Paths are sorted so input order never changes the result.
 export function loadReceiptSet(spec, cwd = process.cwd()) {
   const raw = String(spec ?? '').trim();
   if (!raw) throw new Error('--receipts requires a directory or comma-separated receipt paths');
@@ -103,9 +93,6 @@ export function loadReceiptSet(spec, cwd = process.cwd()) {
   });
 }
 
-// Gate a claim-indexed receipt set: every declared surface needs exactly one
-// fresh, passing receipt, and all receipts must bind the same artifact and
-// contract revision. Each receipt is still judged by evaluateGate on its own.
 export function evaluateGateReceipts({ contract, receipts = [], baseDir = null, ...options } = {}) {
   const contractViolations = validateContractForGate(contract);
   if (contractViolations.length > 0) {

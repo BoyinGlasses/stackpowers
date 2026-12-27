@@ -328,7 +328,6 @@ function evaluateReadOnlyViolations(diffText, contract, readOnlyAllowedUntracked
   return violations;
 }
 
-// One diff source for every gate check: explicit text, an explicit base, or the contract default.
 export function resolveGateDiff({ diffText, diffBase, repoDir, baseDir, contract, receipt }) {
   if (diffText !== null && diffText !== undefined) {
     return {
