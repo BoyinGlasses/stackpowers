@@ -296,14 +296,17 @@ export function bisectPolluter({
   const executeBatch = (phase, batchFiles) => {
     const runIndex = runs.length + 1;
     const argv = [...inv.prefixArgs, ...batchFiles, ...inv.suffixArgs];
+    const childEnv = {
+      ...env,
+      SP_BISECT_RUN_ID: String(runIndex),
+      SP_BISECT_PHASE: phase,
+    };
+    // Prevent nested `node --test` invocations from inheriting a parent runner context and silently exiting 0.
+    delete childEnv.NODE_TEST_CONTEXT;
     const start = Date.now();
     const proc = spawnSync(inv.command, argv, {
       cwd: resolvedRepo,
-      env: {
-        ...env,
-        SP_BISECT_RUN_ID: String(runIndex),
-        SP_BISECT_PHASE: phase,
-      },
+      env: childEnv,
       encoding: 'utf8',
       shell: false,
       windowsHide: true,
