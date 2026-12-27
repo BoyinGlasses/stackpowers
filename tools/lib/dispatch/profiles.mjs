@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { writeFileAtomicSync } from '../store-lock.mjs';
 import {
   PACKAGE_ROOT, ALLOWED_HARNESSES, SAFE_FLAG_VALUE_RE, FORBIDDEN_SECRET_KEY_RE,
   getAllowedEffortsForHarness, isPlainObject, isNonEmptyString,
