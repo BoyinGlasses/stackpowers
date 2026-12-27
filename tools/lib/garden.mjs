@@ -68,7 +68,6 @@ function splitCodeAndComments(line, relFile) {
   const isJsLike = /\.(?:mjs|js|cjs|ts|tsx|jsx)$/i.test(relFile);
   const trimmed = line.trim();
 
-  // Leading JSDoc/block comment continuation line (`* ...`)
   if (!isHashLang && /^\*(?:\s|$|\/)/.test(trimmed)) {
     return { codeOnly: '', comments: [trimmed] };
   }
@@ -138,7 +137,6 @@ function splitCodeAndComments(line, relFile) {
       continue;
     }
 
-    // Skip JS/TS regex literals so pattern detectors do not self-flag
     if (isJsLike && ch === '/') {
       const prev = prevNonSpaceCode();
       const canStartRegex =

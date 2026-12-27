@@ -40,8 +40,6 @@ export function resolveHooksDir(repoDir) {
 }
 
 export function renderPrePushHook({ cliPath = DEFAULT_CLI_PATH } = {}) {
-  // Pass embedded CLI path as a shell-escaped positional argument (never interpolated
-  // inside single quotes) and pin execution strictly to that path (no env hijack / shell: true).
   const cliArg = escapePosixSingleQuoted(path.resolve(cliPath));
   return `#!/bin/sh
 ${MARKER}

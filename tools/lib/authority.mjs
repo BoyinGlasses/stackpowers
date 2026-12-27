@@ -1,5 +1,3 @@
-// Pure endpoint ceilings shared by contract initialization, integration and hooks.
-// Routes, rigor and acceptance text are never permission sources.
 export const ENDPOINT_ORDER = [
   'explain',
   'plan',
@@ -60,14 +58,11 @@ export function resolveAuthority({ authority = null, contract = null } = {}) {
       }
       if (grant.allow_merge === true && grant.allow_write !== false) {
         granted = grant.allow_deploy === true ? 'deployed' : 'merged';
-        // Legacy DAGs explicitly grant merge on accepted implementation work.
-        // A prepare-only endpoint remains a hard stop, even with that flag.
         if (requested === 'accepted') requested = 'merged';
       } else {
         granted = grant.allow_write === true ? 'merge-ready' : 'review';
       }
     } else if (requested && !explicitCap) {
-      // Older endpoint-only contracts still support local work, not landing.
       granted = 'merge-ready';
     }
     contractCap = minEndpoint(requested, granted);

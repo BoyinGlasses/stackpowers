@@ -1,4 +1,3 @@
-// Thin barrel preserving all public verifier-runner exports.
 export {
   parseSafeCommandForm,
   resolveContractDriverOptions,

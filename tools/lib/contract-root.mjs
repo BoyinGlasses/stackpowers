@@ -24,10 +24,6 @@ export function isValidClosedContract(c) {
   );
 }
 
-// Walk up to the enclosing repository boundary first so nested contracts inside
-// a git checkout can never shadow the repo root. Linked worktrees may inherit
-// the main checkout's contract; standalone non-git workspaces fall back to the
-// nearest contract found along the walk.
 export function findContractRepoRoot(startDir) {
   if (!startDir) return null;
   let dir = path.resolve(startDir);
@@ -100,7 +96,6 @@ export function resolveRepoGitHead(repoDir) {
       }
     }
   } catch {
-    // fall through to git rev-parse
   }
   try {
     const out = execFileSync('git', ['-C', absRepo, 'rev-parse', '--verify', '--quiet', 'HEAD'], {
@@ -143,7 +138,6 @@ export function findLatestReceiptPath(repoDir) {
         candidateMap.set(resolved, { filePath: resolved, mtimeMs: st.mtimeMs, orderHint });
       }
     } catch {
-      // ignore missing or inaccessible path
     }
   };
 
@@ -156,7 +150,6 @@ export function findLatestReceiptPath(repoDir) {
         }
       }
     } catch {
-      // ignore unreadable .stackpowers dir
     }
   }
 
@@ -176,7 +169,6 @@ export function findLatestReceiptPath(repoDir) {
     try {
       walk(runsDir);
     } catch {
-      // ignore partial runs directory scan
     }
   }
 

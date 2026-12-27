@@ -1,6 +1,3 @@
-// Deterministic harness for the frozen 18-session controlled behavioral pilot.
-// Never invokes paid LLM APIs; validates protocol, builds seeded schedule,
-// sanitizes transcripts for blind grading, and computes honest metrics.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';

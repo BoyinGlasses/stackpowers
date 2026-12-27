@@ -1,10 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-// `sp init --detect` starter verifiers: one zero-dependency Node driver per detected
-// stack. Each wraps the project's own test runner and prints the verdict JSON that
-// `sp verify run` reads (PASS exit 0, FAIL exit 1, BLOCKED/INCONCLUSIVE exit 2).
-// They are a starting point: extend them with real-product checks and a negative control.
 
 const NPM_DEFAULT_TEST = /no test specified/i;
 
@@ -16,7 +12,6 @@ function readPackageJson(repoDir) {
   }
 }
 
-// Returns [{ id, command, args, noTests }] in a stable order; noTests lists exit codes meaning "nothing ran".
 export function detectStarterStacks(repoDir) {
   const has = (name) => fs.existsSync(path.join(repoDir, name));
   const stacks = [];
@@ -35,7 +30,6 @@ export function detectStarterStacks(repoDir) {
     stacks.push({ id: 'playwright', command: 'npx', args: ['playwright', 'test'], noTests: [] });
   }
   if (['pyproject.toml', 'setup.py', 'setup.cfg', 'requirements.txt'].some(has)) {
-    // pytest exits 5 when it collects no tests.
     stacks.push({ id: 'python', command: process.platform === 'win32' ? 'python' : 'python3', args: ['-m', 'pytest', '-q'], noTests: [5] });
   }
   if (has('go.mod')) stacks.push({ id: 'go', command: 'go', args: ['test', './...'], noTests: [] });
