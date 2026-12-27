@@ -402,14 +402,15 @@ export function finalizeVerifierExecution(ctx, driverOutcome, state, cleanupExit
     receipt.blob_path = state.blob.blob_path;
     receipt.blob_sha256 = state.blob.blob_sha256;
   }
+  receipt.execution_witness = computeExecutionWitness(receipt);
   const receiptValidation = validateReceipt(receipt, { baseDir: state.baseForValidation });
   if (!receiptValidation.valid && overallVerdict === 'PASS') {
     overallVerdict = 'FAIL';
     overallExitCode = 1;
     receipt.verdict = 'FAIL';
     receipt.exit_status = 1;
+    receipt.execution_witness = computeExecutionWitness(receipt);
   }
-  receipt.execution_witness = computeExecutionWitness(receipt);
 
   let resolvedOutPath = null;
   if (overallVerdict !== 'PASS' && state.excerpt) receipt.failure_excerpt = state.excerpt;
