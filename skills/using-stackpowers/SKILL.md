@@ -7,7 +7,7 @@ description: Adaptive engineering router and policy entrypoint for software task
 
 Smallest route, rigor, and real proof; no ceremony on trivial edits.
 - **`<SUBAGENT-STOP>`:** Scoped subagents follow their brief only.
-- **T0 CLI:** `sp` (`node "$STACKPOWERS_CLI"` externally); run `sp route-preflight` when unsure.
+- **T0 CLI (`sp`):** `node "<STACKPOWERS_CLI_PATH>" <cmd>` (no bare `sp` on Windows `pwsh`=`Set-ItemProperty`/POSIX `$STACKPOWERS_CLI`); `sp route-preflight` if unsure.
 
 ## 10-Step Adaptive Router
 1. Read request & minimal context.
