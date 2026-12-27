@@ -1,6 +1,7 @@
 import { isReadOnlyContract } from '../authority.mjs';
 import { checkFreshness } from '../evidence/freshness.mjs';
 import { resolveContractOwners, validateReceipt } from '../evidence/receipt.mjs';
+import { evaluateLearnedInvariants } from '../learn/index.mjs';
 import { appendTraceEvent } from '../trace-ledger.mjs';
 import { collectDiffViolations, evaluateDiffFindings, resolveGateDiff } from './diff-checks.mjs';
 
@@ -337,6 +338,26 @@ export function evaluateGate({
       action_required: 'revert-out-of-scope-changes-or-revise-contract',
       violations: scopeViolations,
     };
+  }
+
+  if (repoDir) {
+    const learnedCheck = evaluateLearnedInvariants({
+      repoDir,
+      contract,
+      diffText: diffRes.diff,
+    });
+    if (learnedCheck.violations.length > 0) {
+      traceGate('deny', 'E32_LEARNED_INVARIANT_VIOLATION', {
+        invariants_path: learnedCheck.invariants_path || null,
+        violation_count: learnedCheck.violations.length,
+      });
+      return {
+        verdict: 'FAIL',
+        exitCode: 1,
+        action_required: 'fix-learned-invariant-violations',
+        violations: learnedCheck.violations,
+      };
+    }
   }
 
   if (lock) {
