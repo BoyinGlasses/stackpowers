@@ -2455,6 +2455,16 @@
       "executor": "adaptive",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend"
+    },
+    {
+      "id": "visual-parity",
+      "kind": "playbook",
+      "path": "playbooks/visual-parity.md",
+      "routes": ["feature", "bug-fix", "refactor", "verifier-maintenance"],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend"
     }
   ]
 }
