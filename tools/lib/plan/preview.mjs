@@ -681,10 +681,8 @@ export async function startPlanPreviewServer({
     if (pathname === '/raw') {
       servedPrimaryCount++;
       if (once) {
-        res.once('finish', () => {
-          setImmediate(() => {
-            closeServer();
-          });
+        res.once('close', () => {
+          closeServer();
         });
       }
       res.writeHead(200, { ...commonHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
@@ -695,10 +693,8 @@ export async function startPlanPreviewServer({
     if (pathname === '/' || pathname === '/index.html') {
       servedPrimaryCount++;
       if (once) {
-        res.once('finish', () => {
-          setImmediate(() => {
-            closeServer();
-          });
+        res.once('close', () => {
+          closeServer();
         });
       }
       res.writeHead(200, { ...commonHeaders, 'Content-Type': 'text/html; charset=utf-8' });
