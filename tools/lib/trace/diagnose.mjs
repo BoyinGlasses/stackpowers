@@ -430,7 +430,7 @@ export function diagnoseTrace({ repoDir = process.cwd(), runId = null, transcrip
       events_analyzed: events.length, runs_scanned: traceFiles.length, parse_errors: parseErrors,
       denials_total: denialsTotal, e03_loops: premiseTraps.length,
       scope_weakening_events: scopeAndWeakeningEvents.length,
-      status: needsAttention ? 'attention' : 'clean',
+      status: parseErrors > 0 ? 'parse_error' : (needsAttention ? 'attention' : 'clean'),
     },
   };
 

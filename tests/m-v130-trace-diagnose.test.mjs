@@ -98,7 +98,7 @@ test('diagnoseTrace: detects hook denials, E03 traps, slow verify_run percentile
   const res = diagnoseTrace({ repoDir: repo, transcriptPath });
   assert.equal(res.ok, true);
   assert.equal(res.exitCode, 0);
-  assert.equal(res.summary.status, 'attention');
+  assert.equal(res.summary.status, 'parse_error');
   assert.equal(res.summary.runs_scanned, 2);
   assert.equal(res.summary.events_analyzed, 15);
   assert.equal(res.parse_errors, 2);
