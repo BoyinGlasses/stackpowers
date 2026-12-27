@@ -21,7 +21,7 @@ Use a fresh directory (default `<source>/dist`); a passing preflight replaces `u
 |---|---|
 | Claude | `.claude-plugin/plugin.json`, `hooks/hooks.json`, session/gate/pre-compact scripts; no marketplace or OpenCode `main`. Check: `claude plugin validate --profile directory --strict --json <bundle>`. |
 | Antigravity | `plugin.json`, `hooks.json`, `rules/`, hook scripts; no `hooks/hooks.json`. Check: `agy plugin validate --strict --json <bundle>`. |
-| Codex | `.codex-plugin/plugin.json` (`./skills/`, `./hooks/codex-hooks.json`), `.agents/plugins/marketplace.json`, hook scripts; strict native handler checks. |
+| Codex | `.codex-plugin/plugin.json` (`./skills/`, `./hooks/codex-hooks.json`), `.agents/plugins/marketplace.json`, hook scripts; strict native SessionStart, PreToolUse, and Stop handler checks. |
 | OpenCode | `package.json` `main`, `index.js`, `.opencode/plugins/`, `hooks/gate-hook.mjs`. Node ESM import check. |
 | Cursor | Generated `.cursor-plugin/plugin.json` and `.cursor/rules/stackpowers.mdc` (`alwaysApply: true`). Static packaging only. |
 
