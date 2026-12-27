@@ -15,6 +15,58 @@ export const DEFAULT_PREVIEW_HOST = '127.0.0.1';
 export const DEFAULT_PREVIEW_PORT = 0;
 
 const SAFE_URL_RE = /^https?:\/\/[^\s"'<>`]+$/i;
+const STATIC_ASSET_MIME = {
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.json': 'application/json; charset=utf-8',
+};
+
+function resolveSafeStaticAsset(rawUrl, assetRoot) {
+  if (!assetRoot || typeof rawUrl !== 'string') return { status: 404 };
+  const rawPath = rawUrl.split(/[?#]/)[0];
+  let decoded;
+  try {
+    decoded = decodeURIComponent(rawPath);
+  } catch {
+    return { status: 403 };
+  }
+  if (
+    decoded.includes('\0') ||
+    decoded.includes('\\') ||
+    rawPath.includes('\\') ||
+    /(?:^|\/)\.\.(?:\/|$)/.test(rawPath) ||
+    /(?:^|\/)\.\.(?:\/|$)/.test(decoded)
+  ) {
+    return { status: 403 };
+  }
+  const rel = decoded.replace(/^\/+/, '');
+  if (!rel) return { status: 404 };
+  const contentType = STATIC_ASSET_MIME[path.extname(rel).toLowerCase()];
+  if (!contentType) return { status: 404 };
+
+  const candidate = path.resolve(assetRoot, rel);
+  const relFromRoot = path.relative(assetRoot, candidate);
+  if (!relFromRoot || relFromRoot.startsWith('..') || path.isAbsolute(relFromRoot)) {
+    return { status: 403 };
+  }
+  if (!fs.existsSync(candidate)) return { status: 404 };
+  let realCandidate;
+  try {
+    realCandidate = fs.realpathSync(candidate);
+  } catch {
+    return { status: 404 };
+  }
+  const realRel = path.relative(assetRoot, realCandidate);
+  if (!realRel || realRel.startsWith('..') || path.isAbsolute(realRel)) {
+    return { status: 403 };
+  }
+  const st = fs.statSync(realCandidate, { throwIfNoEntry: false });
+  if (!st || !st.isFile()) return { status: 404 };
+  return { status: 200, filePath: realCandidate, contentType };
+}
 
 export function escapeHtml(raw) {
   return String(raw ?? '')
@@ -617,6 +669,10 @@ export async function startPlanPreviewServer({
   let servedPrimaryCount = 0;
   let closing = false;
   let server;
+  const htmlAssetRoot =
+    rendered.kind === 'html'
+      ? fs.realpathSync(path.dirname(source.sourcePath))
+      : null;
 
   const closeServer = ({ force = false } = {}) =>
     new Promise((resolve) => {
@@ -700,6 +756,21 @@ export async function startPlanPreviewServer({
       res.writeHead(200, { ...commonHeaders, 'Content-Type': 'text/html; charset=utf-8' });
       res.end(method === 'HEAD' ? undefined : rendered.html);
       return;
+    }
+
+    if (htmlAssetRoot) {
+      const asset = resolveSafeStaticAsset(req.url || '/', htmlAssetRoot);
+      if (asset.status === 200) {
+        const body = method === 'HEAD' ? undefined : fs.readFileSync(asset.filePath);
+        res.writeHead(200, { ...commonHeaders, 'Content-Type': asset.contentType });
+        res.end(body);
+        return;
+      }
+      if (asset.status === 403) {
+        res.writeHead(403, { ...commonHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end(method === 'HEAD' ? undefined : 'Forbidden');
+        return;
+      }
     }
 
     res.writeHead(404, { ...commonHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
