@@ -27,10 +27,31 @@ Deliver requested features (`add`, `build`, `implement`, `create`) as context-si
 5. **Implement (`execute-work`):** Smallest slice via `skills/execute-work/SKILL.md` and
    [test-driven-development.md](test-driven-development.md); reject speculative bloat
    (`E02`, [laziness-protocol.md](../principles/laziness-protocol.md)).
-6. **Review & gate (`review-work`):** Audit with [intent-alignment.md](../lenses/intent-alignment.md),
-   [scope-integrity.md](../lenses/scope-integrity.md), [correctness.md](../lenses/correctness.md),
-   [deslop.md](deslop.md) (plus [blast-radius.md](blast-radius.md) / [security.md](../lenses/security.md) on API/auth, `E20`),
-   and run `sp gate evaluate` (`E07`).
+6. **Review & gate (`review-work`):** Run 2-stage review across the canonical 9 lenses (`lenses/*.md`)
+   and run `sp gate evaluate` (`E07`, `E12`). Use [adversarial-interrogation.md](../skills/review-work/references/adversarial-interrogation.md)
+   for `engineered` or `E20` diffs.
+
+## Canonical Review Lenses & Verdict Contract (`E12`, `E31`)
+Every feature review uses the exact 9 lens IDs from `lenses/*.md` and emits ONE terminal JSON verdict
+conforming to [review-verdict-schema.md](../skills/review-work/references/review-verdict-schema.md):
+
+| Stage | Lens ID & File | Trigger |
+|---|---|---|
+| **Stage 1 (`spec-compliance`)** | `scope-integrity` ([scope-integrity.md](../lenses/scope-integrity.md)) | Always (`verified`+); must `PASS` before Stage 2. |
+| **Stage 1 (`spec-compliance`)** | `intent-alignment` ([intent-alignment.md](../lenses/intent-alignment.md)) | Always (`verified`+, ambiguous/derived intent `E16`, `E18`). |
+| **Stage 2 Core (`engineering-quality`)** | `correctness` ([correctness.md](../lenses/correctness.md)) | Always for code/config/behavioral diffs (`E06`). |
+| **Stage 2 Core (`engineering-quality`)** | `verification-gap` ([verification-gap.md](../lenses/verification-gap.md)) | Always (`verified`+, test/threshold edits `E05`, `E07`). |
+| **Stage 2 Core (`engineering-quality`)** | `simplicity` ([simplicity.md](../lenses/simplicity.md), [deslop.md](deslop.md)) | Always (`verified`+, `E17` fairness, `E29`). |
+| **Stage 2 Risk-Triggered** | `regression-blast-radius` ([regression-blast-radius.md](../lenses/regression-blast-radius.md), [blast-radius.md](blast-radius.md)) | Shared APIs/exports/schemas, refactors, DAG/trunk (`E20`). |
+| **Stage 2 Risk-Triggered** | `security` ([security.md](../lenses/security.md)) | Auth, permissions, parsing/escaping, secrets, hooks (`E20`). |
+| **Stage 2 Risk-Triggered** | `performance` ([performance.md](../lenses/performance.md)) | Latency/memory/throughput/`"fast"`, hot loops, DB (`E18`). |
+| **Stage 2 Risk-Triggered** | `architecture` ([architecture.md](../lenses/architecture.md)) | `engineered`+ rigor, new deps/APIs/schemas/state owners. |
+
+Stage-1 uses [spec-reviewer-brief.md](../skills/review-work/references/spec-reviewer-brief.md); Stage-2 uses
+[quality-reviewer-brief.md](../skills/review-work/references/quality-reviewer-brief.md). Mark unused lenses `"SKIPPED"`.
+Terminal verdict keys (`review-verdict-schema.md`): `stage` (`spec-compliance | engineering-quality | combined`),
+`verdict` (`PASS | FAIL | INCONCLUSIVE | BLOCKED`), `independent_actor`, `t0_checks`, `lenses` (all 9 IDs),
+`scope_deltas` (`missing`, `extra`, `misunderstood`), `blockers`, `suggestions`, `deferred`, `summary`.
 
 ## Socratic Framing: Fast-Exit vs Deep-Probe
 Ask one question per turn only when an answer changes the contract (`E18`). Stop immediately on Fast-Exit.

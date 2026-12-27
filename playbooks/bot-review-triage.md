@@ -53,6 +53,18 @@ before patching (`E02`, `E12`):
 
 Never run Stage 2 rewrites to appease a bot while Stage 1 spec blockers remain open.
 
+## Adversarial & Cross-Model Interrogation
+For `engineered` diffs, `E20` safety domains, or disputed `blocker` claims, run the full protocol in
+[adversarial-interrogation.md](../skills/review-work/references/adversarial-interrogation.md):
+- **Steel-man failure modes:** Challenge the patch from 3 adversarial angles—contract/edge inversion,
+  `E20` trust/blast-radius attack, and `E05`/`E06` test/oracle gaming—rather than arguing strawmen.
+- **Blind cross-model challenge:** Dispatch an independent actor (prefer a distinct model family; disclose
+  same-model fallback with `independent_actor: false`, `E10`) using **only** `contract`, `git diff`,
+  and `T0` outputs (strip author narrative to prevent anchoring).
+- **Evidence-gated pushback:** Every adversarial `blocker` requires a runnable `T0` repro or exact
+  `file:line` caller trace and emits the unified verdict JSON ([review-verdict-schema.md](../skills/review-work/references/review-verdict-schema.md)).
+  Drop unproven claims; cap disputes at 2 evidence rounds before escalating trade-offs to `ask` (`E13`).
+
 ## Comment-Batch Triage Table
 Before editing code or posting replies, classify the entire comment batch into one ledger:
 
@@ -120,3 +132,4 @@ without `file:line` and `T0` evidence.
 - [Correctness Lens](../lenses/correctness.md), [Security Lens](../lenses/security.md), [Scope Integrity Lens](../lenses/scope-integrity.md)
 - [Reviewer Role](../roles/reviewer.md), [Worker/Owner Role](../roles/worker-owner.md), [Deferred Work Template](../templates/deferred-work.md)
 - Skills: [review-work](../skills/review-work/SKILL.md), [finish-work](../skills/finish-work/SKILL.md), [execute-work](../skills/execute-work/SKILL.md)
+- Review protocols: [review-verdict-schema.md](../skills/review-work/references/review-verdict-schema.md), [adversarial-interrogation.md](../skills/review-work/references/adversarial-interrogation.md)
