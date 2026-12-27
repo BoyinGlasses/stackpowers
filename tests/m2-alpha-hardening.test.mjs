@@ -6,6 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { validateReceipt } from '../tools/lib/evidence.mjs';
+import { computeExecutionWitness } from '../tools/lib/witness.mjs';
 import { detectTestWeakening, evaluateGate } from '../tools/lib/gate.mjs';
 import { routePreflight } from '../tools/lib/trigger-lint.mjs';
 
@@ -295,14 +296,16 @@ test('C1: evidence.mjs rejects non-canonical string exit_status under PASS and a
     actor: 'v1',
   };
 
+  const withWitness = (r) => ({ ...r, execution_witness: computeExecutionWitness(r) });
+
   for (const badExit of ['exit 1', 'failure', 'SIGTERM', '+1', '+0', '-0']) {
-    const res = validateReceipt({ ...baseReceipt, exit_status: badExit }, { baseDir: tmpDir });
+    const res = validateReceipt(withWitness({ ...baseReceipt, exit_status: badExit }), { baseDir: tmpDir });
     assert.equal(res.valid, false, `Expected invalid for ${JSON.stringify(badExit)}`);
     assert.equal(res.pass_eligible, false);
     assert.ok(res.errors.some((e) => e.code === 'E31_CONTRADICTORY_VERDICT'));
   }
 
-  const okRes = validateReceipt({ ...baseReceipt, exit_status: '0' }, { baseDir: tmpDir });
+  const okRes = validateReceipt(withWitness({ ...baseReceipt, exit_status: '0' }), { baseDir: tmpDir });
   assert.equal(okRes.valid, true, JSON.stringify(okRes.errors));
   assert.equal(okRes.pass_eligible, true);
 });
@@ -408,6 +411,7 @@ test('A6 & C2 & Unchallenged Areas: gate.mjs catches numeric sep/sci thresholds,
     verdict: 'PASS',
     actor: 'v1',
   };
+  receipt.execution_witness = computeExecutionWitness(receipt);
   for (const badBase of ['-rf', '--output=evil.txt']) {
     const gRes = evaluateGate({ contract, receipt, repoDir: tmpDir, baseDir: tmpDir, diffBase: badBase });
     assert.equal(gRes.verdict, 'FAIL');
