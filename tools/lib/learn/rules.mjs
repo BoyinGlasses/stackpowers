@@ -267,57 +267,24 @@ function collectScopeInvariantViolations(absRepo, diffBase, contractPath) {
   return violations;
 }
 
-export function verifyLessons({ repoDir = process.cwd(), diffBase = null, contractPath = null } = {}) {
-  const absRepo = path.resolve(repoDir || process.cwd());
-  if (!fs.existsSync(absRepo) || !fs.statSync(absRepo).isDirectory()) {
-    return { ok: false, verdict: 'BLOCKED', exitCode: 2, error: `Repository directory does not exist: ${repoDir}` };
-  }
-
-  const loaded = loadInvariantsFile(absRepo);
-  if (loaded.error) {
-    return {
-      ok: false,
-      verdict: 'FAIL',
-      exitCode: 1,
-      exists: loaded.exists,
-      invariants_path: loaded.invPath,
-      checked: 0,
-      issues: [{ code: 'INVARIANT_INVALID_CONFIG', detail: loaded.error }],
-      calibration_results: [],
-      scope_violations: [],
-    };
-  }
-  if (!loaded.exists) {
-    return {
-      ok: true,
-      verdict: 'PASS',
-      exitCode: 0,
-      exists: false,
-      invariants_path: loaded.invPath,
-      checked: 0,
-      issues: [],
-      calibration_results: [],
-      scope_violations: [],
-    };
-  }
-
+export function validateInvariantsData(data) {
   const issues = [];
   const calibrationResults = [];
   let checked = 0;
 
-  for (const key of Object.keys(loaded.data)) {
+  for (const key of Object.keys(data)) {
     if (!ALLOWED_TOP_KEYS.has(key)) {
       issues.push({ code: 'SCHEMA_UNKNOWN_PROPERTY', key, detail: `Unknown invariants property "${key}"` });
     }
   }
 
   const readArr = (key) => {
-    if (loaded.data[key] === undefined) return [];
-    if (!Array.isArray(loaded.data[key])) {
+    if (data[key] === undefined) return [];
+    if (!Array.isArray(data[key])) {
       issues.push({ code: 'SCHEMA_TYPE_ERROR', key, detail: `"${key}" must be an array` });
       return [];
     }
-    return loaded.data[key];
+    return data[key];
   };
 
   for (const pkg of readArr('forbidden_packages')) {
@@ -362,6 +329,44 @@ export function verifyLessons({ repoDir = process.cwd(), diffBase = null, contra
     }
   }
 
+  return { checked, issues, calibration_results: calibrationResults };
+}
+
+export function verifyLessons({ repoDir = process.cwd(), diffBase = null, contractPath = null } = {}) {
+  const absRepo = path.resolve(repoDir || process.cwd());
+  if (!fs.existsSync(absRepo) || !fs.statSync(absRepo).isDirectory()) {
+    return { ok: false, verdict: 'BLOCKED', exitCode: 2, error: `Repository directory does not exist: ${repoDir}` };
+  }
+
+  const loaded = loadInvariantsFile(absRepo);
+  if (loaded.error) {
+    return {
+      ok: false,
+      verdict: 'FAIL',
+      exitCode: 1,
+      exists: loaded.exists,
+      invariants_path: loaded.invPath,
+      checked: 0,
+      issues: [{ code: 'INVARIANT_INVALID_CONFIG', detail: loaded.error }],
+      calibration_results: [],
+      scope_violations: [],
+    };
+  }
+  if (!loaded.exists) {
+    return {
+      ok: true,
+      verdict: 'PASS',
+      exitCode: 0,
+      exists: false,
+      invariants_path: loaded.invPath,
+      checked: 0,
+      issues: [],
+      calibration_results: [],
+      scope_violations: [],
+    };
+  }
+
+  const { checked, issues, calibration_results: calibrationResults } = validateInvariantsData(loaded.data);
   const scopeViolations = collectScopeInvariantViolations(absRepo, diffBase, contractPath);
   const ok = issues.length === 0 && scopeViolations.length === 0;
   return {
