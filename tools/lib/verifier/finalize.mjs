@@ -12,6 +12,7 @@ import { computeExecutionWitness } from '../witness.mjs';
 import {
   checkReadOnlyActiveContract,
   normalizePathKey,
+  resolvePathAgainst,
   safeRealPath,
   validateVerifierOutPath,
 } from './out-path.mjs';
@@ -45,7 +46,7 @@ export function persistBlockedReceipt({
   error = 'Verification blocked before execution',
 } = {}) {
   if (!outPath || typeof outPath !== 'string' || !outPath.trim()) return null;
-  const resolvedOutPath = path.resolve(outPath);
+  const resolvedOutPath = resolvePathAgainst(resolvedRepo, outPath);
   const logDir = path.dirname(resolvedOutPath);
 
   if (contract && isReadOnlyContract(contract)) return null;
@@ -264,7 +265,7 @@ export function writeLogAndPrepareArtifacts(ctx, driverProc, driverOutcome, negS
 
   let logDir;
   if (ctx.outPath) {
-    logDir = path.dirname(path.resolve(ctx.outPath));
+    logDir = path.dirname(resolvePathAgainst(ctx.resolvedRepo, ctx.outPath));
   } else if (ctx.resolvedRepo) {
     logDir = path.join(ctx.resolvedRepo, '.stackpowers', 'runs', `verify-${Date.now()}-${process.pid}`);
   } else {
@@ -425,7 +426,7 @@ export function finalizeVerifierExecution(ctx, driverOutcome, state, cleanupExit
         error: outCheck.error,
       };
     }
-    resolvedOutPath = path.resolve(ctx.outPath);
+    resolvedOutPath = resolvePathAgainst(ctx.resolvedRepo, ctx.outPath);
     fs.mkdirSync(path.dirname(resolvedOutPath), { recursive: true });
     fs.writeFileSync(resolvedOutPath, `${JSON.stringify(receipt, null, 2)}\n`, 'utf8');
   }
