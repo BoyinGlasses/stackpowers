@@ -743,7 +743,7 @@ test('RT3-DEADLOCK-1: matchesDeclaredBlockedDriver accepts bare jest and deno an
 
 test('RT3-CODEX-1: codex-hooks.json SessionStart, CLAUDE_PLUGIN_ROOT + highest SemVer cache discovery, and stageCodexBundle', async (t) => {
   const codexJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'hooks', 'codex-hooks.json'), 'utf8'));
-  assert.deepEqual(Object.keys(codexJson.hooks).sort(), ['PreToolUse', 'SessionStart', 'Stop']);
+  assert.deepEqual(Object.keys(codexJson.hooks).sort(), ['PreCompact', 'PreToolUse', 'SessionStart', 'Stop']);
   const matcher = new RegExp(codexJson.hooks.PreToolUse[0].matcher);
   for (const tool of ['Bash', 'PowerShell', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'apply_patch', 'Read', 'read_file', 'Grep', 'Glob', 'mcp__github__merge_pull_request']) {
     assert.ok(matcher.test(tool), `Codex matcher missed ${tool}`);
