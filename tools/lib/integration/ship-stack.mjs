@@ -203,7 +203,6 @@ export function shipStack({
   for (const node of order) {
     const unmetDeps = node.depends_on.filter((id) =>
       !['ACCEPTED', 'MERGE_READY', 'MERGED'].includes(stateById.get(id)));
-    // Historical rows skip readiness checks, not dependency or invalidation gates.
     if (node.state === 'MERGED' && !unmetDeps.length && !node.invalidated_by.length) {
       results.push({ id: node.id, state: node.state, ready: true, exitCode: 0, skipped: true });
       continue;
@@ -408,7 +407,6 @@ export function shipStack({
           prHead: branchSha,
           expectedHead: branchSha,
           trunk: effectiveTrunk,
-          // PENDING is inspected, never executed. Every actual candidate needs its own grant.
           endpoint: node.state === 'PENDING' && endpoint === 'merged' ? 'merge-ready' : endpoint,
           authority,
           ciPath,
@@ -450,7 +448,6 @@ export function shipStack({
     ok: overallExit === 0,
     exitCode: overallExit,
     ready: overallExit === 0,
-    // Inspection visits every node. Only ready, accepted work can enter the plan.
     order: order.map((n) => n.id),
     pending: order.filter((n) => n.state === 'PENDING').map((n) => n.id),
     merge_order: overallExit === 0 && endpointRank(endpoint) >= endpointRank('merge-ready')
