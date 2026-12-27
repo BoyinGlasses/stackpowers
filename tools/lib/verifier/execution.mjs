@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { resolveRuntimeInvocation } from '../fault-probe.mjs';
@@ -139,8 +140,22 @@ export function spawnAsync(command, args, { cwd, env, timeout = 30000 } = {}) {
   });
 }
 
+function normalizeVerifierOptions(options) {
+  if (
+    options &&
+    typeof options.outPath === 'string' &&
+    options.outPath.trim() &&
+    typeof options.repoDir === 'string' &&
+    options.repoDir.trim() &&
+    !path.isAbsolute(options.outPath.trim())
+  ) {
+    return { ...options, outPath: path.resolve(options.repoDir, options.outPath.trim()) };
+  }
+  return options;
+}
+
 export function runVerifier(options = {}) {
-  const prep = prepareVerifierExecution(options);
+  const prep = prepareVerifierExecution(normalizeVerifierOptions(options));
   if (prep.earlyReturn) return prep.earlyReturn;
   const { ctx } = prep;
 
@@ -207,7 +222,7 @@ export function runVerifier(options = {}) {
 }
 
 export async function runVerifierAsync(options = {}) {
-  const prep = prepareVerifierExecution(options);
+  const prep = prepareVerifierExecution(normalizeVerifierOptions(options));
   if (prep.earlyReturn) return prep.earlyReturn;
   const { ctx } = prep;
 
