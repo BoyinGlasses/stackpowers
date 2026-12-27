@@ -31,6 +31,24 @@ const READ_ONLY_ENDPOINTS = new Set(['explain', 'plan', 'review']);
 createHash('sha256').update('').digest('hex');
 new Date(0).toISOString();
 
+function detectStarterVerifierDriver(resolvedRepo) {
+  if (!resolvedRepo) return null;
+  const verifyDir = path.join(resolvedRepo, '.stackpowers', 'verify');
+  try {
+    if (!fs.statSync(verifyDir, { throwIfNoEntry: false })?.isDirectory()) return null;
+    const files = fs
+      .readdirSync(verifyDir, { withFileTypes: true })
+      .filter((ent) => ent.isFile() && ent.name.endsWith('.mjs') && !ent.name.startsWith('.'))
+      .map((ent) => ent.name)
+      .sort((a, b) => a.localeCompare(b));
+    if (files.length === 0) return null;
+    const preferred = files.includes('node.mjs') ? 'node.mjs' : files[0];
+    return `.stackpowers/verify/${preferred}`;
+  } catch {
+    return null;
+  }
+}
+
 function slugifyPrompt(prompt) {
   const slug = String(prompt || '')
     .toLowerCase()
@@ -202,6 +220,7 @@ export function initContract({
   const allowedPaths = readOnly
     ? []
     : (explicitAllowPaths || inferAllowedPaths(cleanPrompt, resolvedRepo, polyRepo, { route: effectiveRoute }));
+  const effectiveDriver = explicitDriver || (!readOnly ? detectStarterVerifierDriver(resolvedRepo) : null);
 
   const contract = {
     id: explicitId || `${effectiveRoute}-${slugifyPrompt(cleanPrompt)}`,
@@ -225,7 +244,7 @@ export function initContract({
     ],
     verification: {
       strategy: readOnly ? 'read-only-evidence' : 'cli',
-      ...(explicitDriver ? { driver: explicitDriver } : {}),
+      ...(effectiveDriver ? { driver: effectiveDriver } : {}),
       independent_required: effectiveRigor === 'engineered' || effectiveRigor === 'product-engineering',
       ...(treeEquivalence ? { tree_equivalence: true } : {}),
     },
