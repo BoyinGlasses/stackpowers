@@ -9,6 +9,7 @@ import { seedGateVerifier } from './e2e/_helpers.mjs';
 import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 import { checkEvidenceReuseEligibility, routeBudget } from '../tools/lib/budget.mjs';
 import { checkFreshness, createReceipt, resolveContractOwners } from '../tools/lib/evidence.mjs';
+import { computeExecutionWitness } from '../tools/lib/witness.mjs';
 import { detectTestWeakening, evaluateGate } from '../tools/lib/gate.mjs';
 import { runFaultProbe } from '../tools/lib/fault-probe.mjs';
 import { babysitPR, checkIntegration, postMergeAudit, resolveAuthority, shipPR, shipStack } from '../tools/lib/integration.mjs';
@@ -1714,6 +1715,7 @@ test('Tier5 R4-F1: transitionTask blocks owner-reassignment laundering and evide
       artifact: { kind: 'git-commit', identity: '0000000000000000000000000000000000000000' },
       equivalence_justification: { reason: 'docs-only delta', approved_by: selfApprover },
     };
+    staleEqReceipt.execution_witness = computeExecutionWitness(staleEqReceipt);
     const freshRes = checkFreshness({ receipt: staleEqReceipt, contract: dualContract, repoDir });
     assert.equal(freshRes.fresh, false, `Expected checkFreshness to reject approved_by=${selfApprover}`);
     assert.equal(freshRes.code, 'E07');
@@ -1754,6 +1756,7 @@ test('Tier5 R4-F1: transitionTask blocks owner-reassignment laundering and evide
     artifact: { kind: 'git-commit', identity: '0000000000000000000000000000000000000000' },
     equivalence_justification: { reason: 'docs-only delta', approved_by: 'ind-approver' },
   };
+  okEqReceipt.execution_witness = computeExecutionWitness(okEqReceipt);
   assert.equal(checkFreshness({ receipt: okEqReceipt, contract: dualContract, repoDir }).fresh, true);
   assert.equal(
     evaluateGate({ contract: dualContract, receipt: okEqReceipt, repoDir, baseDir: repoDir }).exitCode,
