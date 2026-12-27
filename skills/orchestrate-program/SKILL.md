@@ -17,12 +17,15 @@ Coordinate acyclic task DAGs ([task-graph.schema.json](../../schemas/task-graph.
 - `orchestrator-no-worker-code`; workers never widen scope or self-approve (`E05`, `E09`). `git worktree` is not an OS sandbox.
 
 ## Capabilities
-- **Graph & ownership:** Validate 10-state DAGs via `sp graph validate` / `sp task validate` (`E09`). Prove 1 root slice first; pull `sp task ready`, compile briefs via `sp context compile`.
+- **Graph & ownership:** Validate 10-state DAGs via `sp graph validate` / `sp task validate` (`E09`). Prove 1 root slice first; pull `sp task ready` / `sp graph ready` / `sp task list`, advance via `sp task transition`,
+  and compile/pack briefs via `sp context compile` and `sp context pack`.
 - **Parallelism & `E30`:** Fan out only disjoint `allowed_paths` on separate worktrees; codemod uniform N-file edits.
-- **Liveness & fresh retries (`E08`, `E26`):** Use `sp task check-stall` / `sp graph status`; prefer fresh subagents over polluted transcripts.
-- **Andon, invalidation & `ketchup` (`E27`):** `sp graph hold`, `sp graph invalidate --id <id>`, `sp ketchup`.
+- **Liveness, checkpoints & budgets (`E08`, `E26`):** Track health via `sp task check-stall` / `sp graph status`; persist handoffs via `sp checkpoint save` / `sp checkpoint load` / `sp checkpoint reconcile`;
+  route & audit cost via `sp budget route` / `sp budget report`. Prefer fresh subagents over polluted transcripts.
+- **Andon, invalidation & `ketchup` (`E27`):** `sp graph hold`, `sp graph invalidate --id <id>`, `sp graph reconcile`, `sp ketchup`.
 - **Host-native subagent + `T0` loop:** Follow [native-subagent-loop.md](references/native-subagent-loop.md) for the 4-stage Plan/Compile -> Native Implementer -> 0-token `T0` Gate -> Independent Spec/Quality Reviewer loop (`E03`, `E05`, `E09`, `E10`).
-- **Swarm CLI (`sp swarm`):** See [cross-harness-swarm.md](../../playbooks/cross-harness-swarm.md) for `doctor|configure|explore|prepare|exec|run|status|cancel|recover|steer|merge`.
+- **Swarm CLI (`sp swarm`):** See [cross-harness-swarm.md](../../playbooks/cross-harness-swarm.md): setup (`sp swarm doctor`, `sp swarm configure`), read-only map (`sp swarm explore`),
+  execution (`sp swarm prepare`, `sp swarm exec`, `sp swarm run`, `sp swarm status`), and control (`sp swarm steer`, `sp swarm cancel`, `sp swarm recover`, `sp swarm merge`).
 - **Shorthand specs:** Translate natural-language preferences directly to `--worker`/`--reviewer`/`--explorer <harness[:model][#effort][@agent]>` (or `sp swarm configure --scope user`), keeping `E05` independence.
 - **`E10` honesty:** Check `dispatch_capabilities`; fall back sequentially if no subagents, refuse unattended promises if `background_wake_daemon` is `false`.
 
