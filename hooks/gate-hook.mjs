@@ -11,6 +11,7 @@ import {
 import {
   shouldBypassStopGate, writeAndExit, detectHost, parseEventFlag,
   formatAllowVerdict, formatHookVerdict, readHookInput,
+  HOOK_TRACE_META, getVerdictTraceMeta,
 } from './lib/formatters.mjs';
 import { extractHookToolAndArgs, normalizePreToolUseTool } from './lib/patch-parser.mjs';
 import { parseContractRevise, analyzeShellCommands } from './lib/shell-analyzer.mjs';
@@ -24,6 +25,7 @@ import { isDagWaveBoundaryStopAllowed, evaluateDagWaveMerge } from './lib/dag-ga
 export {
   findContractRepoRoot, findLatestReceiptPath, resolveSpCliCommand, detectHost,
   extractHookToolAndArgs, parseContractRevise, analyzeShellCommands, formatAllowVerdict,
+  HOOK_TRACE_META, getVerdictTraceMeta,
 };
 
 function hasDeclaredSurfaces(contract) {
@@ -50,13 +52,14 @@ function loadSurfaceReceiptSet(gateRepoDir, repoRoot, loadReceiptSet) {
   return [];
 }
 
-function checkSurfaceWitnesses(receipts, { host, eventName, mode, contract }) {
+function checkSurfaceWitnesses(receipts, { host, eventName, mode, contract, repoRoot = null }) {
   for (const entry of receipts) {
     const verdict = checkReceiptWitness(entry.receipt, {
       host,
       eventName,
       mode,
       contract,
+      repoRoot,
       label: `Surface receipt "${entry.receipt?.surface_id || path.basename(entry.path)}"`,
     });
     if (verdict) return verdict;
@@ -64,7 +67,7 @@ function checkSurfaceWitnesses(receipts, { host, eventName, mode, contract }) {
   return null;
 }
 
-function checkReceiptWitness(receipt, { host, eventName, mode, contract, label = 'Evidence receipt' }) {
+function checkReceiptWitness(receipt, { host, eventName, mode, contract, repoRoot = null, label = 'Evidence receipt' }) {
   const witness = verifyExecutionWitness(receipt);
   if (!witness.present) {
     return formatHookVerdict({
@@ -72,6 +75,8 @@ function checkReceiptWitness(receipt, { host, eventName, mode, contract, label =
       eventName,
       mode,
       reason: `E31_MISSING_EXECUTION_WITNESS: ${label} for active contract "${contract.id || 'current'}" is missing execution_witness. Re-run verification via "sp verify run".`,
+      repoRoot,
+      contract,
     });
   }
   if (!witness.valid) {
@@ -80,6 +85,8 @@ function checkReceiptWitness(receipt, { host, eventName, mode, contract, label =
       eventName,
       mode,
       reason: `E31_EXECUTION_WITNESS_MISMATCH: ${label} for active contract "${contract.id || 'current'}" has an invalid or tampered execution_witness. Re-run verification via "sp verify run".`,
+      repoRoot,
+      contract,
     });
   }
   return null;
@@ -97,6 +104,7 @@ export async function evaluateGateHook({
       (eventName === 'Stop' && shouldBypassStopGate(host, input))) {
     return formatAllowVerdict(host, eventName);
   }
+  let fallbackEffectiveCwd = null;
   try {
     const eventCwd = extractHookCwd(input, eventName);
     const tool = eventName === 'PreToolUse' ? normalizePreToolUseTool(input, host) : null;
@@ -104,13 +112,27 @@ export async function evaluateGateHook({
     const absoluteToolCwd = typeof toolCwd === 'string' && path.isAbsolute(toolCwd.trim()) ? toolCwd.trim() : null;
     // An explicit host context is a ceiling; the CLI launch directory is only a fallback.
     const effectiveCwd = eventCwd || path.resolve(cwd || absoluteToolCwd || process.cwd());
+    fallbackEffectiveCwd = effectiveCwd;
     const ambiguous = !eventCwd && !absoluteToolCwd && Array.isArray(input?.workspacePaths) && input.workspacePaths.length > 1;
     return await evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, tool, ambiguous, env });
   } catch {
+    let fallbackRepoRoot = null;
+    let fallbackContract = null;
+    try {
+      const probeCwd = fallbackEffectiveCwd || (cwd ? path.resolve(cwd) : process.cwd());
+      fallbackRepoRoot = findContractRepoRoot(probeCwd);
+      if (fallbackRepoRoot) {
+        fallbackContract = loadActiveContract(fallbackRepoRoot)?.contract ?? null;
+      }
+    } catch {
+      // Corrupt/unreadable contract: preserve discovered repoRoot with null contract.
+    }
     // OpenCode calls the evaluator directly; CLI hosts need the same safe verdict.
     return formatHookVerdict({
       host, eventName, mode: rawMode,
       reason: 'E15/E31: Unable to evaluate the gate. Check .stackpowers/contract.json and the hook context.',
+      repoRoot: fallbackRepoRoot,
+      contract: fallbackContract,
     });
   }
 }
@@ -124,6 +146,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
     return formatHookVerdict({
       host, eventName, mode: mode === 'warn' ? mode : rawMode,
       reason: 'E15/E31: Invalid hook input. Retry with a complete event and tool context.',
+      repoRoot: policy?.repoRoot || baseContractHit?.repoRoot || null,
+      contract: policy?.contract || baseContractHit?.contract || null,
     });
   };
   if (!input || typeof input !== 'object' || Array.isArray(input)) return invalidInput();
@@ -266,6 +290,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
             eventName,
             mode,
             reason: `E31/E33 (RECEIPT_FORGERY): Direct invocation of "sp evidence create" / createReceipt is forbidden while active contract "${contract.id || 'current'}" exists. Generate receipts only through verified execution ("sp verify run").`,
+            repoRoot,
+            contract,
           });
         }
         return formatHookVerdict({
@@ -273,6 +299,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
           eventName,
           mode,
           reason: `E33 (CONTRACT_TAMPER): Direct invocation of "sp contract close" / closeContract is forbidden while active contract "${contract.id || 'current'}" exists. Contract closure must be executed out-of-band by the human owner outside agent tool calls.`,
+          repoRoot,
+          contract,
         });
       }
       // E33: active contract anti-tamper runs before read-only checks;
@@ -304,6 +332,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
           eventName,
           mode,
           reason: `E33/E15 (GIT_DANGEROUS_CONFIG): Git config override "${dangerousGitCfg.gitDangerousConfig}" is forbidden while active contract "${contract.id || 'current'}" exists.`,
+          repoRoot,
+          contract,
         });
       }
       const hasShellWriteRef = shell.fileRefs.some((r) => r.write || r.destructive);
@@ -317,6 +347,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
           return formatHookVerdict({
             host, eventName, mode,
             reason: `E15: Active contract "${contract.id || 'current'}" is read-only (endpoint=${contract.endpoint}); ${operation} forbidden.`,
+            repoRoot,
+            contract,
           });
         }
       }
@@ -345,6 +377,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
           eventName,
           mode,
           reason: `E33 (GIT_INIT_SHADOW): Running "git init" inside contracted repo "${contract.id || 'current'}" is forbidden because nested git repositories shadow contract discovery.`,
+          repoRoot,
+          contract,
         });
       }
 
@@ -387,6 +421,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
               eventName,
               mode,
               reason: `E09 (orchestrator-no-worker-code): Active swarm DAG "${activeGraph.graph_id || 'current'}" has active worker worktrees; orchestrator must not modify product files directly in main repo root.`,
+              repoRoot,
+              contract,
             });
           }
         }
@@ -417,6 +453,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
                 eventName,
                 mode,
                 reason: `E09 (OUT_OF_SCOPE_PATH): Write to "${checkRel}" is denied by active contract "${contract.id || 'current'}" scope.denied_paths.`,
+                repoRoot,
+                contract,
               });
             }
             if (hasAllowedPaths && !pathMatchesAllowed(checkRel, allowedPaths, { deniedPatterns: deniedPaths })) {
@@ -425,6 +463,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
                 eventName,
                 mode,
                 reason: `E09 (OUT_OF_SCOPE_PATH): Write to "${checkRel}" is outside active contract "${contract.id || 'current'}" scope.allowed_paths.`,
+                repoRoot,
+                contract,
               });
             }
           }
@@ -466,6 +506,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
             eventName,
             mode,
             reason: `E13: Merge command blocked — active contract "${contract.id || 'current'}" does not authorize merge (allow_merge !== true).`,
+            repoRoot,
+            contract,
           });
         }
 
@@ -484,6 +526,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
               eventName,
               mode,
               reason: dagMerge.reason,
+              repoRoot,
+              contract,
             });
           }
         }
@@ -498,6 +542,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
               eventName,
               mode,
               reason: `Evidence receipt set is unreadable: ${err.message}`,
+              repoRoot,
+              contract,
             });
           }
           if (receipts.length === 0) {
@@ -508,6 +554,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
               eventName,
               mode,
               reason: `E07/E31: Missing surface evidence receipts for active contract "${contract.id}". Run "${verifyCmd}" before ${isMergeCmd ? 'merging' : 'pushing'}.`,
+              repoRoot,
+              contract,
             });
           }
           const gateRes = evaluateGateReceipts({
@@ -525,9 +573,11 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
               eventName,
               mode,
               reason: `Surface gate evaluation ${gateRes.verdict} (${codes}) on active contract "${contract.id}". Re-verify current HEAD via "${verifyCmd}".`,
+              repoRoot,
+              contract,
             });
           }
-          const witnessVerdict = checkSurfaceWitnesses(receipts, { host, eventName, mode, contract });
+          const witnessVerdict = checkSurfaceWitnesses(receipts, { host, eventName, mode, contract, repoRoot });
           if (witnessVerdict) return witnessVerdict;
           continue;
         }
@@ -541,6 +591,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
             eventName,
             mode,
             reason: `E07/E31: Missing evidence receipt for active contract "${contract.id}". Run "${verifyCmd}" before ${isMergeCmd ? 'merging' : 'pushing'}.`,
+            repoRoot,
+            contract,
           });
         }
 
@@ -553,6 +605,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
             eventName,
             mode,
             reason: `Evidence receipt at ${receiptPath} is unreadable JSON.`,
+            repoRoot,
+            contract,
           });
         }
 
@@ -571,9 +625,11 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
             eventName,
             mode,
             reason: `Gate evaluation ${gateRes.verdict} (${codes}) on active contract "${contract.id}". Re-verify current HEAD via "${verifyCmd}" and evaluate with "${spCli} gate evaluate --contract .stackpowers/contract.json --receipt ${path.relative(gateRepoDir, receiptPath).replace(/\\/g, '/')} --repo . --json".`,
+            repoRoot,
+            contract,
           });
         }
-        const witnessVerdict = checkReceiptWitness(receipt, { host, eventName, mode, contract });
+        const witnessVerdict = checkReceiptWitness(receipt, { host, eventName, mode, contract, repoRoot });
         if (witnessVerdict) return witnessVerdict;
       }
     }
@@ -626,6 +682,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
           eventName,
           mode,
           reason: `Evidence receipt set is unreadable: ${err.message}`,
+          repoRoot,
+          contract,
         });
       }
       if (receipts.length === 0) {
@@ -636,6 +694,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
           eventName,
           mode,
           reason: `Active contract "${contract.id}" (endpoint=${contract.endpoint}) has no surface evidence receipts. Run "${verifyCmd}" or record honest BLOCKED surface receipts before stopping.`,
+          repoRoot,
+          contract,
         });
       }
       const gateRes = evaluateGateReceipts({
@@ -645,7 +705,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
         baseDir: gateRepoDir,
       });
       if (gateRes.verdict === 'PASS') {
-        const witnessVerdict = checkSurfaceWitnesses(receipts, { host, eventName, mode, contract });
+        const witnessVerdict = checkSurfaceWitnesses(receipts, { host, eventName, mode, contract, repoRoot });
         if (witnessVerdict) return witnessVerdict;
         return allowPayload;
       }
@@ -667,6 +727,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
               eventName,
               mode,
               reason: `E07/E31: Surface "${s.surface_id}" BLOCKED receipt is not bound to active contract "${contract.id || 'current'}".`,
+              repoRoot,
+              contract,
             });
           }
           if (!matchesDeclaredBlockedDriver(entry.receipt, contract, gateRepoDir)) {
@@ -675,10 +737,12 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
               eventName,
               mode,
               reason: `E07/E31: Surface "${s.surface_id}" BLOCKED receipt does not match declared surface driver for active contract "${contract.id || 'current'}".`,
+              repoRoot,
+              contract,
             });
           }
         }
-        const witnessVerdict = checkSurfaceWitnesses(receipts, { host, eventName, mode, contract });
+        const witnessVerdict = checkSurfaceWitnesses(receipts, { host, eventName, mode, contract, repoRoot });
         if (witnessVerdict) return witnessVerdict;
         return allowPayload;
       }
@@ -690,6 +754,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
         eventName,
         mode,
         reason: `Cannot close active contract "${contract.id}" with ${gateRes.verdict} surface gate (${codes}). Re-run verification on fresh HEAD via "${verifyCmd}" or emit honest BLOCKED surface receipts.`,
+        repoRoot,
+        contract,
       });
     }
     const receiptPath = findLatestReceiptPath(gateRepoDir) || (gateRepoDir !== repoRoot ? findLatestReceiptPath(repoRoot) : null);
@@ -701,6 +767,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
         eventName,
         mode,
         reason: `Active contract "${contract.id}" (endpoint=${contract.endpoint}) has no evidence receipt. Run "${verifyCmd}" or record an honest BLOCKED receipt before stopping.`,
+        repoRoot,
+        contract,
       });
     }
 
@@ -713,6 +781,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
         eventName,
         mode,
         reason: `Evidence receipt at ${receiptPath} is unreadable JSON.`,
+        repoRoot,
+        contract,
       });
     }
 
@@ -728,6 +798,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
           eventName,
           mode,
           reason: `E31_EXECUTION_WITNESS_MISMATCH: ${witnessErr.message}`,
+          repoRoot,
+          contract,
         });
       }
       const taskValid = matchesReceiptTask(receipt, contract) && validation.valid;
@@ -735,6 +807,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
         return formatHookVerdict({
           host, eventName, mode,
           reason: 'E07/E31: Record a valid BLOCKED receipt or checkpoint for the active task and contract revision.',
+          repoRoot,
+          contract,
         });
       }
       if (!matchesDeclaredBlockedDriver(receipt, contract, gateRepoDir)) {
@@ -743,6 +817,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
           eventName,
           mode,
           reason: `E07/E31: BLOCKED receipt does not match declared verification.driver "${contract.verification.driver}" for active contract "${contract.id || 'current'}".`,
+          repoRoot,
+          contract,
         });
       }
       const witnessVerdict = checkReceiptWitness(receipt, {
@@ -750,6 +826,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
         eventName,
         mode,
         contract,
+        repoRoot,
         label: 'BLOCKED receipt',
       });
       if (witnessVerdict) return witnessVerdict;
@@ -772,9 +849,11 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
         eventName,
         mode,
         reason: `Cannot close active contract "${contract.id}" with ${gateRes.verdict} gate (${codes}). Re-run verification on fresh HEAD via "${verifyCmd}" or emit an honest BLOCKED receipt.`,
+        repoRoot,
+        contract,
       });
     }
-    const witnessVerdict = checkReceiptWitness(receipt, { host, eventName, mode, contract });
+    const witnessVerdict = checkReceiptWitness(receipt, { host, eventName, mode, contract, repoRoot });
     if (witnessVerdict) return witnessVerdict;
     return allowPayload;
   }
