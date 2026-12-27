@@ -76,6 +76,22 @@ export function resolveDriverTarget(resolvedRepo, effectiveDriver, runtime = nul
   // Preserve quoted single-file script command-form paths (e.g. `node "my verify/run check.mjs"`).
   const parsedCmd = parseCommandFormDriver(trimmed);
   if (parsedCmd) {
+    if (parsedCmd.runtime === 'node' && parsedCmd.preArgs.includes('--test') && /[*?[\]{}]/.test(parsedCmd.target)) {
+      return {
+        kind: 'polyglot',
+        absDriver: null,
+        effectiveRuntime: runtime || 'node',
+        driverPreArgs: [],
+        driverExtraArgs: [],
+        polyglotSpec: {
+          kind: 'polyglot',
+          runtime: 'node',
+          bin: 'node',
+          command: 'node',
+          args: [...parsedCmd.preArgs, parsedCmd.target, ...parsedCmd.extraArgs],
+        },
+      };
+    }
     const candidateAbs = path.isAbsolute(parsedCmd.target)
       ? path.resolve(parsedCmd.target)
       : path.resolve(resolvedRepo, parsedCmd.target);
@@ -143,6 +159,22 @@ export function resolveDriverTarget(resolvedRepo, effectiveDriver, runtime = nul
       };
     }
     if (parsed?.kind === 'node-script') {
+      if (parsed.preArgs.includes('--test') && /[*?[\]{}]/.test(parsed.script)) {
+        return {
+          kind: 'polyglot',
+          absDriver: null,
+          effectiveRuntime: runtime || 'node',
+          driverPreArgs: [],
+          driverExtraArgs: [],
+          polyglotSpec: {
+            kind: 'polyglot',
+            runtime: 'node',
+            bin: 'node',
+            command: 'node',
+            args: [...parsed.preArgs, parsed.script, ...parsed.args],
+          },
+        };
+      }
       const candidateAbs = path.isAbsolute(parsed.script)
         ? path.resolve(parsed.script)
         : path.resolve(resolvedRepo, parsed.script);
