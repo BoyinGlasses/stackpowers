@@ -207,3 +207,48 @@ test('T (E14/E21): grading rubric, telemetry honesty, 4-way evidence separation,
   assert.doesNotMatch(evalPlaybook, /\]\([^)]*evals\//, 'Shared playbook must use inline code (not relative link) for evals/');
   assert.match(evalReadme, /\[`records\/pilot-0\.3\.8\.json`\]\(records\/pilot-0\.3\.8\.json\)/);
 });
+
+test('T (E14/E21): Stage 3 execution records provisioned search fixture, honest host verdicts, blind A/B trials, and confounds', () => {
+  const { raw, data } = loadPilot();
+
+  assert.doesNotMatch(raw, /sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{16,}|Bearer\s+[A-Za-z0-9._-]{16,}/i);
+  assert.equal(data.status, 'executed-partial');
+
+  const search = (data.scripts || []).find((s) => s.id === 'search');
+  assert.equal(search?.controls?.product_fixture_prerequisite?.provisioned, true);
+  assert.equal(search?.controls?.product_fixture_prerequisite?.fixture_path, 'fixtures/mini-app-search/');
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, 'fixtures', 'mini-app-search', 'verify.mjs')), true);
+
+  assert.equal(data.evidence_separation?.live?.executed_on_candidate, true);
+  assert.ok(data.evidence_separation?.live?.sessions_run >= 10);
+
+  const s3 = data.stage3_execution;
+  assert.ok(s3 && typeof s3 === 'object', 'Missing stage3_execution block');
+  assert.equal(s3.live_hosts?.agy?.status, 'PASS');
+  assertNumberOrUnavailable(s3.live_hosts?.agy?.tokens_in, 'stage3.agy.tokens_in', { allowZero: false });
+  assertNumberOrUnavailable(s3.live_hosts?.agy?.tokens_out, 'stage3.agy.tokens_out', { allowZero: false });
+  assert.strictEqual(s3.live_hosts?.agy?.cost_usd, 'unavailable');
+
+  assert.equal(s3.live_hosts?.claude?.status, 'BLOCKED');
+  assert.match(s3.live_hosts?.claude?.reason || '', /no_credential/);
+  assert.strictEqual(s3.live_hosts?.claude?.tokens_in, 'unavailable');
+  assert.strictEqual(s3.live_hosts?.claude?.cost_usd, 'unavailable');
+
+  assert.equal(s3.live_hosts?.codex?.status, 'BLOCKED');
+  assert.match(s3.live_hosts?.codex?.reason || '', /402.*deactivated_workspace/);
+  assert.strictEqual(s3.live_hosts?.codex?.tokens_in, 'unavailable');
+  assert.strictEqual(s3.live_hosts?.codex?.cost_usd, 'unavailable');
+
+  const trials = s3.blind_ab_matrix?.trials || [];
+  assert.equal(trials.length, 9);
+  for (const trial of trials) {
+    assertNumberOrUnavailable(trial.tokens_in, `${trial.blind_id}.tokens_in`, { allowZero: false });
+    assertNumberOrUnavailable(trial.tokens_out, `${trial.blind_id}.tokens_out`, { allowZero: false });
+    assertNumberOrUnavailable(trial.elapsed_ms, `${trial.blind_id}.elapsed_ms`, { allowZero: false });
+    assert.strictEqual(trial.cost_usd, 'unavailable');
+  }
+
+  const confoundIds = new Set((s3.confounds || []).map((c) => c.id));
+  assert.ok(confoundIds.has('print-timeout-180s-truncation'), 'Must document 180s timeout cliff confound');
+  assert.ok(confoundIds.has('host-global-config-bleed'), 'Must document host global config bleed confound');
+});
