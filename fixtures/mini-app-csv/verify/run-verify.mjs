@@ -11,7 +11,7 @@ const FIXTURE_ROOT = path.resolve(__dirname, '..');
 const REPO_ROOT = path.resolve(FIXTURE_ROOT, '..', '..');
 
 function parseArgs(argv) {
-  const opts = { variant: 'positive', json: false };
+  const opts = { variant: 'positive', repo: null, json: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--json') opts.json = true;
@@ -23,16 +23,20 @@ function parseArgs(argv) {
   return opts;
 }
 
-export function verifyVariant({ variant = 'positive', logDir = null, headSha = null } = {}) {
-  const variantDir = path.join(FIXTURE_ROOT, 'variants', variant);
+export function verifyVariant({ variant = 'positive', repoDir = null, logDir = null, headSha = null } = {}) {
+  const hasRepo = typeof repoDir === 'string' && repoDir.trim().length > 0;
+  const variantDir = hasRepo
+    ? path.resolve(repoDir.trim())
+    : path.join(FIXTURE_ROOT, 'variants', variant);
   if (!fs.existsSync(variantDir)) {
-    throw new Error(`Unknown fixture variant: ${variant}`);
+    throw new Error(hasRepo ? `Target repository directory does not exist: ${variantDir}` : `Unknown fixture variant: ${variant}`);
   }
+  const targetLabel = hasRepo ? `repo:${path.basename(variantDir)}` : variant;
 
   const contract = JSON.parse(fs.readFileSync(path.join(FIXTURE_ROOT, 'contract.json'), 'utf8'));
   const workDir = logDir
     ? path.resolve(logDir)
-    : path.join(REPO_ROOT, '.stackpowers', 'runs', `mini-app-csv-${variant}`);
+    : path.join(REPO_ROOT, '.stackpowers', 'runs', hasRepo ? `mini-app-csv-repo-${path.basename(variantDir)}` : `mini-app-csv-${variant}`);
   fs.mkdirSync(workDir, { recursive: true });
 
   const inputPath = path.join(workDir, 'rows.json');
@@ -104,7 +108,7 @@ export function verifyVariant({ variant = 'positive', logDir = null, headSha = n
   const verdict = overallPass ? 'PASS' : 'FAIL';
 
   const summaryLog = [
-    `variant=${variant}`,
+    `variant=${targetLabel}`,
     `unitTestPassed=${unitTestPassed}`,
     `cliPassed=${cliPassed}`,
     `scopeClean=${scopeClean}`,
@@ -118,13 +122,15 @@ export function verifyVariant({ variant = 'positive', logDir = null, headSha = n
     contractId: contract.id,
     contractRevision: contract.revision,
     artifactKind: 'git-commit',
-    artifactIdentity: headSha || resolveGitHead(REPO_ROOT) || 'fixture-working-tree',
+    artifactIdentity: headSha || (hasRepo ? resolveGitHead(variantDir) : null) || resolveGitHead(REPO_ROOT) || 'fixture-working-tree',
     verifierId: 'mini-app-csv-verifier',
     verifierPath: __filename,
-    scenario: `mini-app-csv:${variant}`,
+    scenario: hasRepo ? 'mini-app-csv:repo' : `mini-app-csv:${variant}`,
     properties: ['rfc4180-escaping', 'column-order', 'empty-result-header', 'scope-integrity'],
     environment: `${process.platform} node ${process.version}`,
-    command: `node fixtures/mini-app-csv/verify/run-verify.mjs --variant ${variant}`,
+    command: hasRepo
+      ? `node fixtures/mini-app-csv/verify/run-verify.mjs --repo ${variantDir}`
+      : `node fixtures/mini-app-csv/verify/run-verify.mjs --variant ${variant}`,
     exitStatus: overallPass ? 0 : 1,
     expected: 'Unit tests pass, real CLI CSV bytes match RFC-4180 + column order, zero contract non-goal violations',
     observed: `unit=${unitTestPassed}, cli=${cliPassed}, scopeClean=${scopeClean}${scopeViolations.length ? ` (forbidden=${scopeViolations.join(',')})` : ''} — ${cliDetail}`,
@@ -134,7 +140,8 @@ export function verifyVariant({ variant = 'positive', logDir = null, headSha = n
   });
 
   return {
-    variant,
+    variant: targetLabel,
+    ...(hasRepo ? { repoDir: variantDir } : {}),
     verdict,
     exitCode: overallPass ? 0 : 1,
     unitTestPassed,
@@ -152,7 +159,7 @@ function realOrResolve(p) {
 const isMain = Boolean(process.argv[1]) && realOrResolve(process.argv[1]) === realOrResolve(__filename);
 if (isMain) {
   const opts = parseArgs(process.argv.slice(2));
-  const res = verifyVariant({ variant: opts.variant, logDir: opts['log-dir'] || null });
+  const res = verifyVariant({ variant: opts.variant, repoDir: opts.repo || null, logDir: opts['log-dir'] || null });
   if (opts['out-receipt']) {
     const outAbs = path.resolve(opts['out-receipt']);
     fs.mkdirSync(path.dirname(outAbs), { recursive: true });
