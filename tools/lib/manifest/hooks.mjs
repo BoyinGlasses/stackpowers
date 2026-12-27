@@ -42,7 +42,6 @@ export function validateHookCommands(commands, fileLabel, errors) {
   }
 }
 
-// Only synchronous, plugin-root-relative gates and Codex SessionStart/PreCompact hooks: no alternate command overrides.
 export function validateCodexHooks(root, rootReal, errors, pkgVersion) {
   const file = 'hooks/codex-hooks.json';
   for (const rel of [file, 'hooks/session-start.mjs', 'hooks/gate-hook.mjs', 'hooks/pre-compact.mjs']) {
@@ -111,7 +110,6 @@ export function validateHostManifests({
   errors,
   warnings,
 }) {
-  // Validate Claude plugin & marketplace
   const claudePluginPath = path.join(root, '.claude-plugin/plugin.json');
   if (fs.existsSync(claudePluginPath)) {
     const cp = readJsonSafe(claudePluginPath, errors, '.claude-plugin/plugin.json');
@@ -151,7 +149,6 @@ export function validateHostManifests({
     }
   }
 
-  // Validate Claude hooks/hooks.json
   const claudeHooksPath = path.join(root, 'hooks/hooks.json');
   if (fs.existsSync(claudeHooksPath)) {
     const ch = readJsonSafe(claudeHooksPath, errors, 'hooks/hooks.json');
@@ -175,13 +172,11 @@ export function validateHostManifests({
     }
   }
 
-  // Validate Antigravity plugin.json & hooks.json
   const agyPluginPath = path.join(root, 'plugin.json');
   if (fs.existsSync(agyPluginPath)) {
     const ap = readJsonSafe(agyPluginPath, errors, 'plugin.json');
     checkVersion('plugin.json', ap?.version);
     if (ap) {
-      // A root OpenAI extension replaces (rather than merges with) the Codex overlay.
       const inline = ap.extensions?.['com.openai'];
       if (inline && typeof inline === 'object' && inline.hooks !== './hooks/codex-hooks.json') {
         errors.push({
@@ -257,7 +252,6 @@ export function validateHostManifests({
     }
   }
 
-  // Validate Codex manifests
   const codexPluginPath = path.join(root, '.codex-plugin/plugin.json');
   if (fs.existsSync(codexPluginPath)) {
     const xp = readJsonSafe(codexPluginPath, errors, '.codex-plugin/plugin.json');
@@ -294,7 +288,6 @@ export function validateHostManifests({
     }
   }
 
-  // Validate Cursor static bundle manifests when present
   const cursorPluginPath = path.join(root, '.cursor-plugin/plugin.json');
   if (fs.existsSync(cursorPluginPath)) {
     const curp = readJsonSafe(cursorPluginPath, errors, '.cursor-plugin/plugin.json');
@@ -327,7 +320,6 @@ export function validateHostManifests({
     checkMdOnce(cursorRulePath);
   }
 
-  // Validate package.json & OpenCode main
   if (pkg) {
     if (pkg.type !== 'module') {
       errors.push({ code: 'PKG_NOT_ESM', file: 'package.json', message: 'package.json must set "type": "module"' });
