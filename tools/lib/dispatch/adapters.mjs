@@ -4,11 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { detectHostCapabilities, resolveDirectExecutableFromShim } from '../trigger-lint.mjs';
-import { sanitizeSecrets, writeFileAtomicSync } from '../store-lock.mjs';
+import { sanitizeSecrets } from '../store-lock.mjs';
 import {
-  INFRA_ERROR_RE, TELEMETRY_UNAVAILABLE, RAW_FINAL_MESSAGE_MAX_CHARS,
-  MAX_STDOUT_BUF_CHARS, MAX_STDERR_BUF_CHARS, getAllowedEffortsForHarness,
-  serializeOutputSchema, registerSignalHandler, unregisterSignalHandler,
+  INFRA_ERROR_RE, RAW_FINAL_MESSAGE_MAX_CHARS,
+  MAX_STDOUT_BUF_CHARS, MAX_STDERR_BUF_CHARS,
+  registerSignalHandler, unregisterSignalHandler,
   isPlainObject, isNonEmptyString, toStrictPositiveOrUnavailable, killProcessTree,
 } from './helpers.mjs';
 import { stripReviewNonDecisionRegions, hasNegativeReview } from './parser.mjs';
