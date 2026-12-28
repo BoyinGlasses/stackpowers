@@ -71,9 +71,12 @@ test('Codex-only package runs native hook fixtures without Claude bootstrap', as
     assert.match(ss.hookSpecificOutput?.additionalContext || '', /STACKPOWERS_CLI=/);
 
     const cacheHome = path.join(tmp, 'codex-cache-home');
-    const lowDir = path.join(cacheHome, 'plugins', 'cache', 'local', 'stackpowers', '1.2.0');
-    const highDir = path.join(cacheHome, 'plugins', 'cache', 'local', 'stackpowers', '1.10.0');
-    for (const [dir, ver] of [[lowDir, '1.2.0'], [highDir, '1.10.0']]) {
+    const pkgMajor = Number(String(readJson(path.join(plugin, '.codex-plugin', 'plugin.json')).version).split('.')[0]) || 2;
+    const lowVer = `${pkgMajor}.2.0`;
+    const highVer = `${pkgMajor}.10.0`;
+    const lowDir = path.join(cacheHome, 'plugins', 'cache', 'local', 'stackpowers', lowVer);
+    const highDir = path.join(cacheHome, 'plugins', 'cache', 'local', 'stackpowers', highVer);
+    for (const [dir, ver] of [[lowDir, lowVer], [highDir, highVer]]) {
       fs.cpSync(plugin, dir, { recursive: true });
       const pjPath = path.join(dir, '.codex-plugin', 'plugin.json');
       const pj = readJson(pjPath);
