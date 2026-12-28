@@ -282,7 +282,9 @@ export const COMMAND_EXAMPLES = {
   ],
   swarm: [
     'sp swarm doctor --repo . --json',
+    'sp swarm prepare --graph .stackpowers/task-graph.json --repo . --json',
     'sp swarm run --graph .stackpowers/task-graph.json --max-concurrency 3 --repo . --json',
+    'sp swarm status --graph .stackpowers/task-graph.json --board --repo .',
   ],
 };
 
