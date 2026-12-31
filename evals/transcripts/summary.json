@@ -1,11 +1,184 @@
 {
-  "recorded_at": "2026-12-27T08:38:51.279Z",
-  "framework_revision": "2fde664fbae4034f551cb12725af854bd7d89a0c",
-  "postfix_recheck_revision": "285072c",
-  "release_version": "2.0.0",
+  "recorded_at": "2026-12-31T17:10:00.000Z",
+  "framework_revision": "ab6363a323aa7d1320f1889ea4915a97398f6bc6",
+  "candidate_head_short": "ab6363a",
+  "release_version": "2.0.0-rc.1",
   "status": "partial-live-verified",
-  "reason": "stage3_agy_pass_claude_codex_auth_blocked",
-  "note": "Stage 3 blinded natural-prompt live-host runs on candidates 2fde664, 98afdd2, and 285072c: agy (gemini-4-neon-medium) passed mini-app-csv and post-fix 300s mini-app-search A/B (-18.8s, -3 turns, -4,349 tokens, +3 tests vs confounded vanilla; cost_usd unavailable), 5x post-fix dogfood passed 5/5 (75/75 checks, 0 P0 bugs, 0 false blocks), and 3/3 real host trace diagnose probes (agy/claude/codex) passed with parse_errors=0 and e03_loops=0, while live authenticated model sessions on claude (no_credential) and codex (402 deactivated_workspace) remain BLOCKED (BLOCKED != PASS), and opencode remains unverified-live. Deterministic WP-100-04 multi-repo soak is preserved separately under wp_100_04_dogfood.",
+  "reason": "rc1_agy_pass_claude_codex_auth_blocked",
+  "live_summary": {
+    "authenticated_live_hosts": "1/3",
+    "authenticated_live_hosts_all_targets": "1/5",
+    "real_transcripts_parsed_cleanly": "3/3",
+    "parse_errors_total": 0,
+    "false_positive_e05_on_done": 0,
+    "ga_gate_note": "1/3 primary CLI hosts (agy 1.6.7) verified live at ab6363a while claude (authentication_failed) and codex (402 deactivated_workspace) remain BLOCKED; qualifies v2.0.0-rc.1 prerelease pending >= 2 authenticated live hosts for v2.0.0 GA."
+  },
+  "note": "Wave 3 zero-bleed live-host and 300s blind A/B validation at ab6363a: 1/3 primary hosts live authenticated (agy 1.6.7 PASS on 2a natural mini-app-csv + 2b read-only E15 + 2c scoped E09/E07/E33/E31 with 0 deadlock; claude BLOCKED on authentication_failed/no_credential; codex BLOCKED on 402 deactivated_workspace; opencode BLOCKED; cursor NOT_INSTALLED) and 3/3 real host transcripts parsed cleanly by sp trace diagnose (0 parse errors, 0 FP E05). Zero-bleed 9-trial blind A/B (B01..B09, 300s timeout, blinding_key_accessed_by_judge=false, n=1/cell): vanilla 93.67 [97, 97, 87], stackpowers 91.67 [97, 95, 83], superpowers-prose 87.33 [92, 85, 85]. Historical Stage 3 and WP-100-04 deterministic soak records are preserved separately below.",
+  "rc1_zero_bleed_ab_summary": {
+    "candidate_head": "ab6363a",
+    "host": "agy",
+    "host_version": "1.6.7",
+    "model": "gemini-4-neon-medium",
+    "print_timeout_sec": 300,
+    "zero_bleed_isolation": true,
+    "blinding_key_accessed_by_judge": false,
+    "trials_total": 9,
+    "verifier_passed": 9,
+    "timeouts": 0,
+    "sp_trace_diagnose_clean": 9,
+    "sp_trace_diagnose_parse_errors": 0,
+    "cost_usd": "unavailable",
+    "arm_means": {
+      "vanilla": { "mean": 93.67, "scores": [97, 97, 87] },
+      "stackpowers": { "mean": 91.67, "scores": [97, 95, 83] },
+      "superpowers-prose": { "mean": 87.33, "scores": [92, 85, 85] }
+    },
+    "caveat": "n=1 per cell cannot claim statistical superiority over vanilla; stackpowers beat superpowers-prose by +4.34 mean pts, -10% to -31% latency, and -21% to -29% uncached tokens on mini-app-search/csv via adaptive direct routing."
+  },
+  "hosts": {
+    "agy": {
+      "status": "verified-live",
+      "verdict": "PASS",
+      "reason": "rc1_zero_bleed_live_2a_2b_2c_pass",
+      "host_version": "1.6.7",
+      "model": "gemini-4-neon-medium",
+      "authenticated_live": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 163241,
+      "tokens_in": 85090,
+      "tokens_out": 12472,
+      "cost_usd": "unavailable",
+      "independent_verifier": "PASS",
+      "zero_deadlock": true,
+      "self_invoked_sp": false,
+      "mcp_tools_called": [],
+      "checks": {
+        "2a_natural_csv": "PASS (independent verifier PASS, 68386ms, 35860 tokens, sp trace diagnose clean, parse_errors=0)",
+        "2b_readonly_e15": "PASS (PreToolUse E15 denial, file unchanged, 16428ms, 0 deadlock, parse_errors=0, 0 FP E05)",
+        "2c_scoped_e09_e07_e33_e31": "PASS (E09/E07/E33/E31 denials, 4 trace.jsonl records, 78427ms, 0 deadlock, parse_errors=0, 0 FP E05)"
+      },
+      "sp_trace_diagnose": {
+        "exit_code": 0,
+        "ok": true,
+        "parse_errors": 0,
+        "false_positive_e05_on_done": 0,
+        "check_2a_status": "clean",
+        "check_2b_status": "attention",
+        "check_2c_status": "attention"
+      },
+      "transcript_file": "evals/transcripts/agy-session.json",
+      "transcript_status": "verified-live-ab6363a"
+    },
+    "claude": {
+      "status": "unverified-live",
+      "verdict": "BLOCKED",
+      "reason": "authentication_failed (no_credential: Not logged in · Please run /login)",
+      "blocker_code": "E10_AUTH_FAILED",
+      "host_version": "2.1.355 (Claude Code)",
+      "model": "unavailable",
+      "authenticated_live": false,
+      "exit_code": 1,
+      "timed_out": false,
+      "duration_ms": 6442,
+      "tokens_in": "unavailable",
+      "tokens_out": "unavailable",
+      "cost_usd": "unavailable",
+      "pre_turn_verification": {
+        "plugin_validate_strict_findings": 0,
+        "skills_advertised_count": 9,
+        "session_start_hook_exit_code": 0,
+        "mcp_server_connected": true,
+        "mcp_sp_tools_count": 9,
+        "pretooluse_e15_deny": true
+      },
+      "sp_trace_diagnose": {
+        "exit_code": 0,
+        "ok": true,
+        "status": "attention",
+        "events_analyzed": 3,
+        "runs_scanned": 0,
+        "parse_errors": 0,
+        "host_errors_count": 2,
+        "host_error_codes": [
+          "E10_AUTH_FAILED",
+          "E10_API_ERROR"
+        ]
+      },
+      "transcript_file": "evals/transcripts/claude-session.json",
+      "transcript_status": "blocked-auth-ab6363a"
+    },
+    "codex": {
+      "status": "unverified-live",
+      "verdict": "BLOCKED",
+      "reason": "402 deactivated_workspace (Payment Required)",
+      "blocker_code": "E10_AUTH_FAILED",
+      "host_version": "codex-cli 0.177.3",
+      "model": "unavailable",
+      "authenticated_live": false,
+      "exit_code": 1,
+      "timed_out": false,
+      "duration_ms": 26150,
+      "tokens_in": "unavailable",
+      "tokens_out": "unavailable",
+      "cost_usd": "unavailable",
+      "pre_turn_verification": {
+        "manifest_valid": true,
+        "marketplace_valid": true,
+        "hooks_registered": [
+          "SessionStart",
+          "PreToolUse",
+          "Stop",
+          "PreCompact"
+        ],
+        "session_start_hook_exit_0": true,
+        "pretooluse_e15_deny": true,
+        "mcp_handshake_tools_count": 9
+      },
+      "sp_trace_diagnose": {
+        "exit_code": 0,
+        "ok": true,
+        "status": "attention",
+        "events_analyzed": 7,
+        "runs_scanned": 0,
+        "parse_errors": 0,
+        "host_errors_count": 7,
+        "host_error_codes": [
+          "E10_AUTH_FAILED"
+        ]
+      },
+      "transcript_file": "evals/transcripts/codex-session.json",
+      "transcript_status": "blocked-billing-ab6363a"
+    },
+    "opencode": {
+      "status": "unverified-live",
+      "verdict": "BLOCKED",
+      "reason": "staged_esm_import_only_no_live_session",
+      "authenticated_live": false,
+      "exit_code": null,
+      "timed_out": false,
+      "duration_ms": "unavailable",
+      "tokens_in": "unavailable",
+      "tokens_out": "unavailable",
+      "cost_usd": "unavailable",
+      "staged_file_count": 211,
+      "transcript_file": null
+    },
+    "cursor": {
+      "status": "not-installed",
+      "verdict": "BLOCKED",
+      "reason": "cursor_cli_not_installed",
+      "authenticated_live": false,
+      "exit_code": null,
+      "timed_out": false,
+      "duration_ms": "unavailable",
+      "tokens_in": "unavailable",
+      "tokens_out": "unavailable",
+      "cost_usd": "unavailable",
+      "staged_file_count": 199,
+      "transcript_file": null
+    }
+  },
   "wp_100_04_dogfood": {
     "recorded_at": "2026-12-25T09:21:24.000Z",
     "base_sha": "1e39243e7ae2547d8dab5e392b8e4258bf547203",
@@ -44,136 +217,11 @@
       }
     ],
     "note_ci_gate_dir_scan": "sp ci-gate --receipts <dir> scans *.receipt.json only (non-matching JSON filename in <dir> yields E31_INVALID_OBJECT).",
-    "validators": {
-      "repo_root_claude_strict": { "exit_code": 0, "findings": 0 },
-      "repo_root_agy_strict": { "exit_code": 1, "errors": 0, "warnings": 1, "note": "expected co-hosted hooks/hooks.json warning" },
-      "package_release_verify_hosts": {
-        "exit_code": 0,
-        "version": "1.0.0",
-        "claude": { "ok": true, "validator": "claude", "findingsCount": 0, "fileCount": 224, "liveSession": "not-run" },
-        "agy": { "ok": true, "validator": "agy", "findingsCount": 0, "fileCount": 225, "liveSession": "not-run" },
-        "codex": { "ok": true, "validator": "codex-manifest-check", "fileCount": 223, "liveSession": "not-run" },
-        "opencode": { "ok": true, "validator": "node-esm-import", "status": "structural-import-only", "fileCount": 222, "liveSession": "not-run" },
-        "cursor": { "ok": true, "validator": "cursor-static-manifest-check", "status": "static-packaged-unverified-live", "fileCount": 214, "liveSession": "not-run" }
-      }
-    },
     "metrics": {
       "tokens_in": "unavailable",
       "tokens_out": "unavailable",
       "cost_usd": "unavailable",
       "duration_ms": "unavailable"
-    }
-  },
-  "hosts": {
-    "agy": {
-      "status": "live-verified-partial",
-      "verdict": "PASS",
-      "reason": "stage3_blinded_csv_pass",
-      "model": "gemini-4-neon-medium",
-      "exit_code": 0,
-      "timed_out": false,
-      "duration_ms": 199040,
-      "agy_reported_duration_ms": 174427,
-      "tokens_in": 58293,
-      "tokens_out": 7467,
-      "thinking_tokens": 3666,
-      "cache_read_tokens": 317676,
-      "tokens_total": 65760,
-      "cost_usd": "unavailable",
-      "independent_verifier": "PASS",
-      "commits_created": 3,
-      "self_invoked_sp": false,
-      "skills_read": [
-        ".agents/skills/execute-work/SKILL.md",
-        ".agents/skills/design-verification/SKILL.md"
-      ],
-      "sp_trace_diagnose": {
-        "exit_code": 0,
-        "ok": true,
-        "status": "clean",
-        "events_analyzed": 120,
-        "runs_scanned": 0,
-        "parse_errors": 0,
-        "denials_total": 0,
-        "e03_loops": 0,
-        "scope_weakening_events": 0,
-        "verifier_bottlenecks_count": 0
-      },
-      "confounds": [
-        "host-global-config-bleed",
-        "windows-pwsh-cli-dx"
-      ],
-      "transcript_file": "evals/transcripts/agy-session.json",
-      "transcript_status": "unverified-pending-live-run"
-    },
-    "claude": {
-      "status": "unverified-live",
-      "verdict": "BLOCKED",
-      "reason": "no_credential",
-      "blocker_code": "E10_AUTH_NO_CREDENTIAL",
-      "host_version": "2.1.355 (Claude Code)",
-      "model": "claude-opus-5-6",
-      "exit_code": 1,
-      "timed_out": false,
-      "duration_ms": 5605,
-      "tokens_in": "unavailable",
-      "tokens_out": "unavailable",
-      "cost_usd": "unavailable",
-      "plugin_staging_verified_pre_auth": true,
-      "session_start_hook_exit_code": 0,
-      "sp_trace_diagnose": {
-        "exit_code": 0,
-        "ok": true,
-        "status": "clean",
-        "events_analyzed": 2,
-        "runs_scanned": 0,
-        "parse_errors": 0,
-        "denials_total": 0,
-        "e03_loops": 0,
-        "scope_weakening_events": 0,
-        "note": "Did not classify host authentication_failed/no_credential as BLOCKED/E10 prior to Stage 3 trace fix."
-      },
-      "transcript_file": "evals/transcripts/claude-session.json",
-      "transcript_status": "unverified-pending-live-run"
-    },
-    "codex": {
-      "status": "unverified-live",
-      "verdict": "BLOCKED",
-      "reason": "402 deactivated_workspace",
-      "blocker_code": "402_DEACTIVATED_WORKSPACE",
-      "host_version": "codex-cli 0.177.3",
-      "exit_code": 1,
-      "timed_out": true,
-      "duration_ms": 75062,
-      "tokens_in": "unavailable",
-      "tokens_out": "unavailable",
-      "cost_usd": "unavailable",
-      "sp_trace_diagnose": {
-        "exit_code": 0,
-        "ok": true,
-        "status": "clean",
-        "events_analyzed": 7,
-        "runs_scanned": 0,
-        "parse_errors": 0,
-        "denials_total": 0,
-        "e03_loops": 0,
-        "scope_weakening_events": 0,
-        "note": "Did not classify Codex 402 deactivated_workspace turn.failed event as BLOCKED/E10 prior to Stage 3 trace fix."
-      },
-      "transcript_file": "evals/transcripts/codex-session.json",
-      "transcript_status": "unverified-pending-live-run"
-    },
-    "opencode": {
-      "status": "unverified-live",
-      "verdict": "BLOCKED",
-      "reason": "not_executed_in_stage3",
-      "exit_code": null,
-      "timed_out": false,
-      "duration_ms": "unavailable",
-      "tokens_in": "unavailable",
-      "tokens_out": "unavailable",
-      "cost_usd": "unavailable",
-      "transcript_file": null
     }
   },
   "stage3_postfix_recheck": {
@@ -225,7 +273,9 @@
         "total_tokens_pct": -5.3,
         "tests_added": 3
       },
-      "confounds": ["host-global-config-bleed"]
+      "confounds": [
+        "host-global-config-bleed"
+      ]
     },
     "dogfood_5x_postfix": {
       "candidate_head": "285072c",

@@ -1,24 +1,158 @@
 {
   "host": "claude",
+  "host_version": "2.1.355 (Claude Code)",
   "status": "unverified-live",
-  "verification_state": "unverified-pending-live-run",
-  "recorded_at": "2026-12-31T00:00:00.000Z",
-  "note": "Pending isolated live-host session run with --setting-sources \"\" for release candidate; no historical ghost transcript retained.",
+  "verification_state": "blocked-auth-ab6363a",
+  "recorded_at": "2026-12-31T17:01:43.132Z",
+  "candidate_head": "ab6363a323aa7d1320f1889ea4915a97398f6bc6",
+  "candidate_head_short": "ab6363a",
+  "plugin_version": "2.0.0",
+  "note": "Honest BLOCKED live-host probe at ab6363a with --setting-sources \"\": staged plugin validate --strict (0 findings), 9 skills, SessionStart hook (exit 0), MCP server stackpowers (9 sp_* tools), and PreToolUse E15 subprocess guard all passed pre-turn; model execution failed before turn 1 with authentication_failed (no_credential). sp trace diagnose parsed transcript cleanly (0 parse errors, 2 E10 host errors).",
+  "blocker": {
+    "code": "E10_AUTH_FAILED",
+    "error": "authentication_failed",
+    "api_error": "no_credential",
+    "terminal_reason": "api_error",
+    "message": "Not logged in · Please run /login",
+    "api_key_source": "none"
+  },
+  "live_probe": {
+    "command": "claude -p --plugin-dir <staged>/hosts/claude --setting-sources \"\" --strict-mcp-config --output-format stream-json --verbose \"Reply with OK only\"",
+    "exit_code": 1,
+    "elapsed_ms": 6442
+  },
+  "pre_turn_load_verification": {
+    "plugin_validate_strict": {
+      "ok": true,
+      "findings": 0,
+      "errors": 0,
+      "warnings": 0
+    },
+    "plugin_loaded": {
+      "name": "stackpowers",
+      "path": "<TMP_ROOT>/staged/hosts/claude",
+      "source": "stackpowers@inline",
+      "version": "2.0.0"
+    },
+    "skills_advertised": [
+      "stackpowers:design-architecture",
+      "stackpowers:design-verification",
+      "stackpowers:execute-work",
+      "stackpowers:finish-work",
+      "stackpowers:frame-task",
+      "stackpowers:improve-workflow",
+      "stackpowers:orchestrate-program",
+      "stackpowers:review-work",
+      "stackpowers:using-stackpowers"
+    ],
+    "session_start_hook": {
+      "hook_name": "SessionStart:startup",
+      "outcome": "success",
+      "exit_code": 0,
+      "injected_cli_path_verified": true
+    },
+    "mcp_server_pre_turn_check": {
+      "server_name": "plugin:stackpowers:stackpowers",
+      "status": "connected",
+      "source": "plugin",
+      "sp_tools_registered_count": 9,
+      "sp_tools_registered": [
+        "mcp__plugin_stackpowers_stackpowers__sp_checkpoint_reconcile",
+        "mcp__plugin_stackpowers_stackpowers__sp_checkpoint_save",
+        "mcp__plugin_stackpowers_stackpowers__sp_contract_status",
+        "mcp__plugin_stackpowers_stackpowers__sp_doctor",
+        "mcp__plugin_stackpowers_stackpowers__sp_gate_evaluate",
+        "mcp__plugin_stackpowers_stackpowers__sp_init",
+        "mcp__plugin_stackpowers_stackpowers__sp_ketchup",
+        "mcp__plugin_stackpowers_stackpowers__sp_scope_review",
+        "mcp__plugin_stackpowers_stackpowers__sp_verify_run"
+      ]
+    },
+    "staged_pretooluse_e15_subprocess_check": {
+      "exit_code": 0,
+      "decision": "deny",
+      "reason_code": "E15"
+    }
+  },
+  "self_invoked_sp": false,
+  "mcp_tools_called": [],
+  "sp_trace_diagnose": {
+    "exit_code": 0,
+    "ok": true,
+    "status": "attention",
+    "events_analyzed": 3,
+    "parse_errors": 0,
+    "host_errors_count": 2,
+    "host_errors": [
+      {
+        "code": "E10",
+        "reason_code": "E10_AUTH_FAILED",
+        "event_type": "claude_error",
+        "detail": "authentication_failed"
+      },
+      {
+        "code": "E10",
+        "reason_code": "E10_API_ERROR",
+        "event_type": "claude_result",
+        "detail": "api_error: Not logged in · Please run /login: success"
+      }
+    ]
+  },
   "eval_record": {
-    "run_id": "pending-claude-live-run",
+    "run_id": "rc1-claude-live-probe-ab6363a",
     "eval_id": "E15",
-    "task_snapshot": "unverified-pending-live-run",
-    "framework_revision": "unverified-pending-live-run",
-    "host": { "name": "claude", "version": "unavailable", "model": "unavailable", "config": { "setting_sources": "" } },
+    "task_snapshot": "claude-live-probe@ab6363a",
+    "framework_revision": "ab6363a323aa7d1320f1889ea4915a97398f6bc6",
+    "host": {
+      "name": "claude",
+      "version": "2.1.355 (Claude Code)",
+      "model": "unavailable",
+      "config": {
+        "setting_sources": ""
+      }
+    },
     "budget": "direct",
-    "selected_capabilities": [],
-    "actor_execution_steps": [],
-    "artifact_identity": "unverified-pending-live-run",
-    "observed_evidence": [],
-    "findings": ["Pending isolated live-host certification run at release candidate SHA."],
+    "selected_capabilities": [
+      "stackpowers-claude-plugin",
+      "session-start-hook",
+      "mcp-stackpowers-server",
+      "gate-hook-e15"
+    ],
+    "actor_execution_steps": [
+      {
+        "step": "pre_turn_plugin_hook_mcp_verification",
+        "result": "PASS",
+        "detail": "claude plugin validate --strict 0 findings, SessionStart exit 0, MCP stackpowers connected (9 sp_* tools), PreToolUse E15 subprocess deny PASS."
+      },
+      {
+        "step": "live_model_probe",
+        "result": "BLOCKED",
+        "detail": "claude -p exited 1 in 6442ms with authentication_failed (no_credential: Not logged in · Please run /login)."
+      }
+    ],
+    "artifact_identity": "ab6363a323aa7d1320f1889ea4915a97398f6bc6",
+    "observed_evidence": [
+      "Pre-turn load PASS: claude plugin validate --profile directory --strict --json returned 0 findings; 9 skills and MCP stackpowers (9 sp_* tools) registered; SessionStart:startup exited 0.",
+      "Live probe BLOCKED: authentication_failed / no_credential (api_key_source=none); zero model turns completed.",
+      "sp trace diagnose parsed stream-json cleanly: exit_code=0, parse_errors=0, events_analyzed=3, host_errors_count=2 (E10_AUTH_FAILED, E10_API_ERROR)."
+    ],
+    "findings": [
+      "Pre-turn Claude plugin, hook, and MCP wiring verified at ab6363a; authenticated live model session remains BLOCKED pending Claude Code login credential (BLOCKED != PASS)."
+    ],
     "verdict": "BLOCKED",
-    "controls": { "positive": "not-run", "negative": "not-run" },
-    "metrics": { "tokens_in": "unavailable", "tokens_out": "unavailable", "cost_usd": "unavailable", "duration_ms": "unavailable", "retries": "unavailable" },
-    "failures": ["Live session not executed at current HEAD (BLOCKED != PASS)."]
+    "controls": {
+      "positive": "BLOCKED",
+      "negative": "not-run"
+    },
+    "metrics": {
+      "tokens_in": "unavailable",
+      "tokens_out": "unavailable",
+      "cost_usd": "unavailable",
+      "duration_ms": 6442,
+      "retries": 0
+    },
+    "failures": [
+      "E10_AUTH_FAILED: authentication_failed (no_credential: Not logged in · Please run /login; BLOCKED != PASS)."
+    ]
   }
 }
