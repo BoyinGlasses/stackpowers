@@ -29,5 +29,5 @@ deferring unexecuted checks honestly via [deferred-work.md](../templates/deferre
 
 ## References
 - [MATRIX.md](../adapters/MATRIX.md), [policies.md](../principles/policies.md),
-  [integration.md](../roles/integration.md), [trigger-lint.mjs](../tools/lib/trigger-lint.mjs),
+  [integration.md](../roles/integration.md), [preflight.mjs](../tools/lib/trigger/preflight.mjs),
   [budget.mjs](../tools/lib/budget.mjs)
