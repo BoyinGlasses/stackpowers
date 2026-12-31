@@ -178,6 +178,24 @@ export function checkFreshness({
   }
 
   const gitState = repoDir ? probeRepoCleanliness(repoDir) : null;
+  if (gitState?.gitUnavailable) {
+    return {
+      fresh: false,
+      justified: false,
+      gitUnavailable: true,
+      code: 'E10_GIT_UNAVAILABLE',
+      error: gitState.error,
+      mismatches: [
+        {
+          field: 'git.binary',
+          code: 'E10_GIT_UNAVAILABLE',
+          expected: 'git executable available on PATH',
+          actual: 'missing',
+          message: gitState.error,
+        },
+      ],
+    };
+  }
   const currentHead = headSha || gitState?.head || resolveGitHead(repoDir);
   const isDirtyRepo = Boolean(gitState?.isGitRepo && gitState.dirty);
   const artifactKind = receipt?.artifact?.kind || 'git-commit';

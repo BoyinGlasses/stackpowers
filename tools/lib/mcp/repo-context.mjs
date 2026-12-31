@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { detectHostCapabilities } from '../trigger-lint.mjs';
 import { findContractRepoRoot, isValidClosedContract } from '../contract-root.mjs';
+import { findGitMarker } from '../evidence/git-digest.mjs';
 import { isReadOnlyContract, resolveAuthority } from '../authority.mjs';
 import { validateVerifierOutPath } from '../verifier-runner.mjs';
 import { guardCliWritePath } from '../verifier/out-path.mjs';
@@ -255,7 +256,8 @@ export function runDoctor({ repoDir = process.cwd(), pluginRoot = PLUGIN_ROOT, c
   const caps = detectHostCapabilities();
   const { detectedStacks, isMonorepo } = detectRepoStacks(absRepo);
   const contractInfo = inspectActiveContract(absRepo);
-  const hasGit = fs.existsSync(path.join(absRepo, '.git'));
+  const gitMarker = findGitMarker(absRepo);
+  const hasGit = Boolean(gitMarker);
   const hasSpDir = fs.existsSync(path.join(absRepo, '.stackpowers'));
   const hasManifest = (rel) => fs.existsSync(path.join(pluginRoot, rel));
   const hookFiles = {
@@ -274,14 +276,35 @@ export function runDoctor({ repoDir = process.cwd(), pluginRoot = PLUGIN_ROOT, c
   for (const [name, info] of Object.entries(hookFiles)) {
     if (info.required && !info.ok) issues.push(`Hook "${name}" (${info.path}) missing or invalid`);
   }
-  if (!caps.git.available) warnings.push('git binary not available on PATH');
+  const gitUnavailable = hasGit && !caps.git.available;
+  const gitUnavailableError = gitUnavailable
+    ? `E10_GIT_UNAVAILABLE: Git repository detected at ${gitMarker.root} (.git ${gitMarker.kind}), but git binary is not available on PATH`
+    : null;
+  if (gitUnavailable) {
+    issues.push(gitUnavailableError);
+  } else if (!caps.git.available) {
+    warnings.push('git binary not available on PATH');
+  }
   if (!hasGit) warnings.push(`Target repo ${absRepo} is not a git repository`);
   if (!hasSpDir) warnings.push(`Target repo ${absRepo} has no .stackpowers/ directory (run "init")`);
 
   return {
     ok: issues.length === 0,
+    ...(gitUnavailable
+      ? {
+          verdict: 'BLOCKED',
+          exitCode: 2,
+          code: 'E10_GIT_UNAVAILABLE',
+          error: gitUnavailableError,
+        }
+      : {}),
     node: nodeCheck,
-    git: { ...caps.git, repo_is_git: hasGit },
+    git: {
+      ...caps.git,
+      repo_is_git: hasGit,
+      ...(gitMarker ? { repo_root: gitMarker.root, dot_git_kind: gitMarker.kind } : {}),
+      ...(gitUnavailable ? { unavailable_for_repo: true } : {}),
+    },
     cli: cliCheck,
     repo: { path: absRepo, exists: true, has_git: hasGit, has_stackpowers_dir: hasSpDir, has_active_contract: contractInfo.active, contract: contractInfo, detected_stacks: detectedStacks, is_monorepo: isMonorepo },
     hosts: { claude: caps.claude, agy: caps.agy, codex: caps.codex, gh: caps.gh, opencode: caps.opencode, cursor: caps.cursor, dispatch_capabilities: caps.dispatch_capabilities },

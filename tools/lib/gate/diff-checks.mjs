@@ -3,6 +3,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { isReadOnlyContract, resolveAuthority } from '../authority.mjs';
 import {
+  isGitUnavailableError,
   isIgnorableUntrackedStateLine,
   probeRepoCleanliness,
 } from '../evidence/git-digest.mjs';
@@ -42,6 +43,16 @@ function loadGitDiff(repoDir, diffBase) {
     return { ok: true, diff, error: null };
   } catch (err) {
     const detail = (err.stderr ? String(err.stderr).trim() : '') || err.message || 'git diff failed';
+    if (isGitUnavailableError(err)) {
+      return {
+        ok: false,
+        diff: '',
+        verdict: 'BLOCKED',
+        exitCode: 2,
+        code: 'E10_GIT_UNAVAILABLE',
+        error: `E10_GIT_UNAVAILABLE: git diff ${ref} failed because git executable is unavailable on PATH (${detail})`,
+      };
+    }
     return { ok: false, diff: '', error: `git diff ${ref} failed: ${detail}` };
   }
 }
@@ -148,9 +159,20 @@ function appendUntrackedStateDiff(resolved, gitRoot, inSubdir, existingDiff, { r
 }
 
 function loadDefaultGitDiff(repoDir, contract = null, receipt = null) {
-  const empty = { diff: '', headRef: null, ignorableUntracked: new Set(), readOnlyAllowedUntracked: new Set() };
+  const empty = { ok: true, diff: '', headRef: null, ignorableUntracked: new Set(), readOnlyAllowedUntracked: new Set() };
   if (!repoDir) return empty;
   const gitState = probeRepoCleanliness(repoDir);
+  if (gitState.gitUnavailable) {
+    return {
+      ...empty,
+      ok: false,
+      gitUnavailable: true,
+      verdict: 'BLOCKED',
+      exitCode: 2,
+      code: 'E10_GIT_UNAVAILABLE',
+      error: gitState.error,
+    };
+  }
   if (!gitState.isGitRepo) return empty;
   const resolved = path.resolve(repoDir);
   const gitRoot = resolveGitWorktreeRoot(resolved);
@@ -178,8 +200,19 @@ function loadDefaultGitDiff(repoDir, contract = null, receipt = null) {
         trackedDiff,
         { readOnly, receipt },
       );
-      return { diff, headRef: null, ignorableUntracked, readOnlyAllowedUntracked };
-    } catch {
+      return { ok: true, diff, headRef: null, ignorableUntracked, readOnlyAllowedUntracked };
+    } catch (err) {
+      if (isGitUnavailableError(err)) {
+        return {
+          ...empty,
+          ok: false,
+          gitUnavailable: true,
+          verdict: 'BLOCKED',
+          exitCode: 2,
+          code: 'E10_GIT_UNAVAILABLE',
+          error: `E10_GIT_UNAVAILABLE: git diff failed because git executable is unavailable on PATH (${err.message || err})`,
+        };
+      }
       return empty;
     }
   }
@@ -207,7 +240,18 @@ function loadDefaultGitDiff(repoDir, contract = null, receipt = null) {
           { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000 },
         );
         headRef = 'HEAD';
-      } catch {
+      } catch (err) {
+        if (isGitUnavailableError(err)) {
+          return {
+            ...empty,
+            ok: false,
+            gitUnavailable: true,
+            verdict: 'BLOCKED',
+            exitCode: 2,
+            code: 'E10_GIT_UNAVAILABLE',
+            error: `E10_GIT_UNAVAILABLE: git diff failed because git executable is unavailable on PATH (${err.message || err})`,
+          };
+        }
         commitDiff = '';
         headRef = null;
       }
@@ -220,7 +264,18 @@ function loadDefaultGitDiff(repoDir, contract = null, receipt = null) {
         { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000 },
       );
       headRef = 'HEAD';
-    } catch {
+    } catch (err) {
+      if (isGitUnavailableError(err)) {
+        return {
+          ...empty,
+          ok: false,
+          gitUnavailable: true,
+          verdict: 'BLOCKED',
+          exitCode: 2,
+          code: 'E10_GIT_UNAVAILABLE',
+          error: `E10_GIT_UNAVAILABLE: git diff failed because git executable is unavailable on PATH (${err.message || err})`,
+        };
+      }
       commitDiff = '';
       headRef = null;
     }
@@ -234,9 +289,9 @@ function loadDefaultGitDiff(repoDir, contract = null, receipt = null) {
       commitDiff,
       { readOnly, receipt },
     );
-    return { diff, headRef, ignorableUntracked, readOnlyAllowedUntracked };
+    return { ok: true, diff, headRef, ignorableUntracked, readOnlyAllowedUntracked };
   }
-  return { diff: commitDiff, headRef, ignorableUntracked: new Set(), readOnlyAllowedUntracked: new Set() };
+  return { ok: true, diff: commitDiff, headRef, ignorableUntracked: new Set(), readOnlyAllowedUntracked: new Set() };
 }
 
 function evaluateDiffScopeViolations(diffText, contract, ignorableUntracked = null) {
@@ -341,7 +396,15 @@ export function resolveGateDiff({ diffText, diffBase, repoDir, baseDir, contract
   }
   if (diffBase !== null && diffBase !== undefined) {
     const res = loadGitDiff(repoDir || baseDir, diffBase);
-    if (!res.ok) return { ok: false, error: res.error };
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: res.error,
+        ...(res.code ? { code: res.code } : {}),
+        ...(res.verdict ? { verdict: res.verdict } : {}),
+        ...(res.exitCode !== undefined ? { exitCode: res.exitCode } : {}),
+      };
+    }
     const rangeMatch = String(diffBase).trim().match(/\.\.\.?([^\s]*)$/);
     const headRef = rangeMatch ? (rangeMatch[1] ? rangeMatch[1].trim() : 'HEAD') : null;
     return {
@@ -355,6 +418,15 @@ export function resolveGateDiff({ diffText, diffBase, repoDir, baseDir, contract
   }
   if (repoDir) {
     const auto = loadDefaultGitDiff(repoDir, contract, receipt);
+    if (auto.ok === false) {
+      return {
+        ok: false,
+        verdict: auto.verdict || 'BLOCKED',
+        exitCode: auto.exitCode ?? 2,
+        code: auto.code || 'E10_GIT_UNAVAILABLE',
+        error: auto.error,
+      };
+    }
     return {
       ok: true,
       diff: auto.diff,
@@ -376,6 +448,19 @@ export function resolveGateDiff({ diffText, diffBase, repoDir, baseDir, contract
 
 // E15 read-only, E05 weakening (unless independently approved) and E09 scope findings for one resolved diff.
 export function evaluateDiffFindings(diffRes, { contract, receipt, gateChangeApprovedBy, contractOwners, receiptActor }) {
+  if (diffRes && diffRes.ok === false && diffRes.code === 'E10_GIT_UNAVAILABLE') {
+    return {
+      readOnlyViolations: [],
+      weakeningViolations: [],
+      scopeViolations: [],
+      gitUnavailableViolations: [
+        {
+          code: 'E10_GIT_UNAVAILABLE',
+          message: diffRes.error || 'E10_GIT_UNAVAILABLE: git executable is unavailable on PATH',
+        },
+      ],
+    };
+  }
   const readOnlyViolations = evaluateReadOnlyViolations(diffRes.diff, contract, diffRes.readOnlyAllowedUntracked);
   const weakening = detectTestWeakening(diffRes.diff, { repoDir: diffRes.weakeningRepoDir, headRef: diffRes.headRef });
   const scopeViolations = evaluateDiffScopeViolations(diffRes.diff, contract, diffRes.ignorableUntracked);
@@ -391,10 +476,11 @@ export function evaluateDiffFindings(diffRes, { contract, receipt, gateChangeApp
       weakeningViolations = weakening.findings.map((f) => ({ code: 'E05_TEST_WEAKENING', ...f }));
     }
   }
-  return { readOnlyViolations, weakeningViolations, scopeViolations };
+  return { readOnlyViolations, weakeningViolations, scopeViolations, gitUnavailableViolations: [] };
 }
 
 export function collectDiffViolations(diffRes, approval) {
-  const { readOnlyViolations, weakeningViolations, scopeViolations } = evaluateDiffFindings(diffRes, approval);
-  return [...readOnlyViolations, ...weakeningViolations, ...scopeViolations];
+  const { readOnlyViolations, weakeningViolations, scopeViolations, gitUnavailableViolations } =
+    evaluateDiffFindings(diffRes, approval);
+  return [...gitUnavailableViolations, ...readOnlyViolations, ...weakeningViolations, ...scopeViolations];
 }

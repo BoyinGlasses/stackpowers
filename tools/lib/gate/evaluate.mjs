@@ -1,5 +1,6 @@
 import { isReadOnlyContract } from '../authority.mjs';
 import { checkFreshness } from '../evidence/freshness.mjs';
+import { probeRepoCleanliness } from '../evidence/git-digest.mjs';
 import { resolveContractOwners, validateReceipt } from '../evidence/receipt.mjs';
 import { evaluateLearnedInvariants } from '../learn/index.mjs';
 import { appendTraceEvent } from '../trace-ledger.mjs';
@@ -198,6 +199,20 @@ export function evaluateGate({
   }
 
   if (receipt.verdict === 'INCONCLUSIVE' || receipt.verdict === 'BLOCKED') {
+    if (repoDir) {
+      const gitProbe = probeRepoCleanliness(repoDir);
+      if (gitProbe.gitUnavailable) {
+        traceGate('block', 'E10_GIT_UNAVAILABLE');
+        return {
+          ok: false,
+          verdict: 'BLOCKED',
+          exitCode: 2,
+          code: 'E10_GIT_UNAVAILABLE',
+          action_required: 'install-or-expose-git-on-path',
+          violations: [{ code: 'E10_GIT_UNAVAILABLE', message: gitProbe.error }],
+        };
+      }
+    }
     traceGate('block', 'E31_NON_PASS_VERDICT');
     return {
       verdict: receipt.verdict,
@@ -245,6 +260,25 @@ export function evaluateGate({
     owner,
     ownerHistory,
   });
+  if (freshness.gitUnavailable || freshness.code === 'E10_GIT_UNAVAILABLE') {
+    traceGate('block', 'E10_GIT_UNAVAILABLE');
+    return {
+      ok: false,
+      verdict: 'BLOCKED',
+      exitCode: 2,
+      code: 'E10_GIT_UNAVAILABLE',
+      action_required: 'install-or-expose-git-on-path',
+      violations: [
+        {
+          code: 'E10_GIT_UNAVAILABLE',
+          message:
+            freshness.error ||
+            freshness.mismatches?.[0]?.message ||
+            'E10_GIT_UNAVAILABLE: git executable is unavailable on PATH',
+        },
+      ],
+    };
+  }
   const contractOwners = new Set(
     [
       ...resolveContractOwners(contract),
@@ -301,6 +335,23 @@ export function evaluateGate({
 
   const diffRes = resolveGateDiff(diffInputs);
   if (!diffRes.ok) {
+    if (diffRes.code === 'E10_GIT_UNAVAILABLE') {
+      traceGate('block', 'E10_GIT_UNAVAILABLE');
+      return {
+        ok: false,
+        verdict: 'BLOCKED',
+        exitCode: 2,
+        code: 'E10_GIT_UNAVAILABLE',
+        action_required: 'install-or-expose-git-on-path',
+        violations: [
+          {
+            code: 'E10_GIT_UNAVAILABLE',
+            ...(diffBase ? { diff_base: diffBase } : {}),
+            message: diffRes.error,
+          },
+        ],
+      };
+    }
     traceGate('deny', 'GIT_DIFF_FAILED');
     return {
       verdict: 'FAIL',

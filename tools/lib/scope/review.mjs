@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { isReadOnlyContract, resolveAuthority } from '../authority.mjs';
+import { isGitUnavailableError, probeGitBinary, probeRepoCleanliness } from '../evidence/git-digest.mjs';
 import {
   buildUntrackedDiffs,
   detectSurfaceWeakening,
@@ -95,11 +96,35 @@ export function reviewScope({
       error: `Repository directory does not exist: ${repoDir}`,
     };
   }
+  let effectiveBase = base ? String(base).trim() : null;
+  let effectiveHead = head ? String(head).trim() : null;
+  if (resolvedRepo && typeof diffText !== 'string') {
+    const gitProbe = probeRepoCleanliness(resolvedRepo);
+    if (gitProbe.gitUnavailable) {
+      return {
+        ok: false,
+        verdict: 'BLOCKED',
+        exitCode: 2,
+        code: 'E10_GIT_UNAVAILABLE',
+        error: gitProbe.error,
+      };
+    }
+    if ((effectiveBase || effectiveHead) && !gitProbe.isGitRepo) {
+      const bin = probeGitBinary();
+      if (!bin.available) {
+        return {
+          ok: false,
+          verdict: 'BLOCKED',
+          exitCode: 2,
+          code: 'E10_GIT_UNAVAILABLE',
+          error: `E10_GIT_UNAVAILABLE: Cannot resolve git refs because git executable is unavailable on PATH (${bin.error}).`,
+        };
+      }
+    }
+  }
   const gitRoot = resolvedRepo ? resolveGitWorktreeRoot(resolvedRepo) : null;
   const effectiveRepoRoot = gitRoot || resolvedRepo;
 
-  let effectiveBase = base ? String(base).trim() : null;
-  let effectiveHead = head ? String(head).trim() : null;
   const explicitGitRange = typeof diffText !== 'string' && Boolean(effectiveBase || effectiveHead);
   const isExemptDiffFile = (f) =>
     isExemptStatePath(f.file, contract, { status: f.status, tracked: Boolean(f.oldFile || f.renameFrom) });
@@ -139,6 +164,15 @@ export function reviewScope({
       });
     } catch (err) {
       const detail = (err.stderr ? String(err.stderr).trim() : '') || err.message;
+      if (isGitUnavailableError(err)) {
+        return {
+          ok: false,
+          verdict: 'BLOCKED',
+          exitCode: 2,
+          code: 'E10_GIT_UNAVAILABLE',
+          error: `E10_GIT_UNAVAILABLE: git diff failed because git executable is unavailable on PATH (${detail})`,
+        };
+      }
       return {
         ok: false,
         verdict: 'BLOCKED',
