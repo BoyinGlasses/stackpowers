@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { createCachedRepoFactory } from './_helpers.mjs';
 import {
   buildContractFixture,
   gitHeadSha,
@@ -70,8 +71,7 @@ function commitAll(dir, message) {
   return git(dir, ['rev-parse', 'HEAD']);
 }
 
-function makeRepo(t) {
-  const dir = makeTempDir(t);
+const cloneAfRepo = createCachedRepoFactory('sp-v0312-af-', (dir) => {
   git(dir, ['init', '-q', '-b', 'main']);
   git(dir, ['config', 'user.email', 'v0312@stackpowers.local']);
   git(dir, ['config', 'user.name', 'v0312 Tester']);
@@ -81,6 +81,11 @@ function makeRepo(t) {
   write(dir, 'docs/guide.md', '# Guide\n');
   write(dir, 'tests/app.test.mjs', "import assert from 'node:assert/strict';\nimport { v } from '../src/app.mjs';\nassert.equal(typeof v, 'number');\n");
   const base = commitAll(dir, 'chore: baseline');
+  return { base };
+});
+
+function makeRepo(t) {
+  const { repoDir: dir, base } = cloneAfRepo(t);
   return { dir, base };
 }
 
