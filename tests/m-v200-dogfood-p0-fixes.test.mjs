@@ -442,6 +442,17 @@ test('P0-4: starter & scaffolded npm drivers emit zero Node DEP0190 warnings and
   assert.doesNotMatch(starterProc.stderr, /DEP0190|DeprecationWarning/i);
   assert.equal(JSON.parse(starterProc.stdout.trim()).verdict, 'PASS');
 
+  const cliScaffold = scaffoldVerifier({
+    repoDir: repo,
+    surface: 'cli',
+    id: 'smoke-cli',
+  });
+  assert.equal(cliScaffold.ok, true, JSON.stringify(cliScaffold));
+  const cliProc = spawnSync(process.execPath, [cliScaffold.driver_abs_path], { cwd: repo, encoding: 'utf8' });
+  assert.equal(cliProc.status, 0, cliProc.stdout + cliProc.stderr);
+  assert.doesNotMatch(cliProc.stderr, /DEP0190|DeprecationWarning/i);
+  assert.equal(JSON.parse(cliProc.stdout.trim()).verdict, 'PASS');
+
   const uiScaffold = scaffoldVerifier({
     repoDir: repo,
     surface: 'ui',
@@ -453,7 +464,9 @@ test('P0-4: starter & scaffolded npm drivers emit zero Node DEP0190 warnings and
   assert.ok(fm.features[0].watched_paths.includes('index.html'), JSON.stringify(fm.features[0].watched_paths));
 
   const scaffoldProc = spawnSync(process.execPath, [uiScaffold.driver_abs_path], { cwd: repo, encoding: 'utf8' });
-  assert.equal(scaffoldProc.status, 0, scaffoldProc.stdout + scaffoldProc.stderr);
+  assert.equal(scaffoldProc.status, 2, scaffoldProc.stdout + scaffoldProc.stderr);
   assert.doesNotMatch(scaffoldProc.stderr, /DEP0190|DeprecationWarning/i);
-  assert.equal(JSON.parse(scaffoldProc.stdout.trim()).verdict, 'PASS');
+  const uiOut = JSON.parse(scaffoldProc.stdout.trim());
+  assert.equal(uiOut.verdict, 'BLOCKED');
+  assert.equal(uiOut.code, 'E10_UI_RUNNER_UNAVAILABLE');
 });
