@@ -165,8 +165,10 @@ function summarizeUsage(events) {
     if (!ev.usage || typeof ev.usage !== 'object') continue;
     for (const [k, v] of Object.entries(ev.usage)) {
       if (typeof v === 'number' && Number.isFinite(v)) {
-        totals[k] = (totals[k] || 0) + v;
+        totals[k] = (typeof totals[k] === 'number' ? totals[k] : 0) + v;
         found = true;
+      } else if (v === null && !(k in totals)) {
+        totals[k] = null;
       }
     }
   }
