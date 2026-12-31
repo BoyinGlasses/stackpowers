@@ -45,6 +45,6 @@ For caller-assigned `--id`, keep both `id` and `intent_digest` and pass `--contr
 ## References
 - Assumption & pre-mortem depth: [socratic-premortem.md](references/socratic-premortem.md)
 - [using-stackpowers](../using-stackpowers/SKILL.md), [policies.md](../../principles/policies.md),
-  [contract.yaml](../../templates/contract.yaml), [deferred-work.md](../../templates/deferred-work.md),
+  [deferred-work.md](../../templates/deferred-work.md),
   [scope-integrity.md](../../lenses/scope-integrity.md), [laziness-protocol.md](../../principles/laziness-protocol.md),
   [route-feature.md](../../playbooks/route-feature.md), [route-bug-fix.md](../../playbooks/route-bug-fix.md)
