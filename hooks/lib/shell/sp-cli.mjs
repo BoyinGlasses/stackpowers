@@ -1,7 +1,69 @@
 import path from 'node:path';
-import { normalizeFlagToken, unescapePosixToken } from '../shell-tokens.mjs';
+import {
+  normalizeFlagToken,
+  resolveCommandName,
+  splitShellSegments,
+  tokenizeShellWords,
+  unescapePosixToken,
+} from '../shell-tokens.mjs';
 
 export const SELF_APPROVER_RE = /^(?:self|agent|assistant|bot|ai|auto|llm|claude|codex|agy|gemini|model)$/i;
+export const RAW_SHELL_INTERPRETERS = new Set([
+  'sh', 'bash', 'zsh', 'dash', 'ash', 'ksh', 'csh', 'tcsh', 'fish',
+  'cmd', 'powershell', 'pwsh', 'wsl', 'busybox',
+]);
+const INLINE_EVAL_RUNTIMES = new Set(['node', 'nodejs', 'deno', 'bun', 'python', 'python3', 'py', 'perl', 'ruby', 'php']);
+const DRIVER_WRAPPER_EXES = new Set(['env', 'command', 'exec', 'nohup', 'timeout', 'sudo']);
+
+export function isForbiddenVerifyDriver(driverRaw) {
+  const raw = String(driverRaw || '').trim();
+  if (!raw) return false;
+  if (/\$\(|`/.test(raw)) return true;
+  const segments = splitShellSegments(raw);
+  if (segments.length > 1) return true;
+  const tokens = tokenizeShellWords(segments[0] || raw);
+  if (tokens.length === 0) return false;
+
+  let cmdIdx = 0;
+  while (cmdIdx < tokens.length) {
+    const tok = tokens[cmdIdx];
+    const exe = resolveCommandName(tok);
+    if (RAW_SHELL_INTERPRETERS.has(exe)) return true;
+    if (DRIVER_WRAPPER_EXES.has(exe)) {
+      cmdIdx++;
+      while (cmdIdx < tokens.length) {
+        const next = tokens[cmdIdx];
+        if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(next) || next.startsWith('-')) {
+          cmdIdx++;
+          continue;
+        }
+        break;
+      }
+      continue;
+    }
+    break;
+  }
+
+  const cmdExe = cmdIdx < tokens.length ? resolveCommandName(tokens[cmdIdx]) : '';
+  if (RAW_SHELL_INTERPRETERS.has(cmdExe)) return true;
+
+  for (let i = cmdIdx; i < tokens.length; i++) {
+    const rawTok = tokens[i];
+    const norm = normalizeFlagToken(rawTok).toLowerCase();
+    if (NODE_INLINE_EVAL_FLAGS.has(norm) || /^--(?:eval|print)(?:=|$)/i.test(norm)) return true;
+    if (norm === '--command' || norm.startsWith('--command=') || norm === '-encodedcommand' || norm === '-enc' || norm === '-ec') {
+      return true;
+    }
+    if (INLINE_EVAL_RUNTIMES.has(cmdExe)) {
+      if (i > cmdIdx && /^-[a-z]*[ep][a-z]*$/i.test(norm)) return true;
+      if (cmdExe === 'deno' && i === cmdIdx + 1 && unescapePosixToken(rawTok).toLowerCase() === 'eval') return true;
+      if ((cmdExe === 'python' || cmdExe === 'python3' || cmdExe === 'py' || cmdExe === 'php') && (norm === '-c' || norm === '-r')) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 export const NODE_RUNTIME_VALUE_FLAGS = new Set([
   '-r', '--require', '--import', '--loader', '--experimental-loader', '--conditions', '-C',
@@ -167,10 +229,35 @@ export function inspectSpCliCommand(exe, rest) {
     return { kind: 'contract-init', outPaths: paths, mutates: !dryRun || paths.length > 0, contract, repo };
   }
   if (hasSingle('init')) {
-    const paths = !dryRun ? [...outPaths, joinDefault('.gitignore')] : outPaths;
+    const paths = !dryRun ? [...outPaths, joinDefault('.git', 'info', 'exclude')] : outPaths;
     return { kind: 'init', outPaths: paths, mutates: !dryRun || paths.length > 0, spAuthorized: true, contract, repo };
   }
   if (hasPair('verify', 'run')) {
+    const drivers = [];
+    for (let i = 0; i < args.length; i++) {
+      const m = /^--driver(?:=(.*))?$/i.exec(normalizeFlagToken(args[i]));
+      if (!m) continue;
+      const val = m[1] !== undefined ? m[1] : args[i + 1];
+      if (typeof val === 'string' && val.trim()) {
+        if (m[1] !== undefined || !SP_VALUE_FLAGS.has(val.trim().toLowerCase())) {
+          drivers.push(val.trim());
+        }
+      }
+    }
+    const forbiddenDriver = drivers.find((d) => isForbiddenVerifyDriver(d)) || null;
+    if (forbiddenDriver) {
+      return {
+        kind: 'verify-run',
+        outPaths,
+        mutates: true,
+        spAuthorized: false,
+        blocked: true,
+        spBlockedKind: 'verify-driver-forbidden',
+        driver: forbiddenDriver,
+        contract,
+        repo,
+      };
+    }
     return { kind: 'verify-run', outPaths, mutates: !dryRun || outPaths.length > 0, spAuthorized: true, contract, repo };
   }
   if (hasPair('verify', 'scaffold')) {
@@ -285,6 +372,11 @@ export function collectSpCliFileRefs(exe, rest, push) {
       ? (spCmd.repo && !path.isAbsolute(spCmd.out) ? path.join(spCmd.repo, spCmd.out) : spCmd.out)
       : path.join(spCmd.repo || '.', '.stackpowers', 'receipt.json');
     push(target, true, false, { spBlockedKind: 'evidence-create' });
+    return true;
+  }
+  if (spCmd.spBlockedKind === 'verify-driver-forbidden') {
+    const target = spCmd.outPaths?.[0] || path.join(spCmd.repo || '.', '.stackpowers', 'receipt.json');
+    push(target, true, false, { spBlockedKind: 'verify-driver-forbidden', spDriver: spCmd.driver || '' });
     return true;
   }
   const extra = spCmd.spAuthorized ? { spAuthorized: true } : null;

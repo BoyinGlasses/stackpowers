@@ -497,7 +497,7 @@ test('RT3-CLOBBER-1: sp CLI writing subcommands are blocked by BOTH PreToolUse a
   assert.match(`${clobberRes.stdout}\n${clobberRes.stderr}`, /E33/);
 });
 
-test('RT3-CLOBBER-1: MCP sp_init is denied under RO and scope-checked (.gitignore) under scoped writable contract', async (t) => {
+test('RT3-CLOBBER-1: MCP sp_init is denied under RO and scope-checked (.git/info/exclude) under scoped writable contract', async (t) => {
   const roRepo = makeRepo(t, readOnlyContract({ id: 'mcp-ro' }));
   const mcpRo = await callMcp('sp_init', { repo_dir: roRepo });
   assert.equal(mcpRo.isError, true);
@@ -506,18 +506,18 @@ test('RT3-CLOBBER-1: MCP sp_init is denied under RO and scope-checked (.gitignor
   const hookRo = await callTool(roRepo, 'mcp__stackpowers__sp_init', { repo_dir: roRepo });
   assert.ok(isDenied(hookRo, /E15/), `PreToolUse must deny MCP sp_init under RO: ${JSON.stringify(hookRo)}`);
 
-  // Scoped writable contract allowing only src/** denies sp_init because it writes .gitignore
+  // Scoped writable contract allowing only src/** denies sp_init because it writes .git/info/exclude
   const scopedRepo = makeRepo(t, makeContract({ id: 'mcp-scoped', scope: { allowed_paths: ['src/**'] } }));
   const hookScoped = await callTool(scopedRepo, 'mcp__stackpowers__sp_init', { repo_dir: scopedRepo });
-  assert.ok(isDenied(hookScoped, /E09/), `PreToolUse must E09-block MCP sp_init (.gitignore) outside src/**: ${JSON.stringify(hookScoped)}`);
+  assert.ok(isDenied(hookScoped, /E09/), `PreToolUse must E09-block MCP sp_init (.git/info/exclude) outside src/**: ${JSON.stringify(hookScoped)}`);
 
-  // Positive controls: dry_run: true or .gitignore in allowed_paths is permitted
+  // Positive controls: dry_run: true or .git/info/exclude in allowed_paths is permitted
   const hookDry = await callTool(scopedRepo, 'mcp__stackpowers__sp_init', { repo_dir: scopedRepo, dry_run: true });
   assert.ok(isAllowed(hookDry), `Expected dry_run sp_init allow: ${JSON.stringify(hookDry)}`);
 
-  const allowGiRepo = makeRepo(t, makeContract({ id: 'mcp-gi', scope: { allowed_paths: ['src/**', '.gitignore'] } }));
+  const allowGiRepo = makeRepo(t, makeContract({ id: 'mcp-gi', scope: { allowed_paths: ['src/**', '.git/info/exclude'] } }));
   const hookGi = await callTool(allowGiRepo, 'mcp__stackpowers__sp_init', { repo_dir: allowGiRepo });
-  assert.ok(isAllowed(hookGi), `Expected sp_init allow when .gitignore is in allowed_paths: ${JSON.stringify(hookGi)}`);
+  assert.ok(isAllowed(hookGi), `Expected sp_init allow when .git/info/exclude is in allowed_paths: ${JSON.stringify(hookGi)}`);
 });
 
 test('RT3-CLOBBER-1: guardCliWritePath blocks !-prefixed scope.denied_paths even when allowed_paths is omitted', (t) => {

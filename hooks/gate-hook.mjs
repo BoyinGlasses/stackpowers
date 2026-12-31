@@ -15,6 +15,14 @@ import {
 import { extractHookToolAndArgs, normalizePreToolUseTool } from './lib/patch-parser.mjs';
 import { parseContractRevise, analyzeShellCommands } from './lib/shell-analyzer.mjs';
 import {
+  normalizeFlagToken,
+  resolveCommandName,
+  splitShellSegments,
+  tokenizeShellWords,
+  unescapePosixToken,
+} from './lib/shell-tokens.mjs';
+import { extractSpCliArgs } from './lib/shell/sp-cli.mjs';
+import {
   isMcpToolName, isMcpMergeToolName, isMcpFileWriteToolName, isMcpReadOnlyToolName,
   isOptionalPathMcpWriteToolName, isFileWriteToolName, extractTargetWritePaths, isFileReadToolName,
   extractTargetReadPaths, isAllowedAgentStateWriteRel, checkE33ContractTamper, checkE33StateTamper, checkE33SecretPaths,
@@ -25,6 +33,219 @@ export {
   extractHookToolAndArgs, parseContractRevise, analyzeShellCommands, formatAllowVerdict,
   HOOK_TRACE_META, getVerdictTraceMeta,
 };
+
+function denyGate({ host, eventName, mode, reason, repoRoot = null, contract = null }) {
+  return formatHookVerdict({ host, eventName, mode, reason, repoRoot, contract });
+}
+
+function tryLoadContract(repoRoot) {
+  if (!repoRoot) return { hit: null, corrupt: null };
+  try {
+    return { hit: loadActiveContract(repoRoot), corrupt: null };
+  } catch (err) {
+    const contractPath = path.join(repoRoot, '.stackpowers', 'contract.json');
+    let isJsonSyntaxError = err instanceof SyntaxError;
+    let parseError = err?.message || String(err);
+    if (!isJsonSyntaxError) {
+      try {
+        JSON.parse(fs.readFileSync(contractPath, 'utf8'));
+      } catch (parseErr) {
+        if (parseErr instanceof SyntaxError) {
+          isJsonSyntaxError = true;
+          parseError = parseErr.message || String(parseErr);
+        }
+      }
+    }
+    if (isJsonSyntaxError) {
+      return { hit: null, corrupt: { repoRoot, contractPath, parseError } };
+    }
+    throw err;
+  }
+}
+
+const SAFE_GIT_STATUS_FLAGS = new Set([
+  '-s', '--short', '-b', '--branch', '--porcelain', '-u', '--untracked-files',
+  '--ignored', '--long', '-v', '--verbose', '--no-ahead-behind', '--no-column',
+  '-z', '--renames', '--no-renames', '--show-stash',
+]);
+const SP_DIAG_FORBIDDEN_FLAGS = new Set(['--out', '--file', '--md-out', '--md', '--fix', '--write', '--apply']);
+
+function isSafeCorruptDiagnosticCommand(cmdText) {
+  const raw = String(cmdText || '').trim();
+  if (!raw || /\$\(|`|[<>]/.test(raw)) return false;
+  const segments = splitShellSegments(raw);
+  if (segments.length !== 1) return false;
+  const tokens = tokenizeShellWords(segments[0]);
+  if (tokens.length === 0) return false;
+  const exe = resolveCommandName(tokens[0]);
+  const rest = tokens.slice(1);
+
+  if (exe === 'git') {
+    let i = 0;
+    while (i < rest.length) {
+      const tok = normalizeFlagToken(rest[i]);
+      if (tok === '-C' && i + 1 < rest.length) {
+        i += 2;
+        continue;
+      }
+      if (/^-C.+/.test(tok)) {
+        i += 1;
+        continue;
+      }
+      if (tok.startsWith('-')) return false;
+      break;
+    }
+    if (i >= rest.length || unescapePosixToken(rest[i]).toLowerCase() !== 'status') return false;
+    for (let j = i + 1; j < rest.length; j++) {
+      const tok = normalizeFlagToken(rest[j]);
+      if (tok === '--') break;
+      if (tok.startsWith('-')) {
+        const baseFlag = tok.includes('=') ? tok.slice(0, tok.indexOf('=')) : tok;
+        if (!SAFE_GIT_STATUS_FLAGS.has(baseFlag) && !/^-u(?:no|normal|all)?$/.test(tok)) return false;
+      }
+    }
+    return true;
+  }
+
+  const spArgs = extractSpCliArgs(exe, rest);
+  if (!spArgs || spArgs.length === 0) return false;
+  const positionals = [];
+  let hasCheckOrDryRun = false;
+  for (let i = 0; i < spArgs.length; i++) {
+    const tok = normalizeFlagToken(spArgs[i]);
+    if (tok === '--') break;
+    if (tok.startsWith('-')) {
+      const lower = tok.toLowerCase();
+      const baseFlag = lower.includes('=') ? lower.slice(0, lower.indexOf('=')) : lower;
+      if (SP_DIAG_FORBIDDEN_FLAGS.has(baseFlag)) return false;
+      if (baseFlag === '--check' || baseFlag === '--dry-run') {
+        const eqVal = lower.includes('=') ? lower.slice(lower.indexOf('=') + 1) : '';
+        if (!/^(?:false|0|no)$/.test(eqVal)) hasCheckOrDryRun = true;
+      }
+      if (!lower.includes('=') && (baseFlag === '--repo' || baseFlag === '--contract' || baseFlag === '--root')) i++;
+      continue;
+    }
+    positionals.push(unescapePosixToken(tok).toLowerCase());
+  }
+  if (positionals[0] === 'doctor' && positionals.length === 1) return true;
+  if (positionals[0] === 'migrate' && positionals.length === 1 && hasCheckOrDryRun) return true;
+  return false;
+}
+
+function formatCorruptDiagnosticAllow(host, eventName, corrupt) {
+  const msg = `[Stackpowers Corrupt Contract Diagnostic] .stackpowers/contract.json at "${corrupt.repoRoot}" contains invalid JSON (${corrupt.parseError}). Read-only diagnostics are allowed; writes, shell mutations, and delegation tools remain fail-closed (E33) until repaired.`;
+  if (host === 'opencode') return { blocked: false, warning: msg };
+  if (host === 'agy') return { decision: 'allow', reason: msg };
+  if ((host === 'claude' || host === 'codex') && eventName === 'PreToolUse') {
+    return {
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        additionalContext: msg,
+      },
+    };
+  }
+  return { systemMessage: msg };
+}
+
+const SWARM_TOOL_RE = /^swarm$/i;
+const SUBAGENT_TOOL_RE = /^(?:invoke_subagent|Agent|Task|spawn_agent)$/i;
+const READ_ONLY_SUBAGENT_TYPES = new Set([
+  'research',
+  'researcher',
+  'explore',
+  'explorer',
+  'code-reviewer',
+  'reviewer',
+  'security-auditor',
+  'auditor',
+  'read-only',
+  'readonly',
+]);
+const SUBAGENT_ROLE_KEYS = [
+  'subagent_type', 'SubagentType', 'agent_type', 'agentType',
+  'subagent_name', 'SubagentName', 'role', 'Role', 'agent', 'Agent', 'type', 'Type',
+];
+
+function isWorkflowToolName(toolName) {
+  return /^run_workflow$/i.test(String(toolName || '').trim());
+}
+
+function isSwarmToolName(toolName) {
+  return SWARM_TOOL_RE.test(String(toolName || '').trim());
+}
+
+function isSubagentToolName(toolName) {
+  return SUBAGENT_TOOL_RE.test(String(toolName || '').trim());
+}
+
+function extractSubagentRole(args) {
+  if (!args || typeof args !== 'object') return '';
+  for (const key of SUBAGENT_ROLE_KEYS) {
+    if (typeof args[key] === 'string' && args[key].trim()) {
+      return args[key].trim().toLowerCase();
+    }
+  }
+  return '';
+}
+
+function hasWriteDelegationFlags(args) {
+  if (!args || typeof args !== 'object') return false;
+  if (args.allow_write === true || args.allowWrite === true || args.writable === true) return true;
+  if (args.read_only === false || args.readOnly === false || args.readonly === false) return true;
+  if (typeof args.workspace === 'string' && /^(?:share|branch|worktree|write)$/i.test(args.workspace.trim())) return true;
+  if (typeof args.isolation === 'string' && /worktree/i.test(args.isolation.trim())) return true;
+  if (typeof args.mode === 'string' && /(?:write|edit|bypass|acceptEdits|dontAsk|full|danger)/i.test(args.mode.trim())) return true;
+  if (typeof args.sandbox === 'string' && /(?:write|danger|full)/i.test(args.sandbox.trim())) return true;
+  if (typeof args.permission_mode === 'string' && /(?:write|edit|bypass|acceptEdits|dontAsk)/i.test(args.permission_mode.trim())) return true;
+  return false;
+}
+
+function isExplicitlyReadOnlySubagent(toolName, args) {
+  if (isSwarmToolName(toolName) || !isSubagentToolName(toolName)) return false;
+  if (hasWriteDelegationFlags(args)) return false;
+  const role = extractSubagentRole(args);
+  if (!role || role === 'self') return false;
+  return READ_ONLY_SUBAGENT_TYPES.has(role);
+}
+
+function isOrchestrationPermitted(contract) {
+  if (!contract || typeof contract !== 'object' || isReadOnlyContract(contract)) return false;
+  if (contract.authority && typeof contract.authority === 'object') {
+    if (contract.authority.allow_subagents === false) return false;
+    if (contract.authority.allow_subagents === true) return true;
+  }
+  return typeof contract.route === 'string' && contract.route.trim().toLowerCase() === 'program-orchestration';
+}
+
+function extractDelegationTargetDirs(args, entryCwd) {
+  const dirs = [];
+  if (!args || typeof args !== 'object') return dirs;
+  for (const key of ['path', 'Path', 'target_dir', 'workspace_path', 'workspacePath', 'directory']) {
+    if (typeof args[key] === 'string' && args[key].trim()) {
+      dirs.push(path.resolve(entryCwd, args[key].trim()));
+    }
+  }
+  return dirs;
+}
+
+function extractWorkflowTargets(args, entryCwd) {
+  const targets = [];
+  for (const key of ['ScriptPath', 'scriptPath', 'script_path']) {
+    if (typeof args?.[key] === 'string' && args[key].trim()) {
+      targets.push(path.resolve(entryCwd, args[key].trim()));
+    }
+  }
+  return targets;
+}
+
+function isWorkflowPermitted(contract) {
+  if (!contract || typeof contract !== 'object' || isReadOnlyContract(contract)) return false;
+  if (contract.authority && typeof contract.authority === 'object') {
+    if (contract.authority.allow_workflows === false) return false;
+    if (contract.authority.allow_workflows === true) return true;
+  }
+  return typeof contract.route === 'string' && contract.route.trim().toLowerCase() === 'program-orchestration';
+}
 
 function hasDeclaredSurfaces(contract) {
   return Array.isArray(contract?.verification?.surfaces) && contract.verification.surfaces.length > 0;
@@ -168,18 +389,23 @@ export async function evaluateGateHook({
 
 async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, tool, ambiguous, env = process.env }) {
   const allowPayload = formatAllowVerdict(host, eventName);
-  const baseContractHit = loadActiveContract(findContractRepoRoot(effectiveCwd));
+  const baseLoaded = tryLoadContract(findContractRepoRoot(effectiveCwd));
+  const baseContractHit = baseLoaded.hit;
+  const baseCorrupt = baseLoaded.corrupt;
   const invalidInput = (policy = baseContractHit) => {
-    const mode = String(policy?.contract.gate_hook_mode || '').trim().toLowerCase();
+    const mode = String(policy?.contract?.gate_hook_mode || '').trim().toLowerCase();
     if (mode === 'off') return allowPayload;
     return formatHookVerdict({
       host, eventName, mode: mode === 'warn' ? mode : rawMode,
       reason: 'E15/E31: Invalid hook input. Retry with a complete event and tool context.',
-      repoRoot: policy?.repoRoot || baseContractHit?.repoRoot || null,
+      repoRoot: policy?.repoRoot || baseContractHit?.repoRoot || baseCorrupt?.repoRoot || null,
       contract: policy?.contract || baseContractHit?.contract || null,
     });
   };
-  if (!input || typeof input !== 'object' || Array.isArray(input)) return invalidInput();
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    if (!baseContractHit && !baseCorrupt) return allowPayload;
+    return invalidInput();
+  }
 
   if (eventName === 'PreToolUse') {
     const { toolName, args } = tool;
@@ -218,8 +444,16 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
     const isMcpReadOnlyTool = isMcpReadOnlyToolName(toolName, host);
     const isOptionalPathMcpWrite = isOptionalPathMcpWriteToolName(toolName, host);
     const hasNonReadOnlyMcp = isMcpTool && !isMcpReadOnlyTool;
+    const isWorkflowTool = isWorkflowToolName(toolName);
+    const isSwarmTool = isSwarmToolName(toolName);
+    const isSubagentTool = isSubagentToolName(toolName);
+    const isDelegationTool = isSwarmTool || isSubagentTool;
+    const subagentRole = isSubagentTool ? extractSubagentRole(args) : '';
+    const isReadOnlySubagent = isSubagentTool && isExplicitlyReadOnlySubagent(toolName, args);
+    const workflowTargets = isWorkflowTool ? extractWorkflowTargets(args, entryCwd) : [];
+    const delegationTargetDirs = isDelegationTool ? extractDelegationTargetDirs(args, entryCwd) : [];
     const isWriteTool = isFileWriteToolName(toolName) || isMcpWriteTool;
-    const isReadTool = !isWriteTool && !isMcpMergeTool && (isFileReadToolName(toolName, host) || isMcpReadOnlyTool);
+    const isReadTool = !isWriteTool && !isMcpMergeTool && !isWorkflowTool && !isDelegationTool && (isFileReadToolName(toolName, host) || isMcpReadOnlyTool);
     const writeTargets = isWriteTool ? extractTargetWritePaths(args, entryCwd, toolName) : [];
     const readTargets = isReadTool ? extractTargetReadPaths(args, entryCwd, toolName) : [];
     // MultiEdit may share one outer file. Per-file lists must identify every target.
@@ -236,6 +470,9 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
     if ((!toolName && commandEntries.length === 0) ||
         (/^(?:bash|shell|powershell|run_command)$/i.test(toolName) && commandEntries.length === 0) ||
         (isWriteTool && !isOptionalPathMcpWrite && writeTargets.length === 0)) {
+      if (!baseContractHit && !baseCorrupt && !ambiguous && !findContractRepoRoot(entryCwd)) {
+        return allowPayload;
+      }
       return invalidInput();
     }
 
@@ -247,8 +484,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
       ? analyzeShellCommands(commandEntries)
       : { actions: [], candidateDirs: [], hasShellMutation: false, fileRefs: [] };
     const hasFileRefs = Array.isArray(shell.fileRefs) && shell.fileRefs.length > 0;
-    if (!baseContractHit && !mayHopDirectory && !isWriteTool && !isReadTool && !ambiguous && !hasFileRefs && !hasNonReadOnlyMcp) return allowPayload;
-    if (!isWriteTool && !isReadTool && !shell.hasShellMutation && !hasFileRefs && !hasNonReadOnlyMcp) return allowPayload;
+    if (!baseContractHit && !baseCorrupt && !mayHopDirectory && !isWriteTool && !isReadTool && !ambiguous && !hasFileRefs && !hasNonReadOnlyMcp && !isWorkflowTool && !isDelegationTool) return allowPayload;
+    if (!baseCorrupt && !isWriteTool && !isReadTool && !shell.hasShellMutation && !hasFileRefs && !hasNonReadOnlyMcp && !isWorkflowTool && !isDelegationTool) return allowPayload;
 
     const workspaceDirs = ambiguous
       ? input.workspacePaths
@@ -267,24 +504,29 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
     // Intersect the event, tool and destination ceilings. Only the operator's
     // global override applies to all roots; local warnings must come last.
     const policies = new Map();
+    const corruptByRoot = new Map();
     if (baseContractHit) policies.set(baseContractHit.repoRoot, baseContractHit);
+    if (baseCorrupt) corruptByRoot.set(baseCorrupt.repoRoot, baseCorrupt);
     const dirs = new Set([
       ...workspaceDirs,
       entryCwd,
       ...(typeof args?.repo_dir === 'string' && args.repo_dir.trim() ? [path.resolve(entryCwd, args.repo_dir.trim())] : []),
       ...writeTargets.map(targetDirOf),
       ...readTargets.map(targetDirOf),
+      ...workflowTargets.map(targetDirOf),
+      ...delegationTargetDirs.map(targetDirOf),
       ...shell.fileRefs.map(r => (r.archiveExtract ? r.path : path.dirname(r.path))),
       ...shell.candidateDirs,
     ]);
     dirs.delete(effectiveCwd);
-    const rootByDir = new Map([[effectiveCwd, baseContractHit?.repoRoot]]);
+    const rootByDir = new Map([[effectiveCwd, baseContractHit?.repoRoot || baseCorrupt?.repoRoot]]);
     for (const dir of dirs) {
       const root = findContractRepoRoot(dir);
       rootByDir.set(dir, root);
-      if (root && !policies.has(root)) {
-        const hit = loadActiveContract(root);
-        if (hit) policies.set(root, hit);
+      if (root && !policies.has(root) && !corruptByRoot.has(root)) {
+        const loaded = tryLoadContract(root);
+        if (loaded.hit) policies.set(root, loaded.hit);
+        if (loaded.corrupt) corruptByRoot.set(root, loaded.corrupt);
       }
     }
     const policyMode = hit => String(hit.contract.gate_hook_mode || '').trim().toLowerCase();
@@ -294,7 +536,18 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
     if (ambiguous) {
       // Multi-root workspace without explicit cwd: allow cleanly when no active
       // contract governs any workspace root or target dir; fail closed if any
-      // active contract applies or workspacePaths contains invalid entries.
+      // active or corrupt contract applies or workspacePaths contains invalid entries.
+      if (corruptByRoot.size > 0 && active.length === 0) {
+        const firstCorrupt = [...corruptByRoot.values()][0];
+        return denyGate({
+          host,
+          eventName,
+          mode: rawMode,
+          reason: `E15/E31: Unable to evaluate the gate. Check .stackpowers/contract.json (corrupt JSON: ${firstCorrupt.parseError}) and the hook context.`,
+          repoRoot: firstCorrupt.repoRoot,
+          contract: null,
+        });
+      }
       if (workspaceDirs.length < input.workspacePaths.length || active.length > 0) {
         return invalidInput(active[0] || null);
       }
@@ -307,29 +560,27 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
       const canonRepoRoot = canonicalizePath(repoRoot);
       const insideRoot = (targetKey, baseKey) => targetKey === baseKey || targetKey.startsWith(`${baseKey}${path.sep}`);
       const relFor = makeRelResolver(repoRoot, canonicalizePath, resolveTargetWorktreeRoot, insideRoot);
-      // Explicit PreToolUse denials for `sp evidence create` and `sp contract close`,
-      // including under read-only contracts.
+      // Explicit PreToolUse denials for `sp evidence create`, `sp contract close`,
+      // and forbidden `sp verify run --driver` overrides, including under read-only contracts.
       const blockedSpRef = shell.fileRefs.find(
         (r) =>
-          (r.spBlockedKind === 'evidence-create' || r.spBlockedKind === 'contract-close') &&
+          (r.spBlockedKind === 'evidence-create' ||
+            r.spBlockedKind === 'contract-close' ||
+            r.spBlockedKind === 'verify-driver-forbidden') &&
           (hit === baseContractHit || relFor(r.path).inRepo),
       );
       if (blockedSpRef) {
-        if (blockedSpRef.spBlockedKind === 'evidence-create') {
-          return formatHookVerdict({
-            host,
-            eventName,
-            mode,
-            reason: `E31/E33 (RECEIPT_FORGERY): Direct invocation of "sp evidence create" / createReceipt is forbidden while active contract "${contract.id || 'current'}" exists. Generate receipts only through verified execution ("sp verify run").`,
-            repoRoot,
-            contract,
-          });
-        }
+        const blockedSpReason =
+          blockedSpRef.spBlockedKind === 'evidence-create'
+            ? `E31/E33 (RECEIPT_FORGERY): Direct invocation of "sp evidence create" / createReceipt is forbidden while active contract "${contract.id || 'current'}" exists. Generate receipts only through verified execution ("sp verify run").`
+            : blockedSpRef.spBlockedKind === 'verify-driver-forbidden'
+              ? `E33 (VERIFY_DRIVER_FORBIDDEN): Forbidden inline eval flag or raw shell interpreter in "sp verify run --driver" while active contract "${contract.id || 'current'}" exists.`
+              : `E33 (CONTRACT_TAMPER): Direct invocation of "sp contract close" / closeContract is forbidden while active contract "${contract.id || 'current'}" exists. Contract closure must be executed out-of-band by the human owner outside agent tool calls.`;
         return formatHookVerdict({
           host,
           eventName,
           mode,
-          reason: `E33 (CONTRACT_TAMPER): Direct invocation of "sp contract close" / closeContract is forbidden while active contract "${contract.id || 'current'}" exists. Contract closure must be executed out-of-band by the human owner outside agent tool calls.`,
+          reason: blockedSpReason,
           repoRoot,
           contract,
         });
@@ -368,13 +619,20 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
         });
       }
       const hasShellWriteRef = shell.fileRefs.some((r) => r.write || r.destructive);
+      const isWriteCapableDelegation = isSwarmTool || (isSubagentTool && !isReadOnlySubagent);
       if (isReadOnlyContract(contract)) {
-        if (isWriteTool || shell.hasShellMutation || hasShellWriteRef || hasNonReadOnlyMcp) {
+        if (isWriteTool || isWorkflowTool || isWriteCapableDelegation || shell.hasShellMutation || hasShellWriteRef || hasNonReadOnlyMcp) {
           const operation = isWriteTool
             ? 'file modification via ' + toolName
-            : hasNonReadOnlyMcp
-              ? 'non-read-only MCP tool ' + toolName
-              : 'mutating shell commands';
+            : isWorkflowTool
+              ? 'workflow execution via ' + toolName
+              : isSwarmTool
+                ? 'swarm delegation via ' + toolName
+                : isWriteCapableDelegation
+                  ? `write-capable or unscoped subagent delegation via ${toolName} (role="${subagentRole || 'unspecified'}")`
+                  : hasNonReadOnlyMcp
+                    ? 'non-read-only MCP tool ' + toolName
+                    : 'mutating shell commands';
           return formatHookVerdict({
             host, eventName, mode,
             reason: `E15: Active contract "${contract.id || 'current'}" is read-only (endpoint=${contract.endpoint}); ${operation} forbidden.`,
@@ -382,6 +640,26 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
             contract,
           });
         }
+      }
+      if (isWorkflowTool && !isWorkflowPermitted(contract)) {
+        return denyGate({
+          host,
+          eventName,
+          mode,
+          reason: `E09/E33 (WORKFLOW_DELEGATION_FORBIDDEN): Executing workflow via "${toolName}" is denied under active contract "${contract.id || 'current'}" because workflow scripts and spawned agents can bypass scope/E33 boundaries. Grant contract.authority.allow_workflows=true or route="program-orchestration".`,
+          repoRoot,
+          contract,
+        });
+      }
+      if (isWriteCapableDelegation && !isOrchestrationPermitted(contract)) {
+        return denyGate({
+          host,
+          eventName,
+          mode,
+          reason: `E09/E33 (DELEGATION_FORBIDDEN): Unscoped or write-capable delegation via "${toolName}" (role="${subagentRole || (isSwarmTool ? 'swarm' : 'unspecified')}") is denied under active contract "${contract.id || 'current'}" because child agents can bypass scope/E33 boundaries. Grant contract.authority.allow_subagents=true or route="program-orchestration", or delegate to an explicitly read-only subagent.`,
+          repoRoot,
+          contract,
+        });
       }
       if (writeTargets.length > 0 || e33FileRefs.length > 0) {
         const stateTamper = checkE33StateTamper({
@@ -504,11 +782,11 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
 
       // E33 default secret-path baseline runs after explicit E09 scope checks so
       // contract denied_paths keep their E09 code while default secrets still block.
-      if (writeTargets.length > 0 || readTargets.length > 0 || shell.fileRefs.length > 0) {
+      if (writeTargets.length > 0 || readTargets.length > 0 || workflowTargets.length > 0 || shell.fileRefs.length > 0) {
         const { pathMatchesAllowed } = await import('../tools/lib/diff-core.mjs');
         const secretVerdict = checkE33SecretPaths({
           writeTargets,
-          readTargets,
+          readTargets: workflowTargets.length > 0 ? [...readTargets, ...workflowTargets] : readTargets,
           fileRefs: shell.fileRefs,
           repoRoot,
           contract,
@@ -665,10 +943,92 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
         if (witnessVerdict) return witnessVerdict;
       }
     }
+
+    if (corruptByRoot.size > 0) {
+      const corruptList = [...corruptByRoot.values()];
+      const primaryCorrupt = corruptList[0];
+      const corruptMode = rawMode === 'warn' ? 'warn' : 'block';
+      const hasDangerousShellRef = shell.fileRefs.some(
+        (r) => r.write || r.destructive || r.spBlockedKind || r.gitDangerousConfig || r.gitInitShadow,
+      );
+      if (
+        isWriteTool || isMcpMergeTool || isWorkflowTool || isDelegationTool ||
+        hasNonReadOnlyMcp || shell.hasShellMutation || hasDangerousShellRef || shell.actions.length > 0
+      ) {
+        return denyGate({
+          host,
+          eventName,
+          mode: corruptMode,
+          reason: `E33 (CORRUPT_CONTRACT): .stackpowers/contract.json is corrupt JSON (${primaryCorrupt.parseError}). All writes, shell mutations, and delegation tools are blocked until repaired.`,
+          repoRoot: primaryCorrupt.repoRoot,
+          contract: null,
+        });
+      }
+
+      if (writeTargets.length > 0 || readTargets.length > 0 || shell.fileRefs.length > 0) {
+        const { pathMatchesAllowed } = await import('../tools/lib/diff-core.mjs');
+        for (const corrupt of corruptList) {
+          const secretVerdict = checkE33SecretPaths({
+            writeTargets,
+            readTargets,
+            fileRefs: shell.fileRefs,
+            repoRoot: corrupt.repoRoot,
+            contract: { id: 'corrupt-contract', endpoint: 'review', scope: {} },
+            host,
+            eventName,
+            mode: corruptMode,
+            insideRoot,
+            canonicalizePath,
+            resolveTargetWorktreeRoot,
+            pathMatchesAllowed,
+          });
+          if (secretVerdict) return secretVerdict;
+        }
+      }
+
+      if (commandEntries.length > 0) {
+        const allSafeDiag = commandEntries.every((e) => isSafeCorruptDiagnosticCommand(e.command));
+        if (allSafeDiag) {
+          return formatCorruptDiagnosticAllow(host, eventName, primaryCorrupt);
+        }
+        return denyGate({
+          host,
+          eventName,
+          mode: corruptMode,
+          reason: `E33 (CORRUPT_CONTRACT): .stackpowers/contract.json is corrupt JSON (${primaryCorrupt.parseError}). Non-diagnostic shell command blocked until repaired; use read_file/Read/grep_search/Grep/Glob, "git status", "sp doctor", or "sp migrate --check".`,
+          repoRoot: primaryCorrupt.repoRoot,
+          contract: null,
+        });
+      }
+
+      if (isReadTool) {
+        return formatCorruptDiagnosticAllow(host, eventName, primaryCorrupt);
+      }
+
+      return denyGate({
+        host,
+        eventName,
+        mode: corruptMode,
+        reason: `E33 (CORRUPT_CONTRACT): .stackpowers/contract.json is corrupt JSON (${primaryCorrupt.parseError}). Tool "${toolName || 'unknown'}" is blocked until repaired.`,
+        repoRoot: primaryCorrupt.repoRoot,
+        contract: null,
+      });
+    }
+
     return allowPayload;
   }
 
   if (eventName === 'Stop') {
+    if (baseCorrupt) {
+      return denyGate({
+        host,
+        eventName,
+        mode: rawMode,
+        reason: `E33 (CORRUPT_CONTRACT): .stackpowers/contract.json is corrupt JSON (${baseCorrupt.parseError}). Repair .stackpowers/contract.json before stopping.`,
+        repoRoot: baseCorrupt.repoRoot,
+        contract: null,
+      });
+    }
     if (!baseContractHit) return allowPayload;
     const { contract, repoRoot } = baseContractHit;
     const contractMode = String(contract.gate_hook_mode || '').trim().toLowerCase();

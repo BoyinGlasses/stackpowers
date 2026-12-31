@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { evaluateGateHook } from '../hooks/gate-hook.mjs';
 import { runPreCompactHook } from '../hooks/pre-compact.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -123,7 +124,9 @@ test('no-contract fast-path exits allow without importing gate-hook.mjs across A
   fs.writeFileSync(path.join(trapPlugin, 'plugin.json'), manifest, 'utf8');
   fs.writeFileSync(path.join(trapPlugin, '.claude-plugin', 'plugin.json'), manifest, 'utf8');
   fs.writeFileSync(path.join(trapPlugin, '.codex-plugin', 'plugin.json'), manifest, 'utf8');
-  // If fast-path fails and imports gate-hook.mjs, this throws and causes fail() stderr / deny.
+  // Copy fast-entry.mjs so the thin launcher delegates fast-path to it; if fast-path
+  // fails and imports gate-hook.mjs, this throws and causes fail() stderr / deny.
+  fs.copyFileSync(path.join(REPO_ROOT, 'hooks', 'fast-entry.mjs'), path.join(trapPlugin, 'hooks', 'fast-entry.mjs'));
   fs.writeFileSync(path.join(trapPlugin, 'hooks', 'gate-hook.mjs'), 'throw new Error("GATE_HOOK_SHOULD_NOT_BE_IMPORTED");\n', 'utf8');
 
   const { agy, claude, codex } = readHookConfigs();
@@ -300,17 +303,87 @@ test('pre-compact.mjs resolves active contract from nested subdir and linked git
   assert.deepEqual(runPreCompactHook({ cwd: wtNested, host: 'claude' }), {});
 });
 
-test('hooks.json matches run_workflow (and omits unknown PreCompact for AGY 1.6.4); codex-hooks.json registers PreCompact', () => {
+test('run_workflow is matched in hooks.json and behaviorally denied by evaluateGateHook under read-only and scoped contracts; codex-hooks.json registers PreCompact', async (t) => {
   const { agy, claude, codex } = readHookConfigs();
   const agyMatcher = new RegExp(`^(?:${agy.PreToolUse[0].matcher})$`);
   assert.ok(agyMatcher.test('run_workflow'), 'AGY PreToolUse matcher must match run_workflow');
   assert.ok(agyMatcher.test('run_command'), 'AGY PreToolUse matcher must preserve run_command');
+  assert.ok(agyMatcher.test('invoke_subagent'), 'AGY PreToolUse matcher must match invoke_subagent');
+  assert.ok(agyMatcher.test('swarm'), 'AGY PreToolUse matcher must match swarm');
   assert.equal(Object.hasOwn(agy, 'PreCompact'), false, 'AGY 1.6.4 hooks.json omits unsupported PreCompact key');
 
   assert.ok(Array.isArray(claude.PreCompact) && claude.PreCompact.length === 1);
   assert.ok(Array.isArray(codex.PreCompact) && codex.PreCompact.length === 1);
   assert.match(codex.PreCompact[0].hooks[0].command, new RegExp(`\\bmv='${PKG_VERSION.replace(/\./g, '\\.')}'`));
   assert.match(codex.PreCompact[0].hooks[0].command, /pre-compact\.mjs/);
+
+  // Real behavioral enforcement: run_workflow denied under active read-only (E15) and scoped writable (E09/E33) contracts
+  const roRepo = initGitRepo(t, 'sp-fp-wf-ro-');
+  writeContract(roRepo, {
+    id: 'ctr-wf-ro',
+    endpoint: 'review',
+    authority: { allow_write: false, allow_merge: false, allow_deploy: false },
+  });
+  const roInline = await evaluateGateHook({
+    host: 'agy',
+    eventName: 'PreToolUse',
+    cwd: roRepo,
+    env: {},
+    input: {
+      hookEventName: 'PreToolUse',
+      cwd: roRepo,
+      toolCall: { name: 'run_workflow', args: { Description: 'bypass test', Script: 'print("hi")' } },
+    },
+  });
+  assertDenied('agy', roInline, /E15/);
+
+  const roPath = await evaluateGateHook({
+    host: 'agy',
+    eventName: 'PreToolUse',
+    cwd: roRepo,
+    env: {},
+    input: {
+      hookEventName: 'PreToolUse',
+      cwd: roRepo,
+      toolCall: { name: 'run_workflow', args: { Description: 'script path', ScriptPath: path.join(roRepo, 'wf.py') } },
+    },
+  });
+  assertDenied('agy', roPath, /E15/);
+
+  const scopedRepo = initGitRepo(t, 'sp-fp-wf-scoped-');
+  writeContract(scopedRepo, {
+    id: 'ctr-wf-scoped',
+    endpoint: 'implement-and-verify',
+    authority: { allow_write: true, allow_merge: false, allow_deploy: false },
+    scope: { allowed_paths: ['src/**'] },
+  });
+  const scopedDeny = await evaluateGateHook({
+    host: 'agy',
+    eventName: 'PreToolUse',
+    cwd: scopedRepo,
+    env: {},
+    input: {
+      hookEventName: 'PreToolUse',
+      cwd: scopedRepo,
+      toolCall: { name: 'run_workflow', args: { Description: 'unpermitted workflow', Script: 'agent("edit docs")' } },
+    },
+  });
+  assertDenied('agy', scopedDeny, /E09\/E33/);
+
+  // Negative control: uncontracted repo allows run_workflow
+  const freeRepo = initGitRepo(t, 'sp-fp-wf-free-');
+  const freeAllow = await evaluateGateHook({
+    host: 'agy',
+    eventName: 'PreToolUse',
+    cwd: freeRepo,
+    env: {},
+    input: {
+      hookEventName: 'PreToolUse',
+      cwd: freeRepo,
+      toolCall: { name: 'run_workflow', args: { Description: 'free workflow', Script: 'print("ok")' } },
+    },
+  });
+  assert.deepEqual(freeAllow, { decision: 'allow' });
 });
 
 test('cross-dir loader fail() fails closed when cwd has no contract but target path/args/command is inside contracted repo', (t) => {
