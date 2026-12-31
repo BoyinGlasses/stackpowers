@@ -35,14 +35,20 @@
     "lenses/",
     "playbooks/",
     "principles/",
-    "registry/",
     "roles/",
     "rules/",
     "schemas/",
     "skills/",
     "templates/",
     "tools/",
-    "!tools/lib/eval/**"
+    "!tools/run-ci-tests.mjs",
+    "!tools/archive-release.mjs",
+    "!tools/package-release.mjs",
+    "!tools/lib/release/**",
+    "!tools/lib/eval/**",
+    "!tools/lib/eval-runner.mjs",
+    "!tools/lib/pilot-harness.mjs",
+    "!tools/lib/prose-ablation.mjs"
   ],
   "scripts": {
     "test": "node tools/run-ci-tests.mjs --suite all --no-skip-host-bin",
