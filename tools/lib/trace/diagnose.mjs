@@ -280,8 +280,13 @@ export function diagnoseTrace({ repoDir = process.cwd(), runId = null, transcrip
     || scopeAndWeakeningEvents.length > 0 || verifierBottlenecks.bottleneck_detected
     || denialsTotal > 0 || hostErrors.length > 0;
 
+  const hasParseError = parseErrors > 0;
+  const status = hasParseError ? 'parse_error' : (needsAttention ? 'attention' : 'clean');
+
   const report = {
-    ok: true, exitCode: 0, repo: absRepo, run_id: runId || 'all', run_ids: traceFiles.map((t) => t.runId),
+    ok: !hasParseError, exitCode: hasParseError ? 2 : 0,
+    ...(hasParseError ? { error: `Failed to parse ${parseErrors} malformed JSON/JSONL entry(s)` } : {}),
+    repo: absRepo, run_id: runId || 'all', run_ids: traceFiles.map((t) => t.runId),
     transcript_path: resolvedTranscript, checkpoint_loaded: Boolean(checkpoint), parse_errors: parseErrors,
     hook_denial_hotspots: hookDenialHotspots, premise_traps: premiseTraps,
     verifier_bottlenecks: verifierBottlenecks, scope_and_weakening_events: scopeAndWeakeningEvents,
@@ -293,7 +298,7 @@ export function diagnoseTrace({ repoDir = process.cwd(), runId = null, transcrip
       denials_total: denialsTotal, e03_loops: premiseTraps.length,
       scope_weakening_events: scopeAndWeakeningEvents.length,
       host_errors: hostErrors.length,
-      status: parseErrors > 0 ? 'parse_error' : (needsAttention ? 'attention' : 'clean'),
+      status,
     },
   };
 
