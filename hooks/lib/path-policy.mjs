@@ -117,7 +117,7 @@ export function extractTargetWritePaths(args, baseDir, toolName = '') {
     }
   }
   if (/(?:^|_)sp_init$/i.test(normTool) && !args?.dry_run) {
-    paths.push(path.join(effectiveBase, '.gitignore'));
+    paths.push(path.join(effectiveBase, '.git', 'info', 'exclude'));
   }
   return paths;
 }
