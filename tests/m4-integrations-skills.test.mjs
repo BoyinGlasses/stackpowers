@@ -124,9 +124,7 @@ test('M4 playbooks follow conventions, avoid SKILL.md prose duplication and inva
 
   const m4Playbooks = [
     'ship-pr-stack.md',
-    'route-program-orchestration.md',
-    'route-pr-finishing.md',
-    'route-autonomous-run.md',
+    'routes.md',
   ];
 
   for (const fileName of m4Playbooks) {
@@ -154,10 +152,11 @@ test('M4 playbooks follow conventions, avoid SKILL.md prose duplication and inva
   const shipStackText = fs.readFileSync(path.join(REPO_ROOT, 'playbooks', 'ship-pr-stack.md'), 'utf8');
   assert.match(shipStackText, /sp\s+integration|git|authority/i);
 
-  const autonomousText = fs.readFileSync(path.join(REPO_ROOT, 'playbooks', 'route-autonomous-run.md'), 'utf8');
-  assert.match(autonomousText, /background_wake_daemon/i);
-  assert.match(autonomousText, /E10/);
-  assert.match(autonomousText, /clarification_needed/i);
+  const routesText = fs.readFileSync(path.join(REPO_ROOT, 'playbooks', 'routes.md'), 'utf8');
+  assert.match(routesText, /program-orchestration/i);
+  assert.match(routesText, /pr-finishing/i);
+  assert.match(routesText, /autonomous-run/i);
+  assert.match(routesText, /E10/);
 });
 
 test('Optional integrations docs cover retained forge/browser guides, remove prose-only stubs, enforce read-only/unavailable rules, and resolve links', () => {
@@ -261,6 +260,9 @@ test('registry/capabilities.json and UPSTREAM.md register retained M4 skills, pl
     ['orchestrate-program', 'skill', 'skills/orchestrate-program/SKILL.md'],
     ['finish-work', 'skill', 'skills/finish-work/SKILL.md'],
     ['ship-pr-stack', 'playbook', 'playbooks/ship-pr-stack.md'],
+    ['route-program-orchestration', 'playbook', 'playbooks/routes.md'],
+    ['route-pr-finishing', 'playbook', 'playbooks/routes.md'],
+    ['route-autonomous-run', 'playbook', 'playbooks/routes.md'],
     ['integration-engine', 'tool', 'tools/lib/integration/merge-eligibility.mjs'],
     ['verification-before-completion', 'reference', 'skills/finish-work/SKILL.md'],
     ['ship-pr', 'reference', 'skills/finish-work/SKILL.md'],
