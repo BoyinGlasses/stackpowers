@@ -17,6 +17,17 @@ import {
 } from './helpers.mjs';
 import { guardCliWritePath } from '../verifier/out-path.mjs';
 
+async function lazyImportDevModule(spec, sub, jsonMode) {
+  try { return await import(spec); } catch (err) {
+    if (err?.code === 'ERR_MODULE_NOT_FOUND') {
+      const msg = 'dev-only command not bundled in npm package';
+      emit({ ok: false, verdict: 'BLOCKED', status: 'BLOCKED', exitCode: 2, command: 'eval', subcommand: sub, error: msg }, jsonMode, [`Error: ${msg}`]);
+      return null;
+    }
+    throw err;
+  }
+}
+
 export async function handleOpsCommand({ cmd, sub, flags, jsonMode, dryRun }) {
     if (cmd === 'integration') {
       if (flags.help) return emitCommandHelp('integration', jsonMode);
@@ -134,22 +145,12 @@ export async function handleOpsCommand({ cmd, sub, flags, jsonMode, dryRun }) {
       }
 
       if (sub === 'ablate-prose') {
-        let runProseAblation;
-        try {
-          ({ runProseAblation } = await import('../prose-ablation.mjs'));
-        } catch (err) {
-          if (err?.code === 'ERR_MODULE_NOT_FOUND') {
-            const msg = 'dev-only command not bundled in npm package';
-            emit({ ok: false, verdict: 'BLOCKED', status: 'BLOCKED', exitCode: 2, command: 'eval', subcommand: sub, error: msg }, jsonMode, [`Error: ${msg}`]);
-            return 2;
-          }
-          throw err;
-        }
+        const mod = await lazyImportDevModule('../prose-ablation.mjs', sub, jsonMode);
+        if (!mod) return 2;
         const rootArg = requireNonEmptyFlag(flags, 'root', jsonMode, 'eval ablate-prose');
         const rootDir = rootArg ? path.resolve(rootArg) : DEFAULT_ROOT;
         const outPath = flags.out !== undefined ? requireNonEmptyFlag(flags, 'out', jsonMode, 'eval ablate-prose') : null;
-        const strict = Boolean(flags.strict);
-        const res = runProseAblation({ rootDir, outPath, dryRun, strict });
+        const res = mod.runProseAblation({ rootDir, outPath, dryRun, strict: Boolean(flags.strict) });
         emit(res, jsonMode, [
           res.error
             ? `Error: ${res.error}`
@@ -158,19 +159,11 @@ export async function handleOpsCommand({ cmd, sub, flags, jsonMode, dryRun }) {
         return res.exitCode;
       }
 
-      let listEvals;
-      let runEvals;
+      let listEvals, runEvals;
       if (sub === 'list' || sub === 'run') {
-        try {
-          ({ listEvals, runEvals } = await import('../eval-runner.mjs'));
-        } catch (err) {
-          if (err?.code === 'ERR_MODULE_NOT_FOUND') {
-            const msg = 'dev-only command not bundled in npm package';
-            emit({ ok: false, verdict: 'BLOCKED', status: 'BLOCKED', exitCode: 2, command: 'eval', subcommand: sub, error: msg }, jsonMode, [`Error: ${msg}`]);
-            return 2;
-          }
-          throw err;
-        }
+        const mod = await lazyImportDevModule('../eval-runner.mjs', sub, jsonMode);
+        if (!mod) return 2;
+        ({ listEvals, runEvals } = mod);
       }
       const rootArg = requireNonEmptyFlag(flags, 'root', jsonMode, `eval ${sub}`);
       const rootDir = rootArg ? path.resolve(rootArg) : DEFAULT_ROOT;
@@ -344,22 +337,15 @@ export async function handleOpsCommand({ cmd, sub, flags, jsonMode, dryRun }) {
 
     if (cmd === 'ketchup') {
       if (flags.help) return emitCommandHelp('ketchup', jsonMode);
-      const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'ketchup');
-      const contractPath = requireNonEmptyFlag(flags, 'contract', jsonMode, 'ketchup');
-      const checkpointPath = requireNonEmptyFlag(flags, 'checkpoint', jsonMode, 'ketchup');
-      const receiptPath = requireNonEmptyFlag(flags, 'receipt', jsonMode, 'ketchup');
-      const outPath = requireNonEmptyFlag(flags, 'out', jsonMode, 'ketchup');
       const res = generateKetchupBrief({
-        repoDir,
-        contractPath,
-        checkpointPath,
-        receiptPath,
-        outPath,
+        repoDir: resolveOptionalRepoDir(flags, jsonMode, 'ketchup'),
+        contractPath: requireNonEmptyFlag(flags, 'contract', jsonMode, 'ketchup'),
+        checkpointPath: requireNonEmptyFlag(flags, 'checkpoint', jsonMode, 'ketchup'),
+        receiptPath: requireNonEmptyFlag(flags, 'receipt', jsonMode, 'ketchup'),
+        outPath: requireNonEmptyFlag(flags, 'out', jsonMode, 'ketchup'),
         dryRun,
       });
-      emit(res, jsonMode, [
-        res.ok ? res.brief : `Error: ${res.error}`,
-      ]);
+      emit(res, jsonMode, [res.ok ? res.brief : `Error: ${res.error}`]);
       return res.exitCode;
     }
 
