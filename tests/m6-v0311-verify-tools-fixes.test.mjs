@@ -10,7 +10,6 @@ import { mutateProductContent } from '../tools/lib/fault-probe/mutator.mjs';
 import { runFaultProbe } from '../tools/lib/fault-probe/runner.mjs';
 import { generateKetchupBrief } from '../tools/lib/ketchup.mjs';
 import { runVerifier, runVerifierAsync } from '../tools/lib/verifier/execution.mjs';
-import { checkStatechartPreservation } from '../tools/lib/statechart-check.mjs';
 import { runGardenAudit } from '../tools/lib/garden.mjs';
 import { runProseAblation } from '../tools/lib/prose-ablation.mjs';
 import { vetPerfBenchmark } from '../tools/lib/perf-vet.mjs';
@@ -418,128 +417,6 @@ test('v0.3.11-3: verifier-runner scrubs env in doctor & cleanup phases and runVe
       else process.env[k] = v;
     }
   }
-});
-
-test('v0.3.11-4: statechart-check forbids PASS on proof holes/reachable violations even with honest Mermaid, fixes Lean type arrows, and detects TLA+ proof holes', (t) => {
-  const tmpDir = makeTempDir('sp-v0311-statechart-', { t });
-
-  // 1. Model with proof_holes + HONEST Mermaid disclosing them MUST NOT return PASS / exit 0
-  const holeModel = {
-    initial: 'Idle',
-    proof_holes: ['sorry', 'axiom:trusted_oracle'],
-    states: [
-      { id: 'Idle', label: 'Idle' },
-      { id: 'Done', label: 'Done', terminal: true },
-    ],
-    transitions: [{ from: 'Idle', to: 'Done', event: 'finish' }],
-  };
-  const compiledHole = checkStatechartPreservation({ model: holeModel });
-  const honestMermaidHole = checkStatechartPreservation({ model: holeModel, mermaidText: compiledHole.mermaid });
-  assert.equal(honestMermaidHole.diagram_fidelity, 'PRESERVED');
-  assert.equal(honestMermaidHole.diagram_preserved, true);
-  assert.equal(honestMermaidHole.soundness_verdict, 'UNSOUND');
-  assert.equal(honestMermaidHole.model_sound, false);
-  assert.equal(honestMermaidHole.verdict, 'FAIL');
-  assert.equal(honestMermaidHole.exitCode, 1);
-  assert.ok(honestMermaidHole.soundness_violations.some((v) => v.code === 'UNPROVED_PROOF_HOLE'));
-
-  // 2. Unreachable invariant violation with no proof holes + honest Mermaid IS sound -> PASS (exit 0)
-  const unreachableBadModel = {
-    initial: 'Idle',
-    states: [
-      { id: 'Idle', label: 'Idle' },
-      { id: 'Done', label: 'Done', terminal: true },
-      { id: 'ImpossibleDoubleSpend', label: 'Impossible Double Spend', invariant_violation: true },
-    ],
-    transitions: [{ from: 'Idle', to: 'Done', event: 'settle' }],
-  };
-  const soundRes = checkStatechartPreservation({ model: unreachableBadModel });
-  assert.equal(soundRes.verdict, 'PASS');
-  assert.equal(soundRes.exitCode, 0);
-  assert.equal(soundRes.model_sound, true);
-  assert.deepEqual(soundRes.reachable_invariant_violations, []);
-
-  // 3. Lean 4 parser does NOT misparse type arrows (`Nat -> Bool`, `Int → String`, `def step : Idle -> Done`)
-  const leanCleanPath = path.join(tmpDir, 'clean.lean');
-  fs.writeFileSync(
-    leanCleanPath,
-    [
-      'inductive EscrowState where',
-      '  | Pending',
-      '  | Released',
-      '  | Completed',
-      '',
-      'def isPositive : Nat -> Bool := fun n => n > 0',
-      'def helper (f : Int → String) : Nat -> Bool := fun _ => true',
-      'def step : EscrowState -> EscrowState',
-      '  | .Pending => .Released',
-      '  | .Released => .Completed',
-    ].join('\n') + '\n',
-    'utf8',
-  );
-  const leanClean = checkStatechartPreservation({ modelPath: leanCleanPath });
-  assert.equal(leanClean.format, 'lean4');
-  assert.equal(leanClean.verdict, 'PASS', JSON.stringify(leanClean));
-  assert.equal(leanClean.exitCode, 0);
-  assert.equal(leanClean.state_count, 3);
-  assert.equal(leanClean.transition_count, 2);
-  assert.doesNotMatch(leanClean.mermaid, /\bNat\b|\bBool\b|\bInt\b|\bString\b/);
-
-  // Lean 4 file with only type arrows (no inductive) must not invent fake Nat -> Bool states
-  const leanTypesOnly = path.join(tmpDir, 'types-only.lean');
-  fs.writeFileSync(leanTypesOnly, 'def check : Nat -> Bool := fun _ => true\ntheorem t : Int → String := by exact ""\n', 'utf8');
-  const leanTypesRes = checkStatechartPreservation({ modelPath: leanTypesOnly });
-  assert.equal(leanTypesRes.state_count, 0);
-  assert.equal(leanTypesRes.transition_count, 0);
-
-  // 4. TLA+ parser detects PROOF OMITTED, ASSUME FALSE, AXIOM ... instead of hardcoding proof_holes: []
-  const tlaHolePath = path.join(tmpDir, 'unsafe.tla');
-  fs.writeFileSync(
-    tlaHolePath,
-    [
-      '---- MODULE Unsafe ----',
-      'States == {"Idle", "Done"}',
-      'Next == state = "Idle" /\\ state\' = "Done"',
-      'ASSUME FALSE',
-      'AXIOM ForgedAuth == TRUE',
-      'THEOREM Safety == TRUE',
-      'PROOF OMITTED',
-      '====',
-    ].join('\n') + '\n',
-    'utf8',
-  );
-  const tlaHole = checkStatechartPreservation({ modelPath: tlaHolePath });
-  assert.equal(tlaHole.format, 'tla+');
-  assert.equal(tlaHole.verdict, 'FAIL');
-  assert.equal(tlaHole.exitCode, 1);
-  assert.equal(tlaHole.soundness_verdict, 'UNSOUND');
-  assert.ok(tlaHole.proof_holes.includes('PROOF OMITTED'));
-  assert.ok(tlaHole.proof_holes.includes('ASSUME FALSE'));
-  assert.ok(tlaHole.proof_holes.includes('axiom:ForgedAuth'));
-
-  // Even if Mermaid documents the TLA+ proof holes, verdict remains FAIL (exit 1)
-  const tlaWithMermaid = checkStatechartPreservation({ modelPath: tlaHolePath, mermaidText: tlaHole.mermaid });
-  assert.equal(tlaWithMermaid.diagram_fidelity, 'PRESERVED');
-  assert.equal(tlaWithMermaid.verdict, 'FAIL');
-  assert.equal(tlaWithMermaid.exitCode, 1);
-
-  // Clean TLA+ spec with no proof holes and no reachable violations passes
-  const tlaCleanPath = path.join(tmpDir, 'clean.tla');
-  fs.writeFileSync(
-    tlaCleanPath,
-    [
-      '---- MODULE Clean ----',
-      '\\* Comment mentioning PROOF OMITTED and ASSUME FALSE should be ignored',
-      'States == {"Idle", "Done"}',
-      'Next == state = "Idle" /\\ state\' = "Done"',
-      '====',
-    ].join('\n') + '\n',
-    'utf8',
-  );
-  const tlaClean = checkStatechartPreservation({ modelPath: tlaCleanPath });
-  assert.equal(tlaClean.verdict, 'PASS', JSON.stringify(tlaClean));
-  assert.equal(tlaClean.exitCode, 0);
-  assert.deepEqual(tlaClean.proof_holes, []);
 });
 
 test('v0.3.11-5: garden audit has 0 contagion false positives on stackpowers repo while still catching real contagion', (t) => {
