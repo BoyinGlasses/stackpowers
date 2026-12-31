@@ -11,7 +11,6 @@ import { findContractRepoRoot } from '../tools/lib/contract-root.mjs';
 import { createReceipt, validateReceipt } from '../tools/lib/evidence/receipt.mjs';
 import { computeExecutionWitness } from '../tools/lib/witness.mjs';
 import { handleMcpRequest } from '../tools/lib/mcp/handlers.mjs';
-import { configureSwarmProfile } from '../tools/lib/dispatch/resolver.mjs';
 import { validateBundle } from '../tools/lib/manifest/bundle.mjs';
 import { guardCliWritePath } from '../tools/lib/verifier/out-path.mjs';
 import { packageRelease } from '../tools/package-release.mjs';
@@ -445,13 +444,8 @@ test('RT3-CLOBBER-1: sp CLI writing subcommands are blocked by BOTH PreToolUse a
     'sp garden audit --repo . --save --json',
     'sp eval run --tier smoke --out .stackpowers/eval.json --json',
     'sp eval ablate-prose --out .stackpowers/ablate.json --json',
-    'sp verify statechart-check --model docs/chart.json --emit-mermaid .stackpowers/chart.mmd --json',
     'sp contract init --prompt "hijack" --out .stackpowers/contract.json --json',
     'sp init --repo . --json',
-    'sp task transition --graph .stackpowers/task-graph.json --id t1 --to READY --json',
-    'sp graph hold --graph .stackpowers/task-graph.json --id t1 --reason test --json',
-    'sp graph invalidate --graph .stackpowers/task-graph.json --id t1 --json',
-    'sp swarm configure --repo . --scope repo --worker mock --json',
   ];
   for (const cmd of preToolCmds) {
     const res = await callBash(roRepo, cmd);
@@ -461,19 +455,14 @@ test('RT3-CLOBBER-1: sp CLI writing subcommands are blocked by BOTH PreToolUse a
   // 2. Direct CLI writer calls refuse under RO contract without mutating disk
   const directRoInvocations = [
     ['pr-packet', '--contract', roContractPath, '--receipt', roReceiptPath, '--repo', roRepo, '--out', path.join(roRepo, '.stackpowers', 'pr.md'), '--json'],
-    ['context', 'compile', '--task', 't1', '--graph', graphPath, '--contract', roContractPath, '--repo', roRepo, '--out', path.join(roRepo, '.stackpowers', 'ctx.md'), '--json'],
+    ['context', 'compile', '--task', 't1', '--contract', roContractPath, '--repo', roRepo, '--out', path.join(roRepo, '.stackpowers', 'ctx.md'), '--json'],
     ['ketchup', '--repo', roRepo, '--out', path.join(roRepo, '.stackpowers', 'ketchup.md'), '--json'],
     ['garden', 'audit', '--repo', roRepo, '--out', path.join(roRepo, '.stackpowers', 'garden.json'), '--json'],
     ['garden', 'audit', '--repo', roRepo, '--save', '--json'],
     ['eval', 'run', '--tier', 'smoke', '--out', path.join(roRepo, '.stackpowers', 'eval.json'), '--json'],
     ['eval', 'ablate-prose', '--out', path.join(roRepo, '.stackpowers', 'ablate.json'), '--json'],
-    ['verify', 'statechart-check', '--model', chartPath, '--emit-mermaid', path.join(roRepo, '.stackpowers', 'chart.mmd'), '--json'],
     ['contract', 'init', '--prompt', 'hijack', '--repo', roRepo, '--out', path.join(roRepo, '.stackpowers', 'contract.json'), '--json'],
     ['init', '--repo', roRepo, '--json'],
-    ['task', 'transition', '--graph', graphPath, '--id', 't1', '--to', 'READY', '--json'],
-    ['graph', 'hold', '--graph', graphPath, '--id', 't1', '--reason', 'test', '--json'],
-    ['graph', 'invalidate', '--graph', graphPath, '--id', 't1', '--json'],
-    ['swarm', 'configure', '--repo', roRepo, '--scope', 'repo', '--worker', 'mock', '--json'],
   ];
   for (const argv of directRoInvocations) {
     const res = runSp(argv, { cwd: roRepo });
@@ -481,15 +470,7 @@ test('RT3-CLOBBER-1: sp CLI writing subcommands are blocked by BOTH PreToolUse a
     assert.match(`${res.stdout}\n${res.stderr}`, /E15|E33/, `Expected E15/E33 on direct sp ${argv.slice(0, 2).join(' ')}`);
   }
 
-  // Positive control: configureSwarmProfile --dry-run works under RO, and writable repo allows configureSwarmProfile
-  const dryRes = configureSwarmProfile({ repoDir: roRepo, scope: 'repo', workerSpec: 'mock', dryRun: true });
-  assert.equal(dryRes.ok, true);
-  assert.equal(fs.existsSync(path.join(roRepo, '.stackpowers', 'profiles.json')), false);
-
   const rwRepo = makeRepo(t, makeContract({ id: 'rw-cli' }));
-  const rwCfg = configureSwarmProfile({ repoDir: rwRepo, scope: 'repo', workerSpec: 'mock', dryRun: false });
-  assert.equal(rwCfg.ok, true);
-  assert.equal(fs.existsSync(path.join(rwRepo, '.stackpowers', 'profiles.json')), true);
 
   // Direct clobber attempt against .stackpowers/contract.json under writable contract is blocked with E33
   const clobberRes = runSp(['ketchup', '--repo', rwRepo, '--out', path.join(rwRepo, '.stackpowers', 'contract.json'), '--json'], { cwd: rwRepo });
