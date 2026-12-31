@@ -13,7 +13,7 @@ whenever boundary wiring is at risk.
   trivial `direct` doc/typo edits (`E01`) or read-only routes (`E15`).
 - **Roles:** [Worker/Owner](../roles/worker-owner.md) executes cycles;
   [Verifier](../roles/verifier.md) owns independent drivers. Never weaken assertions,
-  add `.skip`, or relax thresholds (`E05`, `tools/lib/gate.mjs`).
+  add `.skip`, or relax thresholds (`E05`, `tools/lib/gate/evaluate.mjs`).
 
 ## RED -> GREEN -> REFACTOR Loop & Mock Boundary (`E06`, `E07`, `E17`)
 1. **Pick proof layer:** Test public behavior ([Test Behavior](../principles/test-behavior.md));

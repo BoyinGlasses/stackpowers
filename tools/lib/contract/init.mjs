@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { contractIntentDigest } from '../contract-identity.mjs';
+import { contractIntentDigest } from './identity.mjs';
 import { ENDPOINT_ORDER } from '../authority.mjs';
-import { inspectPromptAuthority, routePreflight } from '../trigger-lint.mjs';
+import { inspectPromptAuthority, routePreflight } from '../trigger/preflight.mjs';
 import { readStoredBaseSha, resolveRepoBaseSha, resolveSpCliCommand } from './git-meta.mjs';
 import { inferAllowedPaths, inspectPolyglotRepo, normalizePathList } from './repo-inspect.mjs';
 import { archiveClosedContract, writeFileAtomic } from './lifecycle.mjs';

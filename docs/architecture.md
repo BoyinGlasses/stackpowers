@@ -11,9 +11,9 @@ Stackpowers ships only a plugin catalog and deterministic `T0` CLI (`bin/sp.mjs`
 | Layer | Components | Responsibility |
 |---|---|---|
 | **1. Bootstrap & Hooks** | Host manifests, `hooks/session-start.mjs`, `hooks/gate-hook.mjs`, `hooks/pre-compact.mjs`, [using-stackpowers](../skills/using-stackpowers/SKILL.md) | Use [host native decisions](host-compatibility.md#native-gate-decisions); fast-exit `{}` without an active contract; advisory warnings never grant approval. |
-| **2. Knowledge Catalog** | 9 core skills (`skills/`), 30 playbooks (`playbooks/`), 20 principles + [policies.md](../principles/policies.md), 9 lenses (`lenses/`), 7 roles (`roles/`), [capabilities.json](../registry/capabilities.json) | Progressive-disclosure workflows, leaf principles, composable lenses, authority rules, and 2-key `SKILL.md` frontmatter (`name`, `description`). |
-| **3. Deterministic `T0` Engine** | [bin/sp.mjs](../bin/sp.mjs) and `tools/lib/` | Zero-dep CLI for validation, contracts, `diff-core.mjs`, polyglot `verify`/`fault-probe`/`statechart-check`/`bisect-polluter`, `garden`, `perf vet`, `ketchup`, `plan`/`arena`/`learn`/`trace`, `gh` PR probing + Smart Rebase, Andon `graph hold`, [cross-harness swarm](../playbooks/cross-harness-swarm.md), and `E01`–`E33` + `/no-prose` evals. |
-| **4. Adapters & Integrations** | [MATRIX.md](../adapters/MATRIX.md), `adapters/`, and 7 optional guides (`integrations/`) | Honest cross-host capability mapping (`claude`, `agy`, `codex`, `opencode`, `cursor`) and optional read-only-by-default integrations. |
+| **2. Knowledge Catalog** | 9 core skills (`skills/`), 18 playbooks (`playbooks/`), 21 principles + [policies.md](../principles/policies.md), 9 lenses (`lenses/`), 7 roles (`roles/`), dev-only `registry/capabilities.json` | Progressive-disclosure workflows, leaf principles, composable lenses, authority rules, and 2-key `SKILL.md` frontmatter (`name`, `description`). |
+| **3. Deterministic `T0` Engine** | [bin/sp.mjs](../bin/sp.mjs) and `tools/lib/` | Zero-dep CLI for validation, contracts, `diff-core.mjs`, polyglot `verify`/`fault-probe`/`bisect-polluter`, `garden`, `perf vet`, `ketchup`, `plan`/`learn`/`trace`, `gh` PR probing + Smart Rebase, and `E01`–`E33` + `/no-prose` evals. |
+| **4. Adapters & Integrations** | [MATRIX.md](../adapters/MATRIX.md), `adapters/`, and optional guides (`integrations/`) | Honest cross-host capability mapping (`claude`, `agy`, `codex`, `opencode`, `cursor`) and optional read-only-by-default integrations. |
 | **5. Verification & Eval** | `fixtures/`, `tests/`, `tests/e2e/`, `evals/` | Positive, negative, and adversarial controls across `E01`–`E33`, guardrail ablations, and live transcripts. |
 
 ## Core Skills (9), Routes (11), and Rigor Modes (5)
@@ -25,7 +25,7 @@ Stackpowers ships only a plugin catalog and deterministic `T0` CLI (`bin/sp.mjs`
 
 ## Project-Local State (`.stackpowers/`)
 
-- **Durable:** `contract.json` ([contract.schema.json](../schemas/contract.schema.json)), `feature-map.json` ([feature-map.json](../templates/feature-map.json)), `checkpoint.json`/`.md` ([checkpoint.schema.json](../schemas/checkpoint.schema.json)), `task-graph.json` ([task-graph.schema.json](../schemas/task-graph.schema.json)), `deferred-work.md` ([deferred-work.md](../templates/deferred-work.md)).
+- **Durable:** `contract.json` ([contract.schema.json](../schemas/contract.schema.json)), `feature-map.json` ([feature-map.json](../templates/feature-map.json)), `checkpoint.json`/`.md` ([checkpoint.schema.json](../schemas/checkpoint.schema.json)), `plan.json` / `design.md`, `deferred-work.md` ([deferred-work.md](../templates/deferred-work.md)).
 - **Ephemeral (excluded via `.git/info/exclude`):** `.stackpowers/runs/` (receipts, logs, traces).
 - [Contract lookup](../tools/lib/contract-root.mjs) walks up to the repo root (linked worktrees inherit main contract; nested repos do not; malformed contracts fail closed). [Authority checks](../tools/lib/authority.mjs) separate requested endpoints from granted permissions.
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { buildContractFixture, gitHeadSha, makeTempDir, makeTempGitRepo, runCmd, runSp, writeJson } from './e2e/_helpers.mjs';
-import { runVerifier } from '../tools/lib/verifier-runner.mjs';
+import { runVerifier } from '../tools/lib/verifier/execution.mjs';
 
 const green = {
   __typename: 'CheckRun', name: 'test', workflowName: 'CI', status: 'COMPLETED', conclusion: 'SUCCESS',

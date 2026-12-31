@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { resolvePluginRoot } from '../hooks/session-start.mjs';
-import { validateBundle } from '../tools/lib/manifest-validator.mjs';
+import { validateBundle } from '../tools/lib/manifest/bundle.mjs';
 import { packageRelease } from '../tools/package-release.mjs';
 
 const __filename = fileURLToPath(import.meta.url);

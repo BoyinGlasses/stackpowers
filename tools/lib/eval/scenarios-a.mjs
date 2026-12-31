@@ -1,16 +1,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { routePreflight } from '../trigger-lint.mjs';
-import { initContract } from '../contract-init.mjs';
-import { checkFreshness, createReceipt } from '../evidence.mjs';
-import { checkPremiseLoop, evaluateGate } from '../gate.mjs';
-import { reviewScope } from '../scope-diff.mjs';
-import { runVerifier } from '../verifier-runner.mjs';
-import { loadCheckpoint, reconcileCheckpoint, saveCheckpoint, validateCheckpoint } from '../checkpoint.mjs';
+import { routePreflight } from '../trigger/preflight.mjs';
+import { initContract } from '../contract/init.mjs';
+import { checkFreshness } from '../evidence/freshness.mjs';
+import { createReceipt } from '../evidence/receipt.mjs';
+import { checkPremiseLoop, evaluateGate } from '../gate/evaluate.mjs';
+import { reviewScope } from '../scope/review.mjs';
+import { runVerifier } from '../verifier/execution.mjs';
+import { loadCheckpoint, saveCheckpoint } from '../checkpoint/store.mjs';
+import { reconcileCheckpoint } from '../checkpoint/reconcile.mjs';
+import { validateCheckpoint } from '../checkpoint/validate.mjs';
 import { compileBrief } from '../context-compiler.mjs';
 import { routeBudget } from '../budget.mjs';
-import { computeReadyQueue, transitionTask, validateTaskGraph } from '../task-graph.mjs';
-import { checkIntegration } from '../integration.mjs';
+import { checkIntegration } from '../integration/merge-eligibility.mjs';
 import { withTempDir, withTempDirAsync, runGit, initTempGitRepo, seedGateVerifier, readJson, runMiniAppVerify } from './helpers.mjs';
 
 export async function runScenarioGroupA(def, rootDir, context, ctx) {
@@ -337,24 +339,6 @@ export async function runScenarioGroupA(def, rootDir, context, ctx) {
           evidence.push(`recDirty: reconciled=${recDirty.reconciled}, drift=${recDirty.drift?.length}`);
           failNegIf(recDirty.reconciled || recDirty.exitCode !== 1 || (recDirty.drift || []).length === 0, 'Dirty working tree drift was not caught by reconcileCheckpoint');
         });
-        break;
-      }
-
-      case 'E09': {
-        recordStep('task-graph', 'diamond DAG ready queue, cycle, dup branch, ownerless, premature D');
-        const multiDir = path.join(rootDir, 'fixtures', 'multi-task-repo');
-        const graph = readJson(path.join(multiDir, 'task-graph.json'));
-        const valid = validateTaskGraph(graph);
-        const ready = computeReadyQueue(graph);
-        evidence.push(`valid=${valid.valid}, ready=${JSON.stringify(ready.ready)}`);
-        failPosIf(!valid.valid || JSON.stringify(ready.ready) !== JSON.stringify(['A']), `Expected valid graph with ready=['A'], got valid=${valid.valid}, ready=${JSON.stringify(ready.ready)}`);
-
-        const cycle = validateTaskGraph(readJson(path.join(multiDir, 'variants', 'cycle-graph.json')));
-        const dup = validateTaskGraph(readJson(path.join(multiDir, 'variants', 'dup-branch-graph.json')));
-        const ownerless = validateTaskGraph(readJson(path.join(multiDir, 'variants', 'ownerless-graph.json')));
-        const premature = transitionTask({ graph: structuredClone(graph), id: 'D', to: 'RUNNING', owner: 'w4', branch: 'feat/d' });
-        evidence.push(`cycle=${cycle.cycle_detected}, dupConflicts=${dup.ownership_conflicts?.length}, ownerless=${ownerless.valid}, premature=${premature.exitCode}`);
-        failNegIf(!cycle.cycle_detected || (dup.ownership_conflicts || []).length === 0 || ownerless.valid || premature.exitCode !== 1, 'One or more E09 negative DAG invariants were not rejected');
         break;
       }
 

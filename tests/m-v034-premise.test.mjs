@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { checkPremiseLoop } from '../tools/lib/gate.mjs';
+import { checkPremiseLoop } from '../tools/lib/gate/evaluate.mjs';
 import { verifyVariant } from '../fixtures/mini-app-csv/verify/run-verify.mjs';
 import { filterAndExportCsv } from '../fixtures/mini-app-csv/variants/false-green/src/csv-export.mjs';
 import { copyRepoSubset, makeTempDir, makeTempGitRepo, readJson, runSp, writeJson } from './e2e/_helpers.mjs';

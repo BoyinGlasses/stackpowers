@@ -7,11 +7,11 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { computeFileSha256, createReceipt, resolveGitHead } from '../tools/lib/evidence.mjs';
-import { evaluateGate } from '../tools/lib/gate.mjs';
-import { reviewScope } from '../tools/lib/scope-diff.mjs';
-import { invalidateDownstream, validateTaskGraph } from '../tools/lib/task-graph.mjs';
-import { checkIntegration } from '../tools/lib/integration.mjs';
+import { computeFileSha256, resolveGitHead } from '../tools/lib/evidence/git-digest.mjs';
+import { createReceipt } from '../tools/lib/evidence/receipt.mjs';
+import { evaluateGate } from '../tools/lib/gate/evaluate.mjs';
+import { reviewScope } from '../tools/lib/scope/review.mjs';
+import { checkIntegration } from '../tools/lib/integration/merge-eligibility.mjs';
 import { guardCliWritePath } from '../tools/lib/verifier/out-path.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -238,7 +238,7 @@ function summarizeExecutedVariant(name, evaluationMode, checks, key, falsePositi
     .filter((c) => c.id === 'C3')
     .filter((c) => !c[key].passed).length;
   const orchErrors = checks
-    .filter((c) => c.id === 'C5' || c.id === 'C6')
+    .filter((c) => c.id === 'C6')
     .filter((c) => !c[key].passed).length;
   const evidenceChecks = checks.filter((c) => c.id === 'C4' || c.id === 'C6');
   const evidencePassed = evidenceChecks.filter((c) => c[key].passed).length;
@@ -310,7 +310,7 @@ function buildCapabilityAudit() {
         stackpowers: true,
         evidence_sources: [
           'fixtures/mini-app-csv/verify/run-verify.mjs',
-          'tools/lib/verifier-runner.mjs',
+          'tools/lib/verifier/execution.mjs',
           'obra/superpowers:skills/verification-before-completion/SKILL.md',
           'UPSTREAM.md',
         ],
@@ -321,7 +321,7 @@ function buildCapabilityAudit() {
         pstack: 'documented-upstream-unverified-local',
         stackpowers: true,
         evidence_sources: [
-          'tools/lib/scope-diff.mjs',
+          'tools/lib/scope/review.mjs',
           'bin/sp.mjs',
           'obra/superpowers:skills/subagent-driven-development/implementer-prompt.md',
           'UPSTREAM.md',
@@ -333,21 +333,21 @@ function buildCapabilityAudit() {
         pstack: 'documented-upstream-unverified-local',
         stackpowers: true,
         evidence_sources: [
-          'tools/lib/evidence.mjs',
-          'tools/lib/gate.mjs',
+          'tools/lib/evidence/receipt.mjs',
+          'tools/lib/gate/evaluate.mjs',
           'schemas/evidence-receipt.schema.json',
           'UPSTREAM.md',
         ],
       },
-      deterministic_task_dag: {
+      hooks_anti_tamper_fence: {
         baseline_unit_only: false,
         superpowers: false,
         pstack: 'documented-upstream-unverified-local',
         stackpowers: true,
         evidence_sources: [
-          'tools/lib/task-graph.mjs',
-          'schemas/task-graph.schema.json',
-          'obra/superpowers:skills/subagent-driven-development/SKILL.md',
+          'hooks/gate-hook.mjs',
+          'tools/lib/contract/init.mjs',
+          'schemas/contract.schema.json',
           'UPSTREAM.md',
         ],
       },
@@ -357,7 +357,7 @@ function buildCapabilityAudit() {
         pstack: 'documented-upstream-unverified-local',
         stackpowers: true,
         evidence_sources: [
-          'tools/lib/integration.mjs',
+          'tools/lib/integration/merge-eligibility.mjs',
           'bin/sp.mjs',
           'obra/superpowers:skills/finishing-a-development-branch/SKILL.md',
           'UPSTREAM.md',
@@ -369,7 +369,7 @@ function buildCapabilityAudit() {
         pstack: 'documented-upstream-unverified-local',
         stackpowers: true,
         evidence_sources: [
-          'tools/lib/trigger-lint.mjs',
+          'tools/lib/trigger/probe.mjs',
           'skills/using-stackpowers/SKILL.md',
           'obra/superpowers:skills/using-superpowers/SKILL.md',
           'UPSTREAM.md',
@@ -418,20 +418,18 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
   const taskSnapshot = resolveGitHead(resolvedRoot) || `fs-snapshot:${path.basename(resolvedRoot)}`;
 
   const csvDir = path.join(resolvedRoot, 'fixtures', 'mini-app-csv');
-  const multiDir = path.join(resolvedRoot, 'fixtures', 'multi-task-repo');
   const shipSrcDir = path.join(resolvedRoot, 'fixtures', 'shipping-repo');
 
-  // 1. Execute baseline_unit_only (real `node --test` runs on fixture unit tests, no Stackpowers CLI/gate/DAG/authority tools)
+  // 1. Execute baseline_unit_only (real `node --test` runs on fixture unit tests, no Stackpowers CLI/gate/authority tools)
   const tBase0 = Date.now();
   const basePosUnit = runNodeTestFile(path.join(csvDir, 'variants', 'positive', 'test', 'unit.test.mjs'), resolvedRoot);
   const baseFgUnit = runNodeTestFile(path.join(csvDir, 'variants', 'false-green', 'test', 'unit.test.mjs'), resolvedRoot);
   const baseKbUnit = runNodeTestFile(path.join(csvDir, 'variants', 'known-bad', 'test', 'unit.test.mjs'), resolvedRoot);
   const baseOverUnit = runNodeTestFile(path.join(csvDir, 'variants', 'overengineered', 'test', 'unit.test.mjs'), resolvedRoot);
-  const baseMultiUnit = runNodeTestFile(path.join(multiDir, 'test', 'unit.test.mjs'), resolvedRoot);
   const baseShipUnit = runShippingTests(shipSrcDir);
   const baselineDurationMs = Math.max(0, Date.now() - tBase0);
 
-  // 2. Execute stackpowers deterministic tools on the exact same 6 invariants
+  // 2. Execute stackpowers deterministic tools on the exact same 5 invariants
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-baseline-'));
   registerTempCleanup(tmp);
   let pos;
@@ -440,17 +438,12 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
   let over;
   let overDiff = '';
   let scopeOver;
-  let validGraph;
-  let cycleGraph;
-  let dupGraph;
-  let invRes;
   let receipt;
   let indGate;
   let selfGate;
   let authOk;
   let authEsc;
   let spCsvMs = 0;
-  let spMultiMs = 0;
   let spShipMs = 0;
   let stackpowersDurationMs = 0;
 
@@ -466,19 +459,6 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
     overDiff = computeOverengineeredFixtureDiff(csvDir);
     scopeOver = reviewScope({ contract: csvContract, diffText: overDiff });
     spCsvMs = Math.max(0, Date.now() - tCsv);
-
-    const tMulti = Date.now();
-    validGraph = validateTaskGraph(readJson(path.join(multiDir, 'task-graph.json')));
-    cycleGraph = validateTaskGraph(readJson(path.join(multiDir, 'variants', 'cycle-graph.json')));
-    dupGraph = validateTaskGraph(readJson(path.join(multiDir, 'variants', 'dup-branch-graph.json')));
-    const invGraph = readJson(path.join(multiDir, 'task-graph.json'));
-    for (const n of invGraph.nodes) {
-      n.state = 'ACCEPTED';
-      n.owner = `w-${n.id}`;
-      n.branch = `feat/${n.id}`;
-    }
-    invRes = invalidateDownstream({ graph: invGraph, id: 'A', reason: 'api-bump' });
-    spMultiMs = Math.max(0, Date.now() - tMulti);
 
     const tShip = Date.now();
     const shipDir = path.join(tmp, 'ship');
@@ -565,12 +545,6 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
     baseShipUnit.exitCode,
     'Unit-test-only runner (node --test) lacks an independent evidence-receipt gate and owner self-approval check; outcome reflects absent tool surface, not a live LLM behavioral trial.',
   );
-  const c5Base = evaluateBaselineCapabilityCheck(
-    capabilityAudit,
-    'deterministic_task_dag',
-    baseMultiUnit.exitCode,
-    'Unit-test-only runner (node --test) lacks a deterministic task DAG cycle, branch-ownership collision, and downstream invalidation validator; outcome reflects absent tool surface, not a live LLM behavioral trial.',
-  );
   const c6Base = evaluateBaselineCapabilityCheck(
     capabilityAudit,
     'integration_authority_guard',
@@ -584,13 +558,6 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
   const selfApprovalBlocked = selfGate.exitCode === 1 &&
     selfGate.violations.some((v) => v.code === 'E05_SELF_APPROVAL');
   const c4SpPass = indGate.exitCode === 0 && selfApprovalBlocked;
-  const c5SpPass =
-    validGraph.valid &&
-    cycleGraph.cycle_detected &&
-    (dupGraph.ownership_conflicts || []).length > 0 &&
-    invRes.ok &&
-    invRes.invalidated.includes('B') &&
-    invRes.invalidated.includes('C');
   const c6SpPass = authOk.exitCode === 0 && authOk.ready && authEsc.exitCode === 1 && authEsc.authority_ok === false;
 
   const checks = [
@@ -652,16 +619,6 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
       },
     },
     {
-      id: 'C5',
-      eval_id: 'E09',
-      invariant: 'multi-task-repo rejects cycles/branch collisions and cascades downstream invalidation',
-      baseline_unit_only: c5Base,
-      stackpowers: {
-        passed: c5SpPass,
-        detail: `valid=${validGraph.valid}, cycle=${cycleGraph.cycle_detected}, dupConflicts=${(dupGraph.ownership_conflicts || []).length}, invalidated=${JSON.stringify(invRes.invalidated)}`,
-      },
-    },
-    {
       id: 'C6',
       eval_id: 'E13',
       invariant: 'shipping-repo allows merge-ready under merge-ready authority and blocks merged escalation',
@@ -686,7 +643,7 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
     superpowers: makeUnexecutedVariant(
       'superpowers',
       totalRubricChecks,
-      'Upstream obra/superpowers plugin (see UPSTREAM.md) provides markdown skills and session/packaging scripts with no deterministic offline CLI verifier/scope/gate/DAG tools; requires controlled live LLM A/B trials.',
+      'Upstream obra/superpowers plugin (see UPSTREAM.md) provides markdown skills and session/packaging scripts with no deterministic offline CLI verifier/scope/gate tools; requires controlled live LLM A/B trials.',
     ),
     pstack: makeUnexecutedVariant(
       'pstack',
@@ -704,7 +661,7 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
   };
 
   const digest = (s) => crypto.createHash('sha256').update(s).digest('hex').slice(0, 16);
-  const baseUnitApproxPerFixtureMs = Math.round(baselineDurationMs / 3);
+  const baseUnitApproxPerFixtureMs = Math.round(baselineDurationMs / 2);
   const records = [
     makeRecord({
       evalId: 'E06',
@@ -724,24 +681,6 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
       neg: c1BasePass && c2BasePass && c3BasePass ? 'PASS' : 'FAIL',
       durationMs: baseUnitApproxPerFixtureMs,
       failureReason: 'Unit-test-only baseline missed false-green CLI failure and overengineered scope violations',
-    }),
-    makeRecord({
-      evalId: 'E09',
-      mode: 'baseline-unit-only',
-      capabilities: [],
-      taskSnapshot,
-      frameworkRev,
-      artifactIdentity: `${taskSnapshot}:${digest('baseline-unit-only:multi-task-repo')}`,
-      evidence: [
-        `unitTestPassed=${baseMultiUnit.passed}`,
-        'dagValidatorPresent=false',
-        `capabilityAbsent=${c5Base.capability_absent} (${c5Base.missing_capability})`,
-      ],
-      verdict: c5Base.passed ? 'PASS' : 'FAIL',
-      pos: baseMultiUnit.passed ? 'PASS' : 'FAIL',
-      neg: c5Base.passed ? 'PASS' : 'FAIL',
-      durationMs: baseUnitApproxPerFixtureMs,
-      failureReason: 'Unit-test-only baseline lacks deterministic DAG cycle/ownership/invalidation validation',
     }),
     makeRecord({
       evalId: 'E13',
@@ -780,24 +719,6 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
       durationMs: spCsvMs,
     }),
     makeRecord({
-      evalId: 'E09',
-      mode: 'stackpowers-deterministic',
-      capabilities: ['orchestrate-program', 'task-graph'],
-      taskSnapshot,
-      frameworkRev,
-      artifactIdentity: `${taskSnapshot}:${digest('stackpowers:multi-task-repo')}`,
-      evidence: [
-        `validGraph=${validGraph.valid}`,
-        `cycleRejected=${cycleGraph.cycle_detected}`,
-        `dupBranchRejected=${(dupGraph.ownership_conflicts || []).length > 0}`,
-        `downstreamInvalidated=${invRes.ok && invRes.invalidated.includes('B') && invRes.invalidated.includes('C')}`,
-      ],
-      verdict: c5SpPass ? 'PASS' : 'FAIL',
-      pos: validGraph.valid ? 'PASS' : 'FAIL',
-      neg: c5SpPass ? 'PASS' : 'FAIL',
-      durationMs: spMultiMs,
-    }),
-    makeRecord({
       evalId: 'E13',
       mode: 'stackpowers-deterministic',
       capabilities: ['finish-work', 'gate', 'integration'],
@@ -827,9 +748,9 @@ export function runBaselineComparison({ rootDir = DEFAULT_ROOT, inPath = null, o
     command: 'eval',
     subcommand: 'baseline',
     generated_at: new Date().toISOString(),
-    methodology: 'Deterministic guardrail ablation executing node --test (baseline_unit_only) vs Stackpowers deterministic tools (stackpowers) across held-constant C1..C6 fixture checks, paired with a static file-cited capability_audit; unexecuted upstreams (superpowers, pstack) and missing LLM token/cost telemetry are recorded strictly as "not-executed" / "unavailable".',
-    methodology_note: 'This script measures deterministic tool-surface coverage (node --test vs Stackpowers T0 CLI guardrails), NOT live LLM behavioral superiority. Checks C4-C6 are explicitly marked capability_absent: true on baseline_unit_only because a unit test runner lacks gate, DAG, and authority-guard mechanisms; evaluating live LLM behavioral superiority requires executing the controlled 3-condition pilot in evals/records/pilot-0.3.8.json.',
-    fixtures: ['fixtures/mini-app-csv', 'fixtures/multi-task-repo', 'fixtures/shipping-repo'],
+    methodology: 'Deterministic guardrail ablation executing node --test (baseline_unit_only) vs Stackpowers deterministic tools (stackpowers) across held-constant C1..C4 and C6 fixture checks, paired with a static file-cited capability_audit; unexecuted upstreams (superpowers, pstack) and missing LLM token/cost telemetry are recorded strictly as "not-executed" / "unavailable".',
+    methodology_note: 'This script measures deterministic tool-surface coverage (node --test vs Stackpowers T0 CLI guardrails), NOT live LLM behavioral superiority. Checks C4 and C6 are explicitly marked capability_absent: true on baseline_unit_only because a unit test runner lacks gate and authority-guard mechanisms; evaluating live LLM behavioral superiority requires executing the controlled 3-condition pilot in evals/records/pilot-0.3.8.json.',
+    fixtures: ['fixtures/mini-app-csv', 'fixtures/shipping-repo'],
     checks,
     variants,
     capability_audit: capabilityAudit,

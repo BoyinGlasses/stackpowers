@@ -10,9 +10,7 @@ import { handleCoreCommand } from '../tools/lib/cli/core-commands.mjs';
 import { handleVerifyCommand } from '../tools/lib/cli/verify-commands.mjs';
 import { handleContextCommand } from '../tools/lib/cli/context-commands.mjs';
 import { handleOpsCommand } from '../tools/lib/cli/ops-commands.mjs';
-import { handleSwarmCommand } from '../tools/lib/cli/swarm-command.mjs';
 import { handlePlanCommand } from '../tools/lib/cli/plan-command.mjs';
-import { handleArenaCommand } from '../tools/lib/cli/arena-command.mjs';
 import { handleLearnCommand } from '../tools/lib/cli/learn-command.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -59,9 +57,7 @@ async function main() {
       handleVerifyCommand,
       handleContextCommand,
       handleOpsCommand,
-      handleSwarmCommand,
       handlePlanCommand,
-      handleArenaCommand,
       handleLearnCommand,
     ]) {
       const code = await handler(ctx);

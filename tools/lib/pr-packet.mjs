@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { evaluateGate, evaluateGateReceipts, loadReceiptSet } from './gate.mjs';
-import { reviewScope } from './scope-diff.mjs';
+import { evaluateGate } from './gate/evaluate.mjs';
+import { evaluateGateReceipts, loadReceiptSet } from './gate/surfaces.mjs';
+import { reviewScope } from './scope/review.mjs';
 
 function loadJsonFile(filePath, label) {
   if (!filePath || typeof filePath !== 'string') {

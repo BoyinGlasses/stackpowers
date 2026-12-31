@@ -21,8 +21,8 @@ import {
 import { runVerifier, runVerifierAsync } from '../tools/lib/verifier/execution.mjs';
 import { persistBlockedReceipt } from '../tools/lib/verifier/finalize.mjs';
 import { closeContract } from '../tools/lib/contract/lifecycle.mjs';
-import { createReceipt, validateReceipt } from '../tools/lib/evidence.mjs';
-import { contractIntentDigest } from '../tools/lib/contract-identity.mjs';
+import { createReceipt, validateReceipt } from '../tools/lib/evidence/receipt.mjs';
+import { contractIntentDigest } from '../tools/lib/contract/identity.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

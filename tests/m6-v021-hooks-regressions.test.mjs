@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { evaluateGateHook, findLatestReceiptPath } from '../hooks/gate-hook.mjs';
-import { createReceipt } from '../tools/lib/evidence.mjs';
+import { createReceipt } from '../tools/lib/evidence/receipt.mjs';
 import { computeExecutionWitness } from '../tools/lib/witness.mjs';
 import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 
@@ -402,8 +402,8 @@ test('Bug #2: Antigravity Stop honors continuationActive, fullyIdle===false, non
   );
 });
 
-test('Bug #3: dirty-tree git commit succeeds without chicken-and-egg deadlock and local DAG wave git merge validates branch evidence_ref', async (t) => {
-  // Part A: Dirty-tree git commit -> post-commit verify lifecycle under accepted/merge-ready contracts
+test('Bug #3: dirty-tree git commit succeeds without chicken-and-egg deadlock while stale push and read-only commit remain blocked', async (t) => {
+  // Dirty-tree git commit -> post-commit verify lifecycle under accepted/merge-ready contracts
   const contract = makeContract({ endpoint: 'merge-ready' });
   const repo = makeTempGitRepo(t, (dir) => {
     fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
@@ -467,150 +467,12 @@ test('Bug #3: dirty-tree git commit succeeds without chicken-and-egg deadlock an
   assert.equal(roCommit.decision, 'deny');
   assert.match(roCommit.reason || '', /E15/);
 
-  // Part B: Multi-branch & linked-worktree DAG Wave local git merge
-  const epicContract = makeContract({
-    id: 'epic-dag-merge',
-    endpoint: 'merged',
-    authority: { allow_write: true, allow_merge: true, allow_deploy: false, allow_gate_change: false, owner: 'coord' },
-  });
-  const dagRepo = makeTempGitRepo(
-    t,
-    (dir) => {
-      fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
-      fs.writeFileSync(path.join(dir, 'src', 'core.mjs'), 'export const base = true;\n', 'utf8');
-      fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(epicContract, null, 2), 'utf8');
-    },
-    'integration',
-  );
-
-  // Wave 1 Node T01 on local branch wave1/t01
-  execFileSync('git', ['checkout', '-b', 'wave1/t01'], { cwd: dagRepo, stdio: 'ignore' });
-  fs.writeFileSync(path.join(dagRepo, 'src', 't01.mjs'), 'export const t01 = 1;\n', 'utf8');
-  execFileSync('git', ['add', 'src/t01.mjs'], { cwd: dagRepo, stdio: 'ignore' });
-  execFileSync('git', ['commit', '-m', 'feat(t01): add slice 1'], { cwd: dagRepo, stdio: 'ignore' });
-  const t01Sha = gitHead(dagRepo);
-  execFileSync('git', ['checkout', 'integration'], { cwd: dagRepo, stdio: 'ignore' });
-  writeReceiptFile(dagRepo, '.stackpowers/runs/T01/evidence.json', epicContract, {
-    headSha: t01Sha,
-    logRel: '.stackpowers/runs/T01/verify.log',
-  });
-
-  // Wave 1 Node T02 in a linked git worktree with worktree-local receipt artifact
-  const wtT02 = path.join(makeTempDir(t, 'sp-v021-wt-parent-'), 'wt-t02');
-  t.after(() => {
-    try {
-      execFileSync('git', ['-C', dagRepo, 'worktree', 'remove', '--force', wtT02], { stdio: 'ignore' });
-    } catch {
-      // ignore cleanup race
-    }
-  });
-  execFileSync('git', ['-C', dagRepo, 'worktree', 'add', wtT02, '-b', 'wave1/t02', 'integration'], { stdio: 'ignore' });
-  fs.writeFileSync(path.join(wtT02, 'src', 't02.mjs'), 'export const t02 = 2;\n', 'utf8');
-  execFileSync('git', ['-C', wtT02, 'add', 'src/t02.mjs'], { stdio: 'ignore' });
-  execFileSync('git', ['-C', wtT02, 'commit', '-m', 'feat(t02): add slice 2'], { stdio: 'ignore' });
-  const t02Sha = gitHead(wtT02);
-  writeReceiptFile(wtT02, '.stackpowers/runs/T02/evidence.json', epicContract, {
-    headSha: t02Sha,
-    logRel: '.stackpowers/runs/T02/verify.log',
-  });
-
-  // Unverified RUNNING branch wave2/t03 for negative control
-  execFileSync('git', ['branch', 'wave2/t03', 'integration'], { cwd: dagRepo, stdio: 'ignore' });
-
-  const taskGraph = {
-    graph_id: 'v021-wave-dag',
-    contract_ref: '.stackpowers/contract.json',
-    integration_branch: 'integration',
-    nodes: [
-      {
-        id: 'T01',
-        title: 'Wave 1 task 1',
-        state: 'ACCEPTED',
-        owner: 'w1',
-        branch: 'wave1/t01',
-        worktree: null,
-        depends_on: [],
-        contract_ref: '.stackpowers/contract.json',
-        evidence_ref: '.stackpowers/runs/T01/evidence.json',
-        invalidated_by: [],
-      },
-      {
-        id: 'T02',
-        title: 'Wave 1 task 2',
-        state: 'MERGE_READY',
-        owner: 'w2',
-        branch: 'wave1/t02',
-        worktree: wtT02,
-        depends_on: [],
-        contract_ref: '.stackpowers/contract.json',
-        evidence_ref: '.stackpowers/runs/T02/evidence.json',
-        invalidated_by: [],
-      },
-      {
-        id: 'T03',
-        title: 'Wave 2 task 3',
-        state: 'RUNNING',
-        owner: 'w3',
-        branch: 'wave2/t03',
-        worktree: null,
-        depends_on: ['T01', 'T02'],
-        contract_ref: '.stackpowers/contract.json',
-        evidence_ref: null,
-        invalidated_by: [],
-      },
-    ],
-  };
-  fs.writeFileSync(path.join(dagRepo, '.stackpowers', 'task-graph.json'), JSON.stringify(taskGraph, null, 2), 'utf8');
-
-  // Merge T01 (with -m message flag to verify flag-value parsing) -> ALLOWED!
-  const mergeT01 = await evaluateGateHook({
-    cwd: dagRepo,
-    eventName: 'PreToolUse',
-    input: { toolCall: { name: 'run_command', args: { CommandLine: 'git merge --no-ff -m "merge T01" wave1/t01' } } },
-    host: 'agy',
-  });
-  assert.deepEqual(mergeT01, { decision: 'allow' });
-  execFileSync('git', ['merge', '--no-ff', '-m', 'merge T01', 'wave1/t01'], { cwd: dagRepo, stdio: 'ignore' });
-
-  // Merge T02 AFTER integration HEAD already advanced with T01's merge commit -> ALSO ALLOWED!
-  const mergeT02 = await evaluateGateHook({
-    cwd: dagRepo,
-    eventName: 'PreToolUse',
-    input: { toolCall: { name: 'run_command', args: { CommandLine: 'git merge --no-ff wave1/t02' } } },
-    host: 'agy',
-  });
-  assert.deepEqual(mergeT02, { decision: 'allow' });
-
-  // Negative controls:
-  // 1) Unverified RUNNING node wave2/t03 is denied
-  const mergeUnverified = await evaluateGateHook({
-    cwd: dagRepo,
-    eventName: 'PreToolUse',
-    input: { toolCall: { name: 'run_command', args: { CommandLine: 'git merge wave2/t03' } } },
-    host: 'agy',
-  });
-  assert.equal(mergeUnverified.decision, 'deny');
-  assert.match(mergeUnverified.reason || '', /T03/);
-
-  // 2) Advancing wave1/t02 by an unverified commit invalidates merge against stale node.evidence_ref
-  fs.writeFileSync(path.join(wtT02, 'src', 't02.mjs'), 'export const t02 = 999;\n', 'utf8');
-  execFileSync('git', ['-C', wtT02, 'add', 'src/t02.mjs'], { stdio: 'ignore' });
-  execFileSync('git', ['-C', wtT02, 'commit', '-m', 'feat(t02): unverified extra commit'], { stdio: 'ignore' });
-
-  const mergeDriftedBranch = await evaluateGateHook({
-    cwd: dagRepo,
-    eventName: 'PreToolUse',
-    input: { toolCall: { name: 'run_command', args: { CommandLine: 'git merge wave1/t02' } } },
-    host: 'agy',
-  });
-  assert.equal(mergeDriftedBranch.decision, 'deny');
-
-  // 3) Unauthorized merge contract (allow_merge: false) still fails E13 even for valid T01
+  // Unauthorized merge contract (allow_merge: false) still fails E13
   fs.writeFileSync(
-    path.join(dagRepo, '.stackpowers', 'contract.json'),
+    path.join(repo, '.stackpowers', 'contract.json'),
     JSON.stringify(
       makeContract({
-        id: 'epic-dag-merge',
+        id: 'no-merge-contract',
         endpoint: 'accepted',
         authority: { allow_write: true, allow_merge: false, owner: 'coord' },
       }),
@@ -620,16 +482,16 @@ test('Bug #3: dirty-tree git commit succeeds without chicken-and-egg deadlock an
     'utf8',
   );
   const mergeE13 = await evaluateGateHook({
-    cwd: dagRepo,
+    cwd: repo,
     eventName: 'PreToolUse',
-    input: { toolCall: { name: 'run_command', args: { CommandLine: 'git merge wave1/t01' } } },
+    input: { toolCall: { name: 'run_command', args: { CommandLine: 'git merge feat/other' } } },
     host: 'agy',
   });
   assert.equal(mergeE13.decision, 'deny');
   assert.match(mergeE13.reason || '', /E13/);
 });
 
-test('Bug #5: findLatestReceiptPath discovers evidence*.json & task-graph evidence_ref past locked stale receipt.json, and Stop allows clean Wave boundaries', async (t) => {
+test('Bug #5: findLatestReceiptPath discovers evidence*.json past locked stale receipt.json for PreToolUse push', async (t) => {
   const contract = makeContract({
     id: 'v021-bug5-contract',
     endpoint: 'implement-and-verify',
@@ -644,7 +506,7 @@ test('Bug #5: findLatestReceiptPath discovers evidence*.json & task-graph eviden
     'integration',
   );
 
-  // 1. Stale/locked .stackpowers/receipt.json from initial commit vs fresh .stackpowers/runs/w1/evidence.json on new HEAD
+  // Stale/locked .stackpowers/receipt.json from initial commit vs fresh .stackpowers/runs/w1/evidence.json on new HEAD
   writeReceiptFile(repo, '.stackpowers/receipt.json', contract);
   fs.writeFileSync(path.join(repo, 'src', 'wave.mjs'), 'export const wave = 1;\n', 'utf8');
   execFileSync('git', ['add', 'src/wave.mjs'], { cwd: repo, stdio: 'ignore' });
@@ -665,157 +527,7 @@ test('Bug #5: findLatestReceiptPath discovers evidence*.json & task-graph eviden
     { decision: 'allow' },
   );
 
-  // Custom evidence_ref path in task-graph.json (not matching receipt/evidence filename) also discovered on next commit
-  fs.writeFileSync(path.join(repo, 'src', 'wave.mjs'), 'export const wave = 2;\n', 'utf8');
-  execFileSync('git', ['add', 'src/wave.mjs'], { cwd: repo, stdio: 'ignore' });
-  execFileSync('git', ['commit', '-m', 'feat: custom evidence_ref commit'], { cwd: repo, stdio: 'ignore' });
-  const { abs: customProofAbs } = writeReceiptFile(repo, '.stackpowers/proofs/t01-gate.json', contract, {
-    logRel: '.stackpowers/proofs/t01.log',
-  });
-  fs.writeFileSync(
-    path.join(repo, '.stackpowers', 'task-graph.json'),
-    JSON.stringify(
-      {
-        graph_id: 'custom-ev-graph',
-        contract_ref: '.stackpowers/contract.json',
-        nodes: [
-          {
-            id: 'T01',
-            title: 'Custom evidence path node',
-            state: 'ACCEPTED',
-            owner: 'w1',
-            branch: 'integration',
-            worktree: null,
-            depends_on: [],
-            contract_ref: '.stackpowers/contract.json',
-            evidence_ref: '.stackpowers/proofs/t01-gate.json',
-            invalidated_by: [],
-          },
-        ],
-      },
-      null,
-      2,
-    ),
-    'utf8',
-  );
-  assert.equal(findLatestReceiptPath(repo), customProofAbs);
-
-  // 2. Multi-Wave Stop boundary after merging Wave 1 (--no-ff merge advances HEAD + worker branch deleted) while Wave 2 is PENDING/READY/RUNNING
-  fs.rmSync(path.join(repo, '.stackpowers', 'receipt.json'), { force: true });
-  fs.rmSync(path.join(repo, '.stackpowers', 'runs'), { recursive: true, force: true });
-  fs.rmSync(path.join(repo, '.stackpowers', 'proofs'), { recursive: true, force: true });
-
-  execFileSync('git', ['checkout', '-b', 'wave1/node-a'], { cwd: repo, stdio: 'ignore' });
-  fs.writeFileSync(path.join(repo, 'src', 'node-a.mjs'), 'export const a = true;\n', 'utf8');
-  execFileSync('git', ['add', 'src/node-a.mjs'], { cwd: repo, stdio: 'ignore' });
-  execFileSync('git', ['commit', '-m', 'feat: wave 1 node A'], { cwd: repo, stdio: 'ignore' });
-  const nodeASha = gitHead(repo);
-
-  execFileSync('git', ['checkout', 'integration'], { cwd: repo, stdio: 'ignore' });
-  writeReceiptFile(repo, '.stackpowers/runs/node-a/evidence.json', contract, {
-    headSha: nodeASha,
-    logRel: '.stackpowers/runs/node-a/verify.log',
-  });
-
-  // Merge wave1/node-a with --no-ff so integration HEAD != nodeASha, and delete wave1/node-a branch
-  execFileSync('git', ['merge', '--no-ff', '-m', 'merge wave 1 node A', 'wave1/node-a'], { cwd: repo, stdio: 'ignore' });
-  execFileSync('git', ['branch', '-d', 'wave1/node-a'], { cwd: repo, stdio: 'ignore' });
-
-  const makeMultiWaveGraph = (nodeAOverrides = {}, nodeBOverrides = {}, topOverrides = {}) => ({
-    graph_id: 'multi-wave-stop',
-    contract_ref: '.stackpowers/contract.json',
-    integration_branch: 'integration',
-    nodes: [
-      {
-        id: 'W1-A',
-        title: 'Wave 1 Node A',
-        state: 'MERGED',
-        owner: 'w1',
-        branch: 'wave1/node-a',
-        worktree: null,
-        depends_on: [],
-        contract_ref: '.stackpowers/contract.json',
-        evidence_ref: '.stackpowers/runs/node-a/evidence.json',
-        invalidated_by: [],
-        ...nodeAOverrides,
-      },
-      {
-        id: 'W2-B',
-        title: 'Wave 2 Node B',
-        state: 'PENDING',
-        owner: null,
-        branch: 'wave2/node-b',
-        worktree: null,
-        depends_on: ['W1-A'],
-        contract_ref: '.stackpowers/contract.json',
-        evidence_ref: null,
-        invalidated_by: [],
-        ...nodeBOverrides,
-      },
-    ],
-    ...topOverrides,
-  });
-
-  fs.writeFileSync(
-    path.join(repo, '.stackpowers', 'task-graph.json'),
-    JSON.stringify(makeMultiWaveGraph(), null, 2),
-    'utf8',
-  );
-
-  // Positive control: Wave 1 MERGED with valid ancestor evidence + Wave 2 PENDING allows Stop on agy and claude
-  assert.deepEqual(
-    await evaluateGateHook({
-      cwd: repo,
-      eventName: 'Stop',
-      input: { terminationReason: 'NO_TOOL_CALL', fullyIdle: true },
-      host: 'agy',
-    }),
-    { decision: 'allow' },
-  );
-  assert.deepEqual(
-    await evaluateGateHook({
-      cwd: repo,
-      eventName: 'Stop',
-      input: {},
-      host: 'claude',
-    }),
-    {},
-  );
-
-  // Negative control 1: NEEDS_FIX node in wave blocks Stop
-  fs.writeFileSync(
-    path.join(repo, '.stackpowers', 'task-graph.json'),
-    JSON.stringify(makeMultiWaveGraph({}, { state: 'NEEDS_FIX' }), null, 2),
-    'utf8',
-  );
-  const blockedNeedsFix = await evaluateGateHook({
-    cwd: repo,
-    eventName: 'Stop',
-    input: { terminationReason: 'NO_TOOL_CALL', fullyIdle: true },
-    host: 'agy',
-  });
-  assert.equal(blockedNeedsFix.decision, 'continue');
-
-  // Negative control 2: Invalidated completed node blocks Stop
-  fs.writeFileSync(
-    path.join(repo, '.stackpowers', 'task-graph.json'),
-    JSON.stringify(makeMultiWaveGraph({ invalidated_by: ['W0'] }, { state: 'READY' }), null, 2),
-    'utf8',
-  );
-  const blockedInvalidated = await evaluateGateHook({
-    cwd: repo,
-    eventName: 'Stop',
-    input: { terminationReason: 'NO_TOOL_CALL', fullyIdle: true },
-    host: 'agy',
-  });
-  assert.equal(blockedInvalidated.decision, 'continue');
-
-  // Negative control 3: Dirty uncommitted tracked source file in repoRoot blocks wave-boundary Stop
-  fs.writeFileSync(
-    path.join(repo, '.stackpowers', 'task-graph.json'),
-    JSON.stringify(makeMultiWaveGraph({}, { state: 'RUNNING' }), null, 2),
-    'utf8',
-  );
+  // Negative control: dirty uncommitted tracked source file blocks Stop
   fs.writeFileSync(path.join(repo, 'src', 'wave.mjs'), 'export const dirty = true;\n', 'utf8');
   const blockedDirty = await evaluateGateHook({
     cwd: repo,
@@ -824,25 +536,4 @@ test('Bug #5: findLatestReceiptPath discovers evidence*.json & task-graph eviden
     host: 'agy',
   });
   assert.equal(blockedDirty.decision, 'continue');
-
-  // Positive control: Andon hold active allows emergency Stop even while frozen
-  execFileSync('git', ['checkout', '--', 'src/wave.mjs'], { cwd: repo, stdio: 'ignore' });
-  fs.writeFileSync(
-    path.join(repo, '.stackpowers', 'task-graph.json'),
-    JSON.stringify(
-      makeMultiWaveGraph({}, { state: 'NEEDS_FIX' }, { hold: { active: true, reason: 'Andon freeze' } }),
-      null,
-      2,
-    ),
-    'utf8',
-  );
-  assert.deepEqual(
-    await evaluateGateHook({
-      cwd: repo,
-      eventName: 'Stop',
-      input: { terminationReason: 'NO_TOOL_CALL', fullyIdle: true },
-      host: 'agy',
-    }),
-    { decision: 'allow' },
-  );
 });

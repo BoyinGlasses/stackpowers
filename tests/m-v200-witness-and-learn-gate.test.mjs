@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { createReceipt, validateReceipt } from '../tools/lib/evidence.mjs';
-import { evaluateGate } from '../tools/lib/gate.mjs';
-import { readTraceEvents } from '../tools/lib/trace-ledger.mjs';
+import { createReceipt, validateReceipt } from '../tools/lib/evidence/receipt.mjs';
+import { evaluateGate } from '../tools/lib/gate/evaluate.mjs';
+import { readTraceEvents } from '../tools/lib/trace/ledger.mjs';
 import {
   computeExecutionWitness,
   resolveWitnessKey,

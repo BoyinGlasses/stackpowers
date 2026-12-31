@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { initContract } from '../tools/lib/contract-init.mjs';
+import { initContract } from '../tools/lib/contract/init.mjs';
 import { recallGitHistory } from '../tools/lib/context-compiler.mjs';
 import { vetPerfBenchmark } from '../tools/lib/perf-vet.mjs';
 

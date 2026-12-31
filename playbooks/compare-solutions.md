@@ -1,18 +1,16 @@
 # Compare Solutions Playbook
 
 Evaluate 2–3 genuinely distinct architectural shapes or optimization strategies against fixed invariants and workload
-using the `arena` Base + Graft protocol before picking the smallest sufficient winner.
+using the Base + Graft protocol before picking the smallest sufficient winner.
 
-## Applicability, Roles & `sp arena` (`E01`, `E21`)
+## Applicability & Roles (`E01`, `E21`)
 - **When:** `engineered` design trade-offs or `performance` comparisons with material ownership/latency differences.
   **Skip:** one obvious path satisfies the contract ([Laziness Protocol](../principles/laziness-protocol.md)).
 - **Roles:** [Architect](../roles/architect.md) frames candidates; [Evaluator](../roles/evaluator.md)
   /[Reviewer](../roles/reviewer.md) judge under [Policies](../principles/policies.md) .
-- **Commands:** `sp arena prepare --candidates a,b[,c] --repo . --json` ->
-  `sp arena evaluate --arena <id> --driver <path> [--perf-cmd "<cmd>"] [--trials 3] --json` ->
-  `sp arena cleanup --arena <id> --repo . --json` .
+- **Isolation:** Run each candidate in a separate `git worktree` against identical `sp verify run` and `sp perf vet` checks, then remove losing worktrees.
 
-## Conditional Steps (`arena` Protocol)
+## Conditional Steps (Base + Graft Protocol)
 1. **Confirm value (`E01`):** Include minimal-delta reuse as Candidate A (baseline) so new layers earn their cost.
 2. **Freeze controls (`E18`):** Hold snapshot, `contract.acceptance[]` , `invariants[]`
   ([contract.schema.json](../schemas/contract.schema.json)), workload, and budget fixed.
@@ -35,7 +33,7 @@ using the `arena` Base + Graft protocol before picking the smallest sufficient w
 | **Testability** | Deterministic real-path `T0` check (`E06`) | Brittle mocks / sleeps |
 | **Complexity Delta** | Minimal LOC/dep growth per measured win | Unjustified dep or layer |
 
-## `arena` Base+Graft Decision Matrix
+## Base+Graft Decision Matrix
 | Criterion | Choose as **Base** | **Graft** from Sibling | Reject |
 |---|---|---|---|
 | Correctness / `E20` | 100% invariants pass on `T0` | Missing edge-case test or guard | Any failing invariant or auth gap |

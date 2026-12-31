@@ -8,7 +8,7 @@ valid refactors without loosening contract promises or masking product regressio
   product regression -> route to [Systematic Debugging](systematic-debugging.md) .
 - **Roles:** [Verifier](../roles/verifier.md) edits **ONLY** harness drivers, `feature-map.json` , or model bindings
   (zero product edits); [Reviewer](../roles/reviewer.md) independently audits any threshold/gate change
-  (`contract.authority.allow_gate_change === true`, `tools/lib/gate.mjs` ).
+  (`contract.authority.allow_gate_change === true`, `tools/lib/gate/evaluate.mjs` ).
 
 ## Conditional Steps
 1. **Classify drift (`E04`, `E19` ):** (a) stale `feature-map.json` /adapter, (b) model drift, (c) missing fixture/env
@@ -27,4 +27,4 @@ valid refactors without loosening contract promises or masking product regressio
   unrelated brittle tests deferred to [deferred-work.md](../templates/deferred-work.md) (`E25`). Return verdict to
   `sp gate evaluate` .
 - [Policies](../principles/policies.md) , `skills/design-verification/SKILL.md` , `skills/review-work/SKILL.md` ,
-  `tools/lib/verifier-runner.mjs`
+  `tools/lib/verifier/execution.mjs`

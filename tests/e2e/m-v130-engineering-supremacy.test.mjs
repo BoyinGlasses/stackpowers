@@ -6,8 +6,8 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { evaluateGateHook } from '../../hooks/gate-hook.mjs';
-import { evaluateGate } from '../../tools/lib/gate.mjs';
-import { readTraceEvents } from '../../tools/lib/trace-ledger.mjs';
+import { evaluateGate } from '../../tools/lib/gate/evaluate.mjs';
+import { readTraceEvents } from '../../tools/lib/trace/ledger.mjs';
 import { verifyExecutionWitness } from '../../tools/lib/witness.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -56,43 +56,11 @@ function isHookAllowed(res) {
   return Boolean(res) && !isHookDenied(res) && (res.exitCode === undefined || res.exitCode === 0);
 }
 
-test('v1.3.0 E2E #1: statechart-check catches double-lock/stale-response race, fixed model passes, and suite-mode fault-probe proves non-false-green', (t) => {
-  const repo = makeTempRepo(t, 'sp-v130-e2e-statechart-');
-  const buggyModel = {
-    variables: { lock: ['free', 'a', 'b'], version: [0, 1, 2] },
-    actors: [
-      { id: 'a', initial: 'idle', transitions: [
-        { from: 'idle', to: 'checked', event: 'read_free', guard: 'lock == "free"' },
-        { from: 'checked', to: 'cs', event: 'acquire', assign: { lock: 'a', version: 1 } },
-        { from: 'cs', to: 'idle', event: 'release', assign: { lock: 'free' } },
-      ] },
-      { id: 'b', initial: 'idle', transitions: [
-        { from: 'idle', to: 'checked', event: 'read_free', guard: 'lock == "free"' },
-        { from: 'checked', to: 'cs', event: 'acquire', assign: { lock: 'b', version: 2 } },
-        { from: 'cs', to: 'idle', event: 'release', assign: { lock: 'free' } },
-      ] },
-    ],
-    invariants: [{ name: 'no_double_lock_or_stale_overwrite', expr: '!(a == "cs" && b == "cs")' }],
-  };
-  const fixedModel = {
-    variables: { lock: ['free', 'a', 'b'], version: [0, 1, 2] },
-    actors: [
-      { id: 'a', initial: 'idle', transitions: [
-        { from: 'idle', to: 'cs', event: 'cas_acquire', guard: 'lock == "free"', assign: { lock: 'a', version: 1 } },
-        { from: 'cs', to: 'idle', event: 'release', guard: 'lock == "a"', assign: { lock: 'free' } },
-      ] },
-      { id: 'b', initial: 'idle', transitions: [
-        { from: 'idle', to: 'cs', event: 'cas_acquire', guard: 'lock == "free"', assign: { lock: 'b', version: 2 } },
-        { from: 'cs', to: 'idle', event: 'release', guard: 'lock == "b"', assign: { lock: 'free' } },
-      ] },
-    ],
-    invariants: [{ name: 'no_double_lock_or_stale_overwrite', expr: '!(a == "cs" && b == "cs")' }],
-  };
+test('v1.3.0 E2E #1: suite-mode fault-probe proves lock-manager race fix is non-false-green', (t) => {
+  const repo = makeTempRepo(t, 'sp-v130-e2e-fault-probe-');
 
   writeFiles(repo, {
     'package.json': { name: 'lock-service', version: '1.0.0', type: 'module' },
-    'verify/lock-buggy.model.json': buggyModel,
-    'verify/lock-fixed.model.json': fixedModel,
     'src/lock-manager.mjs': [
       'export function createLockManager() {',
       '  let owner = null, latestSeq = 0, value = null;',
@@ -120,25 +88,7 @@ test('v1.3.0 E2E #1: statechart-check catches double-lock/stale-response race, f
   });
   const baseSha = gitCommitAll(repo, 'init buggy lock manager');
 
-  // 1. Bounded interleaving BFS catches double-lock race in buggy model
-  const buggyCheck = runSp([
-    'verify', 'statechart-check', '--model', path.join(repo, 'verify', 'lock-buggy.model.json'),
-    '--max-states', '2000', '--bridge', 'off', '--json',
-  ]);
-  assert.equal(buggyCheck.status, 1, buggyCheck.stderr || buggyCheck.stdout);
-  assert.equal(buggyCheck.json?.verdict, 'FAIL');
-  assert.equal(buggyCheck.json?.violated_invariant, 'no_double_lock_or_stale_overwrite');
-  assert.equal(buggyCheck.json?.counterexample_trace?.length, 4);
-
-  // 2. Fixed atomic CAS model passes bounded interleaving BFS
-  const fixedCheck = runSp([
-    'verify', 'statechart-check', '--model', path.join(repo, 'verify', 'lock-fixed.model.json'),
-    '--max-states', '2000', '--bridge', 'off', '--json',
-  ]);
-  assert.equal(fixedCheck.status, 0, fixedCheck.stderr || fixedCheck.stdout);
-  assert.equal(fixedCheck.json?.verdict, 'PASS');
-
-  // 3. Apply fix and prove suite-mode fault-probe (node --test) is non-false-green
+  // Apply fix and prove suite-mode fault-probe (node --test) is non-false-green
   writeFiles(repo, {
     'src/lock-manager.mjs': [
       'export function createLockManager() {',
@@ -162,7 +112,7 @@ test('v1.3.0 E2E #1: statechart-check catches double-lock/stale-response race, f
   assert.equal(probe.json?.mode, 'base-red');
 });
 
-test('v1.3.0 E2E #2: plan init -> validate -> to-graph -> multi-surface verify run -> Stop/push gate hooks + sp ci-gate PASS', async (t) => {
+test('v1.3.0 E2E #2: plan init -> validate -> multi-surface verify run -> Stop/push gate hooks + sp ci-gate PASS', async (t) => {
   const repo = makeTempRepo(t, 'sp-v130-e2e-plan-surfaces-');
   writeFiles(repo, {
     'package.json': { name: 'multi-surface-app', version: '1.0.0', type: 'module' },
@@ -202,19 +152,12 @@ test('v1.3.0 E2E #2: plan init -> validate -> to-graph -> multi-surface verify r
   };
   fs.writeFileSync(contractPath, `${JSON.stringify(contract, null, 2)}\n`, 'utf8');
 
-  // Plan pipeline: init -> validate -> to-graph -> graph validate
+  // Plan pipeline: init -> validate
   assert.equal(runSp(['plan', 'init', '--repo', repo, '--json']).status, 0);
   const planPath = path.join(repo, '.stackpowers', 'plan.json');
   const planVal = runSp(['plan', 'validate', '--plan', planPath, '--contract', contractPath, '--repo', repo, '--json']);
   assert.equal(planVal.status, 0, planVal.stderr || planVal.stdout);
   assert.equal(planVal.json?.valid, true);
-
-  const toGraph = runSp(['plan', 'to-graph', '--plan', planPath, '--contract', contractPath, '--repo', repo, '--json']);
-  assert.equal(toGraph.status, 0, toGraph.stderr || toGraph.stdout);
-  const graphPath = path.join(repo, '.stackpowers', 'task-graph.json');
-  const graphVal = runSp(['graph', 'validate', '--graph', graphPath, '--repo', repo, '--json']);
-  assert.equal(graphVal.status, 0, graphVal.stderr || graphVal.stdout);
-  assert.equal(graphVal.json?.valid, true);
 
   // Commit in-scope edits across both surfaces; Stop & push must deny before receipts exist
   writeFiles(repo, {
@@ -263,71 +206,6 @@ test('v1.3.0 E2E #2: plan init -> validate -> to-graph -> multi-surface verify r
   ]);
   assert.equal(ciGate.status, 0, ciGate.stderr || ciGate.stdout);
   assert.equal(ciGate.json?.verdict, 'PASS');
-});
-
-test('v1.3.0 E2E #3: 2-candidate arena prepare -> compete -> evaluate (driver + perf-cmd + blast-radius + blind Base/Graft) -> cleanup zero stray worktrees', (t) => {
-  const repo = makeTempRepo(t, 'sp-v130-e2e-arena-');
-  writeFiles(repo, {
-    'package.json': { name: 'arena-bakeoff', version: '1.0.0', type: 'module' },
-    'src/shared.mjs': 'export function normalize(n) { return Number(n); }\n',
-    'src/consumer-a.mjs': 'import { normalize } from "./shared.mjs";\nexport const a = normalize(1);\n',
-    'src/consumer-b.mjs': 'import { normalize } from "./shared.mjs";\nexport const b = normalize(2);\n',
-    'src/solver.mjs': 'export function cube(n) { return n; }\n',
-    'verify/check.mjs': [
-      'import assert from "node:assert/strict";',
-      'import { cube } from "../src/solver.mjs";',
-      'assert.equal(cube(3), 27); assert.equal(cube(-2), -8);',
-      'console.log("ARENA_DRIVER_OK");',
-    ].join('\n') + '\n',
-    'verify/bench.mjs': [
-      'import { cube } from "../src/solver.mjs";',
-      'let acc = 0; for (let i = 1; i <= 3000; i++) acc += cube(i % 7);',
-      'if (acc <= 0) process.exit(1);',
-    ].join('\n') + '\n',
-  });
-  gitCommitAll(repo, 'init arena fixture');
-
-  const prep = runSp(['arena', 'prepare', '--candidates', 'lean-leaf,broad-shared', '--id', 'v130-bakeoff', '--repo', repo, '--json']);
-  assert.equal(prep.status, 0, prep.stderr || prep.stdout);
-  const wtLean = prep.json.worktrees['lean-leaf'];
-  const wtBroad = prep.json.worktrees['broad-shared'];
-
-  writeFiles(wtLean, { 'src/solver.mjs': 'export function cube(n) { return n * n * n; }\n' });
-  gitCommitAll(wtLean, 'feat: compute cube in leaf module');
-
-  writeFiles(wtBroad, {
-    'src/shared.mjs': 'export function normalize(n) { return Number(n); }\nexport function pow3(n) { return n * n * n; }\n',
-    'src/solver.mjs': 'import { pow3 } from "./shared.mjs";\nexport function cube(n) { return pow3(n); }\n',
-    'verify/edge.test.mjs': 'export const zeroCube = 0;\n',
-  });
-  gitCommitAll(wtBroad, 'feat: compute cube via shared helper + edge test');
-
-  const evalRes = runSp([
-    'arena', 'evaluate', '--arena', 'v130-bakeoff', '--driver', 'verify/check.mjs',
-    '--perf-cmd', 'node verify/bench.mjs', '--trials', '2', '--repo', repo, '--json',
-  ]);
-  assert.equal(evalRes.status, 0, evalRes.stderr || evalRes.stdout);
-  const ev = evalRes.json;
-  assert.equal(ev?.ok, true);
-  assert.equal(ev.blind_matrix.length, 2);
-  assert.deepEqual(Object.keys(ev.reveal_map).sort(), ['Candidate 1', 'Candidate 2']);
-  assert.equal(ev.base.candidate, 'lean-leaf');
-  assert.equal(ev.candidates['lean-leaf'].blast_radius, 0);
-  assert.equal(ev.candidates['broad-shared'].blast_radius, 2);
-  assert.equal(typeof ev.candidates['lean-leaf'].perf?.median_ms, 'number');
-  assert.equal(ev.candidates['lean-leaf'].perf?.trials, 2);
-  assert.equal(ev.graft_deltas.length, 1);
-  assert.equal(ev.graft_deltas[0].from_candidate, 'broad-shared');
-  assert.ok(ev.graft_deltas[0].exclusive_files.includes('verify/edge.test.mjs'));
-
-  const clean = runSp(['arena', 'cleanup', '--arena', 'v130-bakeoff', '--repo', repo, '--json']);
-  assert.equal(clean.status, 0, clean.stderr || clean.stdout);
-  assert.equal(fs.existsSync(wtLean), false);
-  assert.equal(fs.existsSync(wtBroad), false);
-  const worktrees = execFileSync('git', ['worktree', 'list', '--porcelain'], { cwd: repo, encoding: 'utf8' })
-    .split(/\r?\n/)
-    .filter((l) => l.startsWith('worktree '));
-  assert.equal(worktrees.length, 1, `Expected zero stray worktrees, got: ${worktrees.join(', ')}`);
 });
 
 test('v1.3.0 E2E #4: sp learn add (layer-boundary + forbidden-pattern) -> sp learn verify PASS -> violating edit caught by sp scope review', (t) => {

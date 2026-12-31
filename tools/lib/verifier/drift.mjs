@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { isIgnorableUntrackedStateLine } from '../evidence.mjs';
+import { isIgnorableUntrackedStateLine } from '../evidence/git-digest.mjs';
 import { normalizePosix, pathMatchesAllowed, resolveGitWorktreeRoot, verifyGitRef } from '../diff-core.mjs';
 
 export function checkVerifierDrift({

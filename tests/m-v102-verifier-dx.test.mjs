@@ -3,16 +3,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkFreshness } from '../tools/lib/evidence.mjs';
-import { evaluateGate } from '../tools/lib/gate.mjs';
+import { checkFreshness } from '../tools/lib/evidence/freshness.mjs';
+import { evaluateGate } from '../tools/lib/gate/evaluate.mjs';
 import { detectSurfaceWeakening } from '../tools/lib/diff-core.mjs';
-import { handleMcpRequest } from '../tools/lib/mcp-server.mjs';
-import * as verifierBarrel from '../tools/lib/verifier-runner.mjs';
-import {
-  parseSafeCommandForm,
-  resolveContractDriverOptions,
-  runVerifier,
-} from '../tools/lib/verifier-runner.mjs';
+import { handleMcpRequest } from '../tools/lib/mcp/handlers.mjs';
+import { parseSafeCommandForm, resolveContractDriverOptions } from '../tools/lib/verifier/command-form.mjs';
+import { runVerifier } from '../tools/lib/verifier/execution.mjs';
 import { buildContractFixture, makeTempDir, makeTempGitRepo, writeJson } from './e2e/_helpers.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -387,25 +383,11 @@ test('v1.0.2 frame-task SKILL.md documents all 7 contract init flags and out-of-
   assert.match(text, /blocked in agent hooks/i);
 });
 
-test('v1.0.2 monolith split: verifier-runner barrel preserves exports and all submodules stay <=600 LOC', () => {
-  const expectedExports = [
-    'checkVerifierDrift',
-    'declaredSurfaces',
-    'parseSafeCommandForm',
-    'resolveContractDriverOptions',
-    'runSurfaces',
-    'runVerifier',
-    'runVerifierAsync',
-    'surfaceContract',
-    'validateVerifierOutPath',
-  ];
-  assert.deepEqual(Object.keys(verifierBarrel).sort(), expectedExports);
-
+test('v1.0.2 monolith split: all focused verifier submodules stay <=600 LOC', () => {
   const verifierDir = path.join(REPO_ROOT, 'tools', 'lib', 'verifier');
-  const files = [
-    path.join(REPO_ROOT, 'tools', 'lib', 'verifier-runner.mjs'),
-    ...fs.readdirSync(verifierDir).filter((f) => f.endsWith('.mjs')).map((f) => path.join(verifierDir, f)),
-  ];
+  const files = fs.readdirSync(verifierDir)
+    .filter((f) => f.endsWith('.mjs'))
+    .map((f) => path.join(verifierDir, f));
   assert.ok(files.length >= 6, `Expected focused verifier submodules, got ${files.length}`);
   for (const file of files) {
     const loc = fs.readFileSync(file, 'utf8').split(/\r?\n/).length;

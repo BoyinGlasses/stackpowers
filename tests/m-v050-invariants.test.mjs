@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { reviewScope } from '../tools/lib/scope-diff.mjs';
+import { reviewScope } from '../tools/lib/scope/review.mjs';
 
 test('optional .stackpowers/invariants.json flags forbidden packages, helpers, and layer boundaries; absent is no-op', (t) => {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-v050-inv-'));

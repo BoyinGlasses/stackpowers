@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { validateBundle } from '../tools/lib/manifest-validator.mjs';
+import { validateBundle } from '../tools/lib/manifest/bundle.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -144,17 +144,17 @@ test('Codex-only package runs native hook fixtures without Claude bootstrap', as
     contract('implement-and-verify', { authority: { allow_write: true }, scope: { allowed_paths: ['.stackpowers/deferred-work.md'] } });
     assert.deepEqual(patch(deferred), {});
   });
-  await t.test('patch text is not a shell; active worker boundaries apply', () => {
+  await t.test('patch text is not a shell; contract scope boundaries apply', () => {
     contract('implement-and-verify');
     const body = '*** Add File: docs/example.md\n+example; git push origin main';
     assert.deepEqual(patch(body), {});
-    write('task-graph.json', { nodes: [{ state: 'RUNNING', worktree: 'worker' }] });
+    contract('implement-and-verify', { scope: { allowed_paths: ['worker/**'] } });
     denied(patch(body), /E09/);
     const workerPatch = '*** Add File: worker/file\n+ok';
     assert.deepEqual(patch(workerPatch), {});
     denied(patch(workerPatch + '\n*** Delete File: src/a.js'), /E09/);
     denied(patch('*** Update File: worker/file\n*** Move to: src/a.js\n@@\n-a\n+b'), /E09/);
-    write('task-graph.json', { nodes: [] });
+    contract('implement-and-verify');
   });
   await t.test('Stop continues once; honest BLOCKED or continuation stops cleanly', () => {
     contract('implement-and-verify');

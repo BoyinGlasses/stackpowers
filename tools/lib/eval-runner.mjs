@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
-import { resolveGitHead } from './evidence.mjs';
+import { resolveGitHead } from './evidence/git-digest.mjs';
 import {
   DEFAULT_ROOT, VALID_TIERS, SCENARIO_DEFS, normalizeTier, listEvals,
   withTempDirAsync, createGitTemplate,

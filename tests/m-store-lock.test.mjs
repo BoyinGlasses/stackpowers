@@ -3,8 +3,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import {
   appendNdjsonAtomicSync,
+  containsRawCredentials,
+  copyFileAtomicExclSync,
+  isCredentialArtifactPath,
   readNdjsonSafe,
   sanitizeObjectSecrets,
   sanitizeSecrets,
@@ -125,4 +129,49 @@ test('store-lock: appendNdjsonAtomicSync recovers truncated tail and keeps monot
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('store-lock: dead-PID file lock is reclaimed immediately before lease timeout', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-dead-pid-lock-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const lockPath = path.join(dir, 'state.lock');
+
+  const deadChild = spawnSync(process.execPath, ['-e', 'process.exit(0)'], { encoding: 'utf8' });
+  assert.equal(deadChild.status, 0);
+  const deadPid = deadChild.pid;
+  assert.ok(Number.isInteger(deadPid) && deadPid > 0);
+
+  fs.writeFileSync(
+    lockPath,
+    JSON.stringify({ pid: deadPid, nonce: 'crashed-holder', acquired_at: Date.now() }),
+    'utf8',
+  );
+
+  const t0 = Date.now();
+  const res = await withFileLock(lockPath, async () => 'reclaimed', { leaseMs: 30_000, timeoutMs: 2_000 });
+  assert.equal(res, 'reclaimed');
+  assert.ok(Date.now() - t0 < 1500, 'Dead-PID lock should be reclaimed well before timeout');
+  assert.equal(fs.existsSync(lockPath), false);
+});
+
+test('store-lock: copyFileAtomicExclSync rejects conflicting bytes and credential detectors exclude secrets without false-flagging home paths', (t) => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-copy-excl-'));
+  t.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+  const src = path.join(scratch, 'src.txt');
+  const dst = path.join(scratch, 'dst.txt');
+  fs.writeFileSync(src, 'payload-A');
+  fs.writeFileSync(dst, 'payload-B');
+  assert.throws(() => copyFileAtomicExclSync(src, dst), (err) => err?.code === 'EVIDENCE_CONFLICT');
+  assert.equal(fs.readFileSync(dst, 'utf8'), 'payload-B');
+
+  assert.equal(containsRawCredentials('cwd=C:\\Users\\alice\\AppData\\Local\\Temp\\wt\nverdict=PASS\n'), false);
+  assert.equal(containsRawCredentials('cwd=/Users/alice/tmp/wt\nverdict=PASS\n'), false);
+  assert.equal(containsRawCredentials('token=sk-proj-1234567890abcdef123456'), true);
+  assert.equal(containsRawCredentials('ghp_1234567890abcdef1234'), true);
+  assert.equal(containsRawCredentials('Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload12345678.sig12345678'), true);
+  assert.equal(isCredentialArtifactPath('.stackpowers/runs/.env'), true);
+  assert.equal(isCredentialArtifactPath('.stackpowers/runs/prod.key'), true);
+  assert.equal(isCredentialArtifactPath('.stackpowers/runs/credentials.json'), true);
+  assert.equal(isCredentialArtifactPath('.stackpowers/runs/verify.log'), false);
+  assert.equal(isCredentialArtifactPath('.stackpowers/runs/.env.example'), false);
 });

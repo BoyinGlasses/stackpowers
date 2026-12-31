@@ -5,9 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { checkIntegration } from '../tools/lib/integration.mjs';
-import { createReceipt } from '../tools/lib/evidence.mjs';
-import { reconcileGraph, transitionTask } from '../tools/lib/task-graph.mjs';
+import { checkIntegration } from '../tools/lib/integration/merge-eligibility.mjs';
+import { createReceipt } from '../tools/lib/evidence/receipt.mjs';
 
 function makeRepo(t) {
   const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-integration-state-'));
@@ -47,50 +46,6 @@ function makeRepo(t) {
   fs.writeFileSync(path.join(stateDir, 'receipt.json'), JSON.stringify(receipt));
   return { repoDir, git, head, contract, receipt, stateDir };
 }
-
-function makeGraph(state) {
-  return {
-    graph_id: 'integration-state', contract_ref: '.stackpowers/contract.json',
-    nodes: [{
-      id: 'A', title: 'Candidate', state, owner: 'worker', branch: 'feature', worktree: null,
-      contract_ref: '.stackpowers/contract.json', evidence_ref: '.stackpowers/receipt.json',
-      depends_on: [], invalidated_by: [],
-    }],
-  };
-}
-
-test('MERGED reconciliation checks the target, not a surviving source branch or the checkout', (t) => {
-  const { repoDir } = makeRepo(t);
-  const graph = makeGraph('MERGED');
-  const check = () => reconcileGraph(graph, { repoDir });
-  assert.equal(reconcileGraph(graph, { baseDir: repoDir }).reconciled, false, 'no repository proof');
-  assert.ok(check().drifts.some((d) => d.code === 'EVIDENCE_STALE' && /main/.test(d.message)));
-  graph.nodes[0].branch = 'deleted';
-  assert.equal(check().reconciled, false, 'HEAD is still the feature, not the default target');
-  graph.integration_branch = 'missing-target';
-  assert.equal(check().reconciled, false, 'a missing target cannot fall back to HEAD');
-  assert.equal(graph.nodes[0].state, 'MERGED', 'report drift without rewriting history');
-});
-
-test('MERGED reconciles the exact landed head after a custom target advances and the branch disappears', (t) => {
-  const { repoDir, git, head } = makeRepo(t);
-  git('checkout', '-b', 'integration', 'main');
-  git('merge', '--ff-only', 'feature');
-  const merged = transitionTask({
-    graph: makeGraph('MERGE_READY'), id: 'A', to: 'MERGED', repoDir, trunk: 'integration',
-    ciData: { head_sha: head, status: 'pass', checks: ['unit'] },
-  });
-  assert.equal(merged.ok, true, merged.error);
-  git('branch', '-d', 'feature');
-  fs.writeFileSync(path.join(repoDir, 'next.txt'), 'next\n');
-  git('add', 'next.txt');
-  git('commit', '-m', 'feat: advance target');
-  git('checkout', 'main');
-  const result = reconcileGraph(merged.graph, { repoDir });
-  assert.equal(result.reconciled, true, JSON.stringify(result.drifts));
-  git('branch', 'feature', 'main');
-  assert.equal(reconcileGraph(merged.graph, { repoDir }).reconciled, true, 'branch reuse is not a new landing');
-});
 
 const greenCheck = {
   __typename: 'CheckRun', name: 'test', workflowName: 'CI', status: 'COMPLETED', conclusion: 'SUCCESS',

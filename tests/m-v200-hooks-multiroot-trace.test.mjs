@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { evaluateGateHook, getVerdictTraceMeta } from '../hooks/gate-hook.mjs';
 import { formatHookVerdict, recordHookTrace, HOOK_TRACE_META } from '../hooks/lib/formatters.mjs';
-import { readTraceEvents, traceFilePath } from '../tools/lib/trace-ledger.mjs';
+import { readTraceEvents, traceFilePath } from '../tools/lib/trace/ledger.mjs';
 
 function makeTempDir(t, prefix = 'sp-v200-hooks-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -266,9 +266,9 @@ test('multi-root preserves fail-closed when any root, target file, or target dir
   assert.match(reasonOf(malformedDeny), /Invalid hook input/i);
 });
 
-test('static audit: all 35/35 formatHookVerdict call sites pass repoRoot and contract', () => {
+test('static audit: all 33/33 formatHookVerdict call sites pass repoRoot and contract', () => {
   const targets = [
-    { file: path.resolve('hooks/gate-hook.mjs'), expected: 31 },
+    { file: path.resolve('hooks/gate-hook.mjs'), expected: 29 },
     { file: path.resolve('hooks/lib/path-policy.mjs'), expected: 4 },
   ];
   let total = 0;
@@ -309,8 +309,8 @@ test('static audit: all 35/35 formatHookVerdict call sites pass repoRoot and con
     assert.equal(count, expected, `Expected ${expected} formatHookVerdict calls in ${path.basename(file)}, found ${count}`);
   }
 
-  assert.equal(total, 35);
-  assert.equal(wired, 35, `Unwired formatHookVerdict calls: ${failures.join(', ')}`);
+  assert.equal(total, 33);
+  assert.equal(wired, 33, `Unwired formatHookVerdict calls: ${failures.join(', ')}`);
 });
 
 test('runtime trace emission records denials across gate-hook and path-policy sites', async (t) => {

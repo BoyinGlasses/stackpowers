@@ -5,18 +5,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import {
-  ENDPOINT_ORDER,
-  babysitPR,
-  checkIntegration,
-  checkTrunkDrift,
-  evaluateCiStatus,
-  postMergeAudit,
-  resolveAuthority,
-  shipPR,
-  shipStack,
-} from '../tools/lib/integration.mjs';
-import { createReceipt } from '../tools/lib/evidence.mjs';
+import { ENDPOINT_ORDER, resolveAuthority } from '../tools/lib/authority.mjs';
+import { babysitPR, checkIntegration, shipPR } from '../tools/lib/integration/merge-eligibility.mjs';
+import { checkTrunkDrift } from '../tools/lib/integration/rebase.mjs';
+import { evaluateCiStatus } from '../tools/lib/integration/gh-probe.mjs';
+import { postMergeAudit } from '../tools/lib/integration/audit.mjs';
+import { shipStack } from '../tools/lib/integration/ship-stack.mjs';
+import { createReceipt } from '../tools/lib/evidence/receipt.mjs';
 import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -791,4 +786,126 @@ test('P1-1: missing trunk ref fails closed, ship endpoints require receipt, and 
   assert.equal(freshInt.exitCode, 0, JSON.stringify(freshInt.blockers));
   assert.equal(freshInt.ready, true);
   assert.equal(freshInt.ci_sha_fresh, true);
+});
+
+test('Bug #6a: resolveAuthority lifts implement-and-verify/accepted to merged when allow_merge=true while preserving E13/E15 blocks', () => {
+  for (const ep of ['implement-and-verify', 'accepted']) {
+    const res = resolveAuthority({
+      contract: {
+        endpoint: ep,
+        authority: { allow_write: true, allow_merge: true, allow_deploy: false },
+      },
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.allowed_endpoint, 'merged', `Expected merged for endpoint=${ep} + allow_merge=true`);
+  }
+
+  for (const ep of ['implement-and-verify', 'accepted']) {
+    const res = resolveAuthority({
+      contract: {
+        endpoint: ep,
+        authority: { allow_write: true, allow_merge: false, allow_deploy: false },
+      },
+    });
+    assert.equal(res.allowed_endpoint, 'accepted');
+  }
+
+  for (const roEp of ['explain', 'plan', 'review']) {
+    const res = resolveAuthority({
+      contract: {
+        endpoint: roEp,
+        authority: { allow_write: true, allow_merge: true, allow_deploy: true },
+      },
+    });
+    assert.equal(res.allowed_endpoint, roEp);
+  }
+
+  assert.equal(
+    resolveAuthority({
+      contract: {
+        endpoint: 'implement-and-verify',
+        authority: { allow_write: false, allow_merge: true, allow_deploy: false },
+      },
+    }).allowed_endpoint,
+    'review',
+  );
+
+  assert.equal(
+    resolveAuthority({
+      contract: {
+        endpoint: 'merge-ready',
+        authority: { allow_write: true, allow_merge: true, allow_deploy: false },
+      },
+    }).allowed_endpoint,
+    'merge-ready',
+  );
+
+  assert.equal(
+    resolveAuthority({
+      contract: {
+        endpoint: 'implement-and-verify',
+        authority: { allow_write: true, allow_merge: true, allow_deploy: true },
+      },
+    }).allowed_endpoint,
+    'merged',
+  );
+
+  assert.equal(
+    resolveAuthority({
+      authority: 'merge-ready',
+      contract: {
+        endpoint: 'implement-and-verify',
+        authority: { allow_write: true, allow_merge: true },
+      },
+    }).allowed_endpoint,
+    'merge-ready',
+  );
+});
+
+test('E10: direct checkIntegration without --ci blocks with exitCode 2 even on clean verified branch', (t) => {
+  const repoDir = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'verify'), { recursive: true });
+    fs.mkdirSync(path.join(dir, '.stackpowers', 'runs'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'clean.mjs'), 'export const c = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(dir, 'verify', 'run.mjs'), 'process.exit(0);\n', 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'runs', 'verify.log'), 'PASS\n', 'utf8');
+  }, 'sp-v021-e10-noci-');
+  const cleanSha = gitHead(repoDir);
+  const contract = {
+    id: 'v021-direct-int-noci',
+    revision: 1,
+    endpoint: 'implement-and-verify',
+    authority: { allow_write: true, allow_merge: true, allow_deploy: false, allow_gate_change: false, owner: 'orchestrator' },
+  };
+  const receipt = createReceipt({
+    contractId: contract.id,
+    contractRevision: contract.revision,
+    artifactIdentity: cleanSha,
+    repoDir,
+    verifierId: 'v-int-reg',
+    verifierPath: path.join(repoDir, 'verify', 'run.mjs'),
+    scenario: 'v021-direct-noci',
+    properties: ['ci-required'],
+    command: 'node verify/run.mjs',
+    exitStatus: 0,
+    expected: 'pass',
+    observed: 'pass',
+    artifacts: ['.stackpowers/runs/verify.log'],
+    verdict: 'PASS',
+    actor: 'verifier-ind',
+  });
+  const receiptPath = path.join(repoDir, '.stackpowers', 'runs', 'clean-receipt.json');
+  fs.writeFileSync(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`, 'utf8');
+
+  const directInt = checkIntegration({
+    repoDir,
+    prHead: cleanSha,
+    trunk: 'main',
+    endpoint: 'merge-ready',
+    contract,
+    receiptPath,
+  });
+  assert.equal(directInt.exitCode, 2);
+  assert.equal(directInt.status, 'BLOCKED');
 });

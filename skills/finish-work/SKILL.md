@@ -34,7 +34,7 @@ Gate PR readiness, stack shipping, and post-merge audits on fresh `HEAD` receipt
 | Pending checks | Wait (`exit 2`, `sp integration babysit`). |
 | Head moved / wrong base | Stop and re-verify candidate. |
 | `CLOSED`, draft, `DIRTY`, `REVIEW_REQUIRED`, open threads | Not ready; resolve before merging. |
-| Open PR, matching head/base, green checks, clear review | Ready within authority only ([landing proof](../../playbooks/route-pr-finishing.md#landing-proof-conflicts-e13-e32)). |
+| Open PR, matching head/base, green checks, clear review | Ready within authority only ([landing proof](../../playbooks/routes.md#landing-proof-conflicts-e13-e32)). |
 
 ## Picking up an older receipt (E07)
 Adding `--columns name,note,id` bumps `contract_revision` from `1` to `2`. Running `sp gate evaluate` on `r1/receipt.json` fails `E07_STALE_EVIDENCE`.
@@ -43,6 +43,6 @@ Equivalence covers artifact identity changes only, never missing HEAD, contract/
 
 ## Stop & References
 - Stop at `contract.endpoint` (`E13`); defer extras ([deferred-work.md](../../templates/deferred-work.md), `E25`).
-- [route-pr-finishing.md](../../playbooks/route-pr-finishing.md),
+- [routes.md](../../playbooks/routes.md#pr-finishing),
   [forge-github-gitlab.md](../../integrations/forge-github-gitlab.md),
   [policies.md](../../principles/policies.md)

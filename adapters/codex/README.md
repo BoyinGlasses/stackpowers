@@ -6,7 +6,7 @@
 - **Cross-Host Overview:** [Cross-Host Adapter Capability Matrix](../MATRIX.md)
 
 ## Packaging & Hook Artifacts
-- [`.codex-plugin/plugin.json`](../../.codex-plugin/plugin.json) — Explicitly sets `"skills": "./skills/"` and `"hooks": "./hooks/codex-hooks.json"` (enforced by `manifest-validator.mjs` so Codex does not auto-load Claude's `hooks/hooks.json`).
+- [`.codex-plugin/plugin.json`](../../.codex-plugin/plugin.json) — Explicitly sets `"skills": "./skills/"` and `"hooks": "./hooks/codex-hooks.json"` (enforced by `sp validate` / `tools/lib/manifest/hooks.mjs` so Codex does not auto-load Claude's `hooks/hooks.json`).
 - [`.agents/plugins/marketplace.json`](../../.agents/plugins/marketplace.json) — Marketplace entry pointing to the Stackpowers plugin root.
 - [`skills/using-stackpowers/SKILL.md`](../../skills/using-stackpowers/SKILL.md) — Adaptive router loaded natively via `"skills": "./skills/"` with strict `name` + `description` YAML frontmatter.
 
@@ -32,5 +32,5 @@ The [Codex hook contract](https://learn.chatgpt.com/docs/hooks) uses `Bash` for 
 | **8. Events / Wakeups (`wakeup`)** | Single-shot `codex exec` runs only. | `background_wake_daemon: false`; `sp route-preflight --prompt "run unattended overnight loop" --host codex` sets `clarification_needed: true` (`E10`). |
 
 ## Windows & `E10` Fallback Notes
-- On Windows, `tools/lib/trigger-lint.mjs` resolves `codex.cmd` via `PATHEXT` and unwraps the npm shim directly via `resolveDirectExecutableFromShim` (no `cmd.exe /d /c` or bare POSIX shell assumptions), so `sp route-preflight --prompt "<task>" --host codex` and `sp doctor` probe Codex directly and report `codex.available: true` when `codex.cmd` is installed.
+- On Windows, `tools/lib/trigger/probe.mjs` resolves `codex.cmd` via `PATHEXT` and unwraps the npm shim directly via `resolveDirectExecutableFromShim` (no `cmd.exe /d /c` or bare POSIX shell assumptions), so `sp route-preflight --prompt "<task>" --host codex` and `sp doctor` probe Codex directly and report `codex.available: true` when `codex.cmd` is installed.
 - Because `multi_agent` is deprecated and `multi_agent_v2` is not stable, execute `Worker` -> `Verifier` -> `Reviewer` sequentially using fresh compiled briefs (`sp context compile`) when parallel subagent support is unavailable (`E10`).

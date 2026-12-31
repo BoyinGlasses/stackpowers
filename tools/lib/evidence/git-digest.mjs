@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { probeGitState } from '../checkpoint.mjs';
+import { probeGitState } from '../checkpoint/validate.mjs';
 import { resolveGitWorktreeRoot, unquoteGitPath } from '../diff-core.mjs';
 
 export const AUTO_LINKED_DEP_DIRS = new Set(['node_modules', '.venv', 'venv']);

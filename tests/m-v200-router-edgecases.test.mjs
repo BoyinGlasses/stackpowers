@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { requestDecision } from '../tools/lib/trigger/decision.mjs';
 import { inspectPromptAuthority, routePreflight } from '../tools/lib/trigger/preflight.mjs';
-import { initContract } from '../tools/lib/contract-init.mjs';
+import { initContract } from '../tools/lib/contract/init.mjs';
 
 test('v2.0.0 A4-1: Mark this PR ready to merge and close variants route to prepare / merge-ready without merge grant', () => {
   const variants = [

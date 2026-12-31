@@ -4,8 +4,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { prepareArena, evaluateArena, cleanupArena } from '../tools/lib/arena/index.mjs';
-import { handleArenaCommand } from '../tools/lib/cli/arena-command.mjs';
 import {
   validateRegexSafety,
   compileSafeRegex,
@@ -14,7 +12,7 @@ import {
   verifyLessons,
 } from '../tools/lib/learn/index.mjs';
 import { handleLearnCommand } from '../tools/lib/cli/learn-command.mjs';
-import { reviewScope } from '../tools/lib/scope-diff.mjs';
+import { reviewScope } from '../tools/lib/scope/review.mjs';
 import { parseArgs } from '../tools/lib/cli/helpers.mjs';
 
 function makeTempGitRepo(t, prefix) {
@@ -249,130 +247,6 @@ test('sp learn: read-only active contract blocks sp learn add (E15)', (t) => {
     kind: 'forbidden-package',
     pkg: 'evil-pkg',
   });
-  assert.equal(blocked.ok, false);
-  assert.equal(blocked.exitCode, 2);
-  assert.equal(blocked.code, 'E15_READ_ONLY_CONTRACT');
-});
-
-test('sp arena: prepare -> competing worktrees -> evaluate (driver, diff, blast radius, perf, blind labels, Base/Graft) -> cleanup', async (t) => {
-  const repo = makeTempGitRepo(t, 'sp-v120-arena-');
-  fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
-  fs.mkdirSync(path.join(repo, 'verify'), { recursive: true });
-
-  fs.writeFileSync(path.join(repo, 'src', 'shared.mjs'), 'export function sharedHelper(x) { return x + 1; }\n');
-  fs.writeFileSync(path.join(repo, 'src', 'consumer1.mjs'), 'import { sharedHelper } from "./shared.mjs";\nexport const c1 = sharedHelper(1);\n');
-  fs.writeFileSync(path.join(repo, 'src', 'consumer2.mjs'), 'import { sharedHelper } from "./shared.mjs";\nexport const c2 = sharedHelper(2);\n');
-  fs.writeFileSync(path.join(repo, 'src', 'leaf.mjs'), 'export function compute(n) { return n; }\n');
-  fs.writeFileSync(path.join(repo, 'verify', 'check.mjs'), [
-    'import assert from "node:assert/strict";',
-    'import { compute } from "../src/leaf.mjs";',
-    'assert.equal(compute(5), 25);',
-    'console.log("VERIFIER_OK");',
-  ].join('\n'));
-  fs.writeFileSync(path.join(repo, 'verify', 'bench.mjs'), [
-    'import { compute } from "../src/leaf.mjs";',
-    'let sum = 0;',
-    'for (let i = 0; i < 2000; i++) sum += compute(i % 10);',
-    'if (sum <= 0) process.exit(1);',
-  ].join('\n'));
-  const baseSha = gitCommitAll(repo, 'init arena repo');
-
-  // Invalid candidate slug fails
-  const badPrep = prepareArena({ candidates: ['good', '../bad'], repoDir: repo });
-  assert.equal(badPrep.ok, false);
-  assert.equal(badPrep.exitCode, 2);
-
-  // Prepare 2 competing candidates via CLI handler
-  const prepCli = await runCliHandler(handleArenaCommand, [
-    'arena', 'prepare', '--candidates', 'lean-leaf,broad-shared', '--id', 'bakeoff-1', '--repo', repo, '--json',
-  ]);
-  assert.equal(prepCli.exitCode, 0, prepCli.stdout);
-  assert.equal(prepCli.json.ok, true);
-  assert.equal(prepCli.json.base_sha, baseSha);
-  assert.equal(prepCli.json.candidates.length, 2);
-
-  const wtLean = prepCli.json.worktrees['lean-leaf'];
-  const wtBroad = prepCli.json.worktrees['broad-shared'];
-  assert.ok(fs.existsSync(wtLean));
-  assert.ok(fs.existsSync(wtBroad));
-
-  // Candidate 1 (lean-leaf): minimal leaf edit, 0 downstream consumers
-  fs.writeFileSync(path.join(wtLean, 'src', 'leaf.mjs'), 'export function compute(n) { return n * n; }\n');
-  gitCommitAll(wtLean, 'feat: square in leaf');
-
-  // Candidate 2 (broad-shared): edits shared.mjs (2 consumers!) + adds extra edge-case test file
-  fs.writeFileSync(path.join(wtBroad, 'src', 'shared.mjs'), [
-    'export function sharedHelper(x) { return x + 1; }',
-    'export function square(n) { return n * n; }',
-  ].join('\n'));
-  fs.writeFileSync(path.join(wtBroad, 'src', 'leaf.mjs'), [
-    'import { square } from "./shared.mjs";',
-    'export function compute(n) { return square(n); }',
-  ].join('\n'));
-  fs.writeFileSync(path.join(wtBroad, 'verify', 'edge.test.mjs'), 'export const edgeCase = true;\n');
-  gitCommitAll(wtBroad, 'feat: square via shared helper + edge test');
-
-  // Evaluate via CLI handler with real driver and interleaved perfCmd
-  const evalCli = await runCliHandler(handleArenaCommand, [
-    'arena', 'evaluate',
-    '--arena', 'bakeoff-1',
-    '--driver', 'verify/check.mjs',
-    '--perf-cmd', 'node verify/bench.mjs',
-    '--trials', '2',
-    '--repo', repo,
-    '--json',
-  ]);
-  assert.equal(evalCli.exitCode, 0, evalCli.stdout);
-  const ev = evalCli.json;
-  assert.equal(ev.ok, true);
-  assert.equal(ev.blind_matrix.length, 2);
-  assert.deepEqual(Object.keys(ev.reveal_map).sort(), ['Candidate 1', 'Candidate 2']);
-
-  // Both pass verification; lean-leaf wins Base due to smaller blast_radius (0 vs 2)
-  assert.equal(ev.base.candidate, 'lean-leaf');
-  assert.equal(ev.candidates['lean-leaf'].verification.verdict, 'PASS');
-  assert.equal(ev.candidates['broad-shared'].verification.verdict, 'PASS');
-  assert.equal(ev.candidates['lean-leaf'].blast_radius, 0);
-  assert.equal(ev.candidates['broad-shared'].blast_radius, 2);
-  assert.ok(ev.candidates['lean-leaf'].diff_loc < ev.candidates['broad-shared'].diff_loc);
-  assert.equal(typeof ev.candidates['lean-leaf'].perf.median_ms, 'number');
-  assert.equal(ev.candidates['lean-leaf'].perf.trials, 2);
-  assert.ok(fs.existsSync(ev.candidates['lean-leaf'].receipt_path));
-  assert.ok(fs.existsSync(ev.report_path));
-
-  // Graft delta reports runner-up's exclusive edge test file
-  assert.equal(ev.graft_deltas.length, 1);
-  assert.equal(ev.graft_deltas[0].from_candidate, 'broad-shared');
-  assert.ok(ev.graft_deltas[0].exclusive_files.includes('verify/edge.test.mjs'));
-  assert.ok(ev.graft_deltas[0].test_files.includes('verify/edge.test.mjs'));
-
-  // Cleanup removes worktrees and arena run directory cleanly
-  const cleanCli = await runCliHandler(handleArenaCommand, [
-    'arena', 'cleanup', '--arena', 'bakeoff-1', '--repo', repo, '--json',
-  ]);
-  assert.equal(cleanCli.exitCode, 0, cleanCli.stdout);
-  assert.equal(cleanCli.json.ok, true);
-  assert.equal(fs.existsSync(wtLean), false);
-  assert.equal(fs.existsSync(wtBroad), false);
-  assert.equal(fs.existsSync(prepCli.json.arena_dir), false);
-});
-
-test('sp arena: rejects read-only active contracts (E15)', (t) => {
-  const repo = makeTempGitRepo(t, 'sp-v120-arena-ro-');
-  fs.mkdirSync(path.join(repo, '.stackpowers'), { recursive: true });
-  fs.writeFileSync(path.join(repo, 'index.mjs'), 'export const v = 1;\n');
-  const baseSha = gitCommitAll(repo, 'init');
-  fs.writeFileSync(path.join(repo, '.stackpowers', 'contract.json'), JSON.stringify({
-    id: 'ro-arena',
-    revision: 1,
-    base_sha: baseSha,
-    intent: 'review only',
-    goal: 'review only',
-    endpoint: 'review',
-    authority: { allow_write: false, allow_merge: false, allow_deploy: false },
-  }));
-
-  const blocked = prepareArena({ candidates: ['a', 'b'], repoDir: repo });
   assert.equal(blocked.ok, false);
   assert.equal(blocked.exitCode, 2);
   assert.equal(blocked.code, 'E15_READ_ONLY_CONTRACT');

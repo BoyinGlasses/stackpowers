@@ -6,9 +6,9 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { evaluateGateHook } from '../hooks/gate-hook.mjs';
-import { createReceipt } from '../tools/lib/evidence.mjs';
+import { createReceipt } from '../tools/lib/evidence/receipt.mjs';
 import { computeExecutionWitness, verifyExecutionWitness } from '../tools/lib/witness.mjs';
-import { contractIntentDigest } from '../tools/lib/contract-identity.mjs';
+import { contractIntentDigest } from '../tools/lib/contract/identity.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SP_BIN = path.join(REPO_ROOT, 'bin', 'sp.mjs');
@@ -497,92 +497,4 @@ test('W1-E2E-5: sp verify run CLI parity resolves polyglot runtimes and sp verif
   assert.equal(probe.json?.verdict, 'PASS');
 });
 
-// ============================================================================
-// 6. DAG Wave Merge & Wave-Boundary Stop Witness Enforcement
-// ============================================================================
 
-test('W1-E2E-6: DAG wave merge and wave-boundary Stop reject node.evidence_ref missing execution_witness and allow once attested', async (t) => {
-  const dagContract = makeContract({
-    id: 'v113-dag-witness',
-    verification: { strategy: 'driver', driver: 'verify/ok.mjs', independent_required: false },
-    authority: { allow_write: true, allow_merge: true, allow_deploy: false, owner: 'orch-1' },
-  });
-  const repo = makeRepo(t, dagContract, {
-    'verify/ok.mjs': 'console.log(JSON.stringify({ verdict: "PASS" }));\n',
-  });
-  git(repo, ['checkout', '-b', 'slice/a']);
-  fs.writeFileSync(path.join(repo, 'src', 'app.mjs'), 'export const add = (a, b) => a + b + 1;\n', 'utf8');
-  git(repo, ['add', 'src/app.mjs']);
-  git(repo, ['commit', '-m', 'feat: slice a']);
-  const sliceSha = git(repo, ['rev-parse', 'HEAD']);
-  git(repo, ['checkout', 'main']);
-
-  const logRel = '.stackpowers/runs/slice-a.log';
-  fs.mkdirSync(path.join(repo, '.stackpowers', 'runs'), { recursive: true });
-  fs.writeFileSync(path.join(repo, logRel), 'PASS\n', 'utf8');
-  const receiptPath = path.join(repo, '.stackpowers', 'runs', 'slice-a.receipt.json');
-  const { execution_witness: _omitBaseWitness, ...baseReceipt } = createReceipt({
-    contractId: dagContract.id,
-    contractRevision: dagContract.revision,
-    contractIntentDigest: dagContract.intent_digest,
-    artifactKind: 'git-commit',
-    artifactIdentity: sliceSha,
-    repoDir: repo,
-    verifierId: 'verify-driver',
-    verifierPath: path.join(repo, 'verify', 'ok.mjs'),
-    scenario: 'slice-a',
-    properties: ['ok'],
-    environment: 'node',
-    command: 'node verify/ok.mjs',
-    exitStatus: 0,
-    expected: 'pass',
-    observed: 'pass',
-    artifacts: [logRel],
-    verdict: 'PASS',
-    actor: 'verifier-ind',
-  });
-  writeJson(receiptPath, baseReceipt);
-  writeJson(path.join(repo, '.stackpowers', 'task-graph.json'), {
-    graph_id: 'g-v113-dag',
-    contract_ref: '.stackpowers/contract.json',
-    integration_branch: 'main',
-    nodes: [
-      {
-        id: 'A',
-        title: 'Slice A',
-        state: 'MERGE_READY',
-        owner: 'worker-a',
-        branch: 'slice/a',
-        worktree: null,
-        depends_on: [],
-        contract_ref: '.stackpowers/contract.json',
-        evidence_ref: '.stackpowers/runs/slice-a.receipt.json',
-        invalidated_by: [],
-      },
-      {
-        id: 'B',
-        title: 'Slice B',
-        state: 'PENDING',
-        owner: null,
-        branch: 'slice/b',
-        worktree: null,
-        depends_on: ['A'],
-        contract_ref: '.stackpowers/contract.json',
-        evidence_ref: null,
-        invalidated_by: [],
-      },
-    ],
-  });
-
-  // Missing execution_witness blocks BOTH DAG git merge and wave-boundary Stop
-  const mergeMissing = await callBash(repo, 'git merge --no-ff slice/a');
-  assert.ok(isDenied(mergeMissing, /E31_MISSING_EXECUTION_WITNESS/), `Expected E31_MISSING_EXECUTION_WITNESS on DAG merge: ${JSON.stringify(mergeMissing)}`);
-  const stopMissing = await callStop(repo);
-  assert.ok(isDenied(stopMissing), `Expected Stop deny when DAG wave node omits execution_witness: ${JSON.stringify(stopMissing)}`);
-
-  // Attaching valid execution_witness allows both DAG git merge and wave-boundary Stop
-  const attested = { ...baseReceipt, execution_witness: computeExecutionWitness(baseReceipt) };
-  writeJson(receiptPath, attested);
-  assert.ok(isAllowed(await callBash(repo, 'git merge --no-ff slice/a')), 'DAG merge must allow attested node receipt');
-  assert.ok(isAllowed(await callStop(repo)), 'Wave-boundary Stop must allow attested node receipt');
-});

@@ -3,8 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { buildContractFixture, copyRepoSubset, makeTempDir, makeTempGitRepo, runCmd, runSp, writeJson } from './e2e/_helpers.mjs';
-import { runVerifier } from '../tools/lib/verifier-runner.mjs';
-import { checkFreshness, isIgnorableUntrackedStateLine } from '../tools/lib/evidence.mjs';
+import { runVerifier } from '../tools/lib/verifier/execution.mjs';
+import { checkFreshness } from '../tools/lib/evidence/freshness.mjs';
+import { isIgnorableUntrackedStateLine } from '../tools/lib/evidence/git-digest.mjs';
 
 test('E07: only the exact untracked swarm dispatch ledger is control-plane state', () => {
   const ledger = '.stackpowers/runs/dispatch-ledger.jsonl';

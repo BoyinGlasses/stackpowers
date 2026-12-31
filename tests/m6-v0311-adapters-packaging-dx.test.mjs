@@ -13,8 +13,9 @@ import openCodePlugin, {
   getBootstrapContent,
 } from '../.opencode/plugins/stackpowers.js';
 import { probeHostVersion } from '../evals/live-host-runner.mjs';
-import { validateBundle } from '../tools/lib/manifest-validator.mjs';
-import { resolveDirectExecutableFromShim, routePreflight } from '../tools/lib/trigger-lint.mjs';
+import { validateBundle } from '../tools/lib/manifest/bundle.mjs';
+import { resolveDirectExecutableFromShim } from '../tools/lib/trigger/probe.mjs';
+import { routePreflight } from '../tools/lib/trigger/preflight.mjs';
 import { verifyCursorMdcFrontmatter } from '../tools/package-release.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -258,12 +259,32 @@ test('Item 1d: package.json files whitelist shrinks npm pack under 1MB without t
   assert.ok(packed.entryCount < 360, `Expected < 360 packed files, got ${packed.entryCount}`);
 
   const paths = packed.files.map((f) => f.path);
-  for (const forbiddenPrefix of ['tests/', 'fixtures/', 'evals/', 'dist/', 'planning/', '.github/']) {
+  for (const forbiddenPrefix of [
+    'tests/',
+    'fixtures/',
+    'evals/',
+    'dist/',
+    'planning/',
+    '.github/',
+    'registry/',
+    'tools/lib/release/',
+    'tools/lib/eval/',
+  ]) {
     assert.equal(
       paths.some((p) => p.startsWith(forbiddenPrefix)),
       false,
       `npm pack must exclude ${forbiddenPrefix}`,
     );
+  }
+  for (const forbiddenFile of [
+    'tools/package-release.mjs',
+    'tools/run-ci-tests.mjs',
+    'tools/archive-release.mjs',
+    'tools/lib/eval-runner.mjs',
+    'tools/lib/prose-ablation.mjs',
+    'tools/lib/pilot-harness.mjs',
+  ]) {
+    assert.equal(paths.includes(forbiddenFile), false, `npm pack must exclude dev/eval script: ${forbiddenFile}`);
   }
   for (const required of [
     'bin/sp.mjs',
@@ -274,7 +295,6 @@ test('Item 1d: package.json files whitelist shrinks npm pack under 1MB without t
     'hooks.json',
     'plugin.json',
     'skills/using-stackpowers/SKILL.md',
-    'tools/package-release.mjs',
   ]) {
     assert.equal(paths.includes(required), true, `npm pack missing runtime file: ${required}`);
   }
@@ -412,8 +432,8 @@ test('Item 3: Claude PowerShell matcher, Codex PLUGIN_ROOT fallback safety, and 
   assert.match(importErr.stderr, /\[stackpowers\] agy PreToolUse hook error:/);
 });
 
-test('Item 4: zero cmd.exe spawns in trigger-lint/package-release/live-host-runner, direct shim unwrap, and polyglot E28 context', (t) => {
-  for (const rel of ['tools/lib/trigger-lint.mjs', 'tools/package-release.mjs', 'evals/live-host-runner.mjs']) {
+test('Item 4: zero cmd.exe spawns in trigger-probe/package-release/live-host-runner, direct shim unwrap, and polyglot E28 context', (t) => {
+  for (const rel of ['tools/lib/trigger/probe.mjs', 'tools/package-release.mjs', 'evals/live-host-runner.mjs']) {
     const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
     assert.doesNotMatch(src, /['"]cmd\.exe['"]/, `${rel} must not spawn cmd.exe`);
   }

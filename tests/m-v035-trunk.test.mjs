@@ -3,8 +3,10 @@ import path from 'node:path';
 import fs from 'node:fs';
 import test from 'node:test';
 import { buildContractFixture, gitHeadSha, makeTempGitRepo, runCmd, runSp } from './e2e/_helpers.mjs';
-import { runVerifier } from '../tools/lib/verifier-runner.mjs';
-import { checkIntegration, checkTrunkDrift, postMergeAudit } from '../tools/lib/integration.mjs';
+import { runVerifier } from '../tools/lib/verifier/execution.mjs';
+import { checkIntegration } from '../tools/lib/integration/merge-eligibility.mjs';
+import { checkTrunkDrift } from '../tools/lib/integration/rebase.mjs';
+import { postMergeAudit } from '../tools/lib/integration/audit.mjs';
 
 function candidate(t) {
   const repo = makeTempGitRepo((dir) => fs.writeFileSync(path.join(dir, 'base'), 'base\n'), { t });

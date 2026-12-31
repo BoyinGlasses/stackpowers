@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { resolveGitHead } from '../evidence.mjs';
+import { resolveGitHead } from '../evidence/git-digest.mjs';
 import { resolveContractDriverOptions } from './command-form.mjs';
 import { runVerifier } from './execution.mjs';
 

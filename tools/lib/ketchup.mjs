@@ -3,7 +3,9 @@ import path from 'node:path';
 import { isMergeAuthorized } from './authority.mjs';
 import { findContractRepoRoot } from './contract-root.mjs';
 import { resolveGitWorktreeRoot } from './diff-core.mjs';
-import { checkFreshness, resolveGitHead, validateReceipt } from './evidence.mjs';
+import { resolveGitHead } from './evidence/git-digest.mjs';
+import { validateReceipt } from './evidence/receipt.mjs';
+import { checkFreshness } from './evidence/freshness.mjs';
 import { guardCliWritePath } from './verifier/out-path.mjs';
 
 const RECEIPT_FILE_RE = /(?:receipt|evidence).*\.json$/i;
@@ -127,7 +129,6 @@ export function generateKetchupBrief({
   repoDir = null,
   contractPath = null,
   checkpointPath = null,
-  graphPath = null,
   receiptPath = null,
   outPath = null,
   dryRun = false,
@@ -169,7 +170,6 @@ export function generateKetchupBrief({
 
   const resolvedContractPath = resolveStatePath(contractPath, 'contract.json').filePath;
   const resolvedCheckpointPath = resolveStatePath(checkpointPath, 'checkpoint.json').filePath;
-  const resolvedGraphPath = resolveStatePath(graphPath, 'task-graph.json').filePath;
   const decisionsHit = resolveStatePath(null, 'runs', 'decisions.tsv');
   const decisionsTsvPath = decisionsHit.filePath;
 
@@ -210,7 +210,6 @@ export function generateKetchupBrief({
     };
   }
   const checkpoint = readJsonIfExists(resolvedCheckpointPath);
-  const graph = readJsonIfExists(resolvedGraphPath);
   const receiptFileExists = Boolean(resolvedReceiptPath && fs.existsSync(resolvedReceiptPath));
   const receipt = receiptFileExists ? readJsonIfExists(resolvedReceiptPath) : null;
 
@@ -264,18 +263,6 @@ export function generateKetchupBrief({
   }
 
   const oneWayDoors = [];
-  if (graph && Array.isArray(graph.nodes)) {
-    if (graph.hold?.active) {
-      oneWayDoors.push(`Andon HOLD active: ${graph.hold.reason || 'release required'}`);
-    }
-    for (const n of graph.nodes) {
-      if (n?.state === 'NEEDS_DECISION') {
-        oneWayDoors.push(`Task ${n.id}: ${n.waiting_reason || n.title || 'awaiting architectural decision'}`);
-      } else if (n?.state === 'MERGE_READY' && !isMergeAuthorized(contract)) {
-        oneWayDoors.push(`Task ${n.id}: MERGE_READY awaiting human merge approval (E13)`);
-      }
-    }
-  }
   if (Array.isArray(checkpoint?.open_blockers?.blockers)) {
     for (const b of checkpoint.open_blockers.blockers.slice(0, 3)) {
       if (typeof b === 'string' && b.trim()) oneWayDoors.push(b.trim());
@@ -289,12 +276,7 @@ export function generateKetchupBrief({
 
   const goalSummary = String(contract?.goal || checkpoint?.goal_intent?.goal || checkpoint?.goal || 'No active contract').slice(0, 90);
   const headLabel = headSha ? headSha.slice(0, 8) : 'no-git';
-  let statusLine = `Status: HEAD=${headLabel} verdict=${effectiveVerdict}`;
-  if (graph && Array.isArray(graph.nodes)) {
-    const done = graph.nodes.filter((n) => ['ACCEPTED', 'MERGE_READY', 'MERGED'].includes(n?.state)).length;
-    const blocked = graph.nodes.filter((n) => ['BLOCKED', 'NEEDS_DECISION', 'NEEDS_FIX'].includes(n?.state)).length;
-    statusLine += ` DAG=${done}/${graph.nodes.length}accepted(${blocked}blocked)${graph.hold?.active ? '[HELD]' : ''}`;
-  }
+  const statusLine = `Status: HEAD=${headLabel} verdict=${effectiveVerdict}`;
 
   const rawLines = [
     `Goal: ${goalSummary}`,
@@ -334,7 +316,6 @@ export function generateKetchupBrief({
     receipt_issues: receiptIssues,
     word_count: wordCount,
     max_words: 100,
-    hold_active: Boolean(graph?.hold?.active),
     evidence_paths: evidencePaths,
     one_way_doors: oneWayDoors,
     brief,

@@ -1,6 +1,5 @@
 import path from 'node:path';
-import { getNodeRequiredCodeInputs } from '../graph/helpers.mjs';
-import { runGit, shasMatch, resolveTrunk } from './helpers.mjs';
+import { getNodeRequiredCodeInputs, runGit, shasMatch, resolveTrunk } from './helpers.mjs';
 
 export function isMergedViaNonFirstParent(absRepo, targetSha, trunkSha) {
   const mergesRes = runGit(absRepo, ['rev-list', '--merges', '--parents', `${targetSha}..${trunkSha}`]);

@@ -4,9 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { checkFreshness, computeFileSha256, createReceipt, resolveGitTreeSha } from '../tools/lib/evidence.mjs';
-import { evaluateGate } from '../tools/lib/gate.mjs';
-import { runVerifier } from '../tools/lib/verifier-runner.mjs';
+import { checkFreshness } from '../tools/lib/evidence/freshness.mjs';
+import { computeFileSha256, resolveGitTreeSha } from '../tools/lib/evidence/git-digest.mjs';
+import { createReceipt } from '../tools/lib/evidence/receipt.mjs';
+import { evaluateGate } from '../tools/lib/gate/evaluate.mjs';
+import { runVerifier } from '../tools/lib/verifier/execution.mjs';
 import { evaluateGateHook } from '../hooks/gate-hook.mjs';
 import { buildContractFixture, gitHeadSha, makeTempDir, makeTempGitRepo, runSp, writeJson } from './e2e/_helpers.mjs';
 

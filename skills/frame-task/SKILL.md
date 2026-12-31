@@ -31,7 +31,7 @@ Lock immutable `intent`, `goal`, `non_goals[]`, `invariants[]`, `acceptance[]`, 
    Never overwrite an existing contract (`E01`, `E02`, `E13`).
 5. **Validate (`requirement-validation`, `E16`):** Confirm every acceptance check is observable and matches `intent`.
 6. **Plan handoff (`sp plan`):** For multi-slice work, run `sp plan init --repo . --json` to scaffold
-   `.stackpowers/design.md` and `.stackpowers/plan.json`, then gate with `sp plan validate` and compile via `sp plan to-graph`.
+   `.stackpowers/design.md` and `.stackpowers/plan.json`, then gate with `sp plan validate`.
 7. **Repo onboarding & host checks (`T0`):** On a fresh or upgraded repo, use `sp init --repo . --dry-run --json`, `sp doctor --repo . --json`, `sp migrate --check --repo . --json`, and `sp mcp --list-tools --json` (read-only diagnostics before writes).
 
 ## Revise or close a known task (`E07`, `E16`)
@@ -47,4 +47,4 @@ For caller-assigned `--id`, keep both `id` and `intent_digest` and pass `--contr
 - [using-stackpowers](../using-stackpowers/SKILL.md), [policies.md](../../principles/policies.md),
   [deferred-work.md](../../templates/deferred-work.md),
   [scope-integrity.md](../../lenses/scope-integrity.md), [laziness-protocol.md](../../principles/laziness-protocol.md),
-  [route-feature.md](../../playbooks/route-feature.md), [route-bug-fix.md](../../playbooks/route-bug-fix.md)
+  [routes.md](../../playbooks/routes.md#feature)

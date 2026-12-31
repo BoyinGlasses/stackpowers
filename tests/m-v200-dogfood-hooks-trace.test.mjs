@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import http from 'node:http';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { evaluateGateHook, getVerdictTraceMeta } from '../hooks/gate-hook.mjs';
 import { recordHookTrace } from '../hooks/lib/formatters.mjs';
@@ -11,9 +10,8 @@ import { isAllowedAgentStateWriteRel } from '../hooks/lib/path-policy.mjs';
 import { initContract } from '../tools/lib/contract/init.mjs';
 import { runFaultProbe } from '../tools/lib/fault-probe/runner.mjs';
 import { diagnoseTrace } from '../tools/lib/trace/diagnose.mjs';
-import { startPlanPreviewServer } from '../tools/lib/plan/preview.mjs';
 import { initPlan } from '../tools/lib/plan/init.mjs';
-import { createReceipt } from '../tools/lib/evidence.mjs';
+import { createReceipt } from '../tools/lib/evidence/receipt.mjs';
 import { computeExecutionWitness } from '../tools/lib/witness.mjs';
 
 const SP_BIN = path.resolve('bin/sp.mjs');
@@ -58,18 +56,6 @@ function reasonOf(verdict) {
     || verdict?.warning
     || verdict?.systemMessage
     || '';
-}
-
-function rawHttpGet(port, rawPath) {
-  return new Promise((resolve, reject) => {
-    const req = http.request({ host: '127.0.0.1', port, method: 'GET', path: rawPath }, (res) => {
-      const chunks = [];
-      res.on('data', (c) => chunks.push(c));
-      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
-    });
-    req.on('error', reject);
-    req.end();
-  });
 }
 
 // ============================================================================
@@ -606,75 +592,8 @@ test('S3-4c: repeated host reconnect/auth errors are counted only in host_errors
 });
 
 // ============================================================================
-// 5. Plan Preview Static Assets & plan init test/ vs tests/
+// 5. plan init test/ vs tests/
 // ============================================================================
-
-test('S3-5a: plan preview serves contained sibling CSS/JS/PNG/JSON assets for HTML and blocks traversal/symlinks', async (t) => {
-  const outer = makeTempDir(t, 'sp-s3-preview-outer-');
-  const siteDir = path.join(outer, 'site');
-  fs.mkdirSync(path.join(siteDir, 'assets'), { recursive: true });
-  fs.writeFileSync(path.join(outer, 'secret.json'), '{"secret":"nope"}\n', 'utf8');
-  fs.writeFileSync(path.join(siteDir, 'index.html'), '<!doctype html><html><head><link rel="stylesheet" href="styles.css"></head><body><script src="app.js"></script></body></html>', 'utf8');
-  fs.writeFileSync(path.join(siteDir, 'styles.css'), 'body { color: navy; }\n', 'utf8');
-  fs.writeFileSync(path.join(siteDir, 'app.js'), 'console.log("hi");\n', 'utf8');
-  fs.writeFileSync(path.join(siteDir, 'assets', 'data.json'), '{"ok":true}\n', 'utf8');
-  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-  fs.writeFileSync(path.join(siteDir, 'assets', 'pixel.png'), pngBytes);
-  fs.writeFileSync(path.join(siteDir, 'notes.txt'), 'not allowlisted\n', 'utf8');
-
-  let symlinkCreated = false;
-  try {
-    fs.symlinkSync(path.join(outer, 'secret.json'), path.join(siteDir, 'leak.json'));
-    symlinkCreated = true;
-  } catch {
-    // Some Windows environments without Developer Mode restrict file symlinks
-  }
-
-  const srv = await startPlanPreviewServer({
-    repoDir: outer,
-    filePath: path.join(siteDir, 'index.html'),
-    host: '127.0.0.1',
-    port: 0,
-    noOpen: true,
-    once: false,
-  });
-  assert.equal(srv.ok, true);
-  t.after(() => srv.close({ force: true }));
-
-  const cssRes = await fetch(`${srv.url}styles.css`);
-  assert.equal(cssRes.status, 200);
-  assert.match(cssRes.headers.get('content-type') || '', /text\/css/i);
-  assert.match(await cssRes.text(), /color: navy/);
-
-  const jsRes = await fetch(`${srv.url}app.js`);
-  assert.equal(jsRes.status, 200);
-  assert.match(jsRes.headers.get('content-type') || '', /javascript/i);
-
-  const jsonRes = await fetch(`${srv.url}assets/data.json`);
-  assert.equal(jsonRes.status, 200);
-  assert.deepEqual(await jsonRes.json(), { ok: true });
-
-  const pngRes = await rawHttpGet(srv.port, '/assets/pixel.png');
-  assert.equal(pngRes.status, 200);
-  assert.equal(pngRes.headers['content-type'], 'image/png');
-  assert.deepEqual(pngRes.body, pngBytes);
-
-  // Disallowed extension -> 404
-  const txtRes = await fetch(`${srv.url}notes.txt`);
-  assert.equal(txtRes.status, 404);
-
-  // Path traversal attempts -> 403
-  const trav1 = await rawHttpGet(srv.port, '/../secret.json');
-  assert.equal(trav1.status, 403);
-  const trav2 = await rawHttpGet(srv.port, '/%2e%2e/secret.json');
-  assert.equal(trav2.status, 403);
-
-  // Escaping symlink -> 403
-  if (symlinkCreated) {
-    const symRes = await rawHttpGet(srv.port, '/leak.json');
-    assert.equal(symRes.status, 403);
-  }
-});
 
 test('S3-5b: initPlan matches default red_test to test/ vs tests/ inside allowed_paths', (t) => {
   const repoTest = initGitRepo(t, { 'src/app.mjs': 'export const a = 1;\n', 'test/a.test.mjs': '' });

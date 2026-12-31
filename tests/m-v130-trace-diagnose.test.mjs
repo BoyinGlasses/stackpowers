@@ -4,9 +4,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { appendTraceEvent, diagnoseTrace, readTraceEvents } from '../tools/lib/trace-ledger.mjs';
-import { evaluateGate } from '../tools/lib/gate.mjs';
-import { createReceipt } from '../tools/lib/evidence.mjs';
+import { appendTraceEvent, readTraceEvents } from '../tools/lib/trace/ledger.mjs';
+import { diagnoseTrace } from '../tools/lib/trace/diagnose.mjs';
+import { evaluateGate } from '../tools/lib/gate/evaluate.mjs';
+import { createReceipt } from '../tools/lib/evidence/receipt.mjs';
 import { computeExecutionWitness } from '../tools/lib/witness.mjs';
 
 const SP_BIN = path.resolve('bin/sp.mjs');
@@ -249,7 +250,6 @@ test('CLI: sp trace diagnose works in JSON and human modes, preserves sp trace s
     'tools/lib/trace/ledger.mjs',
     'tools/lib/trace/levers.mjs',
     'tools/lib/trace/diagnose.mjs',
-    'tools/lib/trace-ledger.mjs',
     'tools/lib/cli/ops-commands.mjs',
   ]) {
     const lineCount = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8').split(/\r?\n/).length;

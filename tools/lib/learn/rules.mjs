@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolveGitWorktreeRoot } from '../diff-core.mjs';
-import { reviewScope } from '../scope-diff.mjs';
+import { reviewScope } from '../scope/review.mjs';
 import { checkReadOnlyActiveContract, guardCliWritePath } from '../verifier/out-path.mjs';
 import { MAX_LEARN_PATTERN_LEN, validateRegexSafety } from './regex-safety.mjs';
 import {

@@ -12,7 +12,6 @@ const COMMON_DIRS = [
   'tools',
   'schemas',
   'templates',
-  'registry',
   'skills',
   'playbooks',
   'principles',
@@ -21,6 +20,15 @@ const COMMON_DIRS = [
   'integrations',
   'docs',
 ];
+const DEV_TOOL_EXCLUDED_DIRS = new Set(['tools/lib/eval', 'tools/lib/release']);
+const DEV_TOOL_EXCLUDED_FILES = new Set([
+  'tools/run-ci-tests.mjs',
+  'tools/archive-release.mjs',
+  'tools/package-release.mjs',
+  'tools/lib/eval-runner.mjs',
+  'tools/lib/pilot-harness.mjs',
+  'tools/lib/prose-ablation.mjs',
+]);
 const SKIP_NAMES = new Set(['.git', '.stackpowers', 'dist', 'node_modules', '.DS_Store', 'Thumbs.db']);
 
 export function toPosix(relPath) {
@@ -71,8 +79,16 @@ function copyCommonContent(srcRoot, dstRoot, outDirAbs, { host = 'unified' } = {
     copyFileIfPresent(srcRoot, dstRoot, fileRel);
   }
   for (const dirRel of COMMON_DIRS) {
+    const excludeDirs = dirRel === 'tools' ? DEV_TOOL_EXCLUDED_DIRS : new Set();
+    const excludeRelPaths =
+      dirRel === 'assets'
+        ? new Set(['assets/banner.png'])
+        : dirRel === 'tools'
+          ? DEV_TOOL_EXCLUDED_FILES
+          : new Set();
     copyDirRecursive(path.join(srcRoot, dirRel), path.join(dstRoot, dirRel), {
-      excludeRelPaths: dirRel === 'assets' ? new Set(['assets/banner.png']) : new Set(),
+      excludeDirs,
+      excludeRelPaths,
       srcRoot,
       outDirAbs,
     });
@@ -157,6 +173,12 @@ export function stageUnifiedBundle(srcRoot, dstRoot, outDirAbs) {
       outDirAbs,
     });
   }
+  copyFileIfPresent(srcRoot, dstRoot, 'tools/lib/eval-runner.mjs');
+  copyFileIfPresent(srcRoot, dstRoot, 'tools/lib/prose-ablation.mjs');
+  copyDirRecursive(path.join(srcRoot, 'tools', 'lib', 'eval'), path.join(dstRoot, 'tools', 'lib', 'eval'), {
+    srcRoot,
+    outDirAbs,
+  });
 }
 
 export function stageClaudeBundle(srcRoot, dstRoot, outDirAbs) {

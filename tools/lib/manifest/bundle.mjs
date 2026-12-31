@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { lintSkillTriggers } from '../trigger-lint.mjs';
+import { lintSkillTriggers } from '../trigger/probe.mjs';
 import {
   ANTIGRAVITY_RULE_MAX_BYTES,
   COMMON_REQUIRED_FILES,

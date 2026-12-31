@@ -28,7 +28,7 @@ test('bin/sp.mjs carries executable git mode 100755', () => {
   assert.match(modeLine, /^100755\s+/, `Expected 100755 mode for bin/sp.mjs, got: ${modeLine}`);
 });
 
-test('P2 schema sync: base_sha, receipt fields, and eval-result exclusiveMinimum', () => {
+test('P2 schema sync: base_sha and receipt fields', () => {
   const contract = JSON.parse(fs.readFileSync('schemas/contract.schema.json', 'utf8'));
   assert.ok(contract.properties.base_sha);
   assert.ok(contract.properties.revision_history);
@@ -42,11 +42,6 @@ test('P2 schema sync: base_sha, receipt fields, and eval-result exclusiveMinimum
   assert.ok(receipt.properties.surface_id);
   assert.ok(receipt.properties.blob_path);
   assert.ok(receipt.properties.blob_sha256);
-
-  const evalRes = JSON.parse(fs.readFileSync('schemas/eval-result.schema.json', 'utf8'));
-  for (const k of ['tokens_in', 'tokens_out', 'cost_usd']) {
-    assert.equal(evalRes.properties.metrics.properties[k].oneOf[0].exclusiveMinimum, 0, `${k} must use exclusiveMinimum: 0`);
-  }
 });
 
 test('sp migrate --check reports clean on current state and flags legacy/unknown fields', (t) => {

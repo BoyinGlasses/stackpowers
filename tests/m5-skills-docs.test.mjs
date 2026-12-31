@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { lintSkillTriggers, parseSkillFrontmatter } from '../tools/lib/trigger-lint.mjs';
+import { lintSkillTriggers, parseSkillFrontmatter } from '../tools/lib/trigger/probe.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -146,7 +146,7 @@ test('sp route-preflight classifies workflow-eval prompts cleanly', () => {
   assert.equal(res.json?.trigger_lint?.clean, true);
 });
 
-test('M5 playbooks (evaluate-workflow.md, route-workflow-eval.md) exist, avoid prose duplication, and resolve all links', () => {
+test('M5 playbooks (evaluate-workflow.md, routes.md) exist, avoid prose duplication, and resolve all links', () => {
   const entrypointPath = path.join(REPO_ROOT, 'skills', 'using-stackpowers', 'SKILL.md');
   const entrypointSnippet = fs.readFileSync(entrypointPath, 'utf8')
     .split(/\r?\n/)
@@ -155,7 +155,7 @@ test('M5 playbooks (evaluate-workflow.md, route-workflow-eval.md) exist, avoid p
     .trim();
   assert.ok(entrypointSnippet.length > 40);
 
-  for (const fileName of ['evaluate-workflow.md', 'route-workflow-eval.md']) {
+  for (const fileName of ['evaluate-workflow.md', 'routes.md']) {
     const pbPath = path.join(REPO_ROOT, 'playbooks', fileName);
     assert.equal(fs.existsSync(pbPath), true, `Missing playbooks/${fileName}`);
     const text = fs.readFileSync(pbPath, 'utf8');
@@ -165,7 +165,11 @@ test('M5 playbooks (evaluate-workflow.md, route-workflow-eval.md) exist, avoid p
       false,
       `playbooks/${fileName} duplicates lines 13-22 of using-stackpowers/SKILL.md`,
     );
-    assert.match(text, /sp\s+eval/i);
+    if (fileName === 'evaluate-workflow.md') {
+      assert.match(text, /sp\s+eval/i);
+    } else {
+      assert.match(text, /workflow-eval/i);
+    }
 
     for (const { filePart } of extractMarkdownLinksWithAnchors(text)) {
       if (!filePart) continue;
@@ -223,14 +227,24 @@ test('docs/*.md and CHANGELOG.md cover the package version with zero broken rela
   }
 });
 
-test('registry/capabilities.json and UPSTREAM.md register all M5 capabilities cleanly against capabilities.schema.json', () => {
-  const schema = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'schemas', 'capabilities.schema.json'), 'utf8'));
-  const itemSchema = schema.properties.capabilities.items;
-  const requiredFields = itemSchema.required;
-  const validKinds = new Set(itemSchema.properties.kind.enum);
-  const validRigors = new Set(itemSchema.properties.rigor_min.enum);
-  const validExecutors = new Set(itemSchema.properties.executor.enum);
-  const validDecisions = new Set(itemSchema.properties.upstream_decision.enum);
+test('registry/capabilities.json and UPSTREAM.md register all M5 capabilities cleanly against canonical catalog rules', () => {
+  const requiredFields = ['id', 'kind', 'path', 'routes', 'rigor_min', 'executor', 'upstream_source', 'upstream_decision'];
+  const validKinds = new Set([
+    'meta',
+    'skill',
+    'playbook',
+    'principle',
+    'lens',
+    'role',
+    'reference',
+    'tool',
+    'hook',
+    'adapter',
+    'integration',
+  ]);
+  const validRigors = new Set(['direct', 'verified', 'engineered', 'orchestrated', 'product-engineering']);
+  const validExecutors = new Set(['T0', 'T1', 'T2', 'T3', 'T4', 'adaptive', 'host']);
+  const validDecisions = new Set(['inherit', 'merge', 'improve', 'replace', 'exclude', 'extend']);
 
   const reg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'registry', 'capabilities.json'), 'utf8'));
   assert.ok(typeof reg.version === 'string' && reg.version.length > 0);
@@ -259,7 +273,7 @@ test('registry/capabilities.json and UPSTREAM.md register all M5 capabilities cl
     ['improve-workflow', 'skill', 'skills/improve-workflow/SKILL.md'],
     ...IMPROVEMENT_CAPABILITIES.map((id) => [id, 'reference', 'skills/improve-workflow/SKILL.md']),
     ['evaluate-workflow', 'playbook', 'playbooks/evaluate-workflow.md'],
-    ['route-workflow-eval', 'playbook', 'playbooks/route-workflow-eval.md'],
+    ['route-workflow-eval', 'playbook', 'playbooks/routes.md'],
     ['eval-runner', 'tool', 'tools/lib/eval-runner.mjs'],
     ['package-release', 'tool', 'tools/package-release.mjs'],
     ['archive-release', 'tool', 'tools/archive-release.mjs'],

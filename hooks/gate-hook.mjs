@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isReadOnlyContract, isMergeAuthorized } from '../tools/lib/authority.mjs';
-import { findContractRepoRoot, loadTaskGraphSafe, findLatestReceiptPath } from '../tools/lib/contract-root.mjs';
+import { findContractRepoRoot, findLatestReceiptPath } from '../tools/lib/contract-root.mjs';
 import {
   canonicalizePath, normPathKey, resolveTargetWorktreeRoot, resolveSpCliCommand,
   extractHookCwd, resolveReceiptBaseDir, loadActiveContract, insideRoot, makeRelResolver,
@@ -691,7 +691,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
         });
       }
 
-      // E09 orchestrator-no-worker-code & single-agent scope enforcement (allowed_paths / denied_paths)
+      // E09 single-agent scope enforcement (allowed_paths / denied_paths)
       const shellWriteTargets = shell.fileRefs
         .filter((r) => (r.write || r.destructive) && !r.synthetic)
         .map((r) => ({ path: r.path, archiveExtract: Boolean(r.archiveExtract) }));
@@ -700,42 +700,6 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
         ...shellWriteTargets,
       ];
       if (allWriteTargets.length > 0) {
-        const activeGraph = loadTaskGraphSafe(repoRoot);
-        const activeWorkerNodes = Array.isArray(activeGraph?.nodes)
-          ? activeGraph.nodes.filter(
-              (n) =>
-                n &&
-                ['RUNNING', 'VERIFYING', 'NEEDS_FIX'].includes(n.state) &&
-                typeof n.worktree === 'string' &&
-                n.worktree.trim().length > 0,
-            )
-          : [];
-        const repoKey = process.platform === 'win32' ? canonRepoRoot.toLowerCase() : canonRepoRoot;
-        const wtKeys = activeWorkerNodes.map((n) =>
-          normPathKey(path.isAbsolute(n.worktree.trim()) ? n.worktree.trim() : path.resolve(repoRoot, n.worktree.trim())),
-        );
-        if (activeWorkerNodes.length > 0) {
-          const violatesOrchestratorBoundary = allWriteTargets.some(({ path: targetPath }) => {
-            const canonTarget = canonicalizePath(targetPath);
-            const tKey = process.platform === 'win32' ? canonTarget.toLowerCase() : canonTarget;
-            if (!insideRoot(tKey, repoKey)) return false;
-            if (wtKeys.some((wk) => insideRoot(tKey, wk))) return false;
-            const rel = path.relative(canonRepoRoot, canonTarget).replace(/\\/g, '/');
-            if (rel === '.stackpowers' || rel.startsWith('.stackpowers/')) return false;
-            return true;
-          });
-          if (violatesOrchestratorBoundary) {
-            return formatHookVerdict({
-              host,
-              eventName,
-              mode,
-              reason: `E09 (orchestrator-no-worker-code): Active swarm DAG "${activeGraph.graph_id || 'current'}" has active worker worktrees; orchestrator must not modify product files directly in main repo root.`,
-              repoRoot,
-              contract,
-            });
-          }
-        }
-
         const hasAllowedPaths = Array.isArray(contract.scope?.allowed_paths);
         const deniedPaths = Array.isArray(contract.scope?.denied_paths)
           ? contract.scope.denied_paths.filter((p) => typeof p === 'string' && p.trim()).map((p) => p.trim())
@@ -752,7 +716,6 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
             );
             const scopeKey = process.platform === 'win32' ? canonScopeRoot.toLowerCase() : canonScopeRoot;
             if (!insideRoot(tKey, scopeKey)) continue;
-            if (wtKeys.some((wk) => insideRoot(tKey, wk))) continue;
             const rel = path.relative(canonScopeRoot, canonTarget).replace(/\\/g, '/');
             if (!archiveExtract && (!rel || rel === '.stackpowers' || isExemptStatePath(rel, contract) || isAllowedAgentStateWriteRel(rel, contract))) continue;
             const checkRel = archiveExtract ? (rel ? `${rel}/__extract__` : '__extract__') : rel;
@@ -822,25 +785,10 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
 
         const requiresGatePass = isPushCmd || isMergeCmd;
         if (!requiresGatePass) continue;
-        const { evaluateGate, evaluateGateReceipts, loadReceiptSet } = await import('../tools/lib/gate.mjs');
+        const { evaluateGate } = await import('../tools/lib/gate/evaluate.mjs');
+        const { evaluateGateReceipts, loadReceiptSet } = await import('../tools/lib/gate/surfaces.mjs');
 
         const gateRepoDir = resolveTargetWorktreeRoot(act.dir, repoRoot);
-
-        if (isMergeCmd) {
-          const { evaluateDagWaveMerge } = await import('./lib/dag-gate.mjs');
-          const dagMerge = evaluateDagWaveMerge({ act, repoRoot: gateRepoDir, controlRoot: repoRoot, contract, evaluateGate });
-          if (dagMerge.handled) {
-            if (dagMerge.ok) continue;
-            return formatHookVerdict({
-              host,
-              eventName,
-              mode,
-              reason: dagMerge.reason,
-              repoRoot,
-              contract,
-            });
-          }
-        }
 
         if (hasDeclaredSurfaces(contract)) {
           let receipts;
@@ -1045,8 +993,9 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
     const hasDeclaredDriver =
       (typeof contract?.verification?.driver === 'string' && contract.verification.driver.trim().length > 0) ||
       hasSurfaces;
-    const { loadCheckpoint, matchesCheckpointTask, matchesReceiptTask, parseHandoffJson } =
-      await import('../tools/lib/checkpoint.mjs');
+    const { loadCheckpoint } = await import('../tools/lib/checkpoint/store.mjs');
+    const { matchesCheckpointTask, matchesReceiptTask, parseHandoffJson } =
+      await import('../tools/lib/checkpoint/validate.mjs');
     const cpPath = path.join(repoRoot, '.stackpowers', 'checkpoint.json');
     const loaded = loadCheckpoint({
       filePath: fs.existsSync(cpPath) ? cpPath : path.join(repoRoot, '.stackpowers', 'checkpoint.md'),
@@ -1058,14 +1007,9 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
       return allowPayload;
     }
 
-    const { isDagWaveBoundaryStopAllowed } = await import('./lib/dag-gate.mjs');
-    if (await isDagWaveBoundaryStopAllowed(repoRoot, contract)) {
-      return allowPayload;
-    }
-
     const gateRepoDir = resolveTargetWorktreeRoot(effectiveCwd, repoRoot);
     if (hasSurfaces) {
-      const { evaluateGateReceipts, loadReceiptSet } = await import('../tools/lib/gate.mjs');
+      const { evaluateGateReceipts, loadReceiptSet } = await import('../tools/lib/gate/surfaces.mjs');
       let receipts;
       try {
         receipts = loadSurfaceReceiptSet(gateRepoDir, repoRoot, loadReceiptSet);
@@ -1183,7 +1127,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
     // An unavailable driver can itself be the blocker. Validate the record,
     // task binding, and declared verification.driver match without requiring PASS freshness.
     if (receipt?.verdict === 'BLOCKED') {
-      const { validateReceipt } = await import('../tools/lib/evidence.mjs');
+      const { validateReceipt } = await import('../tools/lib/evidence/receipt.mjs');
       const validation = validateReceipt(receipt, { baseDir: resolveReceiptBaseDir(receiptPath, gateRepoDir) });
       const witnessErr = validation.errors.find((e) => e.code === 'E31_EXECUTION_WITNESS_MISMATCH');
       if (witnessErr) {
@@ -1228,7 +1172,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
       return allowPayload;
     }
 
-    const { evaluateGate } = await import('../tools/lib/gate.mjs');
+    const { evaluateGate } = await import('../tools/lib/gate/evaluate.mjs');
     const gateRes = evaluateGate({
       contract,
       receipt,

@@ -5,8 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { resolveGitHead } from '../tools/lib/evidence.mjs';
-import { resolveDirectExecutableFromShim } from '../tools/lib/trigger-lint.mjs';
+import { resolveGitHead } from '../tools/lib/evidence/git-digest.mjs';
+import { resolveDirectExecutableFromShim } from '../tools/lib/trigger/probe.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

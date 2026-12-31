@@ -16,6 +16,8 @@ import {
   writeJson,
   loadSchema,
   assertValidSchema,
+  assertValidCapabilityRegistry,
+  assertValidCapabilityEntry,
   buildContractFixture,
 } from './_helpers.mjs';
 
@@ -34,15 +36,13 @@ function assertSpExecuted(res, label = 'sp') {
 }
 
 function assertCapabilitiesRegistered(ids, { requireRoutes = false } = {}) {
-  const capSchema = loadSchema('capabilities');
-  const itemSchema = capSchema.properties.capabilities.items;
   const registry = readJson(path.join(REPO_ROOT, 'registry', 'capabilities.json'));
-  assertValidSchema(registry, capSchema, 'registry/capabilities.json');
+  assertValidCapabilityRegistry(registry, 'registry/capabilities.json');
 
   for (const id of ids) {
     const entry = registry.capabilities.find((c) => c.id === id);
     assert.ok(entry, `Missing capability "${id}" in registry/capabilities.json`);
-    assertValidSchema(entry, itemSchema, id);
+    assertValidCapabilityEntry(entry, id);
     if (requireRoutes) {
       assert.ok(Array.isArray(entry.routes) && entry.routes.length > 0, `Capability "${id}" requires non-empty routes[]`);
     }
@@ -88,19 +88,10 @@ describe('Tier 1 — F05: Design & Planning Capabilities', () => {
     ]);
   });
 
-  it('T1-F05-05 validates templates/contract.json against schema and required keys in templates/contract.yaml', () => {
+  it('T1-F05-05 validates templates/contract.json against contract schema', () => {
     const contractSchema = loadSchema('contract');
     const jsonTemplate = readJson(path.join(REPO_ROOT, 'templates', 'contract.json'));
     assertValidSchema(jsonTemplate, contractSchema, 'templates/contract.json');
-
-    const yamlTemplate = fs.readFileSync(path.join(REPO_ROOT, 'templates', 'contract.yaml'), 'utf8');
-    for (const key of contractSchema.required) {
-      assert.match(
-        yamlTemplate,
-        new RegExp(`^${key}:(?:[ \\t]+\\S|[ \\t]*\\r?\\n[ \\t]+(?:-\\s+\\S|[A-Za-z0-9_.-]+:[ \\t]+\\S))`, 'm'),
-        `templates/contract.yaml missing non-empty value or list item for required key "${key}:"`
-      );
-    }
   });
 });
 
@@ -308,7 +299,11 @@ describe('Tier 1 — F06: Verification Capabilities', () => {
         fs.writeFileSync(path.join(dir, 'verify', 'bad.mjs'), 'export const ok = false;\n', 'utf8');
         writeJson(
           path.join(dir, '.stackpowers', 'contract.json'),
-          buildContractFixture({ id: 'task-f06-04', revision: 1 })
+          buildContractFixture({
+            id: 'task-f06-04',
+            revision: 1,
+            verification: { strategy: 'cli', driver: 'node verify/good.mjs', independent_required: false },
+          })
         );
       },
       { t }

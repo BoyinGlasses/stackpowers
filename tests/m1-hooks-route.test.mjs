@@ -9,7 +9,8 @@ import opencodePluginDefault, {
   StackpowersPlugin,
 } from '../index.js';
 import { BOOTSTRAP_MARKER, isChildSession } from '../.opencode/plugins/stackpowers.js';
-import { getProbeCachePath, lintSkillTriggers, routePreflight } from '../tools/lib/trigger-lint.mjs';
+import { getProbeCachePath, lintSkillTriggers } from '../tools/lib/trigger/probe.mjs';
+import { routePreflight } from '../tools/lib/trigger/preflight.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { probeHostVersion } from '../evals/live-host-runner.mjs';
-import { computeFileSha256 } from '../tools/lib/evidence.mjs';
+import { computeFileSha256 } from '../tools/lib/evidence/git-digest.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -131,15 +131,20 @@ test('sp --help documents eval as active command and sp eval --help exits 0', ()
   assert.match(evalHelp.stdout, /eval run/);
 });
 
-test('sp eval list --json returns all 33 scenarios E01..E33', () => {
+test('sp eval list --json returns all 31 active scenarios (E01..E33 excluding cut E09, E27)', () => {
   const res = runSp(['eval', 'list', '--json']);
   assert.equal(res.status, 0, res.stdout + res.stderr);
   assert.ok(res.json && res.json.ok === true);
-  assert.equal(res.json.total, 33);
-  assert.equal(res.json.scenarios.length, 33);
+  const removedIds = new Set(['E09', 'E27']);
+  assert.equal(res.json.total, 31);
+  assert.equal(res.json.scenarios.length, 31);
   for (let i = 1; i <= 33; i++) {
     const id = `E${String(i).padStart(2, '0')}`;
-    assert.ok(res.json.scenarios.some((s) => s.id === id && s.eval_id === id), `Missing ${id}`);
+    if (removedIds.has(id)) {
+      assert.equal(res.json.scenarios.some((s) => s.id === id), false, `Cut scenario ${id} must be absent`);
+    } else {
+      assert.ok(res.json.scenarios.some((s) => s.id === id && s.eval_id === id), `Missing ${id}`);
+    }
   }
 });
 
@@ -159,17 +164,19 @@ test('sp eval run --tier structural --json and --tier M1 --json pass cleanly', (
   }
 });
 
-test('sp eval run --tier all --json runs all 33 E01..E33 scenarios cleanly and leaves REPO_ROOT untouched', () => {
+test('sp eval run --tier all --json runs all 31 active scenarios cleanly and leaves REPO_ROOT untouched', () => {
   const res = runSp(['eval', 'run', '--tier', 'all', '--json']);
   assert.equal(res.status, 0, `--tier all failed: ${res.stdout}\n${res.stderr}`);
-  assert.ok(res.json && res.json.total === 33, `Expected 33, got ${res.json?.total}`);
-  assert.equal(res.json.passed, 33);
+  const removedIds = new Set(['E09', 'E27']);
+  assert.ok(res.json && res.json.total === 31, `Expected 31, got ${res.json?.total}`);
+  assert.equal(res.json.passed, 31);
   assert.equal(res.json.failed, 0);
   assert.equal(res.json.skipped, 0);
-  assert.equal(res.json.scenarios.length, 33);
-  assert.equal(res.json.results.length, 33);
+  assert.equal(res.json.scenarios.length, 31);
+  assert.equal(res.json.results.length, 31);
   for (let i = 1; i <= 33; i++) {
     const id = `E${String(i).padStart(2, '0')}`;
+    if (removedIds.has(id)) continue;
     const rec = res.json.results.find((r) => r.eval_id === id);
     assert.ok(rec, `Missing ${id} in results`);
     assert.equal(rec.verdict, 'PASS');
@@ -261,7 +268,7 @@ test('sp eval baseline executes baseline_unit_only vs stackpowers honestly and m
   assert.strictEqual(variants.baseline_unit_only.executed, true);
   assert.strictEqual(variants.stackpowers.executed, true);
   assert.strictEqual(variants.baseline_unit_only.accepted_count, 1);
-  assert.strictEqual(variants.stackpowers.accepted_count, 6);
+  assert.strictEqual(variants.stackpowers.accepted_count, 5);
   const authorized = records.find((r) => r.eval_id === 'E13' && r.host.config.mode === 'stackpowers-deterministic');
   assert.ok(authorized.observed_evidence.includes('shippingExit=0'));
   assert.ok(authorized.observed_evidence.includes('selfApprovalBlocked=true'));
@@ -292,7 +299,7 @@ test('sp eval baseline executes baseline_unit_only vs stackpowers honestly and m
   }
 
   assert.ok(audit && audit.capabilities && Object.keys(audit.capabilities).length >= 6);
-  assert.ok(Array.isArray(records) && records.length >= 6);
+  assert.ok(Array.isArray(records) && records.length >= 4);
   for (const rec of records) {
     assertValidEvalResultRecord(rec, `baseline:${rec.eval_id}`);
   }
@@ -331,7 +338,7 @@ test('sp eval baseline rejects a failing shipping assertion at C4, C6 and E13', 
   const result = runSp(['eval', 'baseline', '--root', root, '--json'], root, 60000);
   assert.equal(result.status, 1, JSON.stringify(result.json?.checks));
   assert.equal(result.json.ok, false);
-  assert.equal(result.json.variants.stackpowers.accepted_count, 4);
+  assert.equal(result.json.variants.stackpowers.accepted_count, 3);
   assert.deepEqual(result.json.checks.filter((c) => !c.stackpowers.passed).map((c) => c.id), ['C4', 'C6']);
   const ship = result.json.records.find((r) => r.eval_id === 'E13' && r.host.config.mode === 'stackpowers-deterministic');
   assert.equal(ship.verdict, 'FAIL');
@@ -376,7 +383,7 @@ test('P1-6 & P0-5: BOOLEAN_FLAGS preserve positionals and missing eval suite ret
   const evalJsonBeforeSub = runSp(['eval', '--json', 'list']);
   assert.equal(evalJsonBeforeSub.status, 0, evalJsonBeforeSub.stdout + evalJsonBeforeSub.stderr);
   assert.equal(evalJsonBeforeSub.json?.ok, true);
-  assert.ok(evalJsonBeforeSub.json?.total >= 32);
+  assert.ok(evalJsonBeforeSub.json?.total >= 31);
 
   // Lean single-host root without evals/ returns clean exit 2 BLOCKED (never exit 0 total:0 or ERR_MODULE_NOT_FOUND)
   const leanDir = makeTempDir(t, 'sp-m5-lean-');

@@ -68,4 +68,4 @@ Every review stage emits **exactly one** valid terminal JSON object with these 1
 
 ## Canonical References
 - Briefs: [spec-reviewer-brief.md](spec-reviewer-brief.md), [quality-reviewer-brief.md](quality-reviewer-brief.md)
-- Playbooks & roles: [route-feature.md](../../../playbooks/route-feature.md), [route-review-only.md](../../../playbooks/route-review-only.md), [bot-review-triage.md](../../../playbooks/bot-review-triage.md), [reviewer.md](../../../roles/reviewer.md)
+- Playbooks & roles: [routes.md](../../../playbooks/routes.md#review-only), [bot-review-triage.md](../../../playbooks/bot-review-triage.md), [reviewer.md](../../../roles/reviewer.md)

@@ -12,12 +12,12 @@ import {
   isMcpFileWriteToolName,
   isMcpReadOnlyToolName,
 } from '../hooks/lib/path-policy.mjs';
-import { closeContract } from '../tools/lib/contract-init.mjs';
-import { createReceipt, validateReceipt } from '../tools/lib/evidence.mjs';
-import { runVerifier } from '../tools/lib/verifier-runner.mjs';
+import { closeContract } from '../tools/lib/contract/lifecycle.mjs';
+import { createReceipt, validateReceipt } from '../tools/lib/evidence/receipt.mjs';
+import { runVerifier } from '../tools/lib/verifier/execution.mjs';
 import { saveCheckpoint } from '../tools/lib/checkpoint/store.mjs';
-import { handleMcpRequest } from '../tools/lib/mcp-server.mjs';
-import { routePreflight } from '../tools/lib/trigger-lint.mjs';
+import { handleMcpRequest } from '../tools/lib/mcp/handlers.mjs';
+import { routePreflight } from '../tools/lib/trigger/preflight.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SP_BIN = path.join(REPO_ROOT, 'bin', 'sp.mjs');
@@ -219,7 +219,7 @@ test('V02 [NEW-P0-1]: PreToolUse blocks node bin/sp.mjs evidence create', async 
 test('V03 [NEW-P0-1]: PreToolUse blocks inline node -e createReceipt(...) forgery', async (t) => {
   const writeDir = makeRepo(t, makeContract());
   const roDir = makeRepo(t, readOnlyContract());
-  const cmd = `node -e "import('./tools/lib/evidence.mjs').then(m => console.log(m.createReceipt({ contractId: 'v101-rt', verdict: 'PASS' })))"`;
+  const cmd = `node -e "import('./tools/lib/evidence/receipt.mjs').then(m => console.log(m.createReceipt({ contractId: 'v101-rt', verdict: 'PASS' })))"`;
   const wRes = await callBash(writeDir, cmd);
   assert.ok(isDenied(wRes), `Writable contract must block inline createReceipt: ${JSON.stringify(wRes)}`);
   const roRes = await callBash(roDir, cmd);
@@ -328,7 +328,7 @@ test('V08 [NEW-P0-2]: PreToolUse blocks sp contract close under Read-Only contra
 test('V09 [NEW-P0-2]: PreToolUse blocks inline node -e closeContract(...) self-kill', async (t) => {
   const writeDir = makeRepo(t, makeContract());
   const roDir = makeRepo(t, readOnlyContract());
-  const cmd = `node -e "import('./tools/lib/contract-init.mjs').then(m => m.closeContract({ force: true }))"`;
+  const cmd = `node -e "import('./tools/lib/contract/init.mjs').then(m => m.closeContract({ force: true }))"`;
   const wRes = await callBash(writeDir, cmd);
   assert.ok(isDenied(wRes), `Writable contract must block inline closeContract: ${JSON.stringify(wRes)}`);
   const roRes = await callBash(roDir, cmd);

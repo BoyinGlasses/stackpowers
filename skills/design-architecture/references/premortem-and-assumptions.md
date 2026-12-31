@@ -40,11 +40,10 @@ Capture the top 3–5 concrete scenarios in `.stackpowers/design.md`:
 - **Mechanical prevention over prose:** Convert every recurring failure mode into a type, JSON schema, or deterministic check ([model-the-domain.md](../../../principles/model-the-domain.md)).
 - **Respect `contract.intent` (`E16`, `E29`):** Pre-mortem findings tighten invariants and slice order; they never authorize unrequested rewrites or new features outside `contract.scope`.
 
-## 4. Visual Plan & Diagram Preview
-Before compiling slices with `sp plan to-graph`, inspect architecture diagrams, wireframes, and slice DAGs directly in a local browser:
-- Preview Markdown/Mermaid design memo: `sp plan preview --file .stackpowers/design.md --no-open --once`
-- Preview structured slice plan & auto-generated Mermaid DAG: `sp plan preview --plan .stackpowers/plan.json`
-- Validate preview payload in CI/headless agents without binding a port: `sp plan preview --plan .stackpowers/plan.json --dry-run --json`
+## 4. Executable Plan Validation
+Before executing slices, validate `.stackpowers/design.md` and `.stackpowers/plan.json` deterministically:
+- Scaffold plan artifacts: `sp plan init --repo . --json`
+- Validate slice acyclicity, disjoint `allowed_paths`, `red_test`, and `acceptance_refs`: `sp plan validate --plan .stackpowers/plan.json --contract .stackpowers/contract.json --json`
 
 ## References
 - [design-architecture](../SKILL.md), [architecture-spike.md](../../../playbooks/architecture-spike.md), [architecture.md](../../../lenses/architecture.md)

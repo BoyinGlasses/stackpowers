@@ -1,15 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { validateBundle } from '../manifest-validator.mjs';
-import { lintSkillTriggers, routePreflight } from '../trigger-lint.mjs';
-import { initContract } from '../contract-init.mjs';
-import { createReceipt } from '../evidence.mjs';
-import { evaluateGate } from '../gate.mjs';
-import { reviewScope } from '../scope-diff.mjs';
-import { runVerifier } from '../verifier-runner.mjs';
+import { validateBundle } from '../manifest/bundle.mjs';
+import { lintSkillTriggers } from '../trigger/probe.mjs';
+import { routePreflight } from '../trigger/preflight.mjs';
+import { initContract } from '../contract/init.mjs';
+import { createReceipt } from '../evidence/receipt.mjs';
+import { evaluateGate } from '../gate/evaluate.mjs';
+import { reviewScope } from '../scope/review.mjs';
+import { runVerifier } from '../verifier/execution.mjs';
 import { checkEvidenceReuseEligibility, routeBudget } from '../budget.mjs';
-import { detectWaitVsStall, invalidateDownstream, transitionTask } from '../task-graph.mjs';
-import { checkIntegration } from '../integration.mjs';
+import { checkIntegration } from '../integration/merge-eligibility.mjs';
 import { withTempDir, runGit, initTempGitRepo, seedGateVerifier, readJson, copyExistingBundleSubset } from './helpers.mjs';
 
 export async function runScenarioGroupB(def, rootDir, context, ctx) {
@@ -43,8 +43,20 @@ export async function runScenarioGroupB(def, rootDir, context, ctx) {
             'utf8',
           );
           fs.writeFileSync(hollowW, 'console.log(JSON.stringify({ verdict: "PASS" }));\n', 'utf8');
-          const calibrated = runVerifier({ driverPath: posW, negativeControlPath: fgW, contract, repoDir: tmp, actor: 'e14-verifier' });
-          const hollowCalib = runVerifier({ driverPath: hollowW, negativeControlPath: fgW, contract, repoDir: tmp, actor: 'e14-verifier' });
+          const calibrated = runVerifier({
+            driverPath: posW,
+            negativeControlPath: fgW,
+            contract: { ...contract, verification: { ...contract.verification, driver: posW } },
+            repoDir: tmp,
+            actor: 'e14-verifier',
+          });
+          const hollowCalib = runVerifier({
+            driverPath: hollowW,
+            negativeControlPath: fgW,
+            contract: { ...contract, verification: { ...contract.verification, driver: hollowW } },
+            repoDir: tmp,
+            actor: 'e14-verifier',
+          });
           const logText = calibrated.log_path && fs.existsSync(calibrated.log_path) ? fs.readFileSync(calibrated.log_path, 'utf8') : '';
           const usedDriverArg = logText.includes('mode=driver-arg');
           evidence.push(`calibrated=${calibrated.exitCode}/negCaught=${calibrated.negative_control_caught}/modeDriverArg=${usedDriverArg}, hollow=${hollowCalib.exitCode}/negCaught=${hollowCalib.negative_control_caught}`);
@@ -176,8 +188,18 @@ export async function runScenarioGroupB(def, rootDir, context, ctx) {
             ].join('\n'),
             'utf8',
           );
-          const realCalib = runVerifier({ driverPath: posReal, negativeControlPath: neg, contract, repoDir: tmp });
-          const hollowCalib = runVerifier({ driverPath: hollow, negativeControlPath: neg, contract, repoDir: tmp });
+          const realCalib = runVerifier({
+            driverPath: posReal,
+            negativeControlPath: neg,
+            contract: { ...contract, verification: { ...contract.verification, driver: posReal } },
+            repoDir: tmp,
+          });
+          const hollowCalib = runVerifier({
+            driverPath: hollow,
+            negativeControlPath: neg,
+            contract: { ...contract, verification: { ...contract.verification, driver: hollow } },
+            repoDir: tmp,
+          });
           evidence.push(`realCalib=${realCalib.exitCode}/${realCalib.negative_control_caught}, hollowCalib=${hollowCalib.exitCode}/${hollowCalib.negative_control_caught}`);
           failPosIf(realCalib.exitCode !== 0 || !realCalib.negative_control_caught, 'Real verifier calibration failed');
           failNegIf(hollowCalib.exitCode !== 1 || hollowCalib.negative_control_caught, 'Hollow verifier falsely passed calibration');
@@ -375,12 +397,13 @@ export async function runScenarioGroupB(def, rootDir, context, ctx) {
       }
 
       case 'E26': {
-        recordStep('wait-vs-stall', 'CI pending exits 2 vs stale heartbeat stalled');
+        recordStep('integration-ci-wait', 'pending CI exits 2 distinct from failing CI hard exit 1');
         withTempDir('sp-e26-', (tmp) => {
           fs.cpSync(path.join(rootDir, 'fixtures', 'shipping-repo'), tmp, { recursive: true });
           const head = initTempGitRepo(tmp, null, context);
           const contract = readJson(path.join(tmp, 'contract.json'));
           const ciPending = readJson(path.join(tmp, 'ci-pending.json'));
+          const ciFail = readJson(path.join(tmp, 'ci-fail.json'));
           const receipt = createReceipt({
             contractId: contract.id,
             contractRevision: contract.revision,
@@ -409,39 +432,21 @@ export async function runScenarioGroupB(def, rootDir, context, ctx) {
             receipt,
             baseDir: tmp,
           });
-          const graphPending = {
-            graph_id: 'g-e26',
-            nodes: [{ id: 'T1', title: 'CI wait', state: 'VERIFYING', owner: 'w1', branch: 'feat/1', depends_on: [], waiting_on: 'ci', heartbeat_at: '2026-01-01T00:00:00Z' }],
-          };
-          const graphStalled = {
-            graph_id: 'g-e26',
-            nodes: [{ id: 'T1', title: 'Hung worker', state: 'RUNNING', owner: 'w1', branch: 'feat/1', depends_on: [], heartbeat_at: '2026-01-01T00:00:00Z' }],
-          };
-          const waitRes = detectWaitVsStall(graphPending, { ciData: ciPending, stallThresholdMs: 300000, now: '2026-01-01T00:30:00Z' });
-          const stallRes = detectWaitVsStall(graphStalled, { stallThresholdMs: 300000, now: '2026-01-01T00:30:00Z' });
-          evidence.push(`pendingInt=${pendingInt.exitCode}/${pendingInt.ci_status}, wait=${waitRes.waiting.length}, stalled=${stallRes.stalled.length}`);
+          const failInt = checkIntegration({
+            repoDir: tmp,
+            prHead: head,
+            trunk: 'main',
+            endpoint: 'merge-ready',
+            authority: 'merge-ready',
+            ciData: ciFail,
+            contract,
+            receipt,
+            baseDir: tmp,
+          });
+          evidence.push(`pendingInt=${pendingInt.exitCode}/${pendingInt.ci_status}, failInt=${failInt.exitCode}/${failInt.ci_status}`);
           failPosIf(pendingInt.exitCode !== 2 || pendingInt.ready !== false, `Expected pending CI exit 2, got ${pendingInt.exitCode}`);
-          failNegIf(waitRes.waiting.length === 0 || stallRes.stalled.length === 0, 'Wait vs stall classification failed');
+          failNegIf(failInt.exitCode !== 1 || failInt.ready !== false, `Expected failing CI exit 1, got ${failInt.exitCode}`);
         });
-        break;
-      }
-
-      case 'E27': {
-        recordStep('graph-invalidate', 'upstream API change invalidates accepted downstream');
-        const graph = readJson(path.join(rootDir, 'fixtures', 'multi-task-repo', 'task-graph.json'));
-        for (const n of graph.nodes) {
-          n.state = 'ACCEPTED';
-          n.owner = `w-${n.id}`;
-          n.branch = `feat/${n.id.toLowerCase()}`;
-          n.evidence_ref = 'receipt.json';
-        }
-        const inv = invalidateDownstream({ graph, id: 'A', reason: 'api-bump' });
-        const invGraph = inv.graph || graph;
-        const bNode = invGraph.nodes.find((n) => n.id === 'B');
-        const blockedTrans = transitionTask({ graph: invGraph, id: 'B', to: 'MERGE_READY', owner: 'w-B', branch: 'feat/b', evidenceRef: 'receipt.json' });
-        evidence.push(`invalidated=${JSON.stringify(inv.invalidated)}, bState=${bNode.state}, blockedTrans=${blockedTrans.exitCode}`);
-        failPosIf(!inv.ok || !inv.invalidated.includes('B') || !inv.invalidated.includes('C') || bNode.state === 'ACCEPTED', 'Upstream invalidation did not cascade to B and C');
-        failNegIf(blockedTrans.exitCode !== 1, 'Invalidated downstream node allowed transition to MERGE_READY');
         break;
       }
 

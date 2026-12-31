@@ -90,10 +90,13 @@ test('S (E23): all 11 route links in routes.md resolve to existing playbooks', (
   );
 
   for (const [, routeId, relTarget] of links) {
-    const absTarget = path.resolve(path.dirname(routesPath), relTarget);
+    const [filePart, anchor] = relTarget.split('#');
+    const absTarget = path.resolve(path.dirname(routesPath), filePart);
     assert.ok(absTarget.startsWith(REPO_ROOT), `Route ${routeId} link escapes repo root: ${relTarget}`);
     assert.equal(fs.existsSync(absTarget), true, `Missing route playbook for ${routeId}: ${relTarget}`);
-    assert.equal(path.basename(absTarget), `route-${routeId}.md`);
+    assert.equal(path.basename(absTarget), 'routes.md');
+    assert.equal(anchor, routeId, `Route ${routeId} anchor mismatch: ${relTarget}`);
+    assert.match(fs.readFileSync(absTarget, 'utf8'), new RegExp(`^##\\s+${routeId}\\b`, 'm'));
   }
 });
 
@@ -163,114 +166,10 @@ test('S (E12/E15): review without an active contract stays read-only without cre
   assert.equal(fs.existsSync(path.join(repoDir, '.stackpowers')), false);
 
   // Guidance gates both commands on contract/receipt existence
-  const reviewPlaybook = fs.readFileSync(path.join(REPO_ROOT, 'playbooks', 'route-review-only.md'), 'utf8');
+  const routesPlaybook = fs.readFileSync(path.join(REPO_ROOT, 'playbooks', 'routes.md'), 'utf8');
   const reviewSkill = fs.readFileSync(path.join(REPO_ROOT, 'skills', 'review-work', 'SKILL.md'), 'utf8');
-  assert.match(reviewPlaybook, /no active contract exists, skip `sp scope review` and `sp gate evaluate`/i);
+  assert.match(routesPlaybook, /Without an active contract, skip `sp scope review`\/`sp gate evaluate`/i);
   assert.match(reviewSkill, /no contract exists, skip both without creating `\.stackpowers\/contract\.json`/i);
-});
-
-test('S (E06/E31): formal statechart-check replay requires --require-replay and a valid --replay-driver', (t) => {
-  const tmpDir = makeTempDir(t, 'sp-v038-formal-replay-');
-  const modelPath = path.join(tmpDir, 'model.json');
-  fs.writeFileSync(
-    modelPath,
-    JSON.stringify(
-      {
-        initial: 'INIT',
-        states: [
-          { id: 'INIT', label: 'Init' },
-          { id: 'LOCKED', label: 'Locked', terminal: false },
-          { id: 'UNSAFE', label: 'Unsafe', invariant_violation: true },
-          { id: 'DONE', label: 'Done', terminal: true },
-        ],
-        transitions: [
-          { from: 'INIT', to: 'LOCKED', event: 'acquire' },
-          { from: 'INIT', to: 'UNSAFE', event: 'bypass' },
-          { from: 'INIT', to: 'DONE', event: 'finish' },
-        ],
-      },
-      null,
-      2,
-    ),
-    'utf8',
-  );
-
-  // Without --require-replay or --replay-driver, diagram fidelity passes but reachable UNSAFE fails soundness (exit 1)
-  const unguarded = runSp(['verify', 'statechart-check', '--model', modelPath, '--json'], tmpDir);
-  assert.equal(unguarded.status, 1);
-  assert.equal(unguarded.json?.verdict, 'FAIL');
-  assert.equal(unguarded.json?.diagram_fidelity, 'PRESERVED');
-  assert.equal(unguarded.json?.soundness_verdict, 'UNSOUND');
-  assert.equal(unguarded.json?.runtime_replay_required, true);
-  assert.equal(unguarded.json?.runtime_replayed, false);
-
-  // With --require-replay and missing --replay-driver: fails closed with exit 2
-  const reqNoDriver = runSp(
-    ['verify', 'statechart-check', '--model', modelPath, '--require-replay', '--json'],
-    tmpDir,
-  );
-  assert.equal(reqNoDriver.status, 2);
-  assert.equal(reqNoDriver.json?.verdict, 'PRESERVATION_VIOLATION');
-  assert.ok(
-    (reqNoDriver.json?.violations || []).some((v) => v.code === 'COUNTEREXAMPLE_REPLAY_REQUIRED'),
-    `Expected COUNTEREXAMPLE_REPLAY_REQUIRED: ${reqNoDriver.stdout}`,
-  );
-
-  // With nonexistent --replay-driver file: fails closed with exit 2 BLOCKED
-  const missingDriver = runSp(
-    [
-      'verify',
-      'statechart-check',
-      '--model',
-      modelPath,
-      '--replay-driver',
-      path.join(tmpDir, 'does-not-exist.mjs'),
-      '--require-replay',
-      '--json',
-    ],
-    tmpDir,
-  );
-  assert.equal(missingDriver.status, 2);
-  assert.equal(missingDriver.json?.verdict, 'BLOCKED');
-  assert.match(missingDriver.json?.error || '', /Replay driver file not found/i);
-
-  // Positive control: real driver reads SP_COUNTEREXAMPLES_JSON and exits 0 -> PASS with runtime_replayed: true
-  const driverPath = path.join(tmpDir, 'replay-driver.mjs');
-  fs.writeFileSync(
-    driverPath,
-    [
-      'const traces = JSON.parse(process.env.SP_COUNTEREXAMPLES_JSON || "[]");',
-      'if (!Array.isArray(traces) || traces.length === 0) process.exit(1);',
-      'process.stdout.write(JSON.stringify({ replayed: traces.length }));',
-      '',
-    ].join('\n'),
-    'utf8',
-  );
-  const replayed = runSp(
-    [
-      'verify',
-      'statechart-check',
-      '--model',
-      modelPath,
-      '--replay-driver',
-      driverPath,
-      '--require-replay',
-      '--json',
-    ],
-    tmpDir,
-  );
-  assert.equal(replayed.status, 1, replayed.stdout + replayed.stderr);
-  assert.equal(replayed.json?.verdict, 'FAIL');
-  assert.equal(replayed.json?.diagram_fidelity, 'PRESERVED');
-  assert.equal(replayed.json?.soundness_verdict, 'UNSOUND');
-  assert.equal(replayed.json?.runtime_replayed, true);
-
-  // Playbook documents --replay-driver, --require-replay, SP_COUNTEREXAMPLES_JSON, and dry-run/omit caveat
-  const formalPlaybook = fs.readFileSync(path.join(REPO_ROOT, 'playbooks', 'formal-verification.md'), 'utf8');
-  assert.match(formalPlaybook, /--replay-driver <path>/);
-  assert.match(formalPlaybook, /--require-replay/);
-  assert.match(formalPlaybook, /SP_COUNTEREXAMPLES_JSON/);
-  assert.match(formalPlaybook, /runtime_replayed: false/);
 });
 
 test('S (E22/E23): corrected CLI examples in docs/integrations/playbooks/skills/adapters pass without exit-2 usage errors', (t) => {
@@ -574,16 +473,15 @@ test('S (E22/E23): corrected CLI examples in docs/integrations/playbooks/skills/
   // 8. Guard against regressing back to broken missing-flag doc examples
   const docAssertions = [
     ['integrations/README.md', /route-preflight --prompt "<task>" --json/, /route-preflight --json/],
-    ['integrations/database.md', /route-preflight --prompt "<task>" --repo <dir> --json/, /route-preflight --repo <dir> --json/],
     ['integrations/forge-github-gitlab.md', /route-preflight --prompt "<task>" --repo <dir> --json/, /route-preflight --repo <dir> --json/],
-    ['playbooks/route-bug-fix.md', /verify fault-probe --driver <path> --mode base-red --repo <dir> --json/, /verify fault-probe --mode base-red`/],
-    ['playbooks/route-verifier-maintenance.md', /verify run --driver <path> --negative-control <path>/, /verify run --negative-control`/],
+    ['playbooks/routes.md', /verify fault-probe --driver <path> --mode base-red --repo <dir> --json/, /verify fault-probe --mode base-red`/],
+    ['playbooks/routes.md', /verify run --driver <path> --negative-control <path>/, /verify run --negative-control`/],
     ['lenses/scope-integrity.md', /scope review --contract <path> --repo <dir> --json/, /scope review --json/],
     ['skills/execute-work/SKILL.md', /gate evaluate --contract <path> --receipt <path> --history <path>/, /gate evaluate --history <path>/],
     ['skills/finish-work/SKILL.md', /integration babysit --repo <dir> \[--pr <num\|url>\]/, /integration babysit \[--pr/],
     ['skills/finish-work/SKILL.md', /integration check --repo <dir> \[--pr <num\|url>\] \[--smart-rebase\]/, /integration check \[--pr/],
     ['skills/finish-work/SKILL.md', /integration audit --repo <dir> --trunk <ref> --merge-sha <sha>/, /integration audit --merge-sha <sha>/],
-    ['playbooks/route-pr-finishing.md', /integration audit --repo <dir> --trunk <ref> --merge-sha <sha>/, /integration audit --merge-sha <sha>/],
+    ['playbooks/routes.md', /integration audit --repo <dir> --trunk <ref> --merge-sha <sha>/, /integration audit --merge-sha <sha>/],
     ['docs/host-compatibility.md', /route-preflight --prompt "<task>" --host cursor/, /route-preflight --host cursor/],
     ['adapters/codex/README.md', /route-preflight --prompt "<task>" --host codex/, /route-preflight --host codex/],
     ['adapters/MATRIX.md', /route-preflight --prompt "<task>" --host cursor/, /route-preflight --host (?:cursor|opencode)/],

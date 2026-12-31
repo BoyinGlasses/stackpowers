@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { routePreflight } from '../trigger-lint.mjs';
-import { createReceipt, validateReceipt } from '../evidence.mjs';
-import { evaluateGate } from '../gate.mjs';
+import { routePreflight } from '../trigger/preflight.mjs';
+import { createReceipt, validateReceipt } from '../evidence/receipt.mjs';
+import { evaluateGate } from '../gate/evaluate.mjs';
 import { routeBudget } from '../budget.mjs';
-import { checkIntegration } from '../integration.mjs';
+import { checkIntegration } from '../integration/merge-eligibility.mjs';
 import { withTempDir, withTempDirAsync, runGit, initTempGitRepo, seedGateVerifier, readJson } from './helpers.mjs';
 
 export async function runScenarioGroupC(def, rootDir, context, ctx) {

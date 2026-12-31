@@ -6,7 +6,10 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { MCP_TOOLS, handleMcpRequest, startMcpServer } from '../tools/lib/mcp-server.mjs';
+import { MCP_TOOLS } from '../tools/lib/mcp/tools.mjs';
+import { resolveRepoDir } from '../tools/lib/mcp/repo-context.mjs';
+import { handleMcpRequest } from '../tools/lib/mcp/handlers.mjs';
+import { startMcpServer } from '../tools/lib/mcp/server.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -501,4 +504,24 @@ test('E2E guardrails: sp_scope_review and sp_gate_evaluate reject out-of-scope e
   const exit = await client.close();
   assert.equal(exit.code, 0, exit.stderr);
   assert.equal(exit.stderr, '');
+});
+
+test('MCP resolveRepoDir rejects omitted repo_dir when cwd defaults to non-git installed plugin root', async (t) => {
+  const fakePluginRoot = makeTempDir(t, 'sp-mcp-plugin-root-');
+  const blocked = resolveRepoDir({}, { defaultRepoDir: fakePluginRoot, pluginRoot: fakePluginRoot });
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.error, /Explicit repo_dir is required/i);
+
+  const explicit = resolveRepoDir({ repo_dir: fakePluginRoot }, { defaultRepoDir: fakePluginRoot, pluginRoot: fakePluginRoot });
+  assert.equal(explicit.ok, true);
+  assert.equal(explicit.repoDir, path.resolve(fakePluginRoot));
+
+  const resp = await handleMcpRequest(
+    { jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'sp_doctor', arguments: {} } },
+    { defaultRepoDir: fakePluginRoot, pluginRoot: fakePluginRoot },
+  );
+  assert.equal(resp.result.isError, true);
+  const payload = JSON.parse(resp.result.content[0].text);
+  assert.equal(payload.ok, false);
+  assert.match(payload.error, /Explicit repo_dir is required/i);
 });
