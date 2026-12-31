@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "stackpowers": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/bin/sp.mjs",
+        "mcp"
+      ]
+    }
+  }
+}
