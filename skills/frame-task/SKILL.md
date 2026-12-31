@@ -43,6 +43,7 @@ For caller-assigned `--id`, keep both `id` and `intent_digest` and pass `--contr
 3. On [pickup](../../playbooks/checkpoint-resume.md), `sp evidence check-freshness` exits `1` for `contract_revision` until rerun and [gated](../finish-work/SKILL.md).
 
 ## References
+- Assumption & pre-mortem depth: [socratic-premortem.md](references/socratic-premortem.md)
 - [using-stackpowers](../using-stackpowers/SKILL.md), [policies.md](../../principles/policies.md),
   [contract.yaml](../../templates/contract.yaml), [deferred-work.md](../../templates/deferred-work.md),
   [scope-integrity.md](../../lenses/scope-integrity.md), [laziness-protocol.md](../../principles/laziness-protocol.md),
