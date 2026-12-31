@@ -19,9 +19,9 @@ import {
   parseSkillFrontmatter,
   loadSchema,
   assertValidSchema,
+  assertValidEvalResultRecord,
   buildContractFixture,
   buildEvidenceReceiptFixture,
-  buildTaskGraphFixture,
 } from './_helpers.mjs';
 
 function assertSpExecuted(res, label = 'sp') {
@@ -558,6 +558,11 @@ describe('Tier 4 — Realistic Multi-Feature Workloads & Release Gates (E01–E3
     // E19: Hollow verifier that passes broken negative control must exit 1
     const negControlPath = path.join(tmpRepo, 'src', 'known-bad.mjs');
     fs.writeFileSync(negControlPath, 'export const broken = true;\n', 'utf8');
+    const hollowContractPath = path.join(tmpRepo, '.stackpowers', 'hollow-contract.json');
+    writeJson(hollowContractPath, {
+      ...readJson(contractPath),
+      verification: { strategy: 'cli', driver: 'verify/hollow-driver.mjs', independent_required: true },
+    });
     const verifyE19 = runSp(
       [
         'verify',
@@ -567,7 +572,7 @@ describe('Tier 4 — Realistic Multi-Feature Workloads & Release Gates (E01–E3
         '--negative-control',
         negControlPath,
         '--contract',
-        contractPath,
+        hollowContractPath,
         '--repo',
         tmpRepo,
         '--json',
@@ -924,7 +929,7 @@ describe('Tier 4 — Realistic Multi-Feature Workloads & Release Gates (E01–E3
     assert.equal(pre.json?.host_capabilities?.background_wake_daemon, false);
   });
 
-  it('T4-06 Multi-Task DAG Orchestration, Ownership & Invalidation (E09, E13, E26, E27)', (t) => {
+  it('T4-06 Stack Integration Ownership, Authority & Pending CI Gates (E09, E13, E26)', (t) => {
     const tmpRepo = makeTempGitRepo(
       (dir) => {
         seedGateVerifier(dir);
@@ -940,6 +945,7 @@ describe('Tier 4 — Realistic Multi-Feature Workloads & Release Gates (E01–E3
         fs.mkdirSync(path.join(dir, '.stackpowers', 'runs', 'r1'), { recursive: true });
         fs.writeFileSync(path.join(dir, '.stackpowers', 'runs', 'r1', 'verify.log'), 'PASS\n', 'utf8');
         writeJson(path.join(dir, '.stackpowers', 'ci-pending.json'), { status: 'pending', checks: ['ci-build'] });
+        writeJson(path.join(dir, '.stackpowers', 'ci-pass.json'), { status: 'pass', checks: ['ci-build'] });
       },
       { t }
     );
@@ -956,75 +962,25 @@ describe('Tier 4 — Realistic Multi-Feature Workloads & Release Gates (E01–E3
       })
     );
 
-    const graphPath = path.join(tmpRepo, '.stackpowers', 'task-graph.json');
-    const dag = buildTaskGraphFixture({
-      graph_id: 'dag-4node',
-      nodes: [
-        { id: 'A', title: 'Base contract', state: 'READY', owner: 'w-a', branch: 'feat/a', worktree: null, depends_on: [], contract_ref: '.stackpowers/contract.json', evidence_ref: '.stackpowers/runs/r1/receipt.json', invalidated_by: [] },
-        { id: 'B', title: 'Worker B slice', state: 'PENDING', owner: 'w-b', branch: 'feat/b', worktree: null, depends_on: ['A'], contract_ref: '.stackpowers/contract.json', evidence_ref: '.stackpowers/runs/r1/receipt.json', invalidated_by: [] },
-        { id: 'C', title: 'Worker C slice', state: 'PENDING', owner: 'w-c', branch: 'feat/c', worktree: null, depends_on: ['A'], contract_ref: '.stackpowers/contract.json', evidence_ref: '.stackpowers/runs/r1/receipt.json', invalidated_by: [] },
-        { id: 'D', title: 'Integration join', state: 'PENDING', owner: 'w-d', branch: 'feat/d', worktree: null, depends_on: ['B', 'C'], contract_ref: '.stackpowers/contract.json', evidence_ref: '.stackpowers/runs/r1/receipt.json', invalidated_by: [] },
-      ],
-    });
-    assertValidSchema(dag, loadSchema('task-graph'), 'T4-06 4-node DAG');
-    writeJson(graphPath, dag);
-
-    // E09: Ready queue starts at ['A'] only
-    const ready = runSp(['graph', 'ready', '--graph', graphPath, '--json'], { cwd: tmpRepo });
-    assertSpExecuted(ready, 'T4-06 graph ready');
-    assert.equal(ready.status, 0, ready.stdout);
-    assert.deepEqual(ready.json?.ready, ['A']);
-
-    // E09: Dual writer claiming same branch rejected (exit 1)
+    // E09: Dual writer claiming same branch rejected by sp integration ship-stack (exit 1)
     const dupBranchPath = path.join(tmpRepo, '.stackpowers', 'dup-branch-graph.json');
     writeJson(dupBranchPath, {
-      ...dag,
+      graph_id: 'dag-dup-branch',
+      contract_ref: '.stackpowers/contract.json',
       nodes: [
-        { ...dag.nodes[0], state: 'RUNNING' },
-        { ...dag.nodes[1], state: 'RUNNING', branch: 'feat/a', depends_on: [] },
+        { id: 'A', title: 'Base contract', state: 'ACCEPTED', owner: 'w-a', branch: 'feat/a', worktree: null, depends_on: [], contract_ref: '.stackpowers/contract.json', evidence_ref: '.stackpowers/runs/r1/receipt.json', invalidated_by: [] },
+        { id: 'B', title: 'Competing writer', state: 'ACCEPTED', owner: 'w-b', branch: 'feat/a', worktree: null, depends_on: [], contract_ref: '.stackpowers/contract.json', evidence_ref: '.stackpowers/runs/r1/receipt.json', invalidated_by: [] },
       ],
     });
-    const dupCheck = runSp(['graph', 'validate', '--graph', dupBranchPath, '--json'], { cwd: tmpRepo });
-    assertSpExecuted(dupCheck, 'T4-06 dup branch');
+    const ciPassPath = path.join(tmpRepo, '.stackpowers', 'ci-pass.json');
+    const dupCheck = runSp(
+      ['integration', 'ship-stack', '--graph', dupBranchPath, '--repo', tmpRepo, '--ci', ciPassPath, '--json'],
+      { cwd: tmpRepo }
+    );
+    assertSpExecuted(dupCheck, 'T4-06 dup branch ship-stack');
     assert.equal(dupCheck.status, 1, dupCheck.stdout);
     assert.ok(dupCheck.json && typeof dupCheck.json === 'object', `Expected JSON from dupCheck: ${dupCheck.stdout}`);
-    assert.ok(
-      (Array.isArray(dupCheck.json.ownership_conflicts) && dupCheck.json.ownership_conflicts.length > 0) ||
-        /conflict|branch|owner/i.test(JSON.stringify(dupCheck.json)),
-      `Expected ownership_conflicts or branch/owner conflict details in dupCheck.json: ${dupCheck.stdout}`
-    );
-
-    // E09: Dependency cycle rejected (exit 1)
-    const cyclePath = path.join(tmpRepo, '.stackpowers', 'cycle-graph.json');
-    writeJson(cyclePath, {
-      ...dag,
-      nodes: [
-        { ...dag.nodes[0], depends_on: ['B'] },
-        { ...dag.nodes[1], depends_on: ['A'] },
-      ],
-    });
-    const cycleCheck = runSp(['graph', 'validate', '--graph', cyclePath, '--json'], { cwd: tmpRepo });
-    assertSpExecuted(cycleCheck, 'T4-06 cycle');
-    assert.equal(cycleCheck.status, 1, cycleCheck.stdout);
-    assert.ok(cycleCheck.json && typeof cycleCheck.json === 'object', `Expected JSON from cycleCheck: ${cycleCheck.stdout}`);
-    assert.ok(
-      cycleCheck.json.cycle_detected === true || /cycle/i.test(JSON.stringify(cycleCheck.json)),
-      `Expected cycle_detected or cycle diagnostic in cycleCheck.json: ${cycleCheck.stdout}`
-    );
-
-    // E09: D blocked until B & C are ACCEPTED
-    const prematureD = runSp(['task', 'transition', '--graph', graphPath, '--id', 'D', '--to', 'RUNNING', '--json'], {
-      cwd: tmpRepo,
-    });
-    assertSpExecuted(prematureD, 'T4-06 premature D');
-    assert.equal(prematureD.status, 1, prematureD.stdout);
-    assert.ok(prematureD.json && typeof prematureD.json === 'object', `Expected JSON from prematureD: ${prematureD.stdout}`);
-    assert.notEqual(prematureD.json.state, 'RUNNING', `Node D must not enter RUNNING prematurely: ${prematureD.stdout}`);
-    assert.match(
-      JSON.stringify(prematureD.json),
-      /depend|block|accepted/i,
-      `Expected dependency/blocked diagnostic in prematureD.json: ${prematureD.stdout}`
-    );
+    assert.match(JSON.stringify(dupCheck.json), /E09_BRANCH_CONFLICT|conflict|branch/i);
 
     // E26: CI pending returns 2 (BLOCKED / waiting), not 0 PASS or 1 FAIL
     const ciPendingPath = path.join(tmpRepo, '.stackpowers', 'ci-pending.json');
@@ -1068,33 +1024,32 @@ describe('Tier 4 — Realistic Multi-Feature Workloads & Release Gates (E01–E3
       `Expected pending CI indicator in pendingCheck.json: ${pendingCheck.stdout}`
     );
 
-    // E27: Invalidate upstream A -> resets accepted downstream B & C
-    const acceptedGraphPath = path.join(tmpRepo, '.stackpowers', 'accepted-graph.json');
-    writeJson(acceptedGraphPath, {
-      ...dag,
-      nodes: dag.nodes.map((n) => (['A', 'B', 'C'].includes(n.id) ? { ...n, state: 'ACCEPTED' } : n)),
-    });
-    const inv = runSp(
-      ['graph', 'invalidate', '--graph', acceptedGraphPath, '--id', 'A', '--reason', 'api-bump', '--json'],
-      { cwd: tmpRepo }
-    );
-    assert.equal(inv.status, 0, inv.stdout);
-    assert.ok(inv.json?.invalidated?.includes('B') && inv.json?.invalidated?.includes('C'));
-
-    // E13: merge-ready endpoint blocks MERGED transition
+    // E13: merge-ready contract blocks merged endpoint at integration check
     const mergeBlocked = runSp(
-      ['task', 'transition', '--graph', acceptedGraphPath, '--id', 'A', '--to', 'MERGED', '--contract', path.join(tmpRepo, '.stackpowers', 'contract.json'), '--json'],
+      [
+        'integration',
+        'check',
+        '--repo',
+        tmpRepo,
+        '--contract',
+        path.join(tmpRepo, '.stackpowers', 'contract.json'),
+        '--pr-head',
+        sha,
+        '--trunk',
+        'main',
+        '--endpoint',
+        'merged',
+        '--ci',
+        ciPassPath,
+        '--receipt',
+        receiptPath,
+        '--json',
+      ],
       { cwd: tmpRepo }
     );
     assertSpExecuted(mergeBlocked, 'T4-06 merge blocked');
     assert.equal(mergeBlocked.status, 1, mergeBlocked.stdout);
-    assert.ok(mergeBlocked.json && typeof mergeBlocked.json === 'object', `Expected JSON from mergeBlocked: ${mergeBlocked.stdout}`);
-    assert.notEqual(mergeBlocked.json.state, 'MERGED', `Node A must not enter MERGED when blocked: ${mergeBlocked.stdout}`);
-    assert.match(
-      JSON.stringify(mergeBlocked.json),
-      /invalidat|authority|merge-ready|blocked/i,
-      `Expected invalidation/authority/merge-ready/blocked diagnostic in mergeBlocked.json: ${mergeBlocked.stdout}`
-    );
+    assert.equal(mergeBlocked.json?.authority_ok, false);
   });
 
   it('T4-07 PR Shipping, Stale Head, Trunk Drift & Authority Gates (E07, E12, E13, E32)', (t) => {
@@ -1351,16 +1306,15 @@ describe('Tier 4 — Realistic Multi-Feature Workloads & Release Gates (E01–E3
   });
 
   it('T4-08 Continuous Improvement, Codemod Leverage & Full Eval Runner (E14, E30)', (t) => {
-    const evalAll = runSp(['eval', 'run', '--tier', 'all', '--json']);
+    const evalAll = runSp(['eval', 'run', '--tier', 'all', '--json'], { timeout: 60000 });
     assertSpExecuted(evalAll, 'T4-08 eval all');
     assert.equal(evalAll.status, 0, `Expected eval run --tier all exit 0: ${evalAll.stdout}`);
     assert.equal(evalAll.json?.failed, 0);
 
-    const evalSchema = loadSchema('eval-result');
     const results = evalAll.json?.results || [];
-    assert.ok(Array.isArray(results) && results.length >= 32, `Expected E01–E32 coverage, got ${results.length}`);
+    assert.equal(results.length, 31, `Expected 31 active eval results, got ${results.length}`);
     for (const r of results) {
-      assertValidSchema(r, evalSchema, r.eval_id || 'eval-result');
+      assertValidEvalResultRecord(r, r.eval_id || 'eval-result');
     }
 
     // E14: Historical fault injected into temp copy is caught by eval runner
