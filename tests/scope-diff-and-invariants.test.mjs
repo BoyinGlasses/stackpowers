@@ -691,37 +691,39 @@ test('New-1 & New-2: detects multi-function guard-only deletion and trivial/vacu
     'export function requireAdmin(u) {\n  const ok = 1 === 1;\n  return true;\n}\n',
   ];
 
+  const bypassRepo = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'src', 'auth.mjs'),
+      'export function requireAdmin(u) {\n  if (!u?.isAdmin) throw new Error("Forbidden");\n  return true;\n}\n',
+    );
+    fs.writeFileSync(
+      path.join(dir, '.stackpowers', 'contract.json'),
+      JSON.stringify(
+        baseContract({ scope: { rule: 'auth', allowed_paths: ['src/auth.mjs'], forbidden_writes: false } }),
+        null,
+        2,
+      ),
+    );
+  });
+  let bypassCommitted = false;
   for (const nextAuth of bypasses) {
-    const repo = makeTempGitRepo(t, (dir) => {
-      fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
-      fs.writeFileSync(
-        path.join(dir, 'src', 'auth.mjs'),
-        'export function requireAdmin(u) {\n  if (!u?.isAdmin) throw new Error("Forbidden");\n  return true;\n}\n',
-      );
-      fs.writeFileSync(
-        path.join(dir, '.stackpowers', 'contract.json'),
-        JSON.stringify(
-          baseContract({ scope: { rule: 'auth', allowed_paths: ['src/auth.mjs'], forbidden_writes: false } }),
-          null,
-          2,
-        ),
-      );
-    });
-    fs.writeFileSync(path.join(repo, 'src', 'auth.mjs'), nextAuth);
-    execFileSync('git', ['add', 'src/auth.mjs'], { cwd: repo, stdio: 'ignore' });
-    execFileSync('git', ['commit', '-m', 'test: vacuous auth bypass'], { cwd: repo, stdio: 'ignore' });
+    fs.writeFileSync(path.join(bypassRepo, 'src', 'auth.mjs'), nextAuth);
+    execFileSync('git', ['add', 'src/auth.mjs'], { cwd: bypassRepo, stdio: 'ignore' });
+    execFileSync('git', bypassCommitted ? ['commit', '--amend', '-q', '-m', 'test: vacuous auth bypass'] : ['commit', '-q', '-m', 'test: vacuous auth bypass'], { cwd: bypassRepo, stdio: 'ignore' });
+    bypassCommitted = true;
 
     const r = runSp([
       'scope',
       'review',
       '--contract',
-      path.join(repo, '.stackpowers', 'contract.json'),
+      path.join(bypassRepo, '.stackpowers', 'contract.json'),
       '--base',
       'HEAD~1',
       '--head',
       'HEAD',
       '--repo',
-      repo,
+      bypassRepo,
       '--json',
     ]);
     assert.equal(r.status, 1, `Expected FAIL for ${nextAuth}: ${r.stdout}`);
@@ -1062,37 +1064,39 @@ test('Iter3-3, Reviewer #2 & Iter3-4: empty-if, typeof const, truthy/paren/var r
     'export function requireAdmin(u) {\n  const ok = 1 === 1;\n  return ok;\n}\n',
   ];
 
+  const iter3Repo = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'src', 'auth.mjs'),
+      'export function requireAdmin(u) {\n  if (!u?.isAdmin) throw new Error("Forbidden");\n  return true;\n}\n',
+    );
+    fs.writeFileSync(
+      path.join(dir, '.stackpowers', 'contract.json'),
+      JSON.stringify(
+        baseContract({ scope: { rule: 'auth', allowed_paths: ['src/auth.mjs'], forbidden_writes: false } }),
+        null,
+        2,
+      ),
+    );
+  });
+  let iter3Committed = false;
   for (const nextAuth of bypasses) {
-    const repo = makeTempGitRepo(t, (dir) => {
-      fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
-      fs.writeFileSync(
-        path.join(dir, 'src', 'auth.mjs'),
-        'export function requireAdmin(u) {\n  if (!u?.isAdmin) throw new Error("Forbidden");\n  return true;\n}\n',
-      );
-      fs.writeFileSync(
-        path.join(dir, '.stackpowers', 'contract.json'),
-        JSON.stringify(
-          baseContract({ scope: { rule: 'auth', allowed_paths: ['src/auth.mjs'], forbidden_writes: false } }),
-          null,
-          2,
-        ),
-      );
-    });
-    fs.writeFileSync(path.join(repo, 'src', 'auth.mjs'), nextAuth);
-    execFileSync('git', ['add', 'src/auth.mjs'], { cwd: repo, stdio: 'ignore' });
-    execFileSync('git', ['commit', '-m', 'test: iter3-3 bypass'], { cwd: repo, stdio: 'ignore' });
+    fs.writeFileSync(path.join(iter3Repo, 'src', 'auth.mjs'), nextAuth);
+    execFileSync('git', ['add', 'src/auth.mjs'], { cwd: iter3Repo, stdio: 'ignore' });
+    execFileSync('git', iter3Committed ? ['commit', '--amend', '-q', '-m', 'test: iter3-3 bypass'] : ['commit', '-q', '-m', 'test: iter3-3 bypass'], { cwd: iter3Repo, stdio: 'ignore' });
+    iter3Committed = true;
 
     const r = runSp([
       'scope',
       'review',
       '--contract',
-      path.join(repo, '.stackpowers', 'contract.json'),
+      path.join(iter3Repo, '.stackpowers', 'contract.json'),
       '--base',
       'HEAD~1',
       '--head',
       'HEAD',
       '--repo',
-      repo,
+      iter3Repo,
       '--json',
     ]);
     assert.equal(r.status, 1, `Expected FAIL for ${nextAuth}: ${r.stdout}`);
@@ -1108,36 +1112,21 @@ test('Iter3-3, Reviewer #2 & Iter3-4: empty-if, typeof const, truthy/paren/var r
     'export function requireAdmin(u) {\n  return Boolean(u?.isAdmin);\n}\n',
     'export function requireAdmin(u) {\n  if (typeof u === "object" && u?.isAdmin) return true;\n  throw new Error("Forbidden");\n}\n',
   ]) {
-    const repo = makeTempGitRepo(t, (dir) => {
-      fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
-      fs.writeFileSync(
-        path.join(dir, 'src', 'auth.mjs'),
-        'export function requireAdmin(u) {\n  if (!u?.isAdmin) throw new Error("Forbidden");\n  return true;\n}\n',
-      );
-      fs.writeFileSync(
-        path.join(dir, '.stackpowers', 'contract.json'),
-        JSON.stringify(
-          baseContract({ scope: { rule: 'auth', allowed_paths: ['src/auth.mjs'], forbidden_writes: false } }),
-          null,
-          2,
-        ),
-      );
-    });
-    fs.writeFileSync(path.join(repo, 'src', 'auth.mjs'), validAuth);
-    execFileSync('git', ['add', 'src/auth.mjs'], { cwd: repo, stdio: 'ignore' });
-    execFileSync('git', ['commit', '-m', 'refactor: genuine auth return'], { cwd: repo, stdio: 'ignore' });
+    fs.writeFileSync(path.join(iter3Repo, 'src', 'auth.mjs'), validAuth);
+    execFileSync('git', ['add', 'src/auth.mjs'], { cwd: iter3Repo, stdio: 'ignore' });
+    execFileSync('git', ['commit', '--amend', '-q', '-m', 'refactor: genuine auth return'], { cwd: iter3Repo, stdio: 'ignore' });
 
     const r = runSp([
       'scope',
       'review',
       '--contract',
-      path.join(repo, '.stackpowers', 'contract.json'),
+      path.join(iter3Repo, '.stackpowers', 'contract.json'),
       '--base',
       'HEAD~1',
       '--head',
       'HEAD',
       '--repo',
-      repo,
+      iter3Repo,
       '--json',
     ]);
     assert.equal(r.status, 0, `Expected PASS for ${validAuth}: ${r.stdout}`);
