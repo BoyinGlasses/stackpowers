@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { resolveDirectExecutableFromShim } from '../trigger-lint.mjs';
+import { resolveDirectExecutableFromShim } from '../trigger/probe.mjs';
 import { isNonEmptyString, checkOutcome, extractCiSha, shasMatch } from './helpers.mjs';
 
 export function evaluateCiStatus(ciData, { expectedSha = null, requireChecks = false } = {}) {

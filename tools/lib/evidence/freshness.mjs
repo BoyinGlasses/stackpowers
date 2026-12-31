@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { matchesReceiptIntent } from '../contract-identity.mjs';
+import { matchesReceiptIntent } from '../contract/identity.mjs';
 import { resolveGitWorktreeRoot } from '../diff-core.mjs';
 import {
   computeBufferSha256,

@@ -1,10 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
-import { matchesReceiptIntent } from '../contract-identity.mjs';
+import { matchesReceiptIntent } from './identity.mjs';
 import { isReadOnlyContract, resolveAuthority } from '../authority.mjs';
 import { isValidClosedContract, RECEIPT_FILE_RE } from '../contract-root.mjs';
-import { checkFreshness, validateReceipt } from '../evidence.mjs';
+import { checkFreshness } from '../evidence/freshness.mjs';
+import { validateReceipt } from '../evidence/receipt.mjs';
 import { matchesDeclaredBlockedDriver } from '../witness.mjs';
 
 function sanitizeArchiveSegment(value, fallback = 'contract') {

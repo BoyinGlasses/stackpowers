@@ -1,16 +1,19 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { routePreflight } from '../trigger-lint.mjs';
-import { initContract } from '../contract-init.mjs';
-import { checkFreshness, createReceipt } from '../evidence.mjs';
-import { checkPremiseLoop, evaluateGate } from '../gate.mjs';
-import { reviewScope } from '../scope-diff.mjs';
-import { runVerifier } from '../verifier-runner.mjs';
-import { loadCheckpoint, reconcileCheckpoint, saveCheckpoint, validateCheckpoint } from '../checkpoint.mjs';
+import { routePreflight } from '../trigger/preflight.mjs';
+import { initContract } from '../contract/init.mjs';
+import { checkFreshness } from '../evidence/freshness.mjs';
+import { createReceipt } from '../evidence/receipt.mjs';
+import { checkPremiseLoop, evaluateGate } from '../gate/evaluate.mjs';
+import { reviewScope } from '../scope/review.mjs';
+import { runVerifier } from '../verifier/execution.mjs';
+import { loadCheckpoint, saveCheckpoint } from '../checkpoint/store.mjs';
+import { reconcileCheckpoint } from '../checkpoint/reconcile.mjs';
+import { validateCheckpoint } from '../checkpoint/validate.mjs';
 import { compileBrief } from '../context-compiler.mjs';
 import { routeBudget } from '../budget.mjs';
 import { computeReadyQueue, transitionTask, validateTaskGraph } from '../task-graph.mjs';
-import { checkIntegration } from '../integration.mjs';
+import { checkIntegration } from '../integration/merge-eligibility.mjs';
 import { withTempDir, withTempDirAsync, runGit, initTempGitRepo, seedGateVerifier, readJson, runMiniAppVerify } from './helpers.mjs';
 
 export async function runScenarioGroupA(def, rootDir, context, ctx) {

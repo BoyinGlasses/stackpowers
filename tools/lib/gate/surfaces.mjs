@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { declaredSurfaces, surfaceContract } from '../verifier-runner.mjs';
+import { declaredSurfaces, surfaceContract } from '../verifier/surfaces.mjs';
 import { evaluateGate, validateContractForGate } from './evaluate.mjs';
 
 function isRegularNonSymlinkDir(dirPath) {

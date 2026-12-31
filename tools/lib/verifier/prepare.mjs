@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { hasValidIntentBinding } from '../contract-identity.mjs';
-import { resolveRuntimeInvocation } from '../fault-probe.mjs';
+import { hasValidIntentBinding } from '../contract/identity.mjs';
+import { resolveRuntimeInvocation } from '../fault-probe/runtime.mjs';
 import {
   commandFormDriver,
   featureDriver,

@@ -2,7 +2,7 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
-import { resolveRuntimeInvocation } from '../fault-probe.mjs';
+import { resolveRuntimeInvocation } from '../fault-probe/runtime.mjs';
 import { readableControl } from './out-path.mjs';
 import { prepareVerifierExecution } from './prepare.mjs';
 import {

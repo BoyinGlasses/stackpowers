@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { checkFreshness, resolveContractOwner, resolveGitHead, validateReceipt } from '../evidence.mjs';
+import { checkFreshness } from '../evidence/freshness.mjs';
+import { resolveContractOwner, validateReceipt } from '../evidence/receipt.mjs';
+import { resolveGitHead } from '../evidence/git-digest.mjs';
 import { ENDPOINT_ORDER, endpointRank, resolveAuthority } from '../authority.mjs';
 import { RECEIPT_REQUIRED_ENDPOINTS, isNonEmptyString, runGit, shasMatch, loadOptionalJson } from './helpers.mjs';
 import { evaluateCiStatus, parseCiReport, probeGithubPr } from './gh-probe.mjs';

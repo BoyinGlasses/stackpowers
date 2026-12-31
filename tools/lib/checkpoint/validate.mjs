@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { hasValidIntentBinding, matchesReceiptIntent } from '../contract-identity.mjs';
+import { hasValidIntentBinding, matchesReceiptIntent } from '../contract/identity.mjs';
 import { unquoteGitPath } from '../diff-core.mjs';
 
 export const REQUIRED_CHECKPOINT_FIELDS = [

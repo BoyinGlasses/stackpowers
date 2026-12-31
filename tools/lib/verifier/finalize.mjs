@@ -2,10 +2,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createReceipt, probeRepoCleanliness, resolveGitHead, validateReceipt } from '../evidence.mjs';
+import { createReceipt, validateReceipt } from '../evidence/receipt.mjs';
+import { probeRepoCleanliness, resolveGitHead } from '../evidence/git-digest.mjs';
 import { sanitizeSecrets } from '../store-lock.mjs';
 import { storeBlob, tailExcerpt } from '../blob-store.mjs';
-import { appendTraceEvent } from '../trace-ledger.mjs';
+import { appendTraceEvent } from '../trace/ledger.mjs';
 import { isReadOnlyContract } from '../authority.mjs';
 import { computeExecutionWitness } from '../witness.mjs';
 import {

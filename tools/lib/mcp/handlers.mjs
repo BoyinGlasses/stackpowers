@@ -1,13 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { generateKetchupBrief } from '../ketchup.mjs';
-import { resolveContractDriverOptions, runSurfaces, runVerifierAsync } from '../verifier-runner.mjs';
+import { resolveContractDriverOptions } from '../verifier/command-form.mjs';
+import { runSurfaces } from '../verifier/surfaces.mjs';
+import { runVerifierAsync } from '../verifier/execution.mjs';
 import { matchesDeclaredVerificationDriver } from '../verifier/prepare.mjs';
-import { reviewScope } from '../scope-diff.mjs';
-import { evaluateGate, evaluateGateReceipts, loadReceiptSet } from '../gate.mjs';
-import { reconcileCheckpoint, saveCheckpoint } from '../checkpoint.mjs';
+import { reviewScope } from '../scope/review.mjs';
+import { evaluateGate } from '../gate/evaluate.mjs';
+import { evaluateGateReceipts, loadReceiptSet } from '../gate/surfaces.mjs';
+import { reconcileCheckpoint } from '../checkpoint/reconcile.mjs';
+import { saveCheckpoint } from '../checkpoint/store.mjs';
 import { findLatestReceiptPath } from '../contract-root.mjs';
-import { appendTraceEvent } from '../trace-ledger.mjs';
+import { appendTraceEvent } from '../trace/ledger.mjs';
 import {
   DEFAULT_PROTOCOL_VERSION,
   MCP_TOOLS,

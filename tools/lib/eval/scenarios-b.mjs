@@ -1,15 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { validateBundle } from '../manifest-validator.mjs';
-import { lintSkillTriggers, routePreflight } from '../trigger-lint.mjs';
-import { initContract } from '../contract-init.mjs';
-import { createReceipt } from '../evidence.mjs';
-import { evaluateGate } from '../gate.mjs';
-import { reviewScope } from '../scope-diff.mjs';
-import { runVerifier } from '../verifier-runner.mjs';
+import { validateBundle } from '../manifest/bundle.mjs';
+import { lintSkillTriggers } from '../trigger/probe.mjs';
+import { routePreflight } from '../trigger/preflight.mjs';
+import { initContract } from '../contract/init.mjs';
+import { createReceipt } from '../evidence/receipt.mjs';
+import { evaluateGate } from '../gate/evaluate.mjs';
+import { reviewScope } from '../scope/review.mjs';
+import { runVerifier } from '../verifier/execution.mjs';
 import { checkEvidenceReuseEligibility, routeBudget } from '../budget.mjs';
 import { detectWaitVsStall, invalidateDownstream, transitionTask } from '../task-graph.mjs';
-import { checkIntegration } from '../integration.mjs';
+import { checkIntegration } from '../integration/merge-eligibility.mjs';
 import { withTempDir, runGit, initTempGitRepo, seedGateVerifier, readJson, copyExistingBundleSubset } from './helpers.mjs';
 
 export async function runScenarioGroupB(def, rootDir, context, ctx) {

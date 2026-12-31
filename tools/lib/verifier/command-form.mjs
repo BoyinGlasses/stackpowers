@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { resolveDirectExecutableFromShim } from '../trigger-lint.mjs';
+import { resolveDirectExecutableFromShim } from '../trigger/probe.mjs';
 
 // Receipts record driver paths with POSIX separators so their command matches
 // the contract driver on Windows, where "\" and "/" name the same path.

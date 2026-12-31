@@ -1,5 +1,6 @@
-import { checkFreshness, resolveContractOwners, validateReceipt } from './evidence.mjs';
-import { detectHostCapabilities } from './trigger-lint.mjs';
+import { checkFreshness } from './evidence/freshness.mjs';
+import { resolveContractOwners, validateReceipt } from './evidence/receipt.mjs';
+import { detectHostCapabilities } from './trigger/probe.mjs';
 import { readNdjsonSafe } from './store-lock.mjs';
 
 export const TELEMETRY_UNAVAILABLE = 'unavailable';

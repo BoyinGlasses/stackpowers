@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { checkFreshness, resolveContractOwners, resolveGitHead, validateReceipt } from '../evidence.mjs';
+import { checkFreshness } from '../evidence/freshness.mjs';
+import { resolveContractOwners, validateReceipt } from '../evidence/receipt.mjs';
+import { resolveGitHead } from '../evidence/git-digest.mjs';
 import { isNonEmptyString, runGit, shasMatch, resolveTrunk, loadOptionalJson } from './helpers.mjs';
 
 export function postMergeAudit({

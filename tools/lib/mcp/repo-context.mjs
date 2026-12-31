@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { detectHostCapabilities } from '../trigger-lint.mjs';
+import { detectHostCapabilities } from '../trigger/probe.mjs';
 import { findContractRepoRoot, isValidClosedContract } from '../contract-root.mjs';
 import { findGitMarker } from '../evidence/git-digest.mjs';
 import { isReadOnlyContract, resolveAuthority } from '../authority.mjs';
-import { validateVerifierOutPath } from '../verifier-runner.mjs';
+import { validateVerifierOutPath } from '../verifier/out-path.mjs';
 import { guardCliWritePath } from '../verifier/out-path.mjs';
 import { DEFAULT_CLI_PATH, PLUGIN_ROOT, isPlainObject } from './tools.mjs';
 

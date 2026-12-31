@@ -8,7 +8,7 @@ import {
   posixDriverPath,
   resolvePolyglotInvocation,
 } from './command-form.mjs';
-import { resolveDirectExecutableFromShim } from '../trigger-lint.mjs';
+import { resolveDirectExecutableFromShim } from '../trigger/probe.mjs';
 
 export const DEFAULT_BISECT_CMD = 'node --test';
 const DEFAULT_TIMEOUT_MS = 60_000;

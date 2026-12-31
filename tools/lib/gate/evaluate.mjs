@@ -3,7 +3,7 @@ import { checkFreshness } from '../evidence/freshness.mjs';
 import { probeRepoCleanliness } from '../evidence/git-digest.mjs';
 import { resolveContractOwners, validateReceipt } from '../evidence/receipt.mjs';
 import { evaluateLearnedInvariants } from '../learn/index.mjs';
-import { appendTraceEvent } from '../trace-ledger.mjs';
+import { appendTraceEvent } from '../trace/ledger.mjs';
 import { collectDiffViolations, evaluateDiffFindings, resolveGateDiff } from './diff-checks.mjs';
 
 export function checkPremiseLoop(history = []) {
