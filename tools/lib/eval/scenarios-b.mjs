@@ -43,8 +43,20 @@ export async function runScenarioGroupB(def, rootDir, context, ctx) {
             'utf8',
           );
           fs.writeFileSync(hollowW, 'console.log(JSON.stringify({ verdict: "PASS" }));\n', 'utf8');
-          const calibrated = runVerifier({ driverPath: posW, negativeControlPath: fgW, contract, repoDir: tmp, actor: 'e14-verifier' });
-          const hollowCalib = runVerifier({ driverPath: hollowW, negativeControlPath: fgW, contract, repoDir: tmp, actor: 'e14-verifier' });
+          const calibrated = runVerifier({
+            driverPath: posW,
+            negativeControlPath: fgW,
+            contract: { ...contract, verification: { ...contract.verification, driver: posW } },
+            repoDir: tmp,
+            actor: 'e14-verifier',
+          });
+          const hollowCalib = runVerifier({
+            driverPath: hollowW,
+            negativeControlPath: fgW,
+            contract: { ...contract, verification: { ...contract.verification, driver: hollowW } },
+            repoDir: tmp,
+            actor: 'e14-verifier',
+          });
           const logText = calibrated.log_path && fs.existsSync(calibrated.log_path) ? fs.readFileSync(calibrated.log_path, 'utf8') : '';
           const usedDriverArg = logText.includes('mode=driver-arg');
           evidence.push(`calibrated=${calibrated.exitCode}/negCaught=${calibrated.negative_control_caught}/modeDriverArg=${usedDriverArg}, hollow=${hollowCalib.exitCode}/negCaught=${hollowCalib.negative_control_caught}`);
@@ -176,8 +188,18 @@ export async function runScenarioGroupB(def, rootDir, context, ctx) {
             ].join('\n'),
             'utf8',
           );
-          const realCalib = runVerifier({ driverPath: posReal, negativeControlPath: neg, contract, repoDir: tmp });
-          const hollowCalib = runVerifier({ driverPath: hollow, negativeControlPath: neg, contract, repoDir: tmp });
+          const realCalib = runVerifier({
+            driverPath: posReal,
+            negativeControlPath: neg,
+            contract: { ...contract, verification: { ...contract.verification, driver: posReal } },
+            repoDir: tmp,
+          });
+          const hollowCalib = runVerifier({
+            driverPath: hollow,
+            negativeControlPath: neg,
+            contract: { ...contract, verification: { ...contract.verification, driver: hollow } },
+            repoDir: tmp,
+          });
           evidence.push(`realCalib=${realCalib.exitCode}/${realCalib.negative_control_caught}, hollowCalib=${hollowCalib.exitCode}/${hollowCalib.negative_control_caught}`);
           failPosIf(realCalib.exitCode !== 0 || !realCalib.negative_control_caught, 'Real verifier calibration failed');
           failNegIf(hollowCalib.exitCode !== 1 || hollowCalib.negative_control_caught, 'Hollow verifier falsely passed calibration');
