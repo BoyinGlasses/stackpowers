@@ -6,12 +6,12 @@ import { validateMarketplaceSources } from './links.mjs';
 
 const UNSAFE_HOOK_RE = /\b(bash|sh|python3?|jq|bun|powershell(?:\.exe)?|pwsh(?:\.exe)?|cmd(?:\.exe)?|wsl(?:\.exe)?)\b/i;
 const CODEX_PRETOOL_MATCHER =
-  '^(Bash|PowerShell|Edit|MultiEdit|Write|NotebookEdit|apply_patch|Read|read_file|Grep|Glob|mcp__.*)$';
+  '^(Bash|PowerShell|Edit|MultiEdit|Write|NotebookEdit|apply_patch|Read|read_file|Grep|Glob|Agent|Task|spawn_agent|mcp__.*)$';
 const CODEX_CMD_SHA256 = {
-  SessionStart: 'a590892653ab52b33d1c3d8e7c58b74c7f021bcaeb84c8d0f348572d0e13810e',
-  PreToolUse: '5c65794ba7dca86f54046c912b9cd3670bb07ab20fe4c361f16051ad7199fe99',
-  Stop: '1c8e357b8e43bf206a4603e48436ed261ab113b950a191aae775ed7cea5d8ed5',
-  PreCompact: 'd6e46c082a9221346334c9585df655987ff4b18d3aa198c32aa1681ba42c734f',
+  SessionStart: '4151250abd724e7cb9cc5773cd584045e13f4851e7802b17889909045132e175',
+  PreToolUse: '0ccd4c30a2ba9d8cbec2b6785649bfc95626d938f61960945269a2430986cafa',
+  Stop: 'e268d2a8464ce0ec2744ae1115a8d93376bd956808390eda777b490f0e8f61bb',
+  PreCompact: '339742c9dbb15fe1d82d60e25f1c3ed3ea6abe656aafd0dbbff889ab1fb34057',
 };
 const sameKeys = (obj, expected) => {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
