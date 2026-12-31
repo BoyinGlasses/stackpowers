@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { reviewScope } from '../tools/lib/scope-diff.mjs';
+import { reviewScope } from '../tools/lib/scope/review.mjs';
 import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 
 const __filename = fileURLToPath(import.meta.url);

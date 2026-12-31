@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { initContract } from '../tools/lib/contract-init.mjs';
-import { routePreflight } from '../tools/lib/trigger-lint.mjs';
+import { initContract } from '../tools/lib/contract/init.mjs';
+import { routePreflight } from '../tools/lib/trigger/preflight.mjs';
 
 // requestDecision yields endpoint: 'explain' with all write/merge/deploy flags false
 // when approval is pending (matching tests/m-authority-intent.test.mjs).

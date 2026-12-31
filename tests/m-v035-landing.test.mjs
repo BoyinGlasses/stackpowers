@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { createReceipt } from '../tools/lib/evidence.mjs';
+import { createReceipt } from '../tools/lib/evidence/receipt.mjs';
 import { reconcileGraph, transitionTask } from '../tools/lib/task-graph.mjs';
 import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 

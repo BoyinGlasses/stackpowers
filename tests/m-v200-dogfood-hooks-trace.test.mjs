@@ -13,7 +13,7 @@ import { runFaultProbe } from '../tools/lib/fault-probe/runner.mjs';
 import { diagnoseTrace } from '../tools/lib/trace/diagnose.mjs';
 import { startPlanPreviewServer } from '../tools/lib/plan/preview.mjs';
 import { initPlan } from '../tools/lib/plan/init.mjs';
-import { createReceipt } from '../tools/lib/evidence.mjs';
+import { createReceipt } from '../tools/lib/evidence/receipt.mjs';
 import { computeExecutionWitness } from '../tools/lib/witness.mjs';
 
 const SP_BIN = path.resolve('bin/sp.mjs');

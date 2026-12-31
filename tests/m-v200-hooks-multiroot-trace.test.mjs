@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { evaluateGateHook, getVerdictTraceMeta } from '../hooks/gate-hook.mjs';
 import { formatHookVerdict, recordHookTrace, HOOK_TRACE_META } from '../hooks/lib/formatters.mjs';
-import { readTraceEvents, traceFilePath } from '../tools/lib/trace-ledger.mjs';
+import { readTraceEvents, traceFilePath } from '../tools/lib/trace/ledger.mjs';
 
 function makeTempDir(t, prefix = 'sp-v200-hooks-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));

@@ -6,9 +6,9 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { evaluateGateHook } from '../hooks/gate-hook.mjs';
-import { createReceipt } from '../tools/lib/evidence.mjs';
+import { createReceipt } from '../tools/lib/evidence/receipt.mjs';
 import { computeExecutionWitness, verifyExecutionWitness } from '../tools/lib/witness.mjs';
-import { contractIntentDigest } from '../tools/lib/contract-identity.mjs';
+import { contractIntentDigest } from '../tools/lib/contract/identity.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SP_BIN = path.join(REPO_ROOT, 'bin', 'sp.mjs');

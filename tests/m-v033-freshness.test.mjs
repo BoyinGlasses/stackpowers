@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { buildContractFixture, makeTempDir, makeTempGitRepo, runCmd, runSp, writeJson } from './e2e/_helpers.mjs';
-import { runVerifier } from '../tools/lib/verifier-runner.mjs';
+import { runVerifier } from '../tools/lib/verifier/execution.mjs';
 import { computeExecutionWitness } from '../tools/lib/witness.mjs';
 import { evaluateGateHook } from '../hooks/gate-hook.mjs';
 

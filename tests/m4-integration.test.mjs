@@ -5,18 +5,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import {
-  ENDPOINT_ORDER,
-  babysitPR,
-  checkIntegration,
-  checkTrunkDrift,
-  evaluateCiStatus,
-  postMergeAudit,
-  resolveAuthority,
-  shipPR,
-  shipStack,
-} from '../tools/lib/integration.mjs';
-import { createReceipt } from '../tools/lib/evidence.mjs';
+import { ENDPOINT_ORDER, resolveAuthority } from '../tools/lib/authority.mjs';
+import { babysitPR, checkIntegration, shipPR } from '../tools/lib/integration/merge-eligibility.mjs';
+import { checkTrunkDrift } from '../tools/lib/integration/rebase.mjs';
+import { evaluateCiStatus } from '../tools/lib/integration/gh-probe.mjs';
+import { postMergeAudit } from '../tools/lib/integration/audit.mjs';
+import { shipStack } from '../tools/lib/integration/ship-stack.mjs';
+import { createReceipt } from '../tools/lib/evidence/receipt.mjs';
 import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 
 const __filename = fileURLToPath(import.meta.url);

@@ -14,7 +14,7 @@ import {
   verifyLessons,
 } from '../tools/lib/learn/index.mjs';
 import { handleLearnCommand } from '../tools/lib/cli/learn-command.mjs';
-import { reviewScope } from '../tools/lib/scope-diff.mjs';
+import { reviewScope } from '../tools/lib/scope/review.mjs';
 import { parseArgs } from '../tools/lib/cli/helpers.mjs';
 
 function makeTempGitRepo(t, prefix) {

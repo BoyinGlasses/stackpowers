@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { probeHostVersion } from '../evals/live-host-runner.mjs';
-import { computeFileSha256 } from '../tools/lib/evidence.mjs';
+import { computeFileSha256 } from '../tools/lib/evidence/git-digest.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

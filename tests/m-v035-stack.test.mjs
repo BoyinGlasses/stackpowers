@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { runVerifier } from '../tools/lib/verifier-runner.mjs';
+import { runVerifier } from '../tools/lib/verifier/execution.mjs';
 import { buildContractFixture, makeTempDir, makeTempGitRepo, readJson, runSp, writeJson } from './e2e/_helpers.mjs';
 
 // Both branches have genuine, different, verified commits. Only A is accepted.

@@ -6,7 +6,9 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { MCP_TOOLS, handleMcpRequest, startMcpServer } from '../tools/lib/mcp-server.mjs';
+import { MCP_TOOLS } from '../tools/lib/mcp/tools.mjs';
+import { handleMcpRequest } from '../tools/lib/mcp/handlers.mjs';
+import { startMcpServer } from '../tools/lib/mcp/server.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

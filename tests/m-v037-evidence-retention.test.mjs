@@ -12,7 +12,7 @@ import {
   runSwarm,
 } from '../tools/lib/swarm-runner.mjs';
 import { reconcileGraph } from '../tools/lib/task-graph.mjs';
-import { postMergeAudit } from '../tools/lib/integration.mjs';
+import { postMergeAudit } from '../tools/lib/integration/audit.mjs';
 import {
   containsRawCredentials,
   copyFileAtomicExclSync,

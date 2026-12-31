@@ -6,9 +6,9 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { evaluateGateHook, findContractRepoRoot } from '../hooks/gate-hook.mjs';
-import { resolveAuthority } from '../tools/lib/integration.mjs';
-import { initContract } from '../tools/lib/contract-init.mjs';
-import { routePreflight } from '../tools/lib/trigger-lint.mjs';
+import { resolveAuthority } from '../tools/lib/authority.mjs';
+import { initContract } from '../tools/lib/contract/init.mjs';
+import { routePreflight } from '../tools/lib/trigger/preflight.mjs';
 
 const sp = fileURLToPath(new URL('../bin/sp.mjs', import.meta.url));
 

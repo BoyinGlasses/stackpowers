@@ -2,7 +2,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { isReadOnlyContract, isMergeAuthorized } from '../tools/lib/authority.mjs';
-import { resolveAuthority } from '../tools/lib/integration.mjs';
+import { resolveAuthority } from '../tools/lib/authority.mjs';
 
 test('starter contracts declare executable local authority and no remote grants', () => {
   const load = (format) => readFileSync(new URL('../templates/contract.' + format, import.meta.url), 'utf8');

@@ -5,8 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { checkIntegration } from '../tools/lib/integration.mjs';
-import { createReceipt } from '../tools/lib/evidence.mjs';
+import { checkIntegration } from '../tools/lib/integration/merge-eligibility.mjs';
+import { createReceipt } from '../tools/lib/evidence/receipt.mjs';
 import { reconcileGraph, transitionTask } from '../tools/lib/task-graph.mjs';
 
 function makeRepo(t) {

@@ -5,11 +5,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { runFaultProbe } from '../tools/lib/fault-probe.mjs';
+import { runFaultProbe } from '../tools/lib/fault-probe/runner.mjs';
 import { detectSurfaceWeakening } from '../tools/lib/diff-core.mjs';
-import { inferAllowedPaths, initContract } from '../tools/lib/contract-init.mjs';
+import { inferAllowedPaths } from '../tools/lib/contract/repo-inspect.mjs';
+import { initContract } from '../tools/lib/contract/init.mjs';
 import { installGitHooks } from '../tools/lib/git-hooks.mjs';
-import { handleMcpRequest } from '../tools/lib/mcp-server.mjs';
+import { handleMcpRequest } from '../tools/lib/mcp/handlers.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SP_BIN = path.join(ROOT, 'bin', 'sp.mjs');

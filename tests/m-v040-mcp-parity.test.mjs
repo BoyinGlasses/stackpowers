@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { handleMcpRequest, MCP_TOOLS } from '../tools/lib/mcp-server.mjs';
+import { handleMcpRequest } from '../tools/lib/mcp/handlers.mjs';
+import { MCP_TOOLS } from '../tools/lib/mcp/tools.mjs';
 
 function makeRepo(t, contract) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-v040-mcp-'));

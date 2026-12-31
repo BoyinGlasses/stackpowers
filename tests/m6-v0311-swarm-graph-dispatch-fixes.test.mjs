@@ -39,7 +39,7 @@ import {
   prepareWorktreeLocked,
   runSwarm,
 } from '../tools/lib/swarm-runner.mjs';
-import { createReceipt } from '../tools/lib/evidence.mjs';
+import { createReceipt } from '../tools/lib/evidence/receipt.mjs';
 import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 
 function makeScratch(t, prefix = 'sp-v0311-') {

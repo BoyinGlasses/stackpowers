@@ -5,10 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { isExemptStatePath } from '../tools/lib/diff-core.mjs';
-import { isIgnorableUntrackedStateLine, probeRepoCleanliness } from '../tools/lib/evidence.mjs';
-import { reviewScope } from '../tools/lib/scope-diff.mjs';
+import { isIgnorableUntrackedStateLine, probeRepoCleanliness } from '../tools/lib/evidence/git-digest.mjs';
+import { reviewScope } from '../tools/lib/scope/review.mjs';
 import { diagnoseTrace } from '../tools/lib/trace/diagnose.mjs';
-import { runVerifier, runVerifierAsync } from '../tools/lib/verifier-runner.mjs';
+import { runVerifier, runVerifierAsync } from '../tools/lib/verifier/execution.mjs';
 import { scaffoldVerifier } from '../tools/lib/verifier/scaffold.mjs';
 
 const SP_BIN = path.resolve('bin/sp.mjs');

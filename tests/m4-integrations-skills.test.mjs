@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { lintSkillTriggers, parseSkillFrontmatter } from '../tools/lib/trigger-lint.mjs';
+import { lintSkillTriggers, parseSkillFrontmatter } from '../tools/lib/trigger/probe.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

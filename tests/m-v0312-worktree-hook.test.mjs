@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { evaluateGateHook } from '../hooks/gate-hook.mjs';
-import { createReceipt } from '../tools/lib/evidence.mjs';
+import { createReceipt } from '../tools/lib/evidence/receipt.mjs';
 import { computeExecutionWitness } from '../tools/lib/witness.mjs';
 
 // P0-5: a linked worktree that inherits the main checkout's contract must be

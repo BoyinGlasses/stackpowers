@@ -8,12 +8,17 @@ import { fileURLToPath } from 'node:url';
 import { seedGateVerifier } from './e2e/_helpers.mjs';
 import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 import { checkEvidenceReuseEligibility, routeBudget } from '../tools/lib/budget.mjs';
-import { checkFreshness, createReceipt, resolveContractOwners } from '../tools/lib/evidence.mjs';
+import { checkFreshness } from '../tools/lib/evidence/freshness.mjs';
+import { createReceipt, resolveContractOwners } from '../tools/lib/evidence/receipt.mjs';
 import { computeExecutionWitness } from '../tools/lib/witness.mjs';
-import { detectTestWeakening, evaluateGate } from '../tools/lib/gate.mjs';
-import { runFaultProbe } from '../tools/lib/fault-probe.mjs';
-import { babysitPR, checkIntegration, postMergeAudit, resolveAuthority, shipPR, shipStack } from '../tools/lib/integration.mjs';
-import { reviewScope } from '../tools/lib/scope-diff.mjs';
+import { detectTestWeakening } from '../tools/lib/gate/diff-checks.mjs';
+import { evaluateGate } from '../tools/lib/gate/evaluate.mjs';
+import { runFaultProbe } from '../tools/lib/fault-probe/runner.mjs';
+import { babysitPR, checkIntegration, shipPR } from '../tools/lib/integration/merge-eligibility.mjs';
+import { postMergeAudit } from '../tools/lib/integration/audit.mjs';
+import { resolveAuthority } from '../tools/lib/authority.mjs';
+import { shipStack } from '../tools/lib/integration/ship-stack.mjs';
+import { reviewScope } from '../tools/lib/scope/review.mjs';
 import {
   computeReadyQueue,
   getGraphStatus,

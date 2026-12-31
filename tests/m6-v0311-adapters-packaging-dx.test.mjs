@@ -13,8 +13,9 @@ import openCodePlugin, {
   getBootstrapContent,
 } from '../.opencode/plugins/stackpowers.js';
 import { probeHostVersion } from '../evals/live-host-runner.mjs';
-import { validateBundle } from '../tools/lib/manifest-validator.mjs';
-import { resolveDirectExecutableFromShim, routePreflight } from '../tools/lib/trigger-lint.mjs';
+import { validateBundle } from '../tools/lib/manifest/bundle.mjs';
+import { resolveDirectExecutableFromShim } from '../tools/lib/trigger/probe.mjs';
+import { routePreflight } from '../tools/lib/trigger/preflight.mjs';
 import { verifyCursorMdcFrontmatter } from '../tools/package-release.mjs';
 
 const __filename = fileURLToPath(import.meta.url);

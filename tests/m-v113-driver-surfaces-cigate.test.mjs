@@ -5,10 +5,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { createReceipt, checkFreshness } from '../tools/lib/evidence.mjs';
-import { evaluateGate, evaluateGateReceipts, loadReceiptSet } from '../tools/lib/gate.mjs';
+import { createReceipt } from '../tools/lib/evidence/receipt.mjs';
+import { checkFreshness } from '../tools/lib/evidence/freshness.mjs';
+import { evaluateGate } from '../tools/lib/gate/evaluate.mjs';
+import { evaluateGateReceipts, loadReceiptSet } from '../tools/lib/gate/surfaces.mjs';
 import { buildPrPacket, evaluateCiGate } from '../tools/lib/pr-packet.mjs';
-import { runSurfaces, runVerifier } from '../tools/lib/verifier-runner.mjs';
+import { runSurfaces } from '../tools/lib/verifier/surfaces.mjs';
+import { runVerifier } from '../tools/lib/verifier/execution.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SP_BIN = path.join(REPO_ROOT, 'bin', 'sp.mjs');

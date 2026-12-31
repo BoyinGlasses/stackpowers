@@ -16,7 +16,7 @@ import {
   transitionTask,
   validateTaskGraph,
 } from '../tools/lib/task-graph.mjs';
-import { createReceipt } from '../tools/lib/evidence.mjs';
+import { createReceipt } from '../tools/lib/evidence/receipt.mjs';
 import { computeExecutionWitness } from '../tools/lib/witness.mjs';
 import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 

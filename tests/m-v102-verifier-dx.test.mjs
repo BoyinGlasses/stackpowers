@@ -3,16 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkFreshness } from '../tools/lib/evidence.mjs';
-import { evaluateGate } from '../tools/lib/gate.mjs';
+import { checkFreshness } from '../tools/lib/evidence/freshness.mjs';
+import { evaluateGate } from '../tools/lib/gate/evaluate.mjs';
 import { detectSurfaceWeakening } from '../tools/lib/diff-core.mjs';
-import { handleMcpRequest } from '../tools/lib/mcp-server.mjs';
+import { handleMcpRequest } from '../tools/lib/mcp/handlers.mjs';
 import * as verifierBarrel from '../tools/lib/verifier-runner.mjs';
-import {
-  parseSafeCommandForm,
-  resolveContractDriverOptions,
-  runVerifier,
-} from '../tools/lib/verifier-runner.mjs';
+import { parseSafeCommandForm, resolveContractDriverOptions } from '../tools/lib/verifier/command-form.mjs';
+import { runVerifier } from '../tools/lib/verifier/execution.mjs';
 import { buildContractFixture, makeTempDir, makeTempGitRepo, writeJson } from './e2e/_helpers.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');

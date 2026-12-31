@@ -8,11 +8,11 @@ import { fileURLToPath } from 'node:url';
 import { evaluateGateHook } from '../hooks/gate-hook.mjs';
 import { loadActiveContract } from '../hooks/lib/worktree-ctx.mjs';
 import { findContractRepoRoot } from '../tools/lib/contract-root.mjs';
-import { createReceipt, validateReceipt } from '../tools/lib/evidence.mjs';
+import { createReceipt, validateReceipt } from '../tools/lib/evidence/receipt.mjs';
 import { computeExecutionWitness } from '../tools/lib/witness.mjs';
-import { handleMcpRequest } from '../tools/lib/mcp-server.mjs';
+import { handleMcpRequest } from '../tools/lib/mcp/handlers.mjs';
 import { configureSwarmProfile } from '../tools/lib/dispatch/resolver.mjs';
-import { validateBundle } from '../tools/lib/manifest-validator.mjs';
+import { validateBundle } from '../tools/lib/manifest/bundle.mjs';
 import { guardCliWritePath } from '../tools/lib/verifier/out-path.mjs';
 import { packageRelease } from '../tools/package-release.mjs';
 

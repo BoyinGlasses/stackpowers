@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { initContract } from '../tools/lib/contract-init.mjs';
-import { resolveGitTreeSha } from '../tools/lib/evidence.mjs';
+import { initContract } from '../tools/lib/contract/init.mjs';
+import { resolveGitTreeSha } from '../tools/lib/evidence/git-digest.mjs';
 import {
   REPO_ROOT,
   buildContractFixture,

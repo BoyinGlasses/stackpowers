@@ -12,12 +12,12 @@ import {
   isMcpFileWriteToolName,
   isMcpReadOnlyToolName,
 } from '../hooks/lib/path-policy.mjs';
-import { closeContract } from '../tools/lib/contract-init.mjs';
-import { createReceipt, validateReceipt } from '../tools/lib/evidence.mjs';
-import { runVerifier } from '../tools/lib/verifier-runner.mjs';
+import { closeContract } from '../tools/lib/contract/lifecycle.mjs';
+import { createReceipt, validateReceipt } from '../tools/lib/evidence/receipt.mjs';
+import { runVerifier } from '../tools/lib/verifier/execution.mjs';
 import { saveCheckpoint } from '../tools/lib/checkpoint/store.mjs';
-import { handleMcpRequest } from '../tools/lib/mcp-server.mjs';
-import { routePreflight } from '../tools/lib/trigger-lint.mjs';
+import { handleMcpRequest } from '../tools/lib/mcp/handlers.mjs';
+import { routePreflight } from '../tools/lib/trigger/preflight.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SP_BIN = path.join(REPO_ROOT, 'bin', 'sp.mjs');

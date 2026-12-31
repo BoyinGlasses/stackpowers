@@ -6,8 +6,8 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { evaluateGateHook } from '../../hooks/gate-hook.mjs';
-import { evaluateGate } from '../../tools/lib/gate.mjs';
-import { readTraceEvents } from '../../tools/lib/trace-ledger.mjs';
+import { evaluateGate } from '../../tools/lib/gate/evaluate.mjs';
+import { readTraceEvents } from '../../tools/lib/trace/ledger.mjs';
 import { verifyExecutionWitness } from '../../tools/lib/witness.mjs';
 
 const __filename = fileURLToPath(import.meta.url);

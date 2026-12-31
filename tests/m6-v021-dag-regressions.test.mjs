@@ -5,16 +5,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import {
-  VALID_CHECKPOINT_STAGES,
-  parseCheckpointMarkdown,
-  reconcileCheckpoint,
-  saveCheckpoint,
-  serializeCheckpointMarkdown,
-  validateCheckpoint,
-} from '../tools/lib/checkpoint.mjs';
-import { createReceipt } from '../tools/lib/evidence.mjs';
-import { checkIntegration, resolveAuthority } from '../tools/lib/integration.mjs';
+import { VALID_CHECKPOINT_STAGES, validateCheckpoint } from '../tools/lib/checkpoint/validate.mjs';
+import { parseCheckpointMarkdown, serializeCheckpointMarkdown } from '../tools/lib/checkpoint/markdown.mjs';
+import { reconcileCheckpoint } from '../tools/lib/checkpoint/reconcile.mjs';
+import { saveCheckpoint } from '../tools/lib/checkpoint/store.mjs';
+import { createReceipt } from '../tools/lib/evidence/receipt.mjs';
+import { checkIntegration } from '../tools/lib/integration/merge-eligibility.mjs';
+import { resolveAuthority } from '../tools/lib/authority.mjs';
 import { computeReadyQueue, reconcileGraph, transitionTask, validateTaskGraph } from '../tools/lib/task-graph.mjs';
 import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 

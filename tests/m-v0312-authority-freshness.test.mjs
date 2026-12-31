@@ -6,9 +6,11 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { isReadOnlyContract as authorityIsReadOnly } from '../tools/lib/authority.mjs';
 import { buildUntrackedDiffs, isReadOnlyContract as diffCoreIsReadOnly, isExemptStatePath } from '../tools/lib/diff-core.mjs';
-import { checkFreshness, createReceipt, isIgnorableUntrackedStateLine, probeRepoCleanliness } from '../tools/lib/evidence.mjs';
-import { evaluateGate } from '../tools/lib/gate.mjs';
-import { reviewScope } from '../tools/lib/scope-diff.mjs';
+import { checkFreshness } from '../tools/lib/evidence/freshness.mjs';
+import { createReceipt } from '../tools/lib/evidence/receipt.mjs';
+import { isIgnorableUntrackedStateLine, probeRepoCleanliness } from '../tools/lib/evidence/git-digest.mjs';
+import { evaluateGate } from '../tools/lib/gate/evaluate.mjs';
+import { reviewScope } from '../tools/lib/scope/review.mjs';
 
 function makeTempDir(t, prefix = 'sp-v0312-af-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));

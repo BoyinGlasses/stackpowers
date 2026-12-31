@@ -5,12 +5,13 @@ import test from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { evaluateGateHook } from '../hooks/gate-hook.mjs';
 import { StackpowersPlugin } from '../.opencode/plugins/stackpowers.js';
-import { checkFreshness, validateReceipt } from '../tools/lib/evidence.mjs';
+import { checkFreshness } from '../tools/lib/evidence/freshness.mjs';
+import { validateReceipt } from '../tools/lib/evidence/receipt.mjs';
 import { computeExecutionWitness } from '../tools/lib/witness.mjs';
-import { runFaultProbe } from '../tools/lib/fault-probe.mjs';
+import { runFaultProbe } from '../tools/lib/fault-probe/runner.mjs';
 import { execSwarmTask } from '../tools/lib/swarm-runner.mjs';
 import { reconcileGraph } from '../tools/lib/task-graph.mjs';
-import { runVerifier } from '../tools/lib/verifier-runner.mjs';
+import { runVerifier } from '../tools/lib/verifier/execution.mjs';
 import { buildContractFixture, makeTempDir, makeTempGitRepo, writeJson } from './e2e/_helpers.mjs';
 
 function git(dir, args) {

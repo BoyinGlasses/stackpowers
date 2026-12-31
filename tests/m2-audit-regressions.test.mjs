@@ -6,11 +6,13 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { checkFreshness, createReceipt, validateReceipt } from '../tools/lib/evidence.mjs';
+import { checkFreshness } from '../tools/lib/evidence/freshness.mjs';
+import { createReceipt, validateReceipt } from '../tools/lib/evidence/receipt.mjs';
 import { computeExecutionWitness } from '../tools/lib/witness.mjs';
-import { checkPremiseLoop, detectTestWeakening, evaluateGate } from '../tools/lib/gate.mjs';
-import { reviewScope } from '../tools/lib/scope-diff.mjs';
-import { runVerifier } from '../tools/lib/verifier-runner.mjs';
+import { checkPremiseLoop, evaluateGate } from '../tools/lib/gate/evaluate.mjs';
+import { detectTestWeakening } from '../tools/lib/gate/diff-checks.mjs';
+import { reviewScope } from '../tools/lib/scope/review.mjs';
+import { runVerifier } from '../tools/lib/verifier/execution.mjs';
 import { runEvals } from '../tools/lib/eval-runner.mjs';
 import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 

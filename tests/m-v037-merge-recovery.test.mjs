@@ -12,7 +12,8 @@ import {
   runSwarm,
 } from '../tools/lib/swarm-runner.mjs';
 import { reconcileGraph, transitionTask } from '../tools/lib/task-graph.mjs';
-import { isMergedViaNonFirstParent, postMergeAudit } from '../tools/lib/integration.mjs';
+import { isMergedViaNonFirstParent } from '../tools/lib/integration/rebase.mjs';
+import { postMergeAudit } from '../tools/lib/integration/audit.mjs';
 import { readNdjsonSafe } from '../tools/lib/store-lock.mjs';
 import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 

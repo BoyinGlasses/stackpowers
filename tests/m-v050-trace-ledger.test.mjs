@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { appendTraceEvent, readTraceEvents, summarizeTrace } from '../tools/lib/trace-ledger.mjs';
+import { appendTraceEvent, readTraceEvents, summarizeTrace } from '../tools/lib/trace/ledger.mjs';
 
 const SP_BIN = path.resolve('bin/sp.mjs');
 

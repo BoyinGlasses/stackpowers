@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { runVerifier, checkVerifierDrift } from '../tools/lib/verifier-runner.mjs';
-import { evaluateGate } from '../tools/lib/gate.mjs';
+import { runVerifier } from '../tools/lib/verifier/execution.mjs';
+import { checkVerifierDrift } from '../tools/lib/verifier/drift.mjs';
+import { evaluateGate } from '../tools/lib/gate/evaluate.mjs';
 import { checkStatechartPreservation } from '../tools/lib/statechart-check.mjs';
 import { generateKetchupBrief } from '../tools/lib/ketchup.mjs';
-import { computeFileSha256, createReceipt } from '../tools/lib/evidence.mjs';
+import { computeFileSha256 } from '../tools/lib/evidence/git-digest.mjs';
+import { createReceipt } from '../tools/lib/evidence/receipt.mjs';
 import { buildContractFixture, makeTempDir, makeTempGitRepo, runSp, seedGateVerifier, writeJson } from './e2e/_helpers.mjs';
 
 function git(dir, args) {

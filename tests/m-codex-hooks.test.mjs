@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { validateBundle } from '../tools/lib/manifest-validator.mjs';
+import { validateBundle } from '../tools/lib/manifest/bundle.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));

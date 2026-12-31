@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { runVerifier, runVerifierAsync } from '../tools/lib/verifier-runner.mjs';
+import { runVerifier, runVerifierAsync } from '../tools/lib/verifier/execution.mjs';
 import { bisectPolluter, computeMaxBisectRuns } from '../tools/lib/verifier/bisect-polluter.mjs';
 import { scaffoldVerifier } from '../tools/lib/verifier/scaffold.mjs';
 import {
@@ -14,7 +14,7 @@ import {
   vetPerfBenchmark,
 } from '../tools/lib/perf-vet.mjs';
 import { computeExecutionWitness, matchesDeclaredBlockedDriver, verifyExecutionWitness } from '../tools/lib/witness.mjs';
-import { contractIntentDigest } from '../tools/lib/contract-identity.mjs';
+import { contractIntentDigest } from '../tools/lib/contract/identity.mjs';
 import { handleMcpRequest } from '../tools/lib/mcp/handlers.mjs';
 import { MCP_TOOLS } from '../tools/lib/mcp/tools.mjs';
 import { evaluateGateHook } from '../hooks/gate-hook.mjs';

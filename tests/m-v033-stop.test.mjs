@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { evaluateGateHook } from '../hooks/gate-hook.mjs';
-import { buildCheckpointFromContext } from '../tools/lib/checkpoint.mjs';
+import { buildCheckpointFromContext } from '../tools/lib/checkpoint/store.mjs';
 
 const cli = fileURLToPath(new URL('../bin/sp.mjs', import.meta.url));
 const csv = JSON.parse(fs.readFileSync(new URL('../fixtures/mini-app-csv/contract.json', import.meta.url), 'utf8'));

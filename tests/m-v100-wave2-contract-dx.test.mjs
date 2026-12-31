@@ -5,9 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { closeContract, inferAllowedPaths, initContract } from '../tools/lib/contract-init.mjs';
-import { createReceipt } from '../tools/lib/evidence.mjs';
-import { routePreflight } from '../tools/lib/trigger-lint.mjs';
+import { closeContract } from '../tools/lib/contract/lifecycle.mjs';
+import { inferAllowedPaths } from '../tools/lib/contract/repo-inspect.mjs';
+import { initContract } from '../tools/lib/contract/init.mjs';
+import { createReceipt } from '../tools/lib/evidence/receipt.mjs';
+import { routePreflight } from '../tools/lib/trigger/preflight.mjs';
 import { evaluateGateHook } from '../hooks/gate-hook.mjs';
 import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 

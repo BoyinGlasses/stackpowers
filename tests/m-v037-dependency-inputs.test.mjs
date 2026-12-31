@@ -12,7 +12,7 @@ import {
   prepareWorktreeLocked,
   runSwarm,
 } from '../tools/lib/swarm-runner.mjs';
-import { shipStack } from '../tools/lib/integration.mjs';
+import { shipStack } from '../tools/lib/integration/ship-stack.mjs';
 import {
   computeReadyQueue,
   inspectBaseInputs,

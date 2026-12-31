@@ -2,7 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { computeFileSha256 } from '../../tools/lib/evidence.mjs';
+import { computeFileSha256 } from '../../tools/lib/evidence/git-digest.mjs';
 import {
   REPO_ROOT,
   BASELINE_BUNDLE_PATHS,

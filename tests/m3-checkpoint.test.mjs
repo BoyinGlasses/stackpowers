@@ -5,16 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import {
-  REQUIRED_CHECKPOINT_FIELDS,
-  buildCheckpointFromContext,
-  parseCheckpointMarkdown,
-  reconcileCheckpoint,
-  saveCheckpoint,
-  serializeCheckpointMarkdown,
-  validateCheckpoint,
-} from '../tools/lib/checkpoint.mjs';
-import { routePreflight } from '../tools/lib/trigger-lint.mjs';
+import { REQUIRED_CHECKPOINT_FIELDS, validateCheckpoint } from '../tools/lib/checkpoint/validate.mjs';
+import { buildCheckpointFromContext, saveCheckpoint } from '../tools/lib/checkpoint/store.mjs';
+import { parseCheckpointMarkdown, serializeCheckpointMarkdown } from '../tools/lib/checkpoint/markdown.mjs';
+import { reconcileCheckpoint } from '../tools/lib/checkpoint/reconcile.mjs';
+import { routePreflight } from '../tools/lib/trigger/preflight.mjs';
 import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 
 const __filename = fileURLToPath(import.meta.url);

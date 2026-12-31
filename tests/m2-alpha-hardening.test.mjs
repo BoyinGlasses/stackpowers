@@ -5,10 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { validateReceipt } from '../tools/lib/evidence.mjs';
+import { validateReceipt } from '../tools/lib/evidence/receipt.mjs';
 import { computeExecutionWitness } from '../tools/lib/witness.mjs';
-import { detectTestWeakening, evaluateGate } from '../tools/lib/gate.mjs';
-import { routePreflight } from '../tools/lib/trigger-lint.mjs';
+import { detectTestWeakening } from '../tools/lib/gate/diff-checks.mjs';
+import { evaluateGate } from '../tools/lib/gate/evaluate.mjs';
+import { routePreflight } from '../tools/lib/trigger/preflight.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

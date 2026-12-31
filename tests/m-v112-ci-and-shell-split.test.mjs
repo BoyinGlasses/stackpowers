@@ -7,8 +7,8 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as shellAnalyzer from '../hooks/lib/shell-analyzer.mjs';
 import { packageRelease } from '../tools/package-release.mjs';
-import { validateBundle } from '../tools/lib/manifest-validator.mjs';
-import { resolveDirectExecutableFromShim } from '../tools/lib/trigger-lint.mjs';
+import { validateBundle } from '../tools/lib/manifest/bundle.mjs';
+import { resolveDirectExecutableFromShim } from '../tools/lib/trigger/probe.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

@@ -6,17 +6,14 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { analyzeShellCommands, evaluateGateHook, resolveSpCliCommand } from '../hooks/gate-hook.mjs';
-import { evaluateGate } from '../tools/lib/gate.mjs';
-import {
-  inferAllowedPaths,
-  initContract,
-  inspectPolyglotRepo,
-  loadContract,
-  resolveSpCliCommand as resolveContractInitCli,
-  reviseContract,
-} from '../tools/lib/contract-init.mjs';
-import { createReceipt, isIgnorableUntrackedStateLine, probeRepoCleanliness } from '../tools/lib/evidence.mjs';
-import { probeGitState } from '../tools/lib/checkpoint.mjs';
+import { evaluateGate } from '../tools/lib/gate/evaluate.mjs';
+import { inferAllowedPaths, inspectPolyglotRepo } from '../tools/lib/contract/repo-inspect.mjs';
+import { initContract } from '../tools/lib/contract/init.mjs';
+import { loadContract, reviseContract } from '../tools/lib/contract/lifecycle.mjs';
+import { resolveSpCliCommand as resolveContractInitCli } from '../tools/lib/contract/git-meta.mjs';
+import { createReceipt } from '../tools/lib/evidence/receipt.mjs';
+import { isIgnorableUntrackedStateLine, probeRepoCleanliness } from '../tools/lib/evidence/git-digest.mjs';
+import { probeGitState } from '../tools/lib/checkpoint/validate.mjs';
 import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
