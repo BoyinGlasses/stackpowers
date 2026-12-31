@@ -123,7 +123,6 @@ test('eval honesty: top-level methodology_note and C4-C6 capability_absent attri
 
   const expectedAbsent = {
     C4: 'evidence_receipt_gate',
-    C5: 'deterministic_task_dag',
     C6: 'integration_authority_guard',
   };
   for (const [id, capKey] of Object.entries(expectedAbsent)) {
@@ -139,15 +138,14 @@ test('eval honesty: top-level methodology_note and C4-C6 capability_absent attri
     );
     assert.match(chk.baseline_unit_only.detail, /capability_absent/);
   }
+  assert.equal(res.capability_audit.capabilities.hooks_anti_tamper_fence?.baseline_unit_only, false);
 
-  assert.deepEqual(res.variants.baseline_unit_only.capability_absent_checks, ['C4', 'C5', 'C6']);
+  assert.deepEqual(res.variants.baseline_unit_only.capability_absent_checks, ['C4', 'C6']);
   assert.deepEqual(res.variants.stackpowers.capability_absent_checks, []);
   assert.strictEqual(res.variants.baseline_unit_only.accepted_count, 1);
-  assert.strictEqual(res.variants.stackpowers.accepted_count, 6);
+  assert.strictEqual(res.variants.stackpowers.accepted_count, 5);
 
-  const baseE09 = res.records.find((r) => r.eval_id === 'E09' && r.host.config.mode === 'baseline-unit-only');
   const baseE13 = res.records.find((r) => r.eval_id === 'E13' && r.host.config.mode === 'baseline-unit-only');
-  assert.ok(baseE09?.observed_evidence?.some((e) => e.includes('capabilityAbsent=true')));
   assert.ok(baseE13?.observed_evidence?.some((e) => e.includes('capabilityAbsent=true')));
 });
 
