@@ -157,7 +157,7 @@ function listSuiteFiles(suite, rootDir = process.cwd()) {
   if (suite === 'unit') {
     return sortHeavyFirst(
       fs.readdirSync(testsDir)
-        .filter((f) => f.startsWith('m') && f.endsWith('.test.mjs'))
+        .filter((f) => f.endsWith('.test.mjs') && f !== 'tier5-adversarial.test.mjs')
         .sort()
         .map((f) => path.join('tests', f)),
     );
