@@ -51,7 +51,8 @@ sp verify run --driver <path> --negative-control <path> --contract <c> --repo <d
 - `sp verify run` passes the negative-control file via `SP_NEGATIVE_CONTROL_PATH` . Calibration passes **only** when
   positive passes AND negative fails for the intended contract mismatch (`{"verdict":"FAIL","observed":"..."}`, exit `1`
   )—bare syntax crashes do not count. Emit a fresh [evidence-receipt.json](../templates/evidence-receipt.json) (`E07`).
-- **CSV calibration:** Run `node fixtures/mini-app-csv/verify/run-verify.mjs --variant positive --json` (exit `0` ,
+### CSV calibration
+Run `node fixtures/mini-app-csv/verify/run-verify.mjs --variant positive --json` (exit `0` ,
   checks quoted `"Alice, Jr."` , doubled quotes, column order `name,note,id` , `empty.csv` header) and
   `--variant false-green --json` (exit `1` , `CLI CSV mismatch` despite green unit tests). Keep separate maps/output
   dirs per invocation; `uncovered_features` remain unproved.
