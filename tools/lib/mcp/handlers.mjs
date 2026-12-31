@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { generateKetchupBrief } from '../ketchup.mjs';
 import { resolveContractDriverOptions, runSurfaces, runVerifierAsync } from '../verifier-runner.mjs';
+import { matchesDeclaredVerificationDriver } from '../verifier/prepare.mjs';
 import { reviewScope } from '../scope-diff.mjs';
 import { evaluateGate, evaluateGateReceipts, loadReceiptSet } from '../gate.mjs';
 import { reconcileCheckpoint, saveCheckpoint } from '../checkpoint.mjs';
@@ -123,6 +124,7 @@ export const TOOL_HANDLERS = {
       resolvedOutPath = confined.path;
     }
     let contract = null;
+    let contractFilePath = null;
     const defaultContract = defaultContractPath(repo.repoDir);
     if (args.contract_path || fs.existsSync(defaultContract)) {
       let contractFile = defaultContract;
@@ -134,6 +136,7 @@ export const TOOL_HANDLERS = {
       const loaded = loadJsonStrict(contractFile, 'Contract file');
       if (!loaded.ok) return { payload: loaded, isError: true };
       contract = loaded.data;
+      contractFilePath = contractFile;
       const contractDenied = denyReadOnlyContract(contract, 'sp_verify_run', contractFile);
       if (contractDenied) return contractDenied;
     }
@@ -170,12 +173,41 @@ export const TOOL_HANDLERS = {
       });
       return { payload, isError: payload.exitCode === 2 };
     }
-    const contractDriver = typeof contract?.verification?.driver === 'string' && contract.verification.driver.trim() ? contract.verification.driver.trim() : null;
+    const contractDriver =
+      contract && typeof contract === 'object' && contract.active !== false && typeof contract?.verification?.driver === 'string' && contract.verification.driver.trim()
+        ? contract.verification.driver.trim()
+        : null;
+    if (contractDriver && args.driver_path) {
+      const driverMatchesDeclared = matchesDeclaredVerificationDriver({
+        declaredDriver: contractDriver,
+        driverPath: args.driver_path,
+        baseResolveDir: repo.repoDir,
+        resolvedRepo: repo.repoDir,
+        contractPath: contractFilePath,
+        featureMapPath,
+      });
+      if (!driverMatchesDeclared) {
+        return {
+          payload: {
+            ok: false,
+            verdict: 'BLOCKED',
+            exitCode: 2,
+            code: 'E33_DRIVER_OVERRIDE_FORBIDDEN',
+            driver: args.driver_path,
+            declared_driver: contractDriver,
+            receipt_path: null,
+            error: `E33_DRIVER_OVERRIDE_FORBIDDEN: driver_path "${args.driver_path}" cannot override active contract verification.driver "${contractDriver}".`,
+          },
+          isError: true,
+        };
+      }
+    }
     const driverOpts = args.driver_path ? { driverPath: args.driver_path } : !featureMap ? resolveContractDriverOptions(contractDriver) : {};
     if (driverOpts.error) return { payload: { ok: false, verdict: 'BLOCKED', code: 'E06_UNRESOLVED_DRIVER', error: driverOpts.error }, isError: true };
     const payload = await runVerifierAsync({
       ...driverOpts,
       contract,
+      contractPath: contractFilePath,
       featureMap,
       featureMapPath,
       repoDir: repo.repoDir,
@@ -183,7 +215,7 @@ export const TOOL_HANDLERS = {
       actor: args.actor || 'verifier-runner',
       scenario: args.feature_id || null,
     });
-    return { payload, isError: false };
+    return { payload, isError: payload?.code === 'E33_DRIVER_OVERRIDE_FORBIDDEN' };
   },
   async sp_scope_review(args, ctx) {
     const repo = resolveRepoDir(args, ctx);

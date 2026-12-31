@@ -3,14 +3,18 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
   SHELL_META_RE,
+  findBinaryOnPath,
   parseSafeCommandForm,
   posixDriverPath,
   resolvePolyglotInvocation,
 } from './command-form.mjs';
+import { resolveDirectExecutableFromShim } from '../trigger-lint.mjs';
 
 export const DEFAULT_BISECT_CMD = 'node --test';
 const DEFAULT_TIMEOUT_MS = 60_000;
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.stackpowers']);
+const RAW_RESET_SHELL_RE = /^(?:cmd|cmd\.exe|sh|bash|zsh|pwsh|pwsh\.exe|powershell|powershell\.exe)$/i;
+const FORBIDDEN_RESET_NODE_FLAG_RE = /^(?:-e|--eval|-p|--print|-r|--require|--import|--loader|--experimental-loader)(?:=|$)/i;
 const TEST_FILE_RE =
   /\.(?:test|spec)\.[cm]?[jt]sx?$|^test(?:[-_.].+)?\.[cm]?[jt]sx?$|^test_.+\.py$|_test\.(?:py|go)$/i;
 
@@ -226,11 +230,123 @@ export function computeMaxBisectRuns(candidateCount) {
   return 2 + Math.ceil(Math.log2(candidateCount)) + 1;
 }
 
+export function resolveResetCommand(resetCmd, { baseDir = process.cwd(), env = process.env } = {}) {
+  if (resetCmd === undefined || resetCmd === null || resetCmd === '') {
+    return { ok: true, enabled: false, template: null, command: null, args: [] };
+  }
+  if (typeof resetCmd !== 'string' || !resetCmd.trim()) {
+    return makeErrorResult('bisect-polluter --reset-cmd must be a non-empty command string', {
+      code: 'E06_INVALID_ARGS',
+    });
+  }
+  const raw = resetCmd.trim();
+  if (SHELL_META_RE.test(raw)) {
+    return makeErrorResult(`bisect-polluter --reset-cmd contains forbidden shell metacharacters: "${raw}"`, {
+      code: 'E15_SHELL_VERIFIER_FORBIDDEN',
+    });
+  }
+  const tokens = raw.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) {
+    return makeErrorResult('bisect-polluter --reset-cmd must not be empty', { code: 'E06_INVALID_ARGS' });
+  }
+  const head = tokens[0];
+  const base = path.basename(head).toLowerCase();
+  if (RAW_RESET_SHELL_RE.test(base)) {
+    return makeErrorResult(
+      `bisect-polluter --reset-cmd forbids raw shell interpreter "${head}"; specify a direct executable + args`,
+      { code: 'E15_SHELL_VERIFIER_FORBIDDEN' },
+    );
+  }
+  if (head === 'node') {
+    if (tokens.slice(1).some((t) => FORBIDDEN_RESET_NODE_FLAG_RE.test(t))) {
+      return makeErrorResult(
+        'bisect-polluter --reset-cmd forbids inline node evaluation/preload flags (-e/--eval/-p/--print/-r/--require/--import/--loader)',
+        { code: 'E15_SHELL_VERIFIER_FORBIDDEN' },
+      );
+    }
+    if (tokens.length < 2) {
+      return makeErrorResult('bisect-polluter --reset-cmd "node" requires a script path', {
+        code: 'E06_INVALID_ARGS',
+      });
+    }
+    return { ok: true, enabled: true, template: raw, command: process.execPath, args: tokens.slice(1) };
+  }
+  const resolvedBin = path.isAbsolute(head) ? head : findBinaryOnPath(head, env);
+  if (!resolvedBin || !fs.existsSync(resolvedBin)) {
+    return makeErrorResult(`Reset command binary "${head}" unavailable on PATH (E10)`, {
+      code: 'E10_RUNTIME_UNAVAILABLE',
+    });
+  }
+  if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(resolvedBin)) {
+    const direct = resolveDirectExecutableFromShim(resolvedBin);
+    if (!direct) {
+      return makeErrorResult(`Unable to unwrap Windows shim for reset command "${head}" without shell (E10)`, {
+        code: 'E10_RUNTIME_UNAVAILABLE',
+      });
+    }
+    return {
+      ok: true,
+      enabled: true,
+      template: raw,
+      command: direct.command,
+      args: [...direct.prefixArgs, ...tokens.slice(1)],
+    };
+  }
+  return { ok: true, enabled: true, template: raw, command: resolvedBin, args: tokens.slice(1) };
+}
+
+function snapshotRepoTree(repoDir, maxEntries = 20000) {
+  const snap = new Map();
+  let count = 0;
+  const walk = (cur) => {
+    if (count >= maxEntries) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(cur, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      if (count >= maxEntries) return;
+      if (SKIP_DIRS.has(ent.name)) continue;
+      const full = path.join(cur, ent.name);
+      const rel = posixDriverPath(path.relative(repoDir, full));
+      let st;
+      try {
+        st = fs.lstatSync(full);
+      } catch {
+        continue;
+      }
+      count++;
+      if (st.isDirectory()) {
+        snap.set(rel, 'd');
+        walk(full);
+      } else {
+        snap.set(rel, `f:${st.size}:${Math.trunc(st.mtimeMs)}`);
+      }
+    }
+  };
+  walk(repoDir);
+  return snap;
+}
+
+function diffRepoSnapshots(before, after) {
+  const changed = [];
+  for (const [k, v] of after.entries()) {
+    if (before.get(k) !== v) changed.push(k);
+  }
+  for (const k of before.keys()) {
+    if (!after.has(k)) changed.push(k);
+  }
+  return changed.sort((a, b) => a.localeCompare(b));
+}
+
 export function bisectPolluter({
   target,
   candidates,
   dir,
   cmd = DEFAULT_BISECT_CMD,
+  resetCmd = null,
   repoDir = process.cwd(),
   timeoutMs = DEFAULT_TIMEOUT_MS,
   dryRun = false,
@@ -266,12 +382,16 @@ export function bisectPolluter({
   const inv = resolveBisectCommand(cmd, { baseDir: resolvedRepo, env });
   if (!inv.ok) return inv;
 
+  const resetInv = resolveResetCommand(resetCmd, { baseDir: resolvedRepo, env });
+  if (!resetInv.ok) return resetInv;
+
   const theoreticalMaxRuns = computeMaxBisectRuns(candidateList.length);
   const runnerSummary = {
     template: inv.template,
     runtime: inv.runtime,
     command: inv.command,
     base_args: inv.baseArgs,
+    ...(resetInv.enabled ? { reset_cmd: resetInv.template } : {}),
   };
 
   if (dryRun) {
@@ -291,6 +411,43 @@ export function bisectPolluter({
   }
 
   const runs = [];
+  const basePayload = () => ({
+    target: targetRunnerPath,
+    candidates: candidateList,
+    candidate_count: candidateList.length,
+    runs_executed: runs.length,
+    theoretical_max_runs: theoreticalMaxRuns,
+    complexity: 'O(log N)',
+    runner: runnerSummary,
+    runs,
+  });
+
+  const runResetHook = (phase) => {
+    if (!resetInv.enabled) return { ok: true };
+    const proc = spawnSync(resetInv.command, resetInv.args, {
+      cwd: resolvedRepo,
+      env,
+      encoding: 'utf8',
+      shell: false,
+      windowsHide: true,
+      timeout: timeoutMs,
+    });
+    if (proc.error || proc.status !== 0) {
+      const detail = proc.error
+        ? proc.error.message
+        : String(proc.stderr || proc.stdout || '').trim() || `exit ${proc.status}`;
+      return {
+        ok: false,
+        result: makeErrorResult(`bisect-polluter --reset-cmd failed before/after ${phase}: ${detail}`, {
+          code: 'E10_RESET_FAILED',
+          reset_cmd: resetInv.template,
+          ...basePayload(),
+        }),
+      };
+    }
+    return { ok: true };
+  };
+
   const executeBatch = (phase, batchFiles) => {
     const runIndex = runs.length + 1;
     const argv = [...inv.prefixArgs, ...batchFiles, ...inv.suffixArgs];
@@ -328,16 +485,22 @@ export function bisectPolluter({
     return { entry, spawnFailed, spawnError: spawnFailed ? proc.error.message : null };
   };
 
-  const basePayload = () => ({
-    target: targetRunnerPath,
-    candidates: candidateList,
-    candidate_count: candidateList.length,
-    runs_executed: runs.length,
-    theoretical_max_runs: theoreticalMaxRuns,
-    complexity: 'O(log N)',
-    runner: runnerSummary,
-    runs,
+  const makeDiskPollutionBlock = (dirtyPaths, detail) => ({
+    ok: false,
+    verdict: 'BLOCKED',
+    status: 'UNSUPPORTED_DISK_POLLUTION',
+    code: 'E10_UNSUPPORTED_DISK_POLLUTION',
+    exitCode: 2,
+    polluter: null,
+    polluter_index: -1,
+    dirty_paths: dirtyPaths,
+    error: detail,
+    ...basePayload(),
   });
+
+  const preBaselineReset = runResetHook('baseline');
+  if (!preBaselineReset.ok) return preBaselineReset.result;
+  const initialSnapshot = snapshotRepoTree(resolvedRepo);
 
   const baseline = executeBatch('baseline', [targetRunnerPath]);
   if (baseline.spawnFailed) {
@@ -358,6 +521,8 @@ export function bisectPolluter({
     };
   }
 
+  const preFullReset = runResetHook('full');
+  if (!preFullReset.ok) return preFullReset.result;
   const fullRun = executeBatch('full', [...candidateList, targetRunnerPath]);
   if (fullRun.spawnFailed) {
     return makeErrorResult(`Failed to spawn test runner: ${fullRun.spawnError}`, {
@@ -377,6 +542,27 @@ export function bisectPolluter({
     };
   }
 
+  const postFullReset = runResetHook('post-full');
+  if (!postFullReset.ok) return postFullReset.result;
+  if (candidateList.length > 1) {
+    const dirtyAfterFull = diffRepoSnapshots(initialSnapshot, snapshotRepoTree(resolvedRepo));
+    if (dirtyAfterFull.length > 0) {
+      const cleanCheck = executeBatch('clean-check', [targetRunnerPath]);
+      if (cleanCheck.spawnFailed) {
+        return makeErrorResult(`Failed to spawn test runner: ${cleanCheck.spawnError}`, {
+          code: 'E10_SPAWN_FAILED',
+          ...basePayload(),
+        });
+      }
+      if (!cleanCheck.entry.passed) {
+        return makeDiskPollutionBlock(
+          dirtyAfterFull,
+          `Residual disk pollution persisted after full run (${dirtyAfterFull.slice(0, 8).join(', ')}) and caused target to fail in isolation; pass --reset-cmd <cmd> to restore clean state between probes.`,
+        );
+      }
+    }
+  }
+
   let pool = [...candidateList];
   let lastFailedPool = candidateList;
 
@@ -384,6 +570,8 @@ export function bisectPolluter({
     const mid = Math.floor(pool.length / 2);
     const left = pool.slice(0, mid);
     const right = pool.slice(mid);
+    const preProbeReset = runResetHook('bisect');
+    if (!preProbeReset.ok) return preProbeReset.result;
     const probe = executeBatch('bisect', [...left, targetRunnerPath]);
     if (probe.spawnFailed) {
       return makeErrorResult(`Failed to spawn test runner: ${probe.spawnError}`, {
@@ -392,6 +580,26 @@ export function bisectPolluter({
       });
     }
     if (!probe.entry.passed) {
+      const postProbeReset = runResetHook('post-bisect');
+      if (!postProbeReset.ok) return postProbeReset.result;
+      if (left.length > 1) {
+        const dirtyAfterProbe = diffRepoSnapshots(initialSnapshot, snapshotRepoTree(resolvedRepo));
+        if (dirtyAfterProbe.length > 0) {
+          const cleanCheck = executeBatch('clean-check', [targetRunnerPath]);
+          if (cleanCheck.spawnFailed) {
+            return makeErrorResult(`Failed to spawn test runner: ${cleanCheck.spawnError}`, {
+              code: 'E10_SPAWN_FAILED',
+              ...basePayload(),
+            });
+          }
+          if (!cleanCheck.entry.passed) {
+            return makeDiskPollutionBlock(
+              dirtyAfterProbe,
+              `Residual disk pollution persisted after bisect probe (${dirtyAfterProbe.slice(0, 8).join(', ')}) and caused target to fail in isolation; pass --reset-cmd <cmd> to restore clean state between probes.`,
+            );
+          }
+        }
+      }
       pool = left;
       lastFailedPool = left;
     } else {
@@ -403,6 +611,8 @@ export function bisectPolluter({
   const alreadyConfirmed = lastFailedPool.length === 1 && lastFailedPool[0] === suspect;
 
   if (!alreadyConfirmed) {
+    const preConfirmReset = runResetHook('confirm');
+    if (!preConfirmReset.ok) return preConfirmReset.result;
     const confirm = executeBatch('confirm', [suspect, targetRunnerPath]);
     if (confirm.spawnFailed) {
       return makeErrorResult(`Failed to spawn test runner: ${confirm.spawnError}`, {
@@ -421,6 +631,25 @@ export function bisectPolluter({
         error: `Full suite failed, but isolated suspect "${suspect}" did not fail target (multi-polluter interaction or flake).`,
         ...basePayload(),
       };
+    }
+    const postConfirmReset = runResetHook('cleanup');
+    if (!postConfirmReset.ok) return postConfirmReset.result;
+  } else if (candidateList.length > 1) {
+    const preRecheckReset = runResetHook('recheck-alone');
+    if (!preRecheckReset.ok) return preRecheckReset.result;
+    const recheck = executeBatch('clean-check', [targetRunnerPath]);
+    if (recheck.spawnFailed) {
+      return makeErrorResult(`Failed to spawn test runner: ${recheck.spawnError}`, {
+        code: 'E10_SPAWN_FAILED',
+        ...basePayload(),
+      });
+    }
+    if (!recheck.entry.passed) {
+      const dirtyFinal = diffRepoSnapshots(initialSnapshot, snapshotRepoTree(resolvedRepo));
+      return makeDiskPollutionBlock(
+        dirtyFinal,
+        `Residual state pollution persisted across probes and caused target to fail in isolation after suspect "${suspect}"; pass --reset-cmd <cmd> to restore clean state between probes.`,
+      );
     }
   }
 

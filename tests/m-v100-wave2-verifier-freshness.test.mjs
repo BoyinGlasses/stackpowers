@@ -82,9 +82,11 @@ test('auto-infers git repo root from cwd, nested subdir, and contractPath withou
     const nonGitDir = makeTempDir('sp-w2-nongit-', { t });
     fs.writeFileSync(path.join(nonGitDir, 'verify.mjs'), 'console.log(JSON.stringify({ verdict: "PASS" }));\n', 'utf8');
     const nonGitOut = path.join(nonGitDir, 'out', 'receipt.json');
+    const nonGitDriver = path.join(nonGitDir, 'verify.mjs');
+    const nonGitContract = makeContract({ verification: { strategy: 'cli', driver: nonGitDriver } });
     const nonGitRun = runVerifier({
-      driverPath: path.join(nonGitDir, 'verify.mjs'),
-      contract: makeContract(),
+      driverPath: nonGitDriver,
+      contract: nonGitContract,
       outPath: nonGitOut,
     });
     assert.equal(nonGitRun.verdict, 'PASS', JSON.stringify(nonGitRun));
@@ -94,10 +96,10 @@ test('auto-infers git repo root from cwd, nested subdir, and contractPath withou
     assert.equal(fs.existsSync(path.join(nonGitDir, '.stackpowers')), false);
 
     // Case 5: relative driver escaping cwd's git root -> never binds cwd's git HEAD
-    const relEscape = path.relative(repo, path.join(nonGitDir, 'verify.mjs'));
+    const relEscape = path.relative(repo, nonGitDriver);
     const relRun = runVerifier({
       driverPath: relEscape,
-      contract: makeContract(),
+      contract: nonGitContract,
       outPath: path.join(nonGitDir, 'out-rel', 'receipt.json'),
     });
     assert.equal(relRun.verdict, 'PASS', JSON.stringify(relRun));
