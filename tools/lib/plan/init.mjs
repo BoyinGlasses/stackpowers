@@ -83,7 +83,7 @@ function buildDesignMarkdown({ contract, contractId, intent, goal, acceptance })
     '- **Deletion test:** Remove redundant shims, duplicate state, and prose that can be enforced mechanically in T0.',
     '',
     '## 3. Selected Deep-Module Boundary & Invariants',
-    '- **Selected boundary:** Candidate A — schema-validated slice plan compiled directly into `.stackpowers/task-graph.json`.',
+    '- **Selected boundary:** Candidate A — schema-validated slice plan in `.stackpowers/plan.json`.',
     '- **Invariants:**',
     invariants,
     '- **Acceptance traceability:**',
@@ -171,7 +171,7 @@ export function initPlan({
         verify_driver: deriveVerifyDriver(contract),
         acceptance_refs: acceptance.map((_, idx) => idx),
         owner_role: 'worker-owner',
-        notes: 'Split into disjoint vertical slices before compiling with sp plan to-graph.',
+        notes: 'Split into disjoint vertical slices and validate with sp plan validate.',
       },
     ],
   };
