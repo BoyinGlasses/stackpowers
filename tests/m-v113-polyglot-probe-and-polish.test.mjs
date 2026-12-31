@@ -435,7 +435,7 @@ test('v1.1.3-3B: git-hooks guards custom core.hooksPath and MCP handlers confine
 test('v1.1.3-4: stale doc fixes, strict ablate-prose=0, strict validate=0, <=550 LOC budget, and 0 ESM cycles', () => {
   // Check exact doc fixes
   assert.doesNotMatch(fs.readFileSync(path.join(ROOT, 'playbooks/maintain-verifier.md'), 'utf8'), /sp evidence create/);
-  assert.doesNotMatch(fs.readFileSync(path.join(ROOT, 'playbooks/route-verifier-maintenance.md'), 'utf8'), /sp evidence create/);
+  assert.doesNotMatch(fs.readFileSync(path.join(ROOT, 'playbooks/routes.md'), 'utf8'), /sp evidence create/);
   assert.doesNotMatch(fs.readFileSync(path.join(ROOT, 'skills/frame-task/SKILL.md'), 'utf8'), /evidence create/);
   assert.match(fs.readFileSync(path.join(ROOT, 'playbooks/create-verifier.md'), 'utf8'), /--driver <script> --runtime pwsh\\?\|sh/);
   assert.match(fs.readFileSync(path.join(ROOT, 'adapters/codex/README.md'), 'utf8'), /SessionStart.*hooks\/session-start\.mjs/);
@@ -444,7 +444,7 @@ test('v1.1.3-4: stale doc fixes, strict ablate-prose=0, strict validate=0, <=550
   assert.match(fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8'), /SessionStart\/PreToolUse\/Stop/);
   assert.match(fs.readFileSync(path.join(ROOT, 'adapters/cursor/README.md'), 'utf8'), /9 deterministic `T0` tools/);
   assert.match(fs.readFileSync(path.join(ROOT, 'docs/release-and-packaging.md'), 'utf8'), /SessionStart, PreToolUse, and Stop/);
-  assert.match(fs.readFileSync(path.join(ROOT, 'playbooks/route-workflow-eval.md'), 'utf8'), /E01`–`E33/);
+  assert.match(fs.readFileSync(path.join(ROOT, 'playbooks/routes.md'), 'utf8'), /E01`–`E33/);
   assert.match(fs.readFileSync(path.join(ROOT, 'roles/evaluator.md'), 'utf8'), /E01`–`E33/);
 
   // Every edited .mjs module stays <= 550 LOC
