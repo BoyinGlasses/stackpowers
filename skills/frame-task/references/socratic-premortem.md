@@ -11,7 +11,7 @@ Surface blocking hidden assumptions and realistic failure modes **before** locki
 Apply [experience-first.md](../../../principles/experience-first.md) before discussing internal modules:
 1. State the exact user or caller entry point (CLI flags, HTTP request, UI view, or function call).
 2. Pin down observable **happy**, **empty**, **invalid-input**, and **failure/recovery** outcomes.
-3. For wireframes, design memos, or Mermaid flows, inspect the rendered experience early with `sp plan preview --file <path> --no-open --once` (or live browser preview) before writing production code.
+3. For wireframes, design memos, or Mermaid flows, review the rendered experience early in `.stackpowers/design.md` (or a local preview) before writing production code.
 
 ## 2. Socratic Hidden-Assumption Interrogation
 Never dump a 15-question questionnaire. First inspect the repo (`sp context recall --git`, existing callers/tests) to answer non-blocking questions yourself.
