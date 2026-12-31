@@ -460,6 +460,41 @@ export function prepareVerifierExecution({
     (typeof driverPath === 'string' && driverPath.trim()) ||
     (verifySpec && typeof verifySpec === 'object' && typeof verifySpec.command === 'string' && verifySpec.command.trim()),
   );
+  const declaredDriverForCheck =
+    (surface && typeof surface.driver === 'string' && surface.driver.trim() ? surface.driver.trim() : null) ||
+    declaredContractDriver;
+  if (!hasExplicitDriverInput && featureMap === null && !featureMapPath && declaredDriverForCheck) {
+    const defaultCandidate = resolvePathAgainst(baseResolveDir, declaredDriverForCheck);
+    const defaultIsFile = isReadableRegularFile(defaultCandidate);
+    const defaultOpts = defaultIsFile ? { driverPath: declaredDriverForCheck } : resolveContractDriverOptions(declaredDriverForCheck);
+    if (!defaultOpts.error) {
+      if (defaultOpts.driverPath) {
+        driverPath = defaultOpts.driverPath;
+        if (defaultOpts.runtime && !runtime) runtime = defaultOpts.runtime;
+        if (Array.isArray(defaultOpts.driverArgs) && defaultOpts.driverArgs.length) {
+          driverArgs = [...defaultOpts.driverArgs, ...(Array.isArray(driverArgs) ? driverArgs : [])];
+        }
+      } else if (defaultOpts.verifySpec) {
+        verifySpec = defaultOpts.verifySpec;
+      }
+    }
+  }
+  const driverCandidateFile = typeof driverPath === 'string' && driverPath.trim() ? resolvePathAgainst(baseResolveDir, driverPath) : null;
+  const driverIsExistingFile = isReadableRegularFile(driverCandidateFile);
+  const commandForm = commandFormDriver({ verifySpec, driverPath, driverIsExistingFile, featureMap, featureMapPath, contract });
+  if (commandForm?.blocked) {
+    return {
+      earlyReturn: {
+        ok: false,
+        verdict: 'BLOCKED',
+        exitCode: 2,
+        code: commandForm.code,
+        driver: typeof driverPath === 'string' && driverPath.trim() ? driverPath.trim() : contract?.verification?.driver || null,
+        receipt_path: null,
+        error: commandForm.error,
+      },
+    };
+  }
   if (declaredContractDriver && hasExplicitDriverInput) {
     const matchesDeclared = matchesDeclaredVerificationDriver({
       declaredDriver: declaredContractDriver,
@@ -492,40 +527,6 @@ export function prepareVerifierExecution({
         },
       };
     }
-  }
-  const declaredDriverForCheck =
-    (surface && typeof surface.driver === 'string' && surface.driver.trim() ? surface.driver.trim() : null) ||
-    declaredContractDriver;
-  if (!hasExplicitDriverInput && featureMap === null && !featureMapPath && declaredDriverForCheck) {
-    const defaultCandidate = resolvePathAgainst(baseResolveDir, declaredDriverForCheck);
-    const defaultIsFile = isReadableRegularFile(defaultCandidate);
-    const defaultOpts = defaultIsFile ? { driverPath: declaredDriverForCheck } : resolveContractDriverOptions(declaredDriverForCheck);
-    if (!defaultOpts.error) {
-      if (defaultOpts.driverPath) {
-        driverPath = defaultOpts.driverPath;
-        if (defaultOpts.runtime && !runtime) runtime = defaultOpts.runtime;
-        if (Array.isArray(defaultOpts.driverArgs) && defaultOpts.driverArgs.length) {
-          driverArgs = [...defaultOpts.driverArgs, ...(Array.isArray(driverArgs) ? driverArgs : [])];
-        }
-      } else if (defaultOpts.verifySpec) {
-        verifySpec = defaultOpts.verifySpec;
-      }
-    }
-  }
-  const driverCandidateFile = typeof driverPath === 'string' && driverPath.trim() ? resolvePathAgainst(baseResolveDir, driverPath) : null;
-  const driverIsExistingFile = isReadableRegularFile(driverCandidateFile);
-  const commandForm = commandFormDriver({ verifySpec, driverPath, driverIsExistingFile, featureMap, featureMapPath, contract });
-  if (commandForm?.blocked) {
-    return {
-      earlyReturn: {
-        ok: false,
-        verdict: 'BLOCKED',
-        exitCode: 2,
-        code: commandForm.code,
-        driver: typeof driverPath === 'string' && driverPath.trim() ? driverPath.trim() : contract?.verification?.driver || null,
-        error: commandForm.error,
-      },
-    };
   }
   let polyglotCommand = null;
   if (commandForm?.kind === 'node-script') {
