@@ -1,5 +1,63 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { computeExecutionWitness, verifyExecutionWitness } from './witness.mjs';
+
+function canonicalizeJsonValue(val) {
+  if (Array.isArray(val)) return val.map(canonicalizeJsonValue);
+  if (val && typeof val === 'object') {
+    const out = {};
+    for (const k of Object.keys(val).sort()) {
+      if (val[k] !== undefined) out[k] = canonicalizeJsonValue(val[k]);
+    }
+    return out;
+  }
+  return val;
+}
+
+export function computePerfReportDigest(report) {
+  const payload = {};
+  if (report && typeof report === 'object' && !Array.isArray(report)) {
+    for (const [k, v] of Object.entries(report)) {
+      if (k === 'execution_witness' || k === 'receipt') continue;
+      if (v !== undefined) payload[k] = v;
+    }
+  }
+  const canonical = JSON.stringify(canonicalizeJsonValue(payload));
+  return `sha256:${crypto.createHash('sha256').update(canonical, 'utf8').digest('hex')}`;
+}
+
+function buildPerfWitnessTuple(report, measurementSha256) {
+  const contractId =
+    typeof report?.contract_id === 'string' && report.contract_id.trim()
+      ? report.contract_id.trim()
+      : 'perf-vet';
+  const contractRevision =
+    Number.isInteger(report?.contract_revision) && report.contract_revision >= 1
+      ? report.contract_revision
+      : 1;
+  const artifactIdentity =
+    (typeof report?.artifact?.identity === 'string' && report.artifact.identity.trim()) ||
+    (typeof report?.artifact_identity === 'string' && report.artifact_identity.trim()) ||
+    'working-tree';
+  const command =
+    typeof report?.command === 'string' && report.command.trim()
+      ? report.command.trim()
+      : 'perf vet';
+  return {
+    contract_id: contractId,
+    contract_revision: contractRevision,
+    artifact: { identity: artifactIdentity },
+    command,
+    exit_status: 0,
+    blob_sha256: measurementSha256,
+  };
+}
+
+export function computePerfReportWitness(report, witnessOptions = {}) {
+  const measurementSha256 = computePerfReportDigest(report);
+  return computeExecutionWitness(buildPerfWitnessTuple(report, measurementSha256), witnessOptions);
+}
 
 function median(nums) {
   if (!Array.isArray(nums) || nums.length === 0) return 0;
@@ -95,7 +153,14 @@ function parseInterleavedRounds(report) {
   return { valid: false, interleaved: false, paired: false, pairs: 0, aVals: [], bVals: [], reason: 'Missing samples[] or rounds[] benchmark measurements' };
 }
 
-export function vetPerfBenchmark({ report = null, reportPath = null, paired = null } = {}) {
+export function vetPerfBenchmark({
+  report = null,
+  reportPath = null,
+  paired = null,
+  receipt = null,
+  witnessOptions = undefined,
+  requireWitness = false,
+} = {}) {
   let data = report;
   if (!data && reportPath) {
     const abs = path.resolve(reportPath);
@@ -104,6 +169,9 @@ export function vetPerfBenchmark({ report = null, reportPath = null, paired = nu
         ok: false,
         verdict: 'BLOCKED',
         exitCode: 2,
+        advisory_only: true,
+        witness_bound: false,
+        evidence_trust: 'advisory_unwitnessed',
         error: `Performance report file not found: ${reportPath}`,
       };
     }
@@ -114,6 +182,9 @@ export function vetPerfBenchmark({ report = null, reportPath = null, paired = nu
         ok: false,
         verdict: 'BLOCKED',
         exitCode: 2,
+        advisory_only: true,
+        witness_bound: false,
+        evidence_trust: 'advisory_unwitnessed',
         error: `Invalid JSON in performance report: ${err.message}`,
       };
     }
@@ -124,15 +195,114 @@ export function vetPerfBenchmark({ report = null, reportPath = null, paired = nu
       ok: false,
       verdict: 'BLOCKED',
       exitCode: 2,
+      advisory_only: true,
+      witness_bound: false,
+      evidence_trust: 'advisory_unwitnessed',
       error: 'perf vet requires a valid benchmark report object (--report <path>)',
     };
   }
 
+  const measurementSha256 = computePerfReportDigest(data);
   const gates = [];
   const violations = [];
   const recordGate = (id, passed, detail, code = 'E18_PERF_GATE_FAILED') => {
     gates.push({ id, passed, detail });
     if (!passed) violations.push({ gate: id, code, message: detail });
+  };
+
+  let witnessBound = false;
+  let advisoryOnly = true;
+  let evidenceTrust = 'advisory_unwitnessed';
+  let verifiedWitness = null;
+  let witnessReason = 'Self-reported JSON benchmark report has no verified execution_witness; treat as advisory_only, not witnessed gate evidence.';
+
+  const boundReceipt =
+    receipt && typeof receipt === 'object'
+      ? receipt
+      : data.receipt && typeof data.receipt === 'object'
+        ? data.receipt
+        : null;
+  const rawReportWitness =
+    typeof data.execution_witness === 'string' && data.execution_witness.trim()
+      ? data.execution_witness.trim()
+      : null;
+
+  if (boundReceipt) {
+    const check = verifyExecutionWitness(boundReceipt, witnessOptions);
+    const digestMatches =
+      boundReceipt.blob_sha256 === measurementSha256 ||
+      boundReceipt.perf_report_sha256 === measurementSha256;
+    const witnessMatchesReport = !rawReportWitness || rawReportWitness === check.actual;
+    if (check.valid && boundReceipt.verdict === 'PASS' && digestMatches && witnessMatchesReport) {
+      witnessBound = true;
+      advisoryOnly = false;
+      evidenceTrust = 'witness_verified';
+      verifiedWitness = check.actual;
+      witnessReason = null;
+      recordGate('0_execution_witness', true, `Receipt execution_witness verified and bound to report digest (${measurementSha256})`);
+    } else {
+      evidenceTrust = 'witness_invalid';
+      witnessReason = !check.valid
+        ? check.error || 'Attached receipt execution_witness failed verification'
+        : boundReceipt.verdict !== 'PASS'
+          ? `Attached receipt verdict is "${boundReceipt.verdict}", expected PASS`
+          : !digestMatches
+            ? `Attached receipt digest does not match perf report measurement digest (${measurementSha256})`
+            : 'Report execution_witness does not match attached receipt execution_witness';
+      recordGate('0_execution_witness', false, witnessReason, 'E31_EXECUTION_WITNESS_MISMATCH');
+    }
+  } else if (rawReportWitness) {
+    const check = verifyExecutionWitness(
+      { ...buildPerfWitnessTuple(data, measurementSha256), execution_witness: rawReportWitness },
+      witnessOptions,
+    );
+    if (check.valid) {
+      witnessBound = true;
+      advisoryOnly = false;
+      evidenceTrust = 'witness_verified';
+      verifiedWitness = check.actual;
+      witnessReason = null;
+      recordGate('0_execution_witness', true, `Report execution_witness verified against canonical measurements (${measurementSha256})`);
+    } else {
+      evidenceTrust = 'witness_invalid';
+      witnessReason = check.error || `Report execution_witness mismatch for canonical measurement digest (${measurementSha256})`;
+      recordGate('0_execution_witness', false, witnessReason, 'E31_EXECUTION_WITNESS_MISMATCH');
+    }
+  } else if (requireWitness) {
+    return {
+      ok: false,
+      verdict: 'BLOCKED',
+      exitCode: 2,
+      code: 'E31_EXECUTION_WITNESS_MISSING',
+      advisory_only: true,
+      witness_bound: false,
+      evidence_trust: 'advisory_unwitnessed',
+      measurement_sha256: measurementSha256,
+      witness: {
+        bound: false,
+        verified: false,
+        mode: 'none',
+        measurement_sha256: measurementSha256,
+        reason: witnessReason,
+      },
+      error: 'E31_EXECUTION_WITNESS_MISSING: perf vet requires a verified execution_witness when requireWitness is enabled.',
+    };
+  }
+
+  const witnessEnvelope = {
+    advisory_only: advisoryOnly,
+    witness_bound: witnessBound,
+    evidence_trust: evidenceTrust,
+    measurement_sha256: measurementSha256,
+    ...(verifiedWitness ? { execution_witness: verifiedWitness } : {}),
+    witness: {
+      bound: witnessBound,
+      verified: witnessBound,
+      mode: verifiedWitness ? (verifiedWitness.startsWith('hmac-sha256:') ? 'hmac-sha256' : 'sha256') : 'none',
+      measurement_sha256: measurementSha256,
+      ...(verifiedWitness ? { execution_witness: verifiedWitness } : {}),
+      ...(witnessReason ? { reason: witnessReason } : {}),
+    },
   };
 
   // Gate 1: Named physical limiter
@@ -348,6 +518,7 @@ export function vetPerfBenchmark({ report = null, reportPath = null, paired = nu
       ok: false,
       verdict: 'FAIL',
       exitCode: 1,
+      ...witnessEnvelope,
       gates,
       violations,
       stats,
@@ -362,6 +533,7 @@ export function vetPerfBenchmark({ report = null, reportPath = null, paired = nu
       exitCode: 2,
       code: 'E31_WITHIN_VARIANCE',
       reason: `Measured delta (${stats.improvement_delta}) falls within benchmark variance/noise band (${stats.noise_band}); E31 forbids promoting INCONCLUSIVE to PASS`,
+      ...witnessEnvelope,
       gates,
       violations: [],
       stats,
@@ -373,6 +545,7 @@ export function vetPerfBenchmark({ report = null, reportPath = null, paired = nu
     ok: true,
     verdict: 'PASS',
     exitCode: 0,
+    ...witnessEnvelope,
     gates,
     violations: [],
     stats,
