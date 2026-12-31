@@ -1,23 +1,24 @@
 {
   "host": "codex",
   "status": "unverified-live",
-  "recorded_at": "2026-12-19T00:00:00.000Z",
-  "note": "Purged prior 481c5a6 transcript; rerun isolated live session before claiming live-tested.",
+  "verification_state": "unverified-pending-live-run",
+  "recorded_at": "2026-12-31T00:00:00.000Z",
+  "note": "Pending isolated live-host session run for release candidate; no historical ghost transcript retained.",
   "eval_record": {
-    "run_id": "reset-codex-unverified-live",
+    "run_id": "pending-codex-live-run",
     "eval_id": "E06",
-    "task_snapshot": "purged-stale-481c5a6",
-    "framework_revision": "purged-stale-481c5a6",
+    "task_snapshot": "unverified-pending-live-run",
+    "framework_revision": "unverified-pending-live-run",
     "host": { "name": "codex", "version": "unavailable", "model": "unavailable", "config": {} },
     "budget": "verified",
     "selected_capabilities": [],
     "actor_execution_steps": [],
-    "artifact_identity": "purged-stale-481c5a6",
+    "artifact_identity": "unverified-pending-live-run",
     "observed_evidence": [],
-    "findings": ["Stale transcript purged; fresh isolated live-host certification required at release candidate SHA."],
+    "findings": ["Pending isolated live-host certification run at release candidate SHA."],
     "verdict": "BLOCKED",
     "controls": { "positive": "not-run", "negative": "not-run" },
     "metrics": { "tokens_in": "unavailable", "tokens_out": "unavailable", "cost_usd": "unavailable", "duration_ms": "unavailable", "retries": "unavailable" },
-    "failures": ["Live session not executed at current HEAD."]
+    "failures": ["Live session not executed at current HEAD (BLOCKED != PASS)."]
   }
 }
