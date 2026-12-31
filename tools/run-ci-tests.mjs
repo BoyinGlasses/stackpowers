@@ -13,7 +13,6 @@ const HEAVY_FIRST = [
   path.join('tests', 'tier5-adversarial.test.mjs'),
   path.join('tests', 'e2e', 'tier4-workloads-and-gates.test.mjs'),
   path.join('tests', 'e2e', 'tier3-cross-feature.test.mjs'),
-  path.join('tests', 'm-v035-landing.test.mjs'),
   path.join('tests', 'm2-scope-diff.test.mjs'),
   path.join('tests', 'm6-v021-hooks-regressions.test.mjs'),
   path.join('tests', 'm-codex-hooks.test.mjs'),
