@@ -1367,18 +1367,18 @@ test('cleanupGitFixtureCache removes the cached template directory cleanly', () 
 test('resolveTestConcurrency bounds defaults and honors valid SP_TEST_CONCURRENCY', () => {
   assert.equal(resolveTestConcurrency({}, 1), 2);
   assert.equal(resolveTestConcurrency({}, 2), 2);
-  assert.equal(resolveTestConcurrency({}, 4), 3);
-  assert.equal(resolveTestConcurrency({}, 6), 4);
-  assert.equal(resolveTestConcurrency({}, 8), 6);
-  assert.equal(resolveTestConcurrency({}, 12), 8);
-  assert.equal(resolveTestConcurrency({}, 16), 8);
+  assert.equal(resolveTestConcurrency({}, 4), 2);
+  assert.equal(resolveTestConcurrency({}, 6), 3);
+  assert.equal(resolveTestConcurrency({}, 8), 4);
+  assert.equal(resolveTestConcurrency({}, 12), 6);
+  assert.equal(resolveTestConcurrency({}, 16), 6);
 
   assert.equal(resolveTestConcurrency({ SP_TEST_CONCURRENCY: '1' }, 16), 1);
   assert.equal(resolveTestConcurrency({ SP_TEST_CONCURRENCY: '3' }, 2), 3);
   assert.equal(resolveTestConcurrency({ SP_TEST_CONCURRENCY: '6' }, 12), 6);
 
   for (const bad of ['', '0', '-2', 'abc', '1.5']) {
-    assert.equal(resolveTestConcurrency({ SP_TEST_CONCURRENCY: bad }, 12), 8, `bad=${bad}`);
+    assert.equal(resolveTestConcurrency({ SP_TEST_CONCURRENCY: bad }, 12), 6, `bad=${bad}`);
   }
 });
 

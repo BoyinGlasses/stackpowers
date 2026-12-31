@@ -201,7 +201,7 @@ export function resolveTestConcurrency(env = process.env, cpuCount = os.cpus().l
     if (Number.isInteger(parsed) && parsed >= 1) return parsed;
   }
   const cpus = Number.isFinite(cpuCount) && cpuCount > 0 ? cpuCount : 2;
-  return Math.min(8, Math.max(2, Math.floor((cpus * 3) / 4)));
+  return Math.min(6, Math.max(2, Math.floor(cpus / 2)));
 }
 
 function supportsSkipPattern(nodeVersion = process.versions.node) {
