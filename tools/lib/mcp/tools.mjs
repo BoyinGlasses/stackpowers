@@ -28,7 +28,7 @@ const toolDef = (name, description, properties, annotations = {}) => ({
 });
 
 export const MCP_TOOLS = Object.freeze([
-  toolDef('sp_init', 'Initialize .stackpowers/ in a repository, idempotently update .gitignore for .stackpowers/runs/, and detect stacks.', {
+  toolDef('sp_init', 'Initialize .stackpowers/ in a repository, idempotently update .git/info/exclude for .stackpowers/runs/, and detect stacks.', {
     repo_dir: strProp('Target repository directory (defaults to server repo or cwd).'),
     dry_run: { type: 'boolean', description: 'Preview changes without mutating disk (default: false).' },
   }, { readOnlyHint: false, destructiveHint: false, idempotentHint: true }),
