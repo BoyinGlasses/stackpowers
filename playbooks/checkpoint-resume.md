@@ -32,14 +32,13 @@ Revision `1 → 2` invalidates rev-1 checkpoints and `r1/receipt.json` even at i
 
 ## Recover after a partial merge or missing proof (E08/E32)
 Never reset a user branch to force an audit pass:
-1. Inspect with `sp graph reconcile --graph .stackpowers/task-graph.json --repo <dir> --json` and `sp swarm merge --dry-run --json`.
-   `reconcile_order` separates landed `--no-ff` slices (`MERGE_STATE_DRIFT`) from unmerged `merge_order` slices.
-2. Resume `sp swarm merge` with matching authority (`E13`); conflicting proof or credentials block cleanup.
-3. Preserve worktrees whenever reconciliation is uncertain (`MERGE_RECOVERY_UNCERTAIN`, `EVIDENCE_RETENTION_FAILED`, `EVIDENCE_CREDENTIAL_REJECTED`).
+1. Inspect with `sp checkpoint reconcile --strict --repo <dir> --json` and `sp integration check --repo <dir> --trunk <ref> --json`.
+2. Resume integration only with matching authority (`E13`); conflicting proof or credentials block cleanup.
+3. Preserve worktrees whenever reconciliation is uncertain or evidence retention fails.
 4. If proof disappeared after `MERGED`, keep historical `MERGED`, report `MERGED_EVIDENCE_INVALID`, and block clean summaries.
 
 ## References
 - [using-stackpowers](../skills/using-stackpowers/SKILL.md), [execute-work](../skills/execute-work/SKILL.md),
   [review-work](../skills/review-work/SKILL.md), [context-discipline.md](../principles/context-discipline.md),
   [policies.md](../principles/policies.md), [contract.schema.json](../schemas/contract.schema.json),
-  `tools/lib/checkpoint.mjs`, `tools/lib/context-compiler.mjs`
+  `tools/lib/checkpoint/store.mjs`, `tools/lib/context-compiler.mjs`

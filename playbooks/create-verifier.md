@@ -78,4 +78,4 @@ Run `node fixtures/mini-app-csv/verify/run-verify.mjs --variant positive --json`
   ([evidence-receipt.schema.json](../schemas/evidence-receipt.schema.json)).
 - [Prove It Works](../principles/prove-it-works.md) , [Test Behavior](../principles/test-behavior.md) ,
   [design-verification](../skills/design-verification/SKILL.md) , [review-work](../skills/review-work/SKILL.md) ,
-  `tools/lib/verifier-runner.mjs`
+  `tools/lib/verifier/execution.mjs`

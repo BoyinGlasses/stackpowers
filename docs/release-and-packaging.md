@@ -10,12 +10,12 @@ node tools/package-release.mjs --out <staging-dir> [--root <source>] [--version 
 
 Use a fresh directory (default `<source>/dist`); a passing preflight replaces `unified/`, `hosts/`, `release-manifest.json`, and `SHA256SUMS.txt`.
 - `package.json` owns the version; `--version` asserts it without relabeling. Mismatch or strict validation failure exits `1` before writing; usage errors exit `2`.
-- Strict validation syncs `registry/capabilities.json`, Antigravity, Claude (incl. marketplace), Codex, and generated Cursor manifests to `package.json`.
+- Strict validation syncs repo-root `registry/capabilities.json` (dev-only), Antigravity, Claude (incl. marketplace), Codex, and generated Cursor manifests to `package.json`.
 - On-disk `release-manifest.json` uses relative paths; `SHA256SUMS.txt` covers staged files + manifest in sorted POSIX order. `--verify-hosts` runs native Claude/AGY strict validators + structural checks (`liveSession: "not-run"` means no model session).
 
 ### Bundle layout
 
-`unified/` includes all adapters, manifests, hooks, docs, `evals/`, and `fixtures/`. Lean `hosts/<host>/` bundles keep only the matching adapter + `adapters/MATRIX.md` with a filtered registry and omit `evals/`/`fixtures/` (`sp eval` exits `2` `BLOCKED`). All bundles exclude `.git`, `.stackpowers`, `tests/`, `node_modules`, and `dist/`.
+`unified/` includes all adapters, manifests, hooks, docs, `evals/`, and `fixtures/`. Lean `hosts/<host>/` bundles keep only the matching adapter + `adapters/MATRIX.md` and omit `evals/`/`fixtures/` (`sp eval` exits `2` `BLOCKED`). Packaged bundles and npm tarballs exclude `registry/`, dev/release scripts, `.git`, `.stackpowers`, `tests/`, `node_modules`, and `dist/`.
 
 | Profile | Host-specific contents & checks |
 |---|---|

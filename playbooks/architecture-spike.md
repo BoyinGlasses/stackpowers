@@ -22,7 +22,7 @@ performance hypothesis before committing production code.
   [Model the Domain](../principles/model-the-domain.md) ).
 4. **Falsifying hypothesis:** Fix the exact unknown, failure condition, budget cap, and confirm/falsify oracle.
 5. **Isolated throwaway probe:** Run minimal `T0` measurement (`E18`, `"unavailable"` for missing metrics) in isolated
-  scratch space; inspect visual/slice plans with `sp plan preview` .
+  scratch space, and validate slices with `sp plan validate`.
 6. **Deletion test & fold (`E16`, `E17` ):** Audit with [Architecture Lens](../lenses/architecture.md) and
   [Subtract Before Add](../principles/subtract-before-add.md) ; turn confirmed failure modes into plan invariants/tests
   and discard prototype code.

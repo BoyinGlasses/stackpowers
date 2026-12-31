@@ -36,8 +36,8 @@ Inline stdin loaders fast-exit without importing downstream modules when no acti
 
 ## Verification Scope, Windows Determinism & Honest Degradation (`E10`)
 
-- **Deterministic scope:** `sp eval baseline` compares `baseline_unit_only` vs Stackpowers `T0` checks (upstream comparators stay `not-executed` until live A/B). `sp graph`/`task`/`integration` are verified locally; remote forge/multi-subagent live runs remain unverified offline. Unmeasured telemetry (`tokens_in`, `tokens_out`, `cost_usd`) stays literal `"unavailable"` (never `0`).
-- **Windows-safe Node ESM:** All hooks and `sp` subcommands run on Node `>=20` ESM (no `bash`, `python3`, `jq`, `bun`); `manifest-validator.mjs` rejects unsafe shells (`HOOK_UNSAFE_SHELL`, `HOOK_NOT_NODE`).
+- **Deterministic scope:** `sp eval baseline` compares `baseline_unit_only` vs Stackpowers `T0` checks (upstream comparators stay `not-executed` until live A/B). `sp plan` and `sp integration` are verified locally; remote forge/multi-subagent live runs remain unverified offline. Unmeasured telemetry (`tokens_in`, `tokens_out`, `cost_usd`) stays literal `"unavailable"` (never `0`).
+- **Windows-safe Node ESM:** All hooks and `sp` subcommands run on Node `>=20` ESM (no `bash`, `python3`, `jq`, `bun`); `sp validate` (`tools/lib/manifest/hooks.mjs`) rejects unsafe shells (`HOOK_UNSAFE_SHELL`, `HOOK_NOT_NODE`).
 - **Honest degradation (`E10`):** `subagents_via_sp_cli: false` falls back sequentially via `sp context compile`; `background_wake_daemon: false` triggers `clarification_needed: true` on `autonomous-run`.
 
 ## Related Documentation

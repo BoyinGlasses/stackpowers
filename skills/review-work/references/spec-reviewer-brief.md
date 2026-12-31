@@ -133,5 +133,5 @@ End with **exactly one** valid JSON object matching [review-verdict-schema.md](r
 
 ## Canonical References
 - Schema & protocols: [review-verdict-schema.md](review-verdict-schema.md), [adversarial-interrogation.md](adversarial-interrogation.md), [quality-reviewer-brief.md](quality-reviewer-brief.md)
-- Lenses & playbooks: [scope-integrity.md](../../../lenses/scope-integrity.md), [intent-alignment.md](../../../lenses/intent-alignment.md), [route-review-only.md](../../../playbooks/route-review-only.md)
+- Lenses & playbooks: [scope-integrity.md](../../../lenses/scope-integrity.md), [intent-alignment.md](../../../lenses/intent-alignment.md), [routes.md](../../../playbooks/routes.md#review-only)
 - Roles & templates: [reviewer.md](../../../roles/reviewer.md), [policies.md](../../../principles/policies.md), [deferred-work.md](../../../templates/deferred-work.md)

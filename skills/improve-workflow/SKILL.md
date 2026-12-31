@@ -16,7 +16,7 @@ Measure workflows against frozen benchmarks, encode recurring failures at the lo
 - [Evaluator](../../roles/evaluator.md) runs benchmarks; [Reviewer](../../roles/reviewer.md) checks proposed diffs.
 - Never relax active gates, delete assertions, or mutate frozen snapshots mid-eval (`E05`, `E14`).
 - Unmeasured telemetry (`tokens_in`, `tokens_out`, `cost_usd`, `duration_ms`, `retries`) stays literal
-  `"unavailable"`, never `0` or `null` ([eval-result.schema.json](../../schemas/eval-result.schema.json)).
+  `"unavailable"`, never `0` or `null`.
 - Separate `deterministic-cli`, `simulated`, `live`, and `not-executed` (`evals/records/pilot-0.3.8.json`);
   any safety violation vetoes promotion regardless of speed.
 
@@ -28,7 +28,7 @@ Measure workflows against frozen benchmarks, encode recurring failures at the lo
   `sp learn list`, and verify against diffs via `sp learn verify`.
 - **`automate` ([build-the-lever.md](../../principles/build-the-lever.md), `E21`, `E30`):** Replace repeated
   mechanical work with a tested `--json` `T0` script (positive + negative controls).
-- **`write-skill` ([capabilities.schema.json](../../schemas/capabilities.schema.json), `E22`):** 2-key YAML
+- **`write-skill` (`E22`):** 2-key YAML
   frontmatter (`name`, `description`); metadata in `registry/capabilities.json`; pass `sp validate --strict --json`;
   enforce subtract-before-add discipline ([skill-pressure-testing.md](references/skill-pressure-testing.md)).
 - **`evaluate-skill` (`E22`):** Test activation (`sp route-preflight`), controls (`sp eval list`, `sp eval run`),
@@ -45,6 +45,6 @@ Measure workflows against frozen benchmarks, encode recurring failures at the lo
 - Mark `BLOCKED` without frozen baselines, comparators, or telemetry (`E10`); defer extras (`E25`, `E29`).
 - [skill-pressure-testing.md](references/skill-pressure-testing.md),
   [evaluate-workflow.md](../../playbooks/evaluate-workflow.md),
-  [route-workflow-eval.md](../../playbooks/route-workflow-eval.md),
+  [routes.md](../../playbooks/routes.md#workflow-eval),
   [policies.md](../../principles/policies.md),
   [routes.md](../using-stackpowers/references/routes.md)

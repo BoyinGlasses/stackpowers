@@ -4,7 +4,7 @@
 Logical coordination role owning task goal, dependency graph, capacity, budget, checkpoints, and acceptance alignment (`orchestrated` and multi-step work). **Sub-coordinator is an instance of the `orchestrator` role**, not an eighth persona (Stackpowers defines strictly 7 logical roles).
 
 ## Core Responsibilities
-- Maintain immutable user `intent`, `contract`, `non_goals`, and dependency graph ([task-graph.schema.json](../schemas/task-graph.schema.json)).
+- Maintain immutable user `intent`, `contract`, `non_goals`, and vertical-slice plan (`plan.json`).
 - Manage ready queue, branch/worktree ownership locks (`1 writer per branch`, `E09`), budgets, and 10-field checkpoints ([checkpoint.schema.json](../schemas/checkpoint.schema.json)).
 - Reconcile crash/resume state against real `git`/PR artifacts and invalidate downstream tasks when upstream contracts change (`E08`, `E27`).
 

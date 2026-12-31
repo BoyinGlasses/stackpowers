@@ -96,7 +96,7 @@ The 10-step adaptive router classifies the request into one of [11 task routes](
 
 ### Core guardrails
 
-Non-trivial tasks keep durable state outside chat history under `.stackpowers/` (`contract.json`, `feature-map.json`, `checkpoint.json`, `task-graph.json`, `deferred-work.md`), while per-run logs and receipts stay gitignored under `.stackpowers/runs/`.
+Non-trivial tasks keep durable state outside chat history under `.stackpowers/` (`contract.json`, `feature-map.json`, `checkpoint.json`, `plan.json`, `deferred-work.md`), while per-run logs and receipts stay gitignored under `.stackpowers/runs/`.
 
 Five rules stay active across skills and CLI gates:
 
@@ -110,7 +110,7 @@ Five rules stay active across skills and CLI gates:
 
 ### Core skills (9)
 
-Stackpowers pairs 9 progressive-disclosure skills with 30 playbooks (`playbooks/`), 20 engineering principles plus `policies.md` (`principles/`), 9 review lenses (`lenses/`), and 7 logical roles (`roles/`), indexed across 218 entries in the full `registry/capabilities.json`. Every `SKILL.md` keeps YAML frontmatter limited to `name` and `description` for cross-host compatibility.
+Stackpowers pairs 9 progressive-disclosure skills with 18 playbooks (`playbooks/`), 21 engineering principles plus `policies.md` (`principles/`), 9 review lenses (`lenses/`), and 7 logical roles (`roles/`), indexed in dev-only `registry/capabilities.json`. Every `SKILL.md` keeps YAML frontmatter limited to `name` and `description` for cross-host compatibility.
 
 | Skill | Responsibility |
 |---|---|
@@ -120,21 +120,21 @@ Stackpowers pairs 9 progressive-disclosure skills with 30 playbooks (`playbooks/
 | [design-verification](skills/design-verification/SKILL.md) | Feature maps, real-product verification drivers, negative controls, and SHA-bound receipts. |
 | [execute-work](skills/execute-work/SKILL.md) | Minimal patches via TDD, root-cause debugging, premise checks, and safe refactoring. |
 | [review-work](skills/review-work/SKILL.md) | Read-only Missing/Extra/Misunderstood diff audit, blast radius, and selective review lenses. |
-| [orchestrate-program](skills/orchestrate-program/SKILL.md) | Multi-task dependency DAGs, branch locks, stall detection, and downstream invalidation. |
+| [orchestrate-program](skills/orchestrate-program/SKILL.md) | Multi-slice plans, branch locks, compiled briefs, checkpoints, and host-native subagent loops. |
 | [finish-work](skills/finish-work/SKILL.md) | Fresh `HEAD` receipts, CI and trunk ancestry checks, PR stack shipping, and post-merge audits. |
 | [improve-workflow](skills/improve-workflow/SKILL.md) | Frozen eval benchmarks, honest baseline comparisons, skill linting, and `T0` automation levers. |
 
 ### Deterministic CLI (`bin/sp.mjs`)
 
-[bin/sp.mjs](bin/sp.mjs) exposes 28 command groups with uniform exit codes (`0` pass/valid, `1` fail/drift/rejected, `2` blocked/inconclusive/usage error), non-mutating `--dry-run`, layered `--help` examples, and `--json` output. See [docs/cli-reference.md](docs/cli-reference.md) for command groups and JSON schemas. Use `node bin/sp.mjs --help` for flags.
+[bin/sp.mjs](bin/sp.mjs) exposes 24 command groups with uniform exit codes (`0` pass/valid, `1` fail/drift/rejected, `2` blocked/inconclusive/usage error), non-mutating `--dry-run`, layered `--help` examples, and `--json` output. See [docs/cli-reference.md](docs/cli-reference.md) for command groups and JSON schemas. Use `node bin/sp.mjs --help` for flags.
 
 | Group | Commands | What it checks or produces |
 |---|---|---|
-| Onboarding, validation, routing, contracts, and MCP | `init`, `doctor`, `mcp`, `validate`, `route-preflight`, `contract` | External-repo `.stackpowers/` setup and stack detection, unified Node/git/CLI/host/hook health check, optional thin stdio MCP server exposing 9 `T0` tools, unified and 5-host manifests, 2-key `SKILL.md` frontmatter, bundle link validation, Windows-safe `node` hooks, trigger overlap, English/Vietnamese intent and explicit task permissions. |
-| Verification, gates, perf, and arena | `verify`, `evidence`, `gate`, `scope`, `perf`, `arena` | Reusable verifier scaffolding (`verify scaffold`), polyglot 5-phase drivers (`--runtime`, `--doctor`, `--cleanup`), route-aware `fault-probe`, `check-drift`, bounded interleaving `statechart-check` with optional TLA+/Lean bridge, 14-field receipts, `<1,500 LOC` `diff-core` scope/gate checks, 7-gate `sp perf vet`, and blind-labeled `sp arena` candidate bake-offs. |
+| Onboarding, validation, routing, contracts, and MCP | `init`, `migrate`, `doctor`, `mcp`, `validate`, `route-preflight`, `contract` | External-repo `.stackpowers/` setup and stack detection, schema migration checks, unified Node/git/CLI/host/hook health check, optional thin stdio MCP server exposing 9 `T0` tools, unified and 5-host manifests, 2-key `SKILL.md` frontmatter, bundle link validation, Windows-safe `node` hooks, trigger overlap, English/Vietnamese intent and explicit task permissions. |
+| Verification, gates, and performance | `verify`, `evidence`, `gate`, `scope`, `perf` | Reusable verifier scaffolding (`verify scaffold`), polyglot 5-phase drivers (`--runtime`, `--doctor`, `--cleanup`), route-aware `fault-probe`, `check-drift`, `bisect-polluter`, 14-field receipts, `<1,500 LOC` `diff-core` scope/gate checks, and 7-gate `sp perf vet`. |
 | Context, budget, trace, gardening, and lessons | `checkpoint`, `context`, `budget`, `trace`, `garden`, `learn` | 10-field checkpoints, bounded worker briefs, `context recall --git` (`[record]`/`[inference]`/`[unrecorded]`), `T0`–`T4` budget routing, `sp trace summary` + `sp trace diagnose` session forensics (`E03`/`E09`/`E33` hotspots and concrete `recommended_levers[]`), read-only `sp garden audit` contagion & fault-cluster queues, and ReDoS-safe self-calibrated `sp learn` mechanical invariants. |
-| Planning, orchestration, shipping, and worker control | `plan`, `task`, `graph`, `integration`, `ketchup`, `swarm` | Schema-validated vertical-slice plans compiled into acyclic 10-state DAGs (`sp plan`), Andon `sp graph hold`, `decisions.tsv` side-effect liveness, `<100-word` `sp ketchup` One-Way Door briefs, live `gh` PR probing (`--pr`) + Smart Rebase (`--smart-rebase`), and [cross-harness workers](playbooks/cross-harness-swarm.md). |
-| Evaluations and prose ablation | `eval` | `E01` to `E33` deterministic control suite (`list`, `run`), guardrail baseline comparison (`baseline`), and 3-arm `/no-prose` ablation (`ablate-prose`). |
+| Planning, shipping, and briefs | `plan`, `pr-packet`, `ci-gate`, `integration`, `ketchup` | Vertical-slice `plan.json` + `design.md` validation (`sp plan init|validate`), PR proof packets & CI gates, `<100-word` `sp ketchup` One-Way Door briefs, and live `gh` PR probing (`--pr`) + Smart Rebase (`--smart-rebase`). |
+| Evaluations and prose lint (dev-only) | `eval` | `E01` to `E33` deterministic control suite (`list`, `run`), guardrail baseline comparison (`baseline`), and static prose budget linter (`ablate-prose`). |
 
 ## Host support
 
@@ -170,7 +170,7 @@ node bin/sp.mjs eval baseline --json
 
 - `baseline_unit_only` caught `1/6` checks (known-bad CSV logic). It missed a mocked false-green CLI failure, overengineered abstractions, owner self-approval, DAG cycles and branch collisions, and unauthorized merge escalation.
 - `stackpowers` deterministic tools caught `6/6` checks.
-- `sp eval baseline` marks upstream frameworks (`superpowers` and `pstack`) as `not-executed` until controlled live LLM A/B trials run, and keeps unmeasured token and cost metrics as `"unavailable"`. Orchestration (`sp graph`, `sp task`) and shipping (`sp integration`) are currently verified via deterministic `T0` CLI tests and local git repos (live multi-subagent sessions and remote GitHub/GitLab forge PR/CI integration remain unverified offline). Details live in `evals/README.md` and `evals/records/baseline-comparison.json`.
+- `sp eval baseline` marks upstream frameworks (`superpowers` and `pstack`) as `not-executed` until controlled live LLM A/B trials run, and keeps unmeasured token and cost metrics as `"unavailable"`. Plan validation (`sp plan`) and shipping (`sp integration`) are currently verified via deterministic `T0` CLI tests and local git repos (live multi-subagent sessions and remote GitHub/GitLab forge PR/CI integration remain unverified offline). Details live in `evals/README.md` and `evals/records/baseline-comparison.json`.
 
 ### Release packaging
 
@@ -189,7 +189,7 @@ For publication, use [the release checklist](docs/release-and-packaging.md#publi
 - [Host Compatibility](docs/host-compatibility.md) and [Cross-Host Adapter Matrix](adapters/MATRIX.md): live-tested vs manifest-and-hook-validated vs `unverified-live` capabilities and `E10` fallbacks.
 - [Release and Packaging](docs/release-and-packaging.md): unified and per-host bundling rules.
 - [Stability and SemVer](docs/stability-and-semver.md): frozen `1.x` CLI, schema, export, and hook contracts versus experimental surfaces.
-- [Optional Integrations](integrations/README.md): guides for GitHub/GitLab, Playwright, Linear, databases, code intelligence, docs, and observability.
+- [Optional Integrations](integrations/README.md): guides for GitHub/GitLab forge checks and Playwright/browser verification.
 - [Changelog](CHANGELOG.md): release history starting at `0.1.0`.
 
 ## License and provenance
