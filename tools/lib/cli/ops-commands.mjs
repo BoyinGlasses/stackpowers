@@ -5,10 +5,12 @@ import { pathToFileURL } from 'node:url';
 import { runGardenAudit } from '../garden.mjs';
 import { vetPerfBenchmark } from '../perf-vet.mjs';
 import { generateKetchupBrief } from '../ketchup.mjs';
-import { runProseAblation } from '../prose-ablation.mjs';
 import { buildPrPacket, evaluateCiGate } from '../pr-packet.mjs';
-import { diagnoseTrace, formatDiagnoseLines, summarizeTrace } from '../trace-ledger.mjs';
-import { babysitPR, checkIntegration, postMergeAudit, shipStack } from '../integration.mjs';
+import { summarizeTrace } from '../trace/ledger.mjs';
+import { diagnoseTrace, formatDiagnoseLines } from '../trace/diagnose.mjs';
+import { babysitPR, checkIntegration } from '../integration/merge-eligibility.mjs';
+import { postMergeAudit } from '../integration/audit.mjs';
+import { shipStack } from '../integration/ship-stack.mjs';
 import {
   DEFAULT_ROOT, emit, emitCommandHelp, requireNonEmptyFlag,
   resolveGraphArgAndLoad, resolveOptionalRepoDir, resolveRepoRelativePath,
@@ -132,6 +134,17 @@ export async function handleOpsCommand({ cmd, sub, flags, jsonMode, dryRun }) {
       }
 
       if (sub === 'ablate-prose') {
+        let runProseAblation;
+        try {
+          ({ runProseAblation } = await import('../prose-ablation.mjs'));
+        } catch (err) {
+          if (err?.code === 'ERR_MODULE_NOT_FOUND') {
+            const msg = 'dev-only command not bundled in npm package';
+            emit({ ok: false, verdict: 'BLOCKED', status: 'BLOCKED', exitCode: 2, command: 'eval', subcommand: sub, error: msg }, jsonMode, [`Error: ${msg}`]);
+            return 2;
+          }
+          throw err;
+        }
         const rootArg = requireNonEmptyFlag(flags, 'root', jsonMode, 'eval ablate-prose');
         const rootDir = rootArg ? path.resolve(rootArg) : DEFAULT_ROOT;
         const outPath = flags.out !== undefined ? requireNonEmptyFlag(flags, 'out', jsonMode, 'eval ablate-prose') : null;
@@ -145,7 +158,20 @@ export async function handleOpsCommand({ cmd, sub, flags, jsonMode, dryRun }) {
         return res.exitCode;
       }
 
-      const { listEvals, runEvals } = await import('../eval-runner.mjs');
+      let listEvals;
+      let runEvals;
+      if (sub === 'list' || sub === 'run') {
+        try {
+          ({ listEvals, runEvals } = await import('../eval-runner.mjs'));
+        } catch (err) {
+          if (err?.code === 'ERR_MODULE_NOT_FOUND') {
+            const msg = 'dev-only command not bundled in npm package';
+            emit({ ok: false, verdict: 'BLOCKED', status: 'BLOCKED', exitCode: 2, command: 'eval', subcommand: sub, error: msg }, jsonMode, [`Error: ${msg}`]);
+            return 2;
+          }
+          throw err;
+        }
+      }
       const rootArg = requireNonEmptyFlag(flags, 'root', jsonMode, `eval ${sub}`);
       const rootDir = rootArg ? path.resolve(rootArg) : DEFAULT_ROOT;
       const tier = flags.tier !== undefined ? requireNonEmptyFlag(flags, 'tier', jsonMode, `eval ${sub}`) : 'all';
@@ -321,14 +347,12 @@ export async function handleOpsCommand({ cmd, sub, flags, jsonMode, dryRun }) {
       const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'ketchup');
       const contractPath = requireNonEmptyFlag(flags, 'contract', jsonMode, 'ketchup');
       const checkpointPath = requireNonEmptyFlag(flags, 'checkpoint', jsonMode, 'ketchup');
-      const graphPath = requireNonEmptyFlag(flags, 'graph', jsonMode, 'ketchup');
       const receiptPath = requireNonEmptyFlag(flags, 'receipt', jsonMode, 'ketchup');
       const outPath = requireNonEmptyFlag(flags, 'out', jsonMode, 'ketchup');
       const res = generateKetchupBrief({
         repoDir,
         contractPath,
         checkpointPath,
-        graphPath,
         receiptPath,
         outPath,
         dryRun,
