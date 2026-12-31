@@ -25,12 +25,12 @@ Separate deterministic `T0` execution from semantic `T1`–`T4` judgment, reuse 
    sp budget report --metrics <path> [--repo <dir>] --json
    ```
    Measure `(coord + impl + verify + review + repair) / accepted`; keep human time separate ([explain-the-number.md](../principles/explain-the-number.md)).
-   Missing metrics stay literal `"unavailable"`. For swarms, use `--ledger .stackpowers/runs/dispatch-ledger.jsonl`.
+   Missing metrics stay literal `"unavailable"`.
 4. **Host honesty (`E10`):** `--host cursor` (or unknown) exits `2` (`BLOCKED`). `--host opencode` (`unverified-live`) allows `T0` `tool` steps
    and returns exit `2` for `semantic` routing.
 
 ## References
 - [rigor-modes.md](../skills/using-stackpowers/references/rigor-modes.md), [checkpoint-resume.md](checkpoint-resume.md),
-  [cross-harness-swarm.md](cross-harness-swarm.md), [build-the-lever.md](../principles/build-the-lever.md),
+  [build-the-lever.md](../principles/build-the-lever.md),
   [context-discipline.md](../principles/context-discipline.md), [policies.md](../principles/policies.md),
   `adapters/MATRIX.md`, `tools/lib/budget.mjs`
