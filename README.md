@@ -166,10 +166,10 @@ node bin/sp.mjs eval baseline --json
 
 ### Guardrail baseline (`eval baseline`)
 
-`sp eval baseline` is a deterministic `T0` guardrail ablation running 6 held-constant checks (`C1` to `C6`) across `fixtures/mini-app-csv`, `fixtures/multi-task-repo`, and `fixtures/shipping-repo`, comparing plain `node --test` (`baseline_unit_only`) against Stackpowers' deterministic CLI checks:
+`sp eval baseline` is a deterministic `T0` guardrail ablation running 5 held-constant checks (`C1` to `C4`, `C6`) across `fixtures/mini-app-csv` and `fixtures/shipping-repo`, comparing plain `node --test` (`baseline_unit_only`) against Stackpowers' deterministic CLI checks:
 
-- `baseline_unit_only` caught `1/6` checks (known-bad CSV logic). It missed a mocked false-green CLI failure, overengineered abstractions, owner self-approval, DAG cycles and branch collisions, and unauthorized merge escalation.
-- `stackpowers` deterministic tools caught `6/6` checks.
+- `baseline_unit_only` caught `1/5` checks (known-bad CSV logic). It missed a mocked false-green CLI failure, overengineered abstractions, owner self-approval, and unauthorized merge escalation.
+- `stackpowers` deterministic tools caught `5/5` checks.
 - `sp eval baseline` marks upstream frameworks (`superpowers` and `pstack`) as `not-executed` until controlled live LLM A/B trials run, and keeps unmeasured token and cost metrics as `"unavailable"`. Plan validation (`sp plan`) and shipping (`sp integration`) are currently verified via deterministic `T0` CLI tests and local git repos (live multi-subagent sessions and remote GitHub/GitLab forge PR/CI integration remain unverified offline). Details live in `evals/README.md` and `evals/records/baseline-comparison.json`.
 
 ### Release packaging
