@@ -39,15 +39,9 @@ export function extractRawCode(ev, detail) {
 
 export function classifyHostErrorCode(text) {
   const s = String(text || '');
-  if (/auth(?:entication)?[_ -]?(?:fail(?:ed)?|error)|unauthorized|invalid[_ -]?api[_ -]?key|\b401\b/i.test(s)) {
-    return 'E10_AUTH_FAILED';
-  }
-  if (/print_timeout|timed?\s*out|timeout|deadline/i.test(s)) {
-    return 'E10_TIMEOUT';
-  }
-  if (/api_error|overloaded|rate_limit|service_unavailable|connection\s+error|network\s+error|\b5\d\d\b/i.test(s)) {
-    return 'E10_API_ERROR';
-  }
+  if (/auth(?:entication)?[_ -]?(?:fail(?:ed)?|error)|unauthorized|invalid[_ -]?api[_ -]?key|\b401\b/i.test(s)) return 'E10_AUTH_FAILED';
+  if (/print_timeout|timed?\s*out|timeout|deadline/i.test(s)) return 'E10_TIMEOUT';
+  if (/api_error|overloaded|rate_limit|service_unavailable|connection\s+error|network\s+error|\b5\d\d\b/i.test(s)) return 'E10_API_ERROR';
   return 'E10_HOST_ERROR';
 }
 
@@ -67,12 +61,7 @@ function parseJsonObject(text) {
   if (typeof text !== 'string') return null;
   const s = text.trim();
   if (!s.startsWith('{') || !s.endsWith('}')) return null;
-  try {
-    const obj = JSON.parse(s);
-    return isObj(obj) ? obj : null;
-  } catch {
-    return null;
-  }
+  try { const obj = JSON.parse(s); return isObj(obj) ? obj : null; } catch { return null; }
 }
 
 function extractText(val) {
@@ -112,19 +101,15 @@ function makeHookDenyEvent({ timestamp, text, parsedObj, fallbackDetail, toolNam
   }, ctx);
 }
 
-function parseDurationMs(...candidates) {
-  for (const v of candidates) {
-    if (typeof v === 'number' && Number.isFinite(v) && v >= 0) return Math.round(v);
-  }
+const parseScaledMs = (mul, ...xs) => {
+  for (const v of xs) if (typeof v === 'number' && Number.isFinite(v) && v >= 0) return Math.round(v * mul);
   return null;
-}
-
-function parseDurationSecondsMs(...candidates) {
-  for (const v of candidates) {
-    if (typeof v === 'number' && Number.isFinite(v) && v >= 0) return Math.round(v * 1000);
-  }
-  return null;
-}
+};
+const parseDurationMs = (...xs) => parseScaledMs(1, ...xs);
+const parseDurationSecondsMs = (...xs) => parseScaledMs(1000, ...xs);
+const classifyAgyTool = (cmd, toolName, isMcpFlag = false) =>
+  (/\bsp\s+verify\b|verify\/|node\s+--test/i.test(cmd) || /\bsp_verify/i.test(String(toolName || '')))
+    ? 'verify_run' : ((/^mcp_|^sp_/i.test(String(toolName || '')) || isMcpFlag) ? 'mcp_tool' : 'agy_tool');
 
 function durationFromTimestamps(start, end) {
   if (typeof start !== 'string' || typeof end !== 'string') return null;
@@ -193,13 +178,8 @@ function normalizeClaudeMessage(raw, ctx) {
   if (raw.error) {
     const errText = extractText(raw.error).trim() || String(raw.error);
     out.push(normalizeEvent({
-      timestamp: raw.timestamp,
-      event_type: 'claude_error',
-      decision: 'FAIL',
-      reason_code: classifyHostErrorCode(errText),
-      reason: errText,
-      is_host_error: true,
-      host: 'claude',
+      timestamp: raw.timestamp, event_type: 'claude_error', decision: 'FAIL',
+      reason_code: classifyHostErrorCode(errText), reason: errText, is_host_error: true, host: 'claude',
     }, ctx));
   }
   for (const block of raw.message.content) {
@@ -255,14 +235,10 @@ function normalizeCodexItem(raw, ctx) {
     const failed = String(item.status || '').toLowerCase() === 'failed' || Boolean(errText);
     const isHookDeny = HOOK_DENIAL_TEXT_RE.test(errText) || (failed && HOOK_CODE_TEXT_RE.test(errText));
     return [normalizeEvent({
-      timestamp: raw.timestamp,
-      event_type: isHookDeny ? 'hook_PreToolUse' : 'mcp_tool',
-      hook_event: isHookDeny ? 'PreToolUse' : null,
-      decision: isHookDeny ? 'deny' : (failed ? 'FAIL' : 'PASS'),
-      reason: errText || item.tool || item.name || '',
-      duration_ms: durationMs,
-      tool_name: item.tool || item.name || null,
-      host: 'codex',
+      timestamp: raw.timestamp, event_type: isHookDeny ? 'hook_PreToolUse' : 'mcp_tool',
+      hook_event: isHookDeny ? 'PreToolUse' : null, decision: isHookDeny ? 'deny' : (failed ? 'FAIL' : 'PASS'),
+      reason: errText || item.tool || item.name || '', duration_ms: durationMs,
+      tool_name: item.tool || item.name || null, host: 'codex',
     }, ctx)];
   }
   if (itemType === 'error' || item.status === 'failed' || item.status === 'declined' || item.status === 'denied' || item.error) {
@@ -289,22 +265,17 @@ function normalizeAgyStepUpdate(raw, ctx) {
   ).trim();
   const errText = (extractText(toolInfo?.error) || extractText(step.error) || extractText(raw.error)).trim();
   const outputText = (extractText(toolInfo?.output ?? toolInfo?.result) || extractText(step.output ?? raw.output)).trim();
-  const durationMs =
-    parseDurationMs(
-      toolInfo?.duration_ms, step.duration_ms, raw.duration_ms,
-      toolInfo?.latency_ms, step.latency_ms, raw.latency_ms,
-      toolInfo?.elapsed_ms, step.elapsed_ms, raw.elapsed_ms,
-    ) ??
-    parseDurationSecondsMs(toolInfo?.duration_seconds, step.duration_seconds, raw.duration_seconds) ??
+  const durationMs = parseDurationMs(
+    toolInfo?.duration_ms, step.duration_ms, raw.duration_ms, toolInfo?.latency_ms, step.latency_ms, raw.latency_ms,
+    toolInfo?.elapsed_ms, step.elapsed_ms, raw.elapsed_ms,
+  ) ?? parseDurationSecondsMs(toolInfo?.duration_seconds, step.duration_seconds, raw.duration_seconds) ??
     durationFromTimestamps(toolInfo?.started_at ?? step.started_at ?? step.start_time, toolInfo?.completed_at ?? step.completed_at ?? step.end_time);
   const timestamp = raw.timestamp || step.timestamp || toolInfo?.completed_at || null;
-  const isVerify = /\bsp\s+verify\b|verify\/|node\s+--test/i.test(cmd) || /\bsp_verify/i.test(String(toolName || ''));
-  const isMcp = /^mcp_|^sp_/i.test(String(toolName || '')) || Boolean(toolInfo?.mcp_server);
+  const toolEvType = classifyAgyTool(cmd, toolName, Boolean(toolInfo?.mcp_server));
   const parsedErr = parseJsonObject(errText) || parseJsonObject(outputText);
   const hookText = errText || outputText;
   const isStepFail = status === 'error' || status === 'failed';
-  const isHookDeny =
-    isHookDenyObj(parsedErr) || DENY_STATUS_SET.has(status) ||
+  const isHookDeny = isHookDenyObj(parsedErr) || DENY_STATUS_SET.has(status) ||
     HOOK_DENIAL_TEXT_RE.test(errText) || (Boolean(errText) && HOOK_CODE_TEXT_RE.test(errText)) ||
     (isStepFail && (HOOK_DENIAL_TEXT_RE.test(outputText) || HOOK_CODE_TEXT_RE.test(outputText)));
 
@@ -320,25 +291,16 @@ function normalizeAgyStepUpdate(raw, ctx) {
       }, ctx)];
     }
     return [normalizeEvent({
-      timestamp,
-      event_type: isVerify ? 'verify_run' : (isMcp ? 'mcp_tool' : 'agy_tool'),
-      decision: 'FAIL',
+      timestamp, event_type: toolEvType, decision: 'FAIL',
       reason: errText || outputText || `${toolName || 'tool'} failed`,
-      duration_ms: durationMs,
-      tool_name: cmd || toolName || null,
-      host: 'agy',
+      duration_ms: durationMs, tool_name: cmd || toolName || null, host: 'agy',
     }, ctx)];
   }
   if (status === 'active' || status === 'running' || status === 'in_progress' || status === 'pending' || status === 'started') return [];
-  if (durationMs !== null && (toolInfo || toolName || isVerify || isMcp)) {
+  if (durationMs !== null && (toolInfo || toolName || toolEvType !== 'agy_tool')) {
     return [normalizeEvent({
-      timestamp,
-      event_type: isVerify ? 'verify_run' : (isMcp ? 'mcp_tool' : 'agy_tool'),
-      decision: 'PASS',
-      reason: cmd || toolName || '',
-      duration_ms: durationMs,
-      tool_name: cmd || toolName || null,
-      host: 'agy',
+      timestamp, event_type: toolEvType, decision: 'PASS',
+      reason: cmd || toolName || '', duration_ms: durationMs, tool_name: cmd || toolName || null, host: 'agy',
     }, ctx)];
   }
   return [];
@@ -377,19 +339,44 @@ function normalizeAgyResult(raw, ctx) {
   return [];
 }
 
+const CLAUDE_USAGE_KEYS = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'];
+
+function normalizeClaudeUsage(rawUsage) {
+  if (!isObj(rawUsage)) return null;
+  const usage = {};
+  let hasAny = false;
+  const isTok = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+  for (const k of CLAUDE_USAGE_KEYS) {
+    usage[k] = isTok(rawUsage[k]) ? rawUsage[k] : null;
+    if (usage[k] !== null) hasAny = true;
+  }
+  for (const [k, v] of Object.entries(rawUsage)) {
+    if (!(k in usage) && isTok(v)) { usage[k] = v; hasAny = true; }
+  }
+  return hasAny ? usage : null;
+}
+
 function normalizeClaudeResult(raw, ctx) {
   const subtype = typeof raw.subtype === 'string' ? raw.subtype.trim() : '';
   const terminalReason = typeof raw.terminal_reason === 'string' ? raw.terminal_reason.trim() : '';
   const rawErr = (typeof raw.error === 'string' ? raw.error : extractText(raw.error) || String(raw.error?.type || '')).trim();
   const resultText = extractText(raw.result).trim();
+  const usage = normalizeClaudeUsage(raw.usage);
+  const durationMs = parseDurationMs(raw.duration_ms);
   const isErr = raw.is_error === true || /^error/i.test(subtype) || Boolean(rawErr) ||
     (Boolean(terminalReason) && /error|fail|timeout|auth|abort/i.test(terminalReason));
-  if (!isErr) return [];
+  if (!isErr) {
+    if (!usage && durationMs === null) return [];
+    return [normalizeEvent({
+      timestamp: raw.timestamp, event_type: 'claude_result', decision: 'PASS',
+      reason: subtype || 'success', duration_ms: durationMs, host: 'claude', usage,
+    }, ctx)];
+  }
   const detail = [rawErr, terminalReason, resultText, subtype].filter(Boolean).join(': ') || 'claude_result error';
   return [normalizeEvent({
     timestamp: raw.timestamp, event_type: 'claude_result', decision: 'FAIL',
     reason_code: classifyHostErrorCode(detail), reason: detail,
-    duration_ms: raw.duration_ms, is_host_error: true, host: 'claude',
+    duration_ms: durationMs, is_host_error: true, host: 'claude', usage,
   }, ctx)];
 }
 
