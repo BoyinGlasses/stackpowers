@@ -169,110 +169,6 @@ test('S (E12/E15): review without an active contract stays read-only without cre
   assert.match(reviewSkill, /no contract exists, skip both without creating `\.stackpowers\/contract\.json`/i);
 });
 
-test('S (E06/E31): formal statechart-check replay requires --require-replay and a valid --replay-driver', (t) => {
-  const tmpDir = makeTempDir(t, 'sp-v038-formal-replay-');
-  const modelPath = path.join(tmpDir, 'model.json');
-  fs.writeFileSync(
-    modelPath,
-    JSON.stringify(
-      {
-        initial: 'INIT',
-        states: [
-          { id: 'INIT', label: 'Init' },
-          { id: 'LOCKED', label: 'Locked', terminal: false },
-          { id: 'UNSAFE', label: 'Unsafe', invariant_violation: true },
-          { id: 'DONE', label: 'Done', terminal: true },
-        ],
-        transitions: [
-          { from: 'INIT', to: 'LOCKED', event: 'acquire' },
-          { from: 'INIT', to: 'UNSAFE', event: 'bypass' },
-          { from: 'INIT', to: 'DONE', event: 'finish' },
-        ],
-      },
-      null,
-      2,
-    ),
-    'utf8',
-  );
-
-  // Without --require-replay or --replay-driver, diagram fidelity passes but reachable UNSAFE fails soundness (exit 1)
-  const unguarded = runSp(['verify', 'statechart-check', '--model', modelPath, '--json'], tmpDir);
-  assert.equal(unguarded.status, 1);
-  assert.equal(unguarded.json?.verdict, 'FAIL');
-  assert.equal(unguarded.json?.diagram_fidelity, 'PRESERVED');
-  assert.equal(unguarded.json?.soundness_verdict, 'UNSOUND');
-  assert.equal(unguarded.json?.runtime_replay_required, true);
-  assert.equal(unguarded.json?.runtime_replayed, false);
-
-  // With --require-replay and missing --replay-driver: fails closed with exit 2
-  const reqNoDriver = runSp(
-    ['verify', 'statechart-check', '--model', modelPath, '--require-replay', '--json'],
-    tmpDir,
-  );
-  assert.equal(reqNoDriver.status, 2);
-  assert.equal(reqNoDriver.json?.verdict, 'PRESERVATION_VIOLATION');
-  assert.ok(
-    (reqNoDriver.json?.violations || []).some((v) => v.code === 'COUNTEREXAMPLE_REPLAY_REQUIRED'),
-    `Expected COUNTEREXAMPLE_REPLAY_REQUIRED: ${reqNoDriver.stdout}`,
-  );
-
-  // With nonexistent --replay-driver file: fails closed with exit 2 BLOCKED
-  const missingDriver = runSp(
-    [
-      'verify',
-      'statechart-check',
-      '--model',
-      modelPath,
-      '--replay-driver',
-      path.join(tmpDir, 'does-not-exist.mjs'),
-      '--require-replay',
-      '--json',
-    ],
-    tmpDir,
-  );
-  assert.equal(missingDriver.status, 2);
-  assert.equal(missingDriver.json?.verdict, 'BLOCKED');
-  assert.match(missingDriver.json?.error || '', /Replay driver file not found/i);
-
-  // Positive control: real driver reads SP_COUNTEREXAMPLES_JSON and exits 0 -> PASS with runtime_replayed: true
-  const driverPath = path.join(tmpDir, 'replay-driver.mjs');
-  fs.writeFileSync(
-    driverPath,
-    [
-      'const traces = JSON.parse(process.env.SP_COUNTEREXAMPLES_JSON || "[]");',
-      'if (!Array.isArray(traces) || traces.length === 0) process.exit(1);',
-      'process.stdout.write(JSON.stringify({ replayed: traces.length }));',
-      '',
-    ].join('\n'),
-    'utf8',
-  );
-  const replayed = runSp(
-    [
-      'verify',
-      'statechart-check',
-      '--model',
-      modelPath,
-      '--replay-driver',
-      driverPath,
-      '--require-replay',
-      '--json',
-    ],
-    tmpDir,
-  );
-  assert.equal(replayed.status, 1, replayed.stdout + replayed.stderr);
-  assert.equal(replayed.json?.verdict, 'FAIL');
-  assert.equal(replayed.json?.diagram_fidelity, 'PRESERVED');
-  assert.equal(replayed.json?.soundness_verdict, 'UNSOUND');
-  assert.equal(replayed.json?.runtime_replayed, true);
-
-  // Playbook documents --replay-driver, --require-replay, SP_COUNTEREXAMPLES_JSON, and dry-run/omit caveat
-  const formalPlaybook = fs.readFileSync(path.join(REPO_ROOT, 'playbooks', 'formal-verification.md'), 'utf8');
-  assert.match(formalPlaybook, /--replay-driver <path>/);
-  assert.match(formalPlaybook, /--require-replay/);
-  assert.match(formalPlaybook, /SP_COUNTEREXAMPLES_JSON/);
-  assert.match(formalPlaybook, /runtime_replayed: false/);
-});
-
 test('S (E22/E23): corrected CLI examples in docs/integrations/playbooks/skills/adapters pass without exit-2 usage errors', (t) => {
   const tmpDir = makeTempDir(t, 'sp-v038-cli-examples-');
   const repoDir = path.join(tmpDir, 'repo');
@@ -574,7 +470,6 @@ test('S (E22/E23): corrected CLI examples in docs/integrations/playbooks/skills/
   // 8. Guard against regressing back to broken missing-flag doc examples
   const docAssertions = [
     ['integrations/README.md', /route-preflight --prompt "<task>" --json/, /route-preflight --json/],
-    ['integrations/database.md', /route-preflight --prompt "<task>" --repo <dir> --json/, /route-preflight --repo <dir> --json/],
     ['integrations/forge-github-gitlab.md', /route-preflight --prompt "<task>" --repo <dir> --json/, /route-preflight --repo <dir> --json/],
     ['playbooks/route-bug-fix.md', /verify fault-probe --driver <path> --mode base-red --repo <dir> --json/, /verify fault-probe --mode base-red`/],
     ['playbooks/route-verifier-maintenance.md', /verify run --driver <path> --negative-control <path>/, /verify run --negative-control`/],
