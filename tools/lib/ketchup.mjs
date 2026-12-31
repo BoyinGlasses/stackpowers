@@ -31,13 +31,23 @@ function resolveTargetRoot(startDir, contractRoot) {
   return inherited && normPathKey(inherited) === normPathKey(contractRoot) ? wtRoot : contractRoot;
 }
 
-function readJsonIfExists(filePath) {
-  if (!filePath || !fs.existsSync(filePath)) return null;
-  try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  } catch {
-    return null;
+function readJsonState(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) {
+    return { exists: false, data: null, error: null };
   }
+  try {
+    const data = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      return { exists: true, data: null, error: 'JSON root must be an object' };
+    }
+    return { exists: true, data, error: null };
+  } catch (err) {
+    return { exists: true, data: null, error: err?.message || String(err) };
+  }
+}
+
+function readJsonIfExists(filePath) {
+  return readJsonState(filePath).data;
 }
 
 function discoverLatestReceipt(spDir) {
@@ -183,12 +193,26 @@ export function generateKetchupBrief({
     }
   }
 
-  const contract = readJsonIfExists(resolvedContractPath);
+  const contractState = readJsonState(resolvedContractPath);
+  const contract = contractState.data;
+  const headSha = resolveGitHead(targetRoot);
+  if (contractState.error) {
+    const relContract = path.relative(targetRoot, resolvedContractPath).replace(/\\/g, '/');
+    const diagnostic = `Corrupt or unreadable contract JSON (${relContract}): ${contractState.error}`;
+    return {
+      ok: false,
+      exitCode: 2,
+      verdict: 'INVALID',
+      head_sha: headSha,
+      contract_path: relContract,
+      contract_error: diagnostic,
+      error: diagnostic,
+    };
+  }
   const checkpoint = readJsonIfExists(resolvedCheckpointPath);
   const graph = readJsonIfExists(resolvedGraphPath);
   const receiptFileExists = Boolean(resolvedReceiptPath && fs.existsSync(resolvedReceiptPath));
   const receipt = receiptFileExists ? readJsonIfExists(resolvedReceiptPath) : null;
-  const headSha = resolveGitHead(targetRoot);
 
   // Validate receipt schema/artifacts and check freshness against current repo & contract (E07)
   let effectiveVerdict = 'UNVERIFIED';
