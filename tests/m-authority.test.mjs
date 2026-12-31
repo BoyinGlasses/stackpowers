@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { isReadOnlyContract, isMergeAuthorized } from '../tools/lib/authority.mjs';
 import { resolveAuthority } from '../tools/lib/authority.mjs';
+import { normalizePosix, pathMatchesAllowed } from '../tools/lib/diff-core.mjs';
 
 test('starter contracts declare executable local authority and no remote grants', () => {
   const contract = JSON.parse(readFileSync(new URL('../templates/contract.json', import.meta.url), 'utf8'));
@@ -48,4 +49,20 @@ test('hook predicates enforce the same ceilings as integration, including legacy
     assert.equal(isReadOnlyContract(contract), readOnly, JSON.stringify(contract));
     assert.equal(isMergeAuthorized(contract), merge, JSON.stringify(contract));
   }
+});
+
+test('pathMatchesAllowed normalizes traversal paths and enforces explicit denials', () => {
+  assert.equal(normalizePosix('src/b/../a/alpha.txt'), 'src/a/alpha.txt');
+  assert.equal(pathMatchesAllowed('src/b/../a/alpha.txt', ['src/b/**']), false);
+  assert.equal(pathMatchesAllowed('../outside.txt', ['**']), false);
+  assert.equal(pathMatchesAllowed('/etc/passwd', ['**']), false);
+  assert.equal(pathMatchesAllowed('/../etc/passwd', ['**']), false);
+  assert.equal(pathMatchesAllowed('C:\\Windows\\win.ini', ['**']), false);
+  assert.equal(pathMatchesAllowed('C:', ['**']), false);
+  assert.equal(pathMatchesAllowed('./src//b/beta.txt', ['src/b/**']), true);
+
+  assert.equal(pathMatchesAllowed('src/b/secret.txt', ['src/b/**', '!src/b/secret.txt']), false);
+  assert.equal(pathMatchesAllowed('src/b/beta.txt', ['src/b/**', '!src/b/secret.txt']), true);
+  assert.equal(pathMatchesAllowed('src/b/secret.txt', ['src/b/**'], { deniedPatterns: ['src/b/secret.txt'] }), false);
+  assert.equal(pathMatchesAllowed('src/b/beta.txt', ['!src/b/secret.txt']), false);
 });
