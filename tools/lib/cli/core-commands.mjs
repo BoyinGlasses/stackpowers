@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { validateBundle } from '../manifest-validator.mjs';
 import { routePreflight } from '../trigger-lint.mjs';
-import { checkFreshness, createReceipt, validateReceipt } from '../evidence.mjs';
+import { checkFreshness, createReceipt, resolveContractOwners, validateReceipt } from '../evidence.mjs';
 import { isReadOnlyContract } from '../authority.mjs';
 import { closeContract, initContract, loadContract, reviseContract } from '../contract-init.mjs';
 import { hasValidIntentBinding } from '../contract-identity.mjs';
@@ -18,12 +18,22 @@ import {
 
 const READ_ONLY_ENDPOINTS = new Set(['explain', 'plan', 'review']);
 const READ_ONLY_ROUTES = new Set(['investigation', 'review-only']);
+const SELF_APPROVER_RE = /^(?:self|agent|assistant|bot|ai|auto|llm|claude|codex|agy|gemini|model|worker)$/i;
 
 function reviseContractCommand(flags, jsonMode, dryRun) {
   const name = 'contract revise';
   const fail = (error) => {
     emit({ ok: false, exitCode: 2, error }, jsonMode, [`Error: ${error}`]);
     return 2;
+  };
+  const failSelfApproval = (actor, detail) => {
+    const error = `E05_SELF_APPROVAL: ${detail}`;
+    emit(
+      { ok: false, exitCode: 1, code: 'E05_SELF_APPROVAL', approved_by: actor, error },
+      jsonMode,
+      [`Error: ${error}`],
+    );
+    return 1;
   };
   const repoDir = resolveOptionalRepoDir(flags, jsonMode, name) || process.cwd();
   const rawPath = requireNonEmptyFlag(flags, 'contract', jsonMode, name) || path.join(repoDir, '.stackpowers', 'contract.json');
@@ -35,12 +45,25 @@ function reviseContractCommand(flags, jsonMode, dryRun) {
   const approvedBy =
     requireNonEmptyFlag(flags, 'approved-by', jsonMode, name) || requireNonEmptyFlag(flags, 'approve-by', jsonMode, name);
   if (!approvedBy) return fail('contract revise requires --approved-by <actor> (alias --approve-by)');
+  if (SELF_APPROVER_RE.test(approvedBy)) {
+    return failSelfApproval(
+      approvedBy,
+      `Self-approval forbidden for --approved-by "${approvedBy}"; contract revision requires an independent human approver`,
+    );
+  }
   if (!fs.existsSync(contractPath)) return fail(`Contract not found: ${contractPath}`);
   let existing;
   try {
     existing = loadContract(contractPath);
   } catch (err) {
     return fail(`Unreadable contract: ${err.message}`);
+  }
+  const contractOwners = resolveContractOwners(existing);
+  if (contractOwners.some((o) => o.toLowerCase() === approvedBy.toLowerCase())) {
+    return failSelfApproval(
+      approvedBy,
+      `Contract owner "${approvedBy}" cannot self-approve contract revision`,
+    );
   }
 
   const updates = {};
