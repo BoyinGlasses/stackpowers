@@ -157,11 +157,15 @@ test('Positive release packaging with spaced --out path and --verify-hosts passe
   assert.deepEqual(spVal.json?.errors, []);
   assert.deepEqual(spVal.json?.warnings, []);
   assert.equal(spVal.json?.skillsCount, 9);
+  assert.equal(fs.existsSync(path.join(pkgRes.json.bundleDir, 'registry')), false, 'unified bundle must exclude registry/');
+  assert.equal(fs.existsSync(path.join(pkgRes.json.bundleDir, 'tools', 'package-release.mjs')), false, 'unified bundle must exclude dev packager');
 
   // 2. Clean Claude bundle passes claude plugin validate --profile directory --strict --json
   const claudeHostDir = path.join(outDir, 'hosts', 'claude');
   assert.equal(fs.existsSync(path.join(claudeHostDir, '.claude-plugin', 'marketplace.json')), false);
   assert.equal(fs.existsSync(path.join(claudeHostDir, 'plugin.json')), false);
+  assert.equal(fs.existsSync(path.join(claudeHostDir, 'registry')), false, 'claude bundle must exclude registry/');
+  assert.equal(fs.existsSync(path.join(claudeHostDir, 'tools', 'package-release.mjs')), false, 'claude bundle must exclude dev packager');
   const claudeBin = resolveHostBinary('claude');
   const claudeStdout = execFileSync(
     claudeBin,
@@ -273,6 +277,9 @@ test('Release packager produces deterministic SHA256SUMS.txt and release-manifes
   assert.equal(singleRes.status, 0, `${singleRes.stdout}\n${singleRes.stderr}`);
   assert.equal(singleRes.json?.bundleDir, null);
   assert.equal(fs.existsSync(path.join(singleHostOut, 'hosts', 'claude', '.claude-plugin', 'plugin.json')), true);
+  assert.equal(fs.existsSync(path.join(singleHostOut, 'hosts', 'claude', 'registry')), false);
+  assert.equal(fs.existsSync(path.join(singleHostOut, 'hosts', 'claude', 'tools', 'package-release.mjs')), false);
+  assert.equal(fs.existsSync(path.join(outDir, 'unified', 'registry')), false);
   assert.equal(fs.existsSync(path.join(singleHostOut, 'hosts', 'agy')), false);
 });
 
@@ -404,7 +411,8 @@ test('release archives pin an exact checkout, survive extraction and checksum al
     execFileSync(process.platform === 'linux' ? 'bsdtar' : 'tar', ['-xf', path.join(out, name), '-C', dir]);
     const profile = name.slice(`stackpowers-v${version}-`.length).split('.')[0];
     assert.equal(read(path.join(dir, 'package.json')).version, version);
-    assert.equal(read(path.join(dir, 'registry/capabilities.json')).version, version);
+    assert.equal(fs.existsSync(path.join(dir, 'registry')), false, name + ': staged archive must exclude registry/');
+    assert.equal(fs.existsSync(path.join(dir, 'tools', 'package-release.mjs')), false, name + ': staged archive must exclude dev packager');
     const manifests = {
       claude: '.claude-plugin/plugin.json', agy: 'plugin.json',
       codex: '.codex-plugin/plugin.json', cursor: '.cursor-plugin/plugin.json',
