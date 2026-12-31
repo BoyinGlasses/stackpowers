@@ -47,4 +47,4 @@ git diff -U0 <base>..HEAD -- '*test*' '*spec*' | grep -E '^\+.*(\.skip|toBeDefin
 - [Simplicity Lens](../lenses/simplicity.md), [Scope Integrity Lens](../lenses/scope-integrity.md),
   [Laziness Protocol](../principles/laziness-protocol.md), [Subtract Before Add](../principles/subtract-before-add.md),
   [Policies](../principles/policies.md), [Contract Schema](../schemas/contract.schema.json),
-  `skills/review-work/SKILL.md`, `skills/execute-work/SKILL.md`, `tools/lib/scope-diff.mjs`
+  `skills/review-work/SKILL.md`, `skills/execute-work/SKILL.md`, `tools/lib/scope/review.mjs`

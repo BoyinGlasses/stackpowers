@@ -67,4 +67,4 @@ git grep -n "<exportedSymbol>" -- .
 - [Verifiable Units](../principles/verifiable-units.md), [Policies](../principles/policies.md),
   [Evidence Receipt Schema](../schemas/evidence-receipt.schema.json),
   [review-work](../skills/review-work/SKILL.md), [design-verification](../skills/design-verification/SKILL.md),
-  `tools/lib/scope-diff.mjs`
+  `tools/lib/scope/review.mjs`
