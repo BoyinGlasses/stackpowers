@@ -97,7 +97,7 @@ test('v2.0.0 highlights 7 Tier-1 Core commands in using-stackpowers and wires 10
     path.join(REPO_ROOT, 'skills', 'using-stackpowers', 'SKILL.md'),
     'utf8',
   );
-  for (const tier1 of ['contract', 'verify', 'gate', 'scope', 'garden', 'graph', 'task', 'trace']) {
+  for (const tier1 of ['contract', 'verify', 'gate', 'scope', 'garden', 'plan', 'trace']) {
     assert.match(
       routerText,
       new RegExp(`\\bsp\\s+${tier1}\\b`),
