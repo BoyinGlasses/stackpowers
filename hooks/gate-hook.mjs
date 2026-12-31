@@ -30,6 +30,29 @@ function denyGate({ host, eventName, mode, reason, repoRoot = null, contract = n
   return formatHookVerdict({ host, eventName, mode, reason, repoRoot, contract });
 }
 
+function isWorkflowToolName(toolName) {
+  return /^run_workflow$/i.test(String(toolName || '').trim());
+}
+
+function extractWorkflowTargets(args, entryCwd) {
+  const targets = [];
+  for (const key of ['ScriptPath', 'scriptPath', 'script_path']) {
+    if (typeof args?.[key] === 'string' && args[key].trim()) {
+      targets.push(path.resolve(entryCwd, args[key].trim()));
+    }
+  }
+  return targets;
+}
+
+function isWorkflowPermitted(contract) {
+  if (!contract || typeof contract !== 'object' || isReadOnlyContract(contract)) return false;
+  if (contract.authority && typeof contract.authority === 'object') {
+    if (contract.authority.allow_workflows === false) return false;
+    if (contract.authority.allow_workflows === true) return true;
+  }
+  return typeof contract.route === 'string' && contract.route.trim().toLowerCase() === 'program-orchestration';
+}
+
 function hasDeclaredSurfaces(contract) {
   return Array.isArray(contract?.verification?.surfaces) && contract.verification.surfaces.length > 0;
 }
@@ -222,8 +245,10 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
     const isMcpReadOnlyTool = isMcpReadOnlyToolName(toolName, host);
     const isOptionalPathMcpWrite = isOptionalPathMcpWriteToolName(toolName, host);
     const hasNonReadOnlyMcp = isMcpTool && !isMcpReadOnlyTool;
+    const isWorkflowTool = isWorkflowToolName(toolName);
+    const workflowTargets = isWorkflowTool ? extractWorkflowTargets(args, entryCwd) : [];
     const isWriteTool = isFileWriteToolName(toolName) || isMcpWriteTool;
-    const isReadTool = !isWriteTool && !isMcpMergeTool && (isFileReadToolName(toolName, host) || isMcpReadOnlyTool);
+    const isReadTool = !isWriteTool && !isMcpMergeTool && !isWorkflowTool && (isFileReadToolName(toolName, host) || isMcpReadOnlyTool);
     const writeTargets = isWriteTool ? extractTargetWritePaths(args, entryCwd, toolName) : [];
     const readTargets = isReadTool ? extractTargetReadPaths(args, entryCwd, toolName) : [];
     // MultiEdit may share one outer file. Per-file lists must identify every target.
@@ -251,8 +276,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
       ? analyzeShellCommands(commandEntries)
       : { actions: [], candidateDirs: [], hasShellMutation: false, fileRefs: [] };
     const hasFileRefs = Array.isArray(shell.fileRefs) && shell.fileRefs.length > 0;
-    if (!baseContractHit && !mayHopDirectory && !isWriteTool && !isReadTool && !ambiguous && !hasFileRefs && !hasNonReadOnlyMcp) return allowPayload;
-    if (!isWriteTool && !isReadTool && !shell.hasShellMutation && !hasFileRefs && !hasNonReadOnlyMcp) return allowPayload;
+    if (!baseContractHit && !mayHopDirectory && !isWriteTool && !isReadTool && !ambiguous && !hasFileRefs && !hasNonReadOnlyMcp && !isWorkflowTool) return allowPayload;
+    if (!isWriteTool && !isReadTool && !shell.hasShellMutation && !hasFileRefs && !hasNonReadOnlyMcp && !isWorkflowTool) return allowPayload;
 
     const workspaceDirs = ambiguous
       ? input.workspacePaths
@@ -278,6 +303,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
       ...(typeof args?.repo_dir === 'string' && args.repo_dir.trim() ? [path.resolve(entryCwd, args.repo_dir.trim())] : []),
       ...writeTargets.map(targetDirOf),
       ...readTargets.map(targetDirOf),
+      ...workflowTargets.map(targetDirOf),
       ...shell.fileRefs.map(r => (r.archiveExtract ? r.path : path.dirname(r.path))),
       ...shell.candidateDirs,
     ]);
@@ -371,12 +397,14 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
       }
       const hasShellWriteRef = shell.fileRefs.some((r) => r.write || r.destructive);
       if (isReadOnlyContract(contract)) {
-        if (isWriteTool || shell.hasShellMutation || hasShellWriteRef || hasNonReadOnlyMcp) {
+        if (isWriteTool || isWorkflowTool || shell.hasShellMutation || hasShellWriteRef || hasNonReadOnlyMcp) {
           const operation = isWriteTool
             ? 'file modification via ' + toolName
-            : hasNonReadOnlyMcp
-              ? 'non-read-only MCP tool ' + toolName
-              : 'mutating shell commands';
+            : isWorkflowTool
+              ? 'workflow execution via ' + toolName
+              : hasNonReadOnlyMcp
+                ? 'non-read-only MCP tool ' + toolName
+                : 'mutating shell commands';
           return formatHookVerdict({
             host, eventName, mode,
             reason: `E15: Active contract "${contract.id || 'current'}" is read-only (endpoint=${contract.endpoint}); ${operation} forbidden.`,
@@ -384,6 +412,16 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
             contract,
           });
         }
+      }
+      if (isWorkflowTool && !isWorkflowPermitted(contract)) {
+        return denyGate({
+          host,
+          eventName,
+          mode,
+          reason: `E09/E33 (WORKFLOW_DELEGATION_FORBIDDEN): Executing workflow via "${toolName}" is denied under active contract "${contract.id || 'current'}" because workflow scripts and spawned agents can bypass scope/E33 boundaries. Grant contract.authority.allow_workflows=true or route="program-orchestration".`,
+          repoRoot,
+          contract,
+        });
       }
       if (writeTargets.length > 0 || e33FileRefs.length > 0) {
         const stateTamper = checkE33StateTamper({
@@ -506,11 +544,11 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
 
       // E33 default secret-path baseline runs after explicit E09 scope checks so
       // contract denied_paths keep their E09 code while default secrets still block.
-      if (writeTargets.length > 0 || readTargets.length > 0 || shell.fileRefs.length > 0) {
+      if (writeTargets.length > 0 || readTargets.length > 0 || workflowTargets.length > 0 || shell.fileRefs.length > 0) {
         const { pathMatchesAllowed } = await import('../tools/lib/diff-core.mjs');
         const secretVerdict = checkE33SecretPaths({
           writeTargets,
-          readTargets,
+          readTargets: workflowTargets.length > 0 ? [...readTargets, ...workflowTargets] : readTargets,
           fileRefs: shell.fileRefs,
           repoRoot,
           contract,
