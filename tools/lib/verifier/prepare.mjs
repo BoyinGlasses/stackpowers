@@ -256,6 +256,96 @@ export function matchesDeclaredVerificationDriver({
   return false;
 }
 
+function isReadableRegularFile(filePath) {
+  if (!filePath) return false;
+  try {
+    if (!fs.statSync(filePath).isFile()) return false;
+    fs.accessSync(filePath, fs.constants.R_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function buildMissingDriverBlockedReturn({
+  missingDriverArg,
+  absMissingDriver,
+  missingPreArgs = [],
+  missingExtraArgs = [],
+  missingRuntime = null,
+  declaredDriverForCheck = null,
+  contract = null,
+  contractPath = null,
+  surface = null,
+  featureIds = [],
+  actor = 'verifier-runner',
+  scenario = null,
+  outPath = null,
+  dryRun = false,
+  explicitRepo = null,
+  resolvedRepo = null,
+  inferredSource = null,
+  baseResolveDir = process.cwd(),
+  featureMapPath = null,
+  actualBaseDir = null,
+}) {
+  const driverPosix = posixDriverPath(missingDriverArg);
+  const error = `Driver file not found: ${driverPosix}`;
+  const isDeclaredMatch = Boolean(
+    declaredDriverForCheck &&
+    matchesDeclaredVerificationDriver({
+      declaredDriver: declaredDriverForCheck,
+      driverPath: missingDriverArg,
+      runtime: missingRuntime,
+      preArgs: missingPreArgs,
+      driverArgs: missingExtraArgs,
+      baseResolveDir,
+      resolvedRepo,
+      contractPath,
+      featureMapPath,
+      actualBaseDir: actualBaseDir || baseResolveDir,
+    }),
+  );
+  const effectiveRepo =
+    !explicitRepo && resolvedRepo && absMissingDriver && inferredSource === 'cwd' && !isWithinDir(absMissingDriver, resolvedRepo)
+      ? null
+      : resolvedRepo;
+  const persisted =
+    isDeclaredMatch && !dryRun && outPath
+      ? persistBlockedReceipt({
+          outPath,
+          resolvedRepo: effectiveRepo,
+          contract,
+          contractPath,
+          hasVerifySpec: false,
+          effectiveDriverArg: driverPosix,
+          preArgs: missingPreArgs,
+          baseExtraArgs: missingExtraArgs,
+          absDriver: absMissingDriver ? canonicalizeTargetPath(absMissingDriver) : null,
+          runtime: missingRuntime || impliedRuntimeForDriver(driverPosix),
+          featureIds,
+          actor,
+          scenario,
+          surfaceId: surface?.id || null,
+          phase: 'preflight',
+          code: 'E10_DRIVER_UNAVAILABLE',
+          error,
+        })
+      : null;
+  return {
+    earlyReturn: {
+      ok: false,
+      verdict: 'BLOCKED',
+      exitCode: 2,
+      phase: 'preflight',
+      code: 'E10_DRIVER_UNAVAILABLE',
+      driver: driverPosix,
+      error,
+      ...(persisted || {}),
+    },
+  };
+}
+
 function isDeclaredDoctorPath({ contract, surface, absDoctor, baseResolveDir, resolvedRepo }) {
   if (!contractDeclaresVerification(contract)) return true;
   if (!absDoctor) return false;
@@ -403,8 +493,27 @@ export function prepareVerifierExecution({
       };
     }
   }
+  const declaredDriverForCheck =
+    (surface && typeof surface.driver === 'string' && surface.driver.trim() ? surface.driver.trim() : null) ||
+    declaredContractDriver;
+  if (!hasExplicitDriverInput && featureMap === null && !featureMapPath && declaredDriverForCheck) {
+    const defaultCandidate = resolvePathAgainst(baseResolveDir, declaredDriverForCheck);
+    const defaultIsFile = isReadableRegularFile(defaultCandidate);
+    const defaultOpts = defaultIsFile ? { driverPath: declaredDriverForCheck } : resolveContractDriverOptions(declaredDriverForCheck);
+    if (!defaultOpts.error) {
+      if (defaultOpts.driverPath) {
+        driverPath = defaultOpts.driverPath;
+        if (defaultOpts.runtime && !runtime) runtime = defaultOpts.runtime;
+        if (Array.isArray(defaultOpts.driverArgs) && defaultOpts.driverArgs.length) {
+          driverArgs = [...defaultOpts.driverArgs, ...(Array.isArray(driverArgs) ? driverArgs : [])];
+        }
+      } else if (defaultOpts.verifySpec) {
+        verifySpec = defaultOpts.verifySpec;
+      }
+    }
+  }
   const driverCandidateFile = typeof driverPath === 'string' && driverPath.trim() ? resolvePathAgainst(baseResolveDir, driverPath) : null;
-  const driverIsExistingFile = Boolean(driverCandidateFile && fs.existsSync(driverCandidateFile) && fs.statSync(driverCandidateFile).isFile());
+  const driverIsExistingFile = isReadableRegularFile(driverCandidateFile);
   const commandForm = commandFormDriver({ verifySpec, driverPath, driverIsExistingFile, featureMap, featureMapPath, contract });
   if (commandForm?.blocked) {
     return {
@@ -421,22 +530,37 @@ export function prepareVerifierExecution({
   let polyglotCommand = null;
   if (commandForm?.kind === 'node-script') {
     const commandScript = resolvePathAgainst(baseResolveDir, commandForm.script);
-    if (commandScript && (!runtime || runtime === 'node') && fs.existsSync(commandScript) && fs.statSync(commandScript).isFile()) {
+    if (commandScript && (!runtime || runtime === 'node') && isReadableRegularFile(commandScript)) {
       verifySpec = null;
       driverPath = commandForm.script;
       runtime = 'node';
       preArgs = [...commandForm.preArgs, ...preArgs];
       driverArgs = [...commandForm.args, ...(Array.isArray(driverArgs) ? driverArgs : [])];
-    } else if (typeof driverPath === 'string' && /\s/.test(driverPath.trim())) {
-      return {
-        earlyReturn: {
-          ok: false,
-          verdict: 'BLOCKED',
-          exitCode: 2,
-          driver: commandForm.script,
-          error: `Driver file not found: ${commandForm.script}`,
-        },
-      };
+    } else if ((!runtime || runtime === 'node') && ((typeof driverPath === 'string' && /\s/.test(driverPath.trim())) || declaredDriverForCheck)) {
+      const surfaceFeatureIds = surface && Array.isArray(surface.properties)
+        ? surface.properties.filter((id) => typeof id === 'string' && id.trim())
+        : [];
+      return buildMissingDriverBlockedReturn({
+        missingDriverArg: commandForm.script,
+        absMissingDriver: commandScript,
+        missingPreArgs: [...commandForm.preArgs, ...preArgs],
+        missingExtraArgs: [...commandForm.args, ...(Array.isArray(driverArgs) ? driverArgs : [])],
+        missingRuntime: 'node',
+        declaredDriverForCheck,
+        contract,
+        contractPath,
+        surface,
+        featureIds: surfaceFeatureIds,
+        actor,
+        scenario,
+        outPath,
+        dryRun,
+        explicitRepo,
+        resolvedRepo,
+        inferredSource,
+        baseResolveDir,
+        featureMapPath,
+      });
     }
   } else if (commandForm?.kind === 'polyglot') {
     polyglotCommand = commandForm;
@@ -528,16 +652,29 @@ export function prepareVerifierExecution({
   let absDriver = null;
   if (!hasVerifySpec) {
     absDriver = explicit || resolvePathAgainst(mapRoot, effectiveDriverArg);
-    if (effectiveRuntime !== 'cargo' && (!absDriver || !fs.existsSync(absDriver) || !fs.statSync(absDriver).isFile())) {
-      return {
-        earlyReturn: {
-          ok: false,
-          verdict: 'BLOCKED',
-          exitCode: 2,
-          driver: effectiveDriverArg,
-          error: `Driver file not found: ${effectiveDriverArg}`,
-        },
-      };
+    if (effectiveRuntime !== 'cargo' && !isReadableRegularFile(absDriver)) {
+      return buildMissingDriverBlockedReturn({
+        missingDriverArg: effectiveDriverArg,
+        absMissingDriver: absDriver,
+        missingPreArgs: preArgs,
+        missingExtraArgs: baseExtraArgs,
+        missingRuntime: effectiveRuntime,
+        declaredDriverForCheck,
+        contract,
+        contractPath,
+        surface,
+        featureIds,
+        actor,
+        scenario,
+        outPath,
+        dryRun,
+        explicitRepo,
+        resolvedRepo,
+        inferredSource,
+        baseResolveDir,
+        featureMapPath,
+        actualBaseDir: mapRoot,
+      });
     }
   } else {
     const cmdBase = path.basename(effectiveDriverArg).toLowerCase();
