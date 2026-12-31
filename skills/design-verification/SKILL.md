@@ -28,7 +28,7 @@ Design, calibrate, execute, and maintain real-product verification bound to 14-f
 - `feature-map` / `runtime-verification` (`E06`, `E20`): map `cli|ui|api|service|db` in [feature-map.json](../../templates/feature-map.json).
 - `mutation-testing`: `sp verify run --driver <path> --negative-control <path>`.
 - `formal-verification`: `sp verify statechart-check` ([formal-verification.md](../../playbooks/formal-verification.md)); `BLOCKED` if no prover (`E10`).
-- `visual-verification`: rendered UI parity only (not persistence).
+- `visual-verification`: rendered UI parity checklist only (not persistence; see [visual-parity-checklist.md](references/visual-parity-checklist.md) and [browser-qa-brief.md](references/browser-qa-brief.md)).
 - `regression-verification` (`E20`, `E24`): [blast-radius.md](../../playbooks/blast-radius.md).
 - `performance-verification` (`E18`): matched workloads, vet via `sp perf vet`, `"unavailable"` for missing metrics.
 

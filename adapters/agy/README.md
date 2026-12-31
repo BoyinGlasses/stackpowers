@@ -13,9 +13,9 @@
 
 ## Local lifecycle gates
 
-Antigravity requires a decision. A warning returns `allow` with a reason so the next hook or the host policy decides; this is not `auto_approve`. An unverified `Stop` requests `continue` only when the session can continue. Hooks enforce cooperative guardrails (not an OS sandbox) and support session/out-of-repo HMAC `execution_witness` verification; see [native gate decisions](../../docs/host-compatibility.md#native-gate-decisions) and [cooperative guardrails threat model](../../docs/host-compatibility.md#cooperative-guardrails-threat-model--precompact-parity).
+Antigravity requires a decision. A warning returns `allow` with a reason so the next hook or the host policy decides; this is not `auto_approve`. An unverified `Stop` requests `continue` only when the session can continue. Hooks enforce cooperative guardrails (not an OS sandbox) and support session/out-of-repo HMAC `execution_witness` verification; see [native gate decisions](../../docs/host-compatibility.md#native-gate-decisions) and [cooperative guardrails threat model](../../docs/host-compatibility.md#cooperative-guardrails--precompact-parity).
 
-## 8-Area Capability Mapping (`05-catalog-and-packaging.md`)
+## 8-Area Capability Mapping
 
 | Area | Antigravity (`agy`) Behavior | Verified Scope & Caveats |
 |---|---|---|

@@ -22,7 +22,8 @@ Lock immutable `intent`, `goal`, `non_goals[]`, `invariants[]`, `acceptance[]`, 
 2. **Domain & archaeology (`recall --git`):** Keep 8–12 exact terms; trace prior commits via
    `sp context recall --git --symbol <fn> --json` (`[record]`, `[inference]`, `[unrecorded]`).
 3. **Ambiguity & contradictions (`E18`, `E28`):** Missing workload/target? Clarify or mark `"unavailable"` (never `0` or invented SLA).
-   Mixed read-only + write/merge instructions -> `BLOCKED`.
+   Sequential multi-action prompts (`"Review, fix, and merge"`) are writable workflows gated by authority; explicit read-only
+   prohibitions combined with write/merge demands (`"Only review, do not edit/merge"`) deny writes (`BLOCKED`).
 4. **Preview / init (`sp contract init`):** Run `sp contract init --prompt "<intent>" --repo . --dry-run --json`.
    Pass explicit `--route`, `--endpoint`, `--allow-paths`, `--denied-paths`, `--driver`, `--rigor`, and `--save-readonly`
    when prompts are brief or non-English so contracts persist cleanly instead of returning `saved: false`.
@@ -42,7 +43,8 @@ For caller-assigned `--id`, keep both `id` and `intent_digest` and pass `--contr
 3. On [pickup](../../playbooks/checkpoint-resume.md), `sp evidence check-freshness` exits `1` for `contract_revision` until rerun and [gated](../finish-work/SKILL.md).
 
 ## References
+- Assumption & pre-mortem depth: [socratic-premortem.md](references/socratic-premortem.md)
 - [using-stackpowers](../using-stackpowers/SKILL.md), [policies.md](../../principles/policies.md),
-  [contract.yaml](../../templates/contract.yaml), [deferred-work.md](../../templates/deferred-work.md),
+  [deferred-work.md](../../templates/deferred-work.md),
   [scope-integrity.md](../../lenses/scope-integrity.md), [laziness-protocol.md](../../principles/laziness-protocol.md),
   [route-feature.md](../../playbooks/route-feature.md), [route-bug-fix.md](../../playbooks/route-bug-fix.md)

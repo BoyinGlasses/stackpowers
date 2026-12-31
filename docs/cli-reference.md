@@ -21,7 +21,7 @@ Pass `--json` before or after the command for machine output (boolean flags neve
 
 | Command | Subcommands & Key Flags | Purpose | Backing Module |
 |---|---|---|---|
-| `init` | `[--repo] [--detect] [--git-hooks] [--force] [--dry-run] [--json]` | Initialize `.stackpowers/`, append `.stackpowers/runs/` to `.gitignore`, scaffold polyglot starter drivers (`--detect`), optionally install `pre-push` shim (`--git-hooks`), print `STACKPOWERS_CLI`. | [sp.mjs](../bin/sp.mjs) |
+| `init` | `[--repo] [--detect] [--git-hooks] [--force] [--dry-run] [--json]` | Initialize `.stackpowers/`, append `.stackpowers/runs/` to `.git/info/exclude` (or `.gitignore` outside git), scaffold polyglot starter drivers (`--detect`), optionally install `pre-push` shim (`--git-hooks`), print `STACKPOWERS_CLI`. | [sp.mjs](../bin/sp.mjs) |
 | `doctor` | `[--repo] [--json]` | Check Node `>=20`, git, CLI path, host dispatch capabilities, and plugin hooks. | [sp.mjs](../bin/sp.mjs) |
 | `mcp` | `[--repo] [--list-tools] [--json]` | Thin zero-dep stdio JSON-RPC 2.0 MCP server exposing 9 deterministic `T0` tools (`sp_init`, `sp_doctor`, `sp_contract_status`, `sp_verify_run`, `sp_scope_review`, `sp_gate_evaluate`, `sp_checkpoint_save`, `sp_checkpoint_reconcile`, `sp_ketchup`). | [mcp-server.mjs](../tools/lib/mcp-server.mjs) |
 | `migrate` | `--check [--repo] [--json]` | Read-only schema check of `.stackpowers/` (`contract.json`, receipts, `task-graph.json`, `checkpoint.json`); exits `0` clean, `1` issues, `2` usage. | [migrate.mjs](../tools/lib/migrate.mjs) |
@@ -52,9 +52,13 @@ Pass `--json` before or after the command for machine output (boolean flags neve
 
 ## Key Operational Notes
 
-- **Contracts:** `contract init --dry-run` previews permissions without writing; bare read-only prompts need `--save-readonly` or explicit `--endpoint explain|plan|review` to persist. `contract revise --approved-by <actor>` increments `revision` (staling old receipts) and appends `revision_history`. `contract close` sets `active: false` (writable contracts require a fresh `PASS`/`BLOCKED` receipt unless `--force`). Explicit `--id` records `intent_digest` enforced by `evidence create`.
+### Preview task permissions
+`contract init --dry-run` previews permissions without writing; bare read-only prompts need `--save-readonly` or explicit `--endpoint explain|plan|review` to persist. `contract revise --approved-by <actor>` increments `revision` (staling old receipts) and appends `revision_history`. `contract close` sets `active: false` (writable contracts require a fresh `PASS`/`BLOCKED` receipt unless `--force`). Explicit `--id` records `intent_digest` enforced by `evidence create`.
+
 - **Verification & Integration:** Opt-in `--tree-equivalence` accepts clean `git-commit` receipts matching `HEAD^{tree}` across metadata-only amends while still rejecting content/revision/verifier drift (`E07`). `integration check --pr` requires live checks and `--ci` to agree on candidate head; `MERGE_READY` is not `MERGED`.
-- **Swarm:** `swarm exec`/`run` intersect contract & task `allowed_paths` and acquire atomic PID-tracked claims; `swarm cancel --dispatch-id` revokes claims before signaling; `swarm recover` reclaims provably dead claims (`STALE_OWNER_UNKNOWN` exit `2` if legacy/missing PID, `WORKER_STILL_ALIVE` exit `1` if alive); transport `infra_failed` errors stay separate from product retries (`E03`).
+
+### Managing swarm claims, recovery, and retries
+`swarm exec`/`run` intersect contract & task `allowed_paths` and acquire atomic PID-tracked claims; `swarm cancel --dispatch-id` revokes claims before signaling; `swarm recover` reclaims provably dead claims (`STALE_OWNER_UNKNOWN` exit `2` if legacy/missing PID, `WORKER_STILL_ALIVE` exit `1` if alive); transport `infra_failed` errors stay separate from product retries (`E03`).
 
 ## Core JSON Schemas (`schemas/`, 10)
 

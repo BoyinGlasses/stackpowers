@@ -69,6 +69,6 @@ limiters before editing code, then verify statistically via `sp perf vet` (`E18`
 - Pinned `file:line` limiter, zero regressions, `sp perf vet --json` PASS on `HEAD` (`E07`, `E18` ), captures untracked
   under `.stackpowers/runs/prof/` .
 - [Route Performance](route-performance.md) , [Compare Solutions](compare-solutions.md) ,
-  [Systematic Debugging](systematic-debugging.md) , [Observability](../integrations/observability.md) ,
+  [Systematic Debugging](systematic-debugging.md) ,
   [Explain the Number](../principles/explain-the-number.md) , [Perf Vet](../tools/lib/perf-vet.mjs) ,
   [Trace Diagnose](../tools/lib/trace/diagnose.mjs)

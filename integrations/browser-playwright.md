@@ -1,35 +1,52 @@
-# Browser / Playwright Integration (Optional)
+# Browser / UI Verification Checklist & Optional Playwright Guidance
 
-Optional dual-driver integration for real-product UI runtime verification (zero
-console/page/network errors, interactive state transitions, persistence across
-reload, and desktop/mobile x light/dark visual parity). Reuses project-local
-Playwright CLI/scripts or host-native Browser Subagent tools without bundling a
-custom Stackpowers browser server (`E06`, `E10`, `E31`).
+Manual UI/visual verification checklist and optional guidance for repositories that already
+install their own Playwright suite or run inside a host with a live browser tool (`E06`,
+`E10`, `E31`). **Stackpowers does not bundle a Playwright runner, browser binary, or
+auto-executing UI harness.**
 
-## Availability Detection & Driver Selection
+## Honest Capability Boundary (`E10`, `E31`)
 
-Probe live browser capability before claiming UI verification (`E10`):
-1. **Driver A — Playwright CLI / Script (`T0`, preferred):**
-   - Check `package.json` or test configs for `@playwright/test`, `playwright`, or
-     existing browser E2E scripts, and confirm binary launch (`npx playwright --version`).
-   - Run through `sp verify run --driver <path> --repo <dir> --json` (or polyglot
-     `playwright test` command-form) against a local preview/test server.
-2. **Driver B — Host-Native Browser Subagent:**
-   - When the repo lacks Playwright or exploratory visual/DOM QA is needed, confirm the
-     active host exposes a live browser tool able to open the local preview URL, read
-     console/network events, drive clicks/forms/keyboard focus, and save screenshots +
-     DOM snapshots. Dispatch with [Browser QA Brief](../skills/design-verification/references/browser-qa-brief.md).
-3. **Neither Available -> Honest `BLOCKED` (`E10`):**
-   - Never treat unit tests, JSDOM renders, or static CSS/JSX inspection as live
-     browser execution (`E06`). Emit `BLOCKED` with the exact runtime/sandbox blocker.
+Probe live browser availability before claiming rendered UI verification:
+1. **Project-installed Playwright / E2E suite (optional, user-maintained):**
+   - Verify the target repo itself installs `@playwright/test` or `playwright` and launches
+     cleanly (`npx playwright --version`) against a local preview/test server.
+   - If you author a repo-local script, you may invoke it through `sp verify run --driver <path> --repo <dir> --json`
+     (or polyglot `playwright test` command-form); Stackpowers executes only what the project provides.
+2. **Host-native Browser tool (optional):**
+   - If the active host exposes a live browser tool capable of opening a local preview URL,
+     reading console/network logs, driving real clicks/forms/keyboard focus, and saving
+     screenshots + DOM snapshots, guide it with
+     [Browser QA Brief](../skills/design-verification/references/browser-qa-brief.md).
+3. **Manual human checklist / Neither available -> Honest `BLOCKED` (`E10`):**
+   - Without a project-installed browser runner or live host browser tool, automated UI runtime
+     verification cannot run. Emit `verdict: "BLOCKED"` with the exact missing-runtime detail
+     (or ask a human operator to complete the manual checklist below). Never mark UI `PASS`
+     from unit tests, JSDOM renders, or static CSS/JSX reading (`E06`).
 
-## Driver A: Playwright CLI / Script Pattern (`T0`)
+## Manual & Interactive Verification Checklist
 
-Attach zero-error listeners **before** navigation, exercise interactive flows, run the
-4-cell viewport x theme matrix, and write SHA-bound artifacts before teardown:
+Verify every applicable item against a local preview server pinned to `git rev-parse HEAD`:
+- **Zero runtime errors:** Attach or inspect console, uncaught pageerror, failed network, and
+  unexpected `4xx`/`5xx` checks before navigation (scenario-scoped negative tests allowlisted only).
+- **Interactive state transitions:** Exercise forms (invalid -> valid -> reload persistence),
+  modals/drawers (focus trap + `Escape` focus return), navigation (tabs/Back/Forward/deep-link),
+  async states (loading/empty/error+retry), and `Tab` focus rings.
+- **4-cell Viewport x Theme matrix:** Check `desktop-light` / `desktop-dark` (`1440x900`) and
+  `mobile-light` / `mobile-dark` (`390x844`) with reduced motion and loaded fonts: verify
+  `scrollWidth <= clientWidth`, contrast/tokens, and screenshot + DOM/ARIA parity
+  ([Visual Parity Checklist](../skills/design-verification/references/visual-parity-checklist.md)).
+- **SHA-bound artifacts:** Save screenshots, DOM snapshots, and console/network logs under
+  `.stackpowers/runs/<run-id>/visual/<head-sha>/` and record exact observed results in
+  [evidence-receipt.json](../templates/evidence-receipt.json).
+
+## Optional Pattern: User-Authored Project Playwright Script
+
+Only for repos with Playwright already installed and a local preview server running. Copy and
+adapt into a repo-owned driver (for example `.stackpowers/verifiers/ui-visual.mjs`):
 
 ```js
-// Minimal Playwright T0 verifier pattern (.stackpowers/verifiers/ui-visual.mjs)
+// Illustrative user-authored script (requires project-installed playwright + running preview server)
 const errors = { console: [], page: [], network: [] };
 const allowStatus = new Set(['POST /api/login:401']); // scenario-scoped negative tests only
 const cells = [
@@ -53,57 +70,40 @@ for (const c of cells) {
   });
   await page.goto(baseUrl, { waitUntil: 'networkidle' });
   await page.evaluate(() => document.fonts.ready);
-  // 1) Interactive flows: forms, modals (Escape + focus return), nav, loading/empty/error, Tab focus
-  // 2) Overflow check on mobile: scrollWidth <= clientWidth
-  // 3) Save `${outDir}/${route}-${c.id}.png` & `${outDir}/${route}-${c.id}.dom.txt` + diff vs baseline
+  // Check interactive flows, mobile overflow (scrollWidth <= clientWidth), and save artifacts.
   await ctx.close();
 }
-// Exit 1 with {"verdict":"FAIL","observed":"..."} if any error or baseline drift exceeds threshold.
+// Exit 1 with {"verdict":"FAIL","observed":"..."} on any error or baseline drift.
 ```
 
-Run positive + known-bad negative control via `sp verify run`:
+When you maintain such a repo-local script, calibrate positive + negative control runs via:
 ```sh
 sp verify run --driver .stackpowers/verifiers/ui-visual.mjs \
   --negative-control .stackpowers/verifiers/ui-visual.neg.json --contract <c> --repo . --json
 ```
 
-## Driver B: Host-Native Browser Subagent Protocol
-
-1. Start the local preview server on `127.0.0.1:<port>` with seeded disposable state.
-2. Dispatch the host browser subagent using
-   [Browser QA Brief](../skills/design-verification/references/browser-qa-brief.md) and
-   [Visual Parity Checklist](../skills/design-verification/references/visual-parity-checklist.md).
-3. Require the subagent to capture console/page/network logs, execute real interactive
-   flows, render all 4 viewport x theme cells, and save screenshots + DOM snapshots
-   under `.stackpowers/runs/<run-id>/visual/<head-sha>/`.
-4. Record `driver_used: "browser-subagent"`, `head_sha`, `artifacts[]`, and exact
-   observed results into [evidence-receipt.json](../templates/evidence-receipt.json).
-
 ## Read-Only Default, Test Isolation & Authorization Rules
 
-- **Read-only observation by default:** Inspecting rendered pages, console logs,
-  network responses, screenshots, and accessibility trees on local previews is read-only.
-- **Isolated local/test environments for interactions:** Form submissions, state
-  mutations, and reload persistence checks in [Feature Map Template](../templates/feature-map.json)
-  MUST run against local dev servers or disposable seeded test environments with cleanup.
-- **Zero production/real-user mutations:** Never drive authenticated real-user accounts
-  or production web apps to test writes, deletes, or billing/account flows.
-- **Explicit authorization & credential hygiene:** Testing auth-gated staging or
-  test-tenant UI flows requires explicit user authorization and dedicated synthetic
-  test credentials. Never commit session cookies, storage-state JSON, or bearer
-  headers into the repo or `.stackpowers/` logs.
+- **Read-only observation by default:** Inspecting rendered pages, console logs, network
+  responses, screenshots, and accessibility trees on local previews is read-only.
+- **Isolated local/test environments for interactions:** Form submissions, state mutations,
+  and reload persistence checks in [Feature Map Template](../templates/feature-map.json) MUST
+  run against local dev servers or disposable seeded test environments with cleanup.
+- **Zero production/real-user mutations:** Never drive authenticated real-user accounts or
+  production web apps to test writes, deletes, or billing/account flows.
+- **Explicit authorization & credential hygiene:** Testing auth-gated staging or test-tenant
+  UI flows requires explicit user authorization and dedicated synthetic test credentials.
+  Never commit session cookies, storage-state JSON, or bearer headers into the repo or logs.
 
 ## Honest `E10` Fallback Behavior
 
-- **Missing Playwright/browser binary & no host browser subagent:** Emit
-  `verdict: "BLOCKED"` (`E10`, `E31`) in evidence receipts with exact missing-driver
-  details—never mark UI behavior `PASS` based on code reading, static CSS/JSX
-  inspection, or mocked component tests.
-- **Headless/OS sandbox limits:** If the host sandbox blocks browser launch or
-  localhost binding, report the exact runtime blocker and leave UI runtime
-  verification explicitly `BLOCKED` (`E10`).
-- **Partial matrix execution:** If only desktop/light ran (mobile or dark skipped),
-  report `INCONCLUSIVE` (`E31`), never `PASS`.
+- **No project browser runner & no host browser tool:** Emit `verdict: "BLOCKED"` (`E10`, `E31`)
+  in evidence receipts with exact missing-runtime details—never claim `PASS` from static CSS/JSX
+  reading or mocked component tests.
+- **Headless/OS sandbox limits:** If the host sandbox blocks browser launch or localhost
+  binding, report the exact runtime blocker and leave UI verification `BLOCKED` (`E10`).
+- **Partial matrix execution:** If only desktop/light ran (mobile or dark skipped), report
+  `INCONCLUSIVE` (`E31`), never `PASS`.
 
 ## Canonical References
 - [Visual Parity Playbook](../playbooks/visual-parity.md)

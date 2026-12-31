@@ -26,7 +26,7 @@ Stackpowers ships only a plugin catalog and deterministic `T0` CLI (`bin/sp.mjs`
 ## Project-Local State (`.stackpowers/`)
 
 - **Durable:** `contract.json` ([contract.schema.json](../schemas/contract.schema.json)), `feature-map.json` ([feature-map.json](../templates/feature-map.json)), `checkpoint.json`/`.md` ([checkpoint.schema.json](../schemas/checkpoint.schema.json)), `task-graph.json` ([task-graph.schema.json](../schemas/task-graph.schema.json)), `deferred-work.md` ([deferred-work.md](../templates/deferred-work.md)).
-- **Ephemeral (`.gitignore`d):** `.stackpowers/runs/` (receipts, logs, traces).
+- **Ephemeral (excluded via `.git/info/exclude`):** `.stackpowers/runs/` (receipts, logs, traces).
 - [Contract lookup](../tools/lib/contract-root.mjs) walks up to the repo root (linked worktrees inherit main contract; nested repos do not; malformed contracts fail closed). [Authority checks](../tools/lib/authority.mjs) separate requested endpoints from granted permissions.
 
 ## Related Documentation

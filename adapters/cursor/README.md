@@ -6,9 +6,9 @@
 
 ## Packaging Status
 - `node tools/package-release.mjs` stages a static `hosts/cursor` bundle containing `.cursor-plugin/plugin.json` and `.cursor/rules/stackpowers.mdc` (`alwaysApply: true`).
-- Per `05-catalog-and-packaging.md` and `E10` (Gate 8), static packaging does **not** constitute live runtime proof: live Cursor execution remains `unverified-live` / `unsupported` until authenticated live Cursor transcripts are recorded. Cursor has no native Stackpowers hook bindings; see [cooperative guardrails threat model](../../docs/host-compatibility.md#cooperative-guardrails-threat-model--precompact-parity).
+- Per [Host Compatibility](../../docs/host-compatibility.md) and `E10` (Gate 8), static packaging does **not** constitute live runtime proof: live Cursor execution remains `unverified-live` / `unsupported` until authenticated live Cursor transcripts are recorded. Cursor has no native Stackpowers hook bindings; see [cooperative guardrails threat model](../../docs/host-compatibility.md#cooperative-guardrails--precompact-parity).
 
-## 8-Area Capability Mapping (`05-catalog-and-packaging.md`)
+## 8-Area Capability Mapping
 
 | Area | Cursor (`cursor`) Status | Honest `E10` Behavior |
 |---|---|---|

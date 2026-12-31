@@ -23,7 +23,7 @@ Deliver grounded, lens-separated review verdicts across scope, intent, correctne
   Add [intent-alignment.md](../../lenses/intent-alignment.md), [blast-radius.md](../../playbooks/blast-radius.md),
   [security.md](../../lenses/security.md), [performance.md](../../lenses/performance.md),
   [architecture.md](../../lenses/architecture.md), or [deslop.md](../../playbooks/deslop.md) by risk.
-- **`interrogate`:** Runtime/regression `blocker` claims require repro commands or `file:line` proof ([bot-review-triage.md](../../playbooks/bot-review-triage.md)).
+- **`interrogate`:** Runtime/regression `blocker` claims require repro commands or `file:line` proof ([bot-review-triage.md](../../playbooks/bot-review-triage.md), [adversarial-interrogation.md](references/adversarial-interrogation.md)).
 - **`requesting-review` / `receiving-review`:** Bundle diff, contract, receipts, and scope output. Triage feedback via `fix | dismiss | ask`. Run `sp garden audit --diff-only` and check [minimize-reader-load.md](../../principles/minimize-reader-load.md).
 - **`deferred-work` (`E25`):** In read-only review, reply inline; write [deferred-work.md](../../templates/deferred-work.md) only when writable.
 
@@ -33,9 +33,24 @@ Run `node fixtures/mini-app-csv/verify/run-verify.mjs --variant false-green --js
 - **Correctness:** Exits `1` (`CLI CSV mismatch`) because `csv-export.mjs:13-14` skips the helper (`ops` row leaks).
 - **Verification Gap:** Positive calibrates the verifier; other drivers/revisions remain unproved.
 
-Independent reviewers exclude owners and orchestrator. Return **one** terminal verdict:
+Independent reviewers exclude owners and orchestrator. Return **one** terminal JSON verdict conforming to [review-verdict-schema.md](references/review-verdict-schema.md):
 ```json
-{"verdict":"FAIL","blockers":["Core export includes Bob (ops)."],"summary":"CLI ignores filter."}
+{
+  "stage": "combined",
+  "verdict": "FAIL",
+  "independent_actor": true,
+  "t0_checks": {"scope_review": "PASS", "gate_evaluate": "FAIL"},
+  "lenses": {
+    "scope-integrity": "PASS", "intent-alignment": "PASS", "correctness": "FAIL",
+    "verification-gap": "FAIL", "simplicity": "PASS", "regression-blast-radius": "SKIPPED",
+    "security": "SKIPPED", "performance": "SKIPPED", "architecture": "SKIPPED"
+  },
+  "scope_deltas": {"missing": [], "extra": [], "misunderstood": ["csv-export.mjs:13-14 skips filter"]},
+  "blockers": ["blocker: [correctness] csv-export.mjs:13-14 Core export includes Bob (ops)."],
+  "suggestions": [],
+  "deferred": [],
+  "summary": "CLI ignores filter."
+}
 ```
 
 ## References
