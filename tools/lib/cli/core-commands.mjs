@@ -20,6 +20,39 @@ const READ_ONLY_ENDPOINTS = new Set(['explain', 'plan', 'review']);
 const READ_ONLY_ROUTES = new Set(['investigation', 'review-only']);
 const SELF_APPROVER_RE = /^(?:self|agent|assistant|bot|ai|auto|llm|claude|codex|agy|gemini|model|worker)$/i;
 
+function parseRepeatablePathListFlag(flags, flagNames, jsonMode, cmdName) {
+  const names = Array.isArray(flagNames) ? flagNames : [flagNames];
+  const collected = [];
+  let seenAny = false;
+  for (const flagName of names) {
+    const raw = flags[flagName];
+    if (raw === undefined) continue;
+    seenAny = true;
+    const items = Array.isArray(raw) ? raw : [raw];
+    if (items.some((v) => typeof v !== 'string' || !v.trim())) {
+      emit({ ok: false, error: `${cmdName} --${flagName} requires a non-empty value` }, jsonMode, [
+        `Error: --${flagName} requires a non-empty value`,
+      ]);
+      throw new ReportedUsageError();
+    }
+    for (const item of items) {
+      for (const part of item.split(',')) {
+        const clean = part.trim();
+        if (clean && !collected.includes(clean)) collected.push(clean);
+      }
+    }
+  }
+  if (!seenAny) return null;
+  if (collected.length === 0) {
+    const label = names[0];
+    emit({ ok: false, error: `${cmdName} --${label} requires a non-empty value` }, jsonMode, [
+      `Error: --${label} requires a non-empty value`,
+    ]);
+    throw new ReportedUsageError();
+  }
+  return collected;
+}
+
 function reviseContractCommand(flags, jsonMode, dryRun) {
   const name = 'contract revise';
   const fail = (error) => {
@@ -111,10 +144,10 @@ function reviseContractCommand(flags, jsonMode, dryRun) {
   }
 
   const scopePatch = {};
-  for (const key of ['allowed', 'denied']) {
-    const raw = requireNonEmptyFlag(flags, `${key}-paths`, jsonMode, name);
-    if (raw !== null) scopePatch[`${key}_paths`] = raw.split(',').map((s) => s.trim()).filter(Boolean);
-  }
+  const allowedPaths = parseRepeatablePathListFlag(flags, ['allowed-paths', 'allow-paths'], jsonMode, name);
+  if (allowedPaths !== null) scopePatch.allowed_paths = allowedPaths;
+  const deniedPaths = parseRepeatablePathListFlag(flags, 'denied-paths', jsonMode, name);
+  if (deniedPaths !== null) scopePatch.denied_paths = deniedPaths;
   const pathKeys = Object.keys(scopePatch);
   if (pathKeys.length > 0 && !isPlainObject(existing.scope)) return fail('A string scope cannot be revised by flag; rewrite it as an object first');
   if (becomingWritable && isPlainObject(existing.scope)) {
@@ -150,7 +183,7 @@ function reviseContractCommand(flags, jsonMode, dryRun) {
   }
 
   if (changed.length === 0) {
-    return fail('contract revise needs a change: --goal, --endpoint, --allow-write, --allow-merge, --allow-deploy, --allowed-paths, --denied-paths or --driver');
+    return fail('contract revise needs a change: --goal, --endpoint, --allow-write, --allow-merge, --allow-deploy, --allowed-paths, --allow-paths, --denied-paths or --driver');
   }
   const reason = requireNonEmptyFlag(flags, 'reason', jsonMode, name);
   const previousRevision = Number.isInteger(existing.revision) ? existing.revision : 1;
@@ -340,18 +373,6 @@ export async function handleCoreCommand({ cmd, sub, flags, jsonMode, dryRun, cli
         ]);
         return 2;
       }
-      const requirePathListFlag = (flagName) => {
-        const raw = flags[flagName];
-        if (raw === undefined) return null;
-        const items = Array.isArray(raw) ? raw : [raw];
-        if (items.some((v) => typeof v !== 'string' || !v.trim())) {
-          emit({ ok: false, error: `contract init --${flagName} requires a non-empty value` }, jsonMode, [
-            `Error: --${flagName} requires a non-empty value`,
-          ]);
-          throw new ReportedUsageError();
-        }
-        return items.map((v) => v.trim());
-      };
       const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'contract init');
       const host = requireNonEmptyFlag(flags, 'host', jsonMode, 'contract init');
       const id = requireNonEmptyFlag(flags, 'id', jsonMode, 'contract init');
@@ -359,13 +380,8 @@ export async function handleCoreCommand({ cmd, sub, flags, jsonMode, dryRun, cli
       const outPath = requireNonEmptyFlag(flags, 'out', jsonMode, 'contract init');
       const route = requireNonEmptyFlag(flags, 'route', jsonMode, 'contract init');
       const endpoint = requireNonEmptyFlag(flags, 'endpoint', jsonMode, 'contract init');
-      const rawAllowPaths = requirePathListFlag('allow-paths');
-      const rawAllowedPathsAlias = requirePathListFlag('allowed-paths');
-      const allowPaths =
-        rawAllowPaths || rawAllowedPathsAlias
-          ? [...(rawAllowPaths || []), ...(rawAllowedPathsAlias || [])]
-          : null;
-      const deniedPaths = requirePathListFlag('denied-paths');
+      const allowPaths = parseRepeatablePathListFlag(flags, ['allow-paths', 'allowed-paths'], jsonMode, 'contract init');
+      const deniedPaths = parseRepeatablePathListFlag(flags, 'denied-paths', jsonMode, 'contract init');
       const driver = requireNonEmptyFlag(flags, 'driver', jsonMode, 'contract init');
       const rigor = requireNonEmptyFlag(flags, 'rigor', jsonMode, 'contract init');
       const saveReadonly = Boolean(flags['save-readonly']);
