@@ -110,7 +110,7 @@ Five rules stay active across skills and CLI gates:
 
 ### Core skills (9)
 
-Stackpowers pairs 9 progressive-disclosure skills with 18 playbooks (`playbooks/`), 21 engineering principles plus `policies.md` (`principles/`), 9 review lenses (`lenses/`), and 7 logical roles (`roles/`), indexed in dev-only `registry/capabilities.json`. Every `SKILL.md` keeps YAML frontmatter limited to `name` and `description` for cross-host compatibility.
+Stackpowers pairs 9 progressive-disclosure skills with 18 playbooks (`playbooks/`), 21 engineering principles plus `policies.md` (`principles/`), 9 review lenses (`lenses/`), and 7 logical roles (`roles/`), indexed across 192 entries in dev-only `registry/capabilities.json`. Every `SKILL.md` keeps YAML frontmatter limited to `name` and `description` for cross-host compatibility.
 
 | Skill | Responsibility |
 |---|---|
