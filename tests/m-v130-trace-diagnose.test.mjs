@@ -250,7 +250,6 @@ test('CLI: sp trace diagnose works in JSON and human modes, preserves sp trace s
     'tools/lib/trace/ledger.mjs',
     'tools/lib/trace/levers.mjs',
     'tools/lib/trace/diagnose.mjs',
-    'tools/lib/trace-ledger.mjs',
     'tools/lib/cli/ops-commands.mjs',
   ]) {
     const lineCount = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8').split(/\r?\n/).length;

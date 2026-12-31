@@ -117,7 +117,6 @@ test('WP-100-01: core CLI exit codes (0/1/2) and --json top-level envelopes rema
 
 test('WP-100-01: schemas/*.schema.json required fields match frozen 1.x snapshot', () => {
   const expected = {
-    'capabilities.schema.json': ['version', 'capabilities'],
     'checkpoint.schema.json': [
       'goal_intent',
       'non_goals_authority',
@@ -144,24 +143,6 @@ test('WP-100-01: schemas/*.schema.json required fields match frozen 1.x snapshot
       'authority',
       'budget',
     ],
-    'dispatch-record.schema.json': ['seq', 'ts', 'kind', 'graph_id', 'task_id'],
-    'eval-result.schema.json': [
-      'run_id',
-      'eval_id',
-      'task_snapshot',
-      'framework_revision',
-      'host',
-      'budget',
-      'selected_capabilities',
-      'actor_execution_steps',
-      'artifact_identity',
-      'observed_evidence',
-      'findings',
-      'verdict',
-      'controls',
-      'metrics',
-      'failures',
-    ],
     'evidence-receipt.schema.json': [
       'contract_id',
       'contract_revision',
@@ -178,10 +159,6 @@ test('WP-100-01: schemas/*.schema.json required fields match frozen 1.x snapshot
       'verdict',
       'actor',
     ],
-    'invariants.schema.json': [],
-    'plan.schema.json': ['schema_version', 'plan_id', 'contract_id', 'intent', 'slices'],
-    'profiles.schema.json': ['schema_version', 'actors', 'routes'],
-    'task-graph.schema.json': ['graph_id', 'contract_ref', 'nodes'],
   };
 
   const schemasDir = path.join(REPO_ROOT, 'schemas');
@@ -227,7 +204,7 @@ test('WP-100-01: package.json exports map resolves public entries, blocks privat
         "const pkgPath = req.resolve('stackpowers/package.json');",
         "assert.ok(pkgPath.endsWith('package.json'));",
         "let blocked = false;",
-        "try { await import('stackpowers/tools/lib/gate.mjs'); } catch (err) { blocked = err.code === 'ERR_PACKAGE_PATH_NOT_EXPORTED'; }",
+        "try { await import('stackpowers/tools/lib/gate/evaluate.mjs'); } catch (err) { blocked = err.code === 'ERR_PACKAGE_PATH_NOT_EXPORTED'; }",
         "assert.equal(blocked, true, 'Private path must fail with ERR_PACKAGE_PATH_NOT_EXPORTED');",
       ].join('\n'),
     ],

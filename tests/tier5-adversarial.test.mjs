@@ -19,15 +19,6 @@ import { postMergeAudit } from '../tools/lib/integration/audit.mjs';
 import { resolveAuthority } from '../tools/lib/authority.mjs';
 import { shipStack } from '../tools/lib/integration/ship-stack.mjs';
 import { reviewScope } from '../tools/lib/scope/review.mjs';
-import {
-  computeReadyQueue,
-  getGraphStatus,
-  listTasks,
-  normalizeWorktreeKey,
-  reconcileGraph,
-  transitionTask,
-  validateTaskGraph,
-} from '../tools/lib/task-graph.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -271,336 +262,6 @@ test('Tier5 F1: shipStack fails closed when node.worktree is missing or not a di
   assert.equal(resOk.exitCode, 0, JSON.stringify(resOk));
   assert.equal(resOk.ready, true);
   assert.equal(resOk.results[0].worktree, path.resolve(wtDir));
-});
-
-// ============================================================================
-// Finding 2: transitionTask with repoDir/ci requires evidence receipt
-// ============================================================================
-
-test('Tier5 F2: transitionTask rejects ACCEPTED/MERGE_READY/MERGED with null evidence when repo/CI context is provided', (t) => {
-  const contract = makeContract({
-    endpoint: 'merged',
-    authority: { allow_write: true, allow_merge: true, allow_deploy: false, allow_gate_change: false, owner: 'w-t5' },
-  });
-  const repoDir = makeTempGitRepo(t, (dir) => {
-    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
-    fs.writeFileSync(path.join(dir, 'src', 'csv.mjs'), 'export const ok = true;\n', 'utf8');
-    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
-    fs.writeFileSync(path.join(dir, '.stackpowers', 'ci-pass.json'), JSON.stringify({ status: 'pass', checks: ['unit'] }), 'utf8');
-  });
-
-  const makeSeed = (state) => ({
-    graph_id: 'f2-no-ev',
-    contract_ref: '.stackpowers/contract.json',
-    nodes: [
-      {
-        id: 'A',
-        title: 'Task A',
-        state,
-        owner: 'w-a',
-        branch: 'main',
-        worktree: null,
-        depends_on: [],
-        contract_ref: '.stackpowers/contract.json',
-        evidence_ref: null,
-        invalidated_by: [],
-      },
-    ],
-  });
-
-  // 1. VERIFYING -> ACCEPTED with repoDir and evidence_ref: null must fail
-  const gAcc = path.join(repoDir, '.stackpowers', 'g-acc.json');
-  fs.writeFileSync(gAcc, JSON.stringify(makeSeed('VERIFYING'), null, 2), 'utf8');
-  const cliAcc = runSp(['task', 'transition', '--graph', gAcc, '--id', 'A', '--to', 'ACCEPTED', '--repo', repoDir, '--json']);
-  assert.equal(cliAcc.status, 1);
-  assert.match(cliAcc.json?.error || '', /missing evidence receipt/i);
-  assert.equal(JSON.parse(fs.readFileSync(gAcc, 'utf8')).nodes[0].state, 'VERIFYING');
-
-  // 2. ACCEPTED -> MERGE_READY with repoDir and ciPath and evidence_ref: null must fail
-  const gMr = path.join(repoDir, '.stackpowers', 'g-mr.json');
-  fs.writeFileSync(gMr, JSON.stringify(makeSeed('ACCEPTED'), null, 2), 'utf8');
-  const cliMr = runSp([
-    'task',
-    'transition',
-    '--graph',
-    gMr,
-    '--id',
-    'A',
-    '--to',
-    'MERGE_READY',
-    '--repo',
-    repoDir,
-    '--ci',
-    path.join(repoDir, '.stackpowers', 'ci-pass.json'),
-    '--json',
-  ]);
-  assert.equal(cliMr.status, 1);
-  assert.match(cliMr.json?.error || '', /missing evidence receipt/i);
-  assert.equal(JSON.parse(fs.readFileSync(gMr, 'utf8')).nodes[0].state, 'ACCEPTED');
-
-  // 3. MERGE_READY -> MERGED with ciPath alone (even without repoDir) and evidence_ref: null must fail
-  const gMg = path.join(repoDir, '.stackpowers', 'g-mg.json');
-  fs.writeFileSync(gMg, JSON.stringify(makeSeed('MERGE_READY'), null, 2), 'utf8');
-  const resMgCiOnly = transitionTask({
-    graphPath: gMg,
-    id: 'A',
-    to: 'MERGED',
-    ciPath: path.join(repoDir, '.stackpowers', 'ci-pass.json'),
-  });
-  assert.equal(resMgCiOnly.exitCode, 1);
-  assert.match(resMgCiOnly.error || '', /missing evidence receipt/i);
-  assert.equal(JSON.parse(fs.readFileSync(gMg, 'utf8')).nodes[0].state, 'MERGE_READY');
-
-  // 4. P1-1 enforcement: graph-only transitions without receipt or repo/CI integration context fail closed
-  const pureGraph = makeSeed('VERIFYING');
-  const pureAcc = transitionTask({ graph: pureGraph, id: 'A', to: 'ACCEPTED' });
-  assert.equal(pureAcc.exitCode, 1, `Expected ACCEPTED without receipt to fail: ${JSON.stringify(pureAcc)}`);
-  assert.match(pureAcc.error || '', /missing evidence receipt/i);
-  const pureMr = transitionTask({ graph: makeSeed('ACCEPTED'), id: 'A', to: 'MERGE_READY' });
-  assert.equal(pureMr.exitCode, 1, `Expected MERGE_READY without receipt/repo/CI to fail: ${JSON.stringify(pureMr)}`);
-  const pureMg = transitionTask({ graph: makeSeed('MERGE_READY'), id: 'A', to: 'MERGED' });
-  assert.equal(pureMg.exitCode, 1, `Expected MERGED without receipt/repo/CI to fail: ${JSON.stringify(pureMg)}`);
-
-  // 5. Positive control B: repoDir + valid receipt passes VERIFYING -> ACCEPTED -> MERGE_READY -> MERGED
-  writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/receipt.json', contract);
-  const gOk = path.join(repoDir, '.stackpowers', 'g-ok.json');
-  fs.writeFileSync(gOk, JSON.stringify(makeSeed('VERIFYING'), null, 2), 'utf8');
-  for (const to of ['ACCEPTED', 'MERGE_READY', 'MERGED']) {
-    const step = runSp([
-      'task',
-      'transition',
-      '--graph',
-      gOk,
-      '--id',
-      'A',
-      '--to',
-      to,
-      '--repo',
-      repoDir,
-      '--evidence',
-      '.stackpowers/runs/t5/receipt.json',
-      '--ci',
-      path.join(repoDir, '.stackpowers', 'ci-pass.json'),
-      '--json',
-    ]);
-    assert.equal(step.status, 0, `Expected ${to} to succeed: ${step.stdout}`);
-  }
-});
-
-// ============================================================================
-// Finding 3: transitionTask validates/honors node.branch & node.worktree
-// ============================================================================
-
-test('Tier5 F3: transitionTask catches cross-branch receipt spoofing, trunk drift, missing branch, and missing worktree', (t) => {
-  const contract = makeContract({
-    endpoint: 'merged',
-    authority: { allow_write: true, allow_merge: true, allow_deploy: false, allow_gate_change: false, owner: 'w-t5' },
-  });
-  const repoDir = makeTempGitRepo(t, (dir) => {
-    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
-    fs.writeFileSync(path.join(dir, 'src', 'csv.mjs'), 'export const ok = 1;\n', 'utf8');
-    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
-    fs.writeFileSync(path.join(dir, '.stackpowers', 'ci-pass.json'), JSON.stringify({ status: 'pass', checks: ['unit'] }), 'utf8');
-  });
-
-  // Create feat/behind with unverified commit, then advance main
-  execFileSync('git', ['-C', repoDir, 'checkout', '-b', 'feat/behind'], { stdio: 'ignore' });
-  fs.writeFileSync(path.join(repoDir, 'src', 'feat.mjs'), 'export const f = 1;\n', 'utf8');
-  const behindSha = gitCommit(repoDir, 'feat: behind commit');
-
-  execFileSync('git', ['-C', repoDir, 'checkout', 'main'], { stdio: 'ignore' });
-  fs.writeFileSync(path.join(repoDir, 'src', 'trunk.mjs'), 'export const t = 2;\n', 'utf8');
-  const mainSha = gitCommit(repoDir, 'chore: trunk ahead');
-
-  // Receipt bound to main HEAD (spoofed for feat/behind)
-  writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/main-receipt.json', contract, { headSha: mainSha });
-
-  const spoofGraphPath = path.join(repoDir, '.stackpowers', 'spoof-graph.json');
-  fs.writeFileSync(
-    spoofGraphPath,
-    JSON.stringify(
-      {
-        graph_id: 'f3-spoof',
-        contract_ref: '.stackpowers/contract.json',
-        nodes: [
-          {
-            id: 'A',
-            title: 'Behind branch node',
-            state: 'VERIFYING',
-            owner: 'w-a',
-            branch: 'feat/behind',
-            worktree: null,
-            depends_on: [],
-            contract_ref: '.stackpowers/contract.json',
-            evidence_ref: '.stackpowers/runs/t5/main-receipt.json',
-            invalidated_by: [],
-          },
-        ],
-      },
-      null,
-      2,
-    ),
-    'utf8',
-  );
-
-  // A. Cross-branch receipt spoofing must fail at ACCEPTED
-  const spoofAcc = runSp(['task', 'transition', '--graph', spoofGraphPath, '--id', 'A', '--to', 'ACCEPTED', '--repo', repoDir, '--json']);
-  assert.equal(spoofAcc.status, 1, `Cross-branch receipt must fail: ${spoofAcc.stdout}`);
-  assert.match(spoofAcc.json?.error || '', /stale evidence/i);
-
-  // B. Receipt bound to feat/behind passes ACCEPTED, then MERGE_READY must fail due to trunk drift behind main
-  writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/behind-receipt.json', contract, { headSha: behindSha });
-  const driftAcc = runSp([
-    'task',
-    'transition',
-    '--graph',
-    spoofGraphPath,
-    '--id',
-    'A',
-    '--to',
-    'ACCEPTED',
-    '--evidence',
-    '.stackpowers/runs/t5/behind-receipt.json',
-    '--repo',
-    repoDir,
-    '--json',
-  ]);
-  assert.equal(driftAcc.status, 0, driftAcc.stdout);
-
-  const driftMr = runSp([
-    'task',
-    'transition',
-    '--graph',
-    spoofGraphPath,
-    '--id',
-    'A',
-    '--to',
-    'MERGE_READY',
-    '--repo',
-    repoDir,
-    '--trunk',
-    'main',
-    '--ci',
-    path.join(repoDir, '.stackpowers', 'ci-pass.json'),
-    '--json',
-  ]);
-  assert.equal(driftMr.status, 1, `Trunk drift must block MERGE_READY: ${driftMr.stdout}`);
-  assert.match(driftMr.json?.error || '', /trunk drift/i);
-
-  // C. Missing branch for MERGE_READY with repoDir must fail
-  const missingBrGraph = {
-    graph_id: 'f3-missing-br',
-    contract_ref: '.stackpowers/contract.json',
-    nodes: [
-      {
-        id: 'A',
-        title: 'Missing branch',
-        state: 'ACCEPTED',
-        owner: 'w-a',
-        branch: 'feat/does-not-exist',
-        worktree: null,
-        depends_on: [],
-        contract_ref: '.stackpowers/contract.json',
-        evidence_ref: '.stackpowers/runs/t5/main-receipt.json',
-        invalidated_by: [],
-      },
-    ],
-  };
-  const missingBrRes = transitionTask({
-    graph: missingBrGraph,
-    id: 'A',
-    to: 'MERGE_READY',
-    repoDir,
-    ciPath: path.join(repoDir, '.stackpowers', 'ci-pass.json'),
-  });
-  assert.equal(missingBrRes.exitCode, 1);
-  assert.match(missingBrRes.error || '', /branch.*does not exist/i);
-
-  // D. Missing worktree on disk with repoDir must fail
-  const missingWtRes = transitionTask({
-    graph: {
-      ...missingBrGraph,
-      nodes: [{ ...missingBrGraph.nodes[0], branch: 'main', worktree: path.join(repoDir, 'no-such-wt') }],
-    },
-    id: 'A',
-    to: 'MERGE_READY',
-    repoDir,
-    ciPath: path.join(repoDir, '.stackpowers', 'ci-pass.json'),
-  });
-  assert.equal(missingWtRes.exitCode, 1);
-  assert.match(missingWtRes.error || '', /worktree.*does not exist/i);
-
-  // E. A linked branch must land on main, even when its worktree is up to date.
-  const wtDir = makeTempDir(t, 'sp-t5-wt3-');
-  fs.rmSync(wtDir, { recursive: true, force: true });
-  t.after(() => {
-    try {
-      execFileSync('git', ['-C', repoDir, 'worktree', 'remove', '--force', wtDir], { stdio: 'ignore' });
-    } catch {
-      // ignore
-    }
-  });
-  execFileSync('git', ['-C', repoDir, 'worktree', 'add', wtDir, '-b', 'feat/wt-clean'], { stdio: 'ignore' });
-  fs.writeFileSync(path.join(wtDir, 'src', 'csv.mjs'), 'export const ok = 3;\n', 'utf8');
-  const wtSha = gitCommit(wtDir, 'feat: clean worktree commit');
-  writeFreshPassReceipt(wtDir, '.stackpowers/runs/t5/wt-receipt.json', contract, { headSha: wtSha });
-
-  const wtGraphPath = path.join(repoDir, '.stackpowers', 'wt-graph.json');
-  fs.writeFileSync(
-    wtGraphPath,
-    JSON.stringify(
-      {
-        graph_id: 'f3-wt-ok',
-        contract_ref: '.stackpowers/contract.json',
-        nodes: [
-          {
-            id: 'A',
-            title: 'Worktree node',
-            state: 'VERIFYING',
-            owner: 'w-a',
-            branch: 'feat/wt-clean',
-            worktree: wtDir,
-            depends_on: [],
-            contract_ref: '.stackpowers/contract.json',
-            evidence_ref: '.stackpowers/runs/t5/wt-receipt.json',
-            invalidated_by: [],
-          },
-        ],
-      },
-      null,
-      2,
-    ),
-    'utf8',
-  );
-  for (const to of ['ACCEPTED', 'MERGE_READY', 'MERGED']) {
-    const step = () => runSp([
-      'task',
-      'transition',
-      '--graph',
-      wtGraphPath,
-      '--id',
-      'A',
-      '--to',
-      to,
-      '--repo',
-      repoDir,
-      '--trunk',
-      'main',
-      '--ci',
-      path.join(repoDir, '.stackpowers', 'ci-pass.json'),
-      '--json',
-    ]);
-    if (to === 'MERGED') {
-      const premature = step();
-      assert.equal(premature.status, 1, premature.stdout);
-      assert.match(premature.json.error, /not included.*main/i);
-      assert.equal(JSON.parse(fs.readFileSync(wtGraphPath, 'utf8')).nodes[0].state, 'MERGE_READY');
-      execFileSync('git', ['-C', repoDir, 'merge', '--ff-only', 'feat/wt-clean'], { stdio: 'ignore' });
-      assert.equal(gitHead(repoDir), wtSha);
-    }
-    const okStep = step();
-    assert.equal(okStep.status, 0, `Expected ${to} in linked worktree to succeed: ${okStep.stdout}`);
-  }
 });
 
 // ============================================================================
@@ -1169,7 +830,7 @@ test('Tier5 R2-F3: detectTestWeakening catches t.skip/todo, suite.skip/only/todo
 // Iteration 3 Finding 1: E05_SELF_APPROVAL in transitionTask & checkIntegration
 // ============================================================================
 
-test('Tier5 R3-F1: transitionTask, checkIntegration, babysitPR, shipPR, and shipStack enforce E05_SELF_APPROVAL when independent_required=true', (t) => {
+test('Tier5 R3-F1: checkIntegration, babysitPR, shipPR, and shipStack enforce E05_SELF_APPROVAL when independent_required=true', (t) => {
   const contract = makeContract({
     owner: 'contract-owner',
     endpoint: 'merged',
@@ -1281,49 +942,7 @@ test('Tier5 R3-F1: transitionTask, checkIntegration, babysitPR, shipPR, and ship
     assert.ok((cliChk.json?.blockers || []).some((b) => /E05_SELF_APPROVAL/i.test(b)));
   }
 
-  // 2. transitionTask rejects ACCEPTED, MERGE_READY, and MERGED for contract.owner, authority.owner, AND node.owner
-  for (const [label, receiptRel] of [
-    ['contract.owner', '.stackpowers/runs/t5/self-contract-owner.json'],
-    ['authority.owner', '.stackpowers/runs/t5/self-auth-owner.json'],
-    ['node.owner', '.stackpowers/runs/t5/self-node-owner.json'],
-  ]) {
-    for (const [fromState, toState] of [
-      ['VERIFYING', 'ACCEPTED'],
-      ['ACCEPTED', 'MERGE_READY'],
-      ['MERGE_READY', 'MERGED'],
-    ]) {
-      const seedGraph = {
-        graph_id: `r3-f1-${label}-${toState}`,
-        contract_ref: '.stackpowers/contract.json',
-        nodes: [
-          {
-            id: 'A',
-            title: 'Task A',
-            state: fromState,
-            owner: 'node-owner',
-            branch: 'main',
-            worktree: null,
-            depends_on: [],
-            contract_ref: '.stackpowers/contract.json',
-            evidence_ref: receiptRel,
-            invalidated_by: [],
-          },
-        ],
-      };
-      const res = transitionTask({
-        graph: seedGraph,
-        id: 'A',
-        to: toState,
-        repoDir,
-        ciPath,
-      });
-      assert.equal(res.exitCode, 1, `Expected transitionTask ${fromState}->${toState} to fail for ${label}`);
-      assert.match(res.error || '', /E05_SELF_APPROVAL/);
-      assert.equal(seedGraph.nodes[0].state, fromState);
-    }
-  }
-
-  // 3. shipStack rejects both contract.owner and node.owner self-approval
+  // 2. shipStack rejects both contract.owner and node.owner self-approval
   for (const receiptRel of [
     '.stackpowers/runs/t5/self-contract-owner.json',
     '.stackpowers/runs/t5/self-node-owner.json',
@@ -1390,51 +1009,33 @@ test('Tier5 R3-F1: transitionTask, checkIntegration, babysitPR, shipPR, and ship
   assert.equal(okBab.exitCode, 0);
   assert.equal(okBab.action, 'ready-to-proceed');
 
-  const okGraphPath = path.join(repoDir, '.stackpowers', 'r3-f1-ok.json');
-  fs.writeFileSync(
-    okGraphPath,
-    JSON.stringify(
-      {
-        graph_id: 'r3-f1-ok',
-        contract_ref: '.stackpowers/contract.json',
-        nodes: [
-          {
-            id: 'A',
-            title: 'Task A',
-            state: 'VERIFYING',
-            owner: 'node-owner',
-            branch: 'main',
-            worktree: null,
-            depends_on: [],
-            contract_ref: '.stackpowers/contract.json',
-            evidence_ref: '.stackpowers/runs/t5/ind-verifier.json',
-            invalidated_by: [],
-          },
-        ],
-      },
-      null,
-      2,
-    ),
-    'utf8',
-  );
-  for (const toState of ['ACCEPTED', 'MERGE_READY', 'MERGED']) {
-    const tr = runSp([
-      'task',
-      'transition',
-      '--graph',
-      okGraphPath,
-      '--id',
-      'A',
-      '--to',
-      toState,
-      '--repo',
-      repoDir,
-      '--ci',
-      ciPath,
-      '--json',
-    ]);
-    assert.equal(tr.status, 0, `Expected independent ${toState} to pass: ${tr.stdout}`);
-  }
+  const okStack = shipStack({
+    graph: {
+      graph_id: 'r3-f1-ok',
+      contract_ref: '.stackpowers/contract.json',
+      nodes: [
+        {
+          id: 'A',
+          title: 'Task A',
+          state: 'ACCEPTED',
+          owner: 'node-owner',
+          branch: 'main',
+          worktree: null,
+          depends_on: [],
+          contract_ref: '.stackpowers/contract.json',
+          evidence_ref: '.stackpowers/runs/t5/ind-verifier.json',
+          invalidated_by: [],
+        },
+      ],
+    },
+    repoDir,
+    trunk: 'main',
+    endpoint: 'merge-ready',
+    authority: 'merge-ready',
+    ciPath,
+  });
+  assert.equal(okStack.exitCode, 0, JSON.stringify(okStack));
+  assert.equal(okStack.ready, true);
 });
 
 // ============================================================================
@@ -1546,7 +1147,7 @@ test('Tier5 R3-F2: reviewScope catches OUT_OF_SCOPE_PATH and blast_radius when g
 // Iteration 4 Finding 1: Owner-reassignment laundering & dual-owner self-approval
 // ============================================================================
 
-test('Tier5 R4-F1: transitionTask blocks owner-reassignment laundering and evidence/gate enforce all contract owners', (t) => {
+test('Tier5 R4-F1: evidence and gate enforce all contract owners (dual-owner self-approval and gate-change)', (t) => {
   const dualContract = makeContract({
     owner: 'contract-owner',
     endpoint: 'merged',
@@ -1596,113 +1197,7 @@ test('Tier5 R4-F1: transitionTask blocks owner-reassignment laundering and evide
     actor: 'verifier-ind',
   });
 
-  // 1. Direct VERIFYING -> ACCEPTED --owner reviewer-b laundering attempt must fail
-  const launderGraphPath = path.join(repoDir, '.stackpowers', 'r4-launder.json');
-  fs.writeFileSync(
-    launderGraphPath,
-    JSON.stringify(
-      {
-        graph_id: 'r4-launder',
-        contract_ref: '.stackpowers/contract.json',
-        nodes: [
-          {
-            id: 'A',
-            title: 'Task A',
-            state: 'VERIFYING',
-            owner: 'worker-a',
-            branch: 'main',
-            worktree: null,
-            depends_on: [],
-            contract_ref: '.stackpowers/contract.json',
-            evidence_ref: '.stackpowers/runs/t5/worker-a.json',
-            invalidated_by: [],
-          },
-        ],
-      },
-      null,
-      2,
-    ),
-    'utf8',
-  );
-  const cliLaunder = runSp([
-    'task',
-    'transition',
-    '--graph',
-    launderGraphPath,
-    '--id',
-    'A',
-    '--to',
-    'ACCEPTED',
-    '--owner',
-    'reviewer-b',
-    '--repo',
-    repoDir,
-    '--json',
-  ]);
-  assert.equal(cliLaunder.status, 1, `Expected --owner reassignment laundering to fail: ${cliLaunder.stdout}`);
-  assert.match(cliLaunder.json?.error || '', /E05_SELF_APPROVAL/);
-  const afterLaunder = JSON.parse(fs.readFileSync(launderGraphPath, 'utf8'));
-  assert.equal(afterLaunder.nodes[0].state, 'VERIFYING');
-  assert.equal(afterLaunder.nodes[0].owner, 'worker-a');
-
-  // 2. Multi-step laundering: RUNNING (worker-a) -> VERIFYING (--owner reviewer-b) -> ACCEPTED (receipt actor worker-a)
-  const multiStepGraph = {
-    graph_id: 'r4-multi-launder',
-    contract_ref: '.stackpowers/contract.json',
-    nodes: [
-      {
-        id: 'A',
-        title: 'Task A',
-        state: 'RUNNING',
-        owner: 'worker-a',
-        branch: 'main',
-        worktree: null,
-        depends_on: [],
-        contract_ref: '.stackpowers/contract.json',
-        evidence_ref: '.stackpowers/runs/t5/worker-a.json',
-        invalidated_by: [],
-      },
-    ],
-  };
-  const stepVerifying = transitionTask({
-    graph: multiStepGraph,
-    id: 'A',
-    to: 'VERIFYING',
-    owner: 'reviewer-b',
-    repoDir,
-  });
-  assert.equal(stepVerifying.exitCode, 0, stepVerifying.error);
-  const stepAcceptLaunder = transitionTask({
-    graph: stepVerifying.graph,
-    id: 'A',
-    to: 'ACCEPTED',
-    receipt: workerReceipt,
-    repoDir,
-  });
-  assert.equal(stepAcceptLaunder.exitCode, 1);
-  assert.match(stepAcceptLaunder.error || '', /E05_SELF_APPROVAL/);
-
-  // Positive control: --owner reassignment with truly independent verifier succeeds
-  const okReassign = runSp([
-    'task',
-    'transition',
-    '--graph',
-    launderGraphPath,
-    '--id',
-    'A',
-    '--to',
-    'ACCEPTED',
-    '--owner',
-    'reviewer-b',
-    '--evidence',
-    '.stackpowers/runs/t5/ind.json',
-    '--repo',
-    repoDir,
-    '--json',
-  ]);
-  assert.equal(okReassign.status, 0, okReassign.stdout);
-
-  // 3. evaluateGate rejects BOTH contract.owner and contract.authority.owner on E05_SELF_APPROVAL
+  // 1. evaluateGate rejects BOTH contract.owner and contract.authority.owner on E05_SELF_APPROVAL
   for (const [label, receiptRel] of [
     ['authority.owner', '.stackpowers/runs/t5/auth-owner.json'],
     ['contract.owner', '.stackpowers/runs/t5/contract-owner.json'],
@@ -2134,7 +1629,7 @@ test('Tier5 R6-F2: shipStack propagates node.owner_history for E05_SELF_APPROVAL
   assert.equal(okRes.ready, true);
 });
 
-test('Tier5 R6-F3: checkFreshness, transitionTask, checkIntegration, and shipStack reject task-owner self-approval of equivalence_justification', (t) => {
+test('Tier5 R6-F3: checkFreshness, checkIntegration, and shipStack reject task-owner self-approval of equivalence_justification', (t) => {
   const contract = makeContract({
     owner: 'orchestrator',
     endpoint: 'merged',
@@ -2190,7 +1685,7 @@ test('Tier5 R6-F3: checkFreshness, transitionTask, checkIntegration, and shipSta
     false,
   );
 
-  // 2. transitionTask rejects task owner self-approving stale receipt (both direct and during reassignment)
+  // 2. checkIntegration & shipStack reject task-worker equivalence_justification
   const graph = {
     graph_id: 'r6-f3-graph',
     contract_ref: '.stackpowers/contract.json',
@@ -2209,15 +1704,6 @@ test('Tier5 R6-F3: checkFreshness, transitionTask, checkIntegration, and shipSta
       },
     ],
   };
-  const trSelf = transitionTask({ graph, id: 'A', to: 'ACCEPTED', repoDir });
-  assert.equal(trSelf.exitCode, 1);
-  assert.match(trSelf.error || '', /stale evidence/i);
-
-  const trReassignSelf = transitionTask({ graph, id: 'A', to: 'ACCEPTED', owner: 'reviewer-b', repoDir });
-  assert.equal(trReassignSelf.exitCode, 1);
-  assert.match(trReassignSelf.error || '', /stale evidence/i);
-
-  // 3. checkIntegration & shipStack reject task-worker equivalence_justification
   const ciPath = path.join(repoDir, '.stackpowers', 'ci-pass.json');
   const chkFail = checkIntegration({
     repoDir,
@@ -2257,13 +1743,6 @@ test('Tier5 R6-F3: checkFreshness, transitionTask, checkIntegration, and shipSta
     checkFreshness({ receipt: indEqReceipt, contract, repoDir, owner: 'task-worker', ownerHistory: ['prev-worker'] }).fresh,
     true,
   );
-  const trOk = transitionTask({
-    graph: { ...graph, nodes: [{ ...graph.nodes[0], evidence_ref: '.stackpowers/runs/t5/ind-eq.json' }] },
-    id: 'A',
-    to: 'ACCEPTED',
-    repoDir,
-  });
-  assert.equal(trOk.exitCode, 0, trOk.error);
 
   const stackOk = shipStack({
     graph: {
@@ -2407,147 +1886,6 @@ test('Tier5 R6-F4: reviewScope catches removed throwing access-control guard bod
     assert.equal(res.status, 0, `Unexpected FAIL for legitimate refactor:\n${okAuth}\nGot: ${res.stdout}`);
     assert.deepEqual(res.json?.blast_radius, []);
   }
-});
-
-
-test('Tier5 R7-F3: reconcileGraph resolves node.branch/worktree/contract_ref with E05_SELF_APPROVAL and transitionTask ACCEPTED rejects missing branch', (t) => {
-  const contract = makeContract({
-    owner: 'worker-a',
-    endpoint: 'merged',
-    verification: { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: true },
-    authority: { allow_write: true, allow_merge: true, allow_deploy: false, allow_gate_change: false, owner: 'worker-a' },
-  });
-
-  const repoDir = makeTempGitRepo(t, (dir) => {
-    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
-    fs.writeFileSync(path.join(dir, 'src', 'csv.mjs'), 'export const v = 1;\n', 'utf8');
-    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
-  });
-
-  // Create branch feat/a with its own commit, then check out main
-  execFileSync('git', ['-C', repoDir, 'checkout', '-b', 'feat/a'], { stdio: 'ignore' });
-  fs.writeFileSync(path.join(repoDir, 'src', 'feat.mjs'), 'export const f = 1;\n', 'utf8');
-  const featSha = gitCommit(repoDir, 'feat: branch commit');
-
-  execFileSync('git', ['-C', repoDir, 'checkout', 'main'], { stdio: 'ignore' });
-  const mainSha = gitHead(repoDir);
-  assert.notEqual(featSha, mainSha);
-
-  writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/main-receipt.json', contract, { headSha: mainSha, actor: 'verifier-ind' });
-  writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/feat-receipt.json', contract, { headSha: featSha, actor: 'verifier-ind' });
-  writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/self-feat-receipt.json', contract, { headSha: featSha, actor: 'worker-a' });
-
-  // 1. reconcileGraph passes with legitimate feat/a receipt while main is checked out
-  const cleanGraph = {
-    graph_id: 'r7-f3-clean',
-    contract_ref: '.stackpowers/contract.json',
-    nodes: [
-      {
-        id: 'A',
-        title: 'Feat A',
-        state: 'ACCEPTED',
-        owner: 'worker-a',
-        branch: 'feat/a',
-        worktree: null,
-        depends_on: [],
-        contract_ref: '.stackpowers/contract.json',
-        evidence_ref: '.stackpowers/runs/t5/feat-receipt.json',
-        invalidated_by: [],
-      },
-    ],
-  };
-  const cleanRec = reconcileGraph(cleanGraph, { repoDir });
-  assert.equal(cleanRec.ok, true, JSON.stringify(cleanRec));
-  assert.equal(cleanRec.reconciled, true);
-  assert.deepEqual(cleanRec.drifts, []);
-
-  // 2. reconcileGraph rejects spoofed main receipt bound to mainSha on branch feat/a
-  const spoofGraph = structuredClone(cleanGraph);
-  spoofGraph.nodes[0].evidence_ref = '.stackpowers/runs/t5/main-receipt.json';
-  const spoofRec = reconcileGraph(spoofGraph, { repoDir });
-  assert.equal(spoofRec.ok, false);
-  assert.equal(spoofRec.exitCode, 1);
-  assert.equal(spoofRec.reconciled, false);
-  assert.ok(spoofRec.drifts.some((d) => d.code === 'EVIDENCE_STALE'));
-
-  // 3. reconcileGraph enforces E05_SELF_APPROVAL from node.contract_ref
-  const selfGraph = structuredClone(cleanGraph);
-  selfGraph.nodes[0].evidence_ref = '.stackpowers/runs/t5/self-feat-receipt.json';
-  const selfRec = reconcileGraph(selfGraph, { repoDir });
-  assert.equal(selfRec.ok, false);
-  assert.equal(selfRec.exitCode, 1);
-  assert.ok(selfRec.drifts.some((d) => d.code === 'E05_SELF_APPROVAL'));
-
-  // 4. reconcileGraph detects contract revision drift from node.contract_ref
-  fs.writeFileSync(
-    path.join(repoDir, '.stackpowers', 'contract-v2.json'),
-    JSON.stringify({ ...contract, revision: 2 }, null, 2),
-    'utf8',
-  );
-  const revGraph = structuredClone(cleanGraph);
-  revGraph.nodes[0].contract_ref = '.stackpowers/contract-v2.json';
-  const revRec = reconcileGraph(revGraph, { repoDir });
-  assert.equal(revRec.ok, false);
-  assert.ok(revRec.drifts.some((d) => d.code === 'EVIDENCE_STALE'));
-
-  // 5. transitionTask(..., to: 'ACCEPTED', repoDir) rejects missing branch instead of falling back to HEAD
-  const missingBrTr = transitionTask({
-    graph: {
-      ...cleanGraph,
-      nodes: [
-        {
-          ...cleanGraph.nodes[0],
-          state: 'VERIFYING',
-          branch: 'feat/does-not-exist',
-          evidence_ref: '.stackpowers/runs/t5/main-receipt.json',
-        },
-      ],
-    },
-    id: 'A',
-    to: 'ACCEPTED',
-    repoDir,
-  });
-  assert.equal(missingBrTr.exitCode, 1);
-  assert.match(missingBrTr.error || '', /branch.*does not exist/i);
-
-  // 6. Positive control: real linked worktree reconciles cleanly
-  const wtDir = makeTempDir(t, 'sp-t5-wt-r7-');
-  fs.rmSync(wtDir, { recursive: true, force: true });
-  t.after(() => {
-    try {
-      execFileSync('git', ['-C', repoDir, 'worktree', 'remove', '--force', wtDir], { stdio: 'ignore' });
-    } catch {
-      // ignore
-    }
-  });
-  execFileSync('git', ['-C', repoDir, 'worktree', 'add', wtDir, '-b', 'feat/wt-r7'], { stdio: 'ignore' });
-  fs.writeFileSync(path.join(wtDir, 'src', 'wt.mjs'), 'export const w = 1;\n', 'utf8');
-  const wtSha = gitCommit(wtDir, 'feat: wt commit');
-  writeFreshPassReceipt(wtDir, '.stackpowers/runs/t5/wt-receipt.json', contract, { headSha: wtSha, actor: 'verifier-ind' });
-
-  const wtRec = reconcileGraph(
-    {
-      graph_id: 'r7-f3-wt',
-      contract_ref: '.stackpowers/contract.json',
-      nodes: [
-        {
-          id: 'W',
-          title: 'Worktree node',
-          state: 'ACCEPTED',
-          owner: 'worker-w',
-          branch: 'feat/wt-r7',
-          worktree: wtDir,
-          depends_on: [],
-          contract_ref: '.stackpowers/contract.json',
-          evidence_ref: '.stackpowers/runs/t5/wt-receipt.json',
-          invalidated_by: [],
-        },
-      ],
-    },
-    { repoDir },
-  );
-  assert.equal(wtRec.ok, true, JSON.stringify(wtRec));
-  assert.equal(wtRec.reconciled, true);
 });
 
 test('Tier5 R7-F4: shipStack enforces E09_BRANCH_CONFLICT, E09_WORKTREE_CONFLICT, and OWNER_REQUIRED without breaking PENDING chains', (t) => {
@@ -2748,295 +2086,7 @@ test('Tier5 R7-F4: shipStack enforces E09_BRANCH_CONFLICT, E09_WORKTREE_CONFLICT
   assert.equal(okStack.ready, true);
 });
 
-
-test('Tier5 R8-F3: reconcileGraph enforces required evidence_ref and E13 authority boundaries on ACCEPTED/MERGE_READY/MERGED nodes', (t) => {
-  const acceptedOnlyContract = makeContract({
-    owner: 'worker-a',
-    endpoint: 'accepted',
-    verification: { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: true },
-    authority: { allow_write: true, allow_merge: false, allow_deploy: false, allow_gate_change: false, owner: 'worker-a' },
-  });
-  const reviewOnlyContract = makeContract({
-    owner: 'worker-a',
-    endpoint: 'review',
-    verification: { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: true },
-    authority: { allow_write: false, allow_merge: false, allow_deploy: false, allow_gate_change: false, owner: 'worker-a' },
-  });
-  const mergedAllowedContract = makeContract({
-    owner: 'worker-a',
-    endpoint: 'merged',
-    verification: { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: true },
-    authority: { allow_write: true, allow_merge: true, allow_deploy: false, allow_gate_change: false, owner: 'worker-a' },
-  });
-
-  const repoDir = makeTempGitRepo(t, (dir) => {
-    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
-    fs.writeFileSync(path.join(dir, 'src', 'csv.mjs'), 'export const v = 1;\n', 'utf8');
-    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(acceptedOnlyContract, null, 2), 'utf8');
-    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract-review.json'), JSON.stringify(reviewOnlyContract, null, 2), 'utf8');
-    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract-merged.json'), JSON.stringify(mergedAllowedContract, null, 2), 'utf8');
-  });
-
-  const sha = gitHead(repoDir);
-  writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/ind.json', acceptedOnlyContract, { headSha: sha, actor: 'verifier-ind' });
-
-  // 1. ACCEPTED / MERGE_READY / MERGED with evidence_ref: null or "" must report EVIDENCE_MISSING via CLI & module
-  for (const st of ['ACCEPTED', 'MERGE_READY', 'MERGED']) {
-    const nullEvGraph = {
-      graph_id: `r8-f3-null-${st}`,
-      contract_ref: '.stackpowers/contract.json',
-      nodes: [
-        {
-          id: 'A',
-          title: 'Missing evidence',
-          state: st,
-          owner: 'worker-a',
-          branch: 'main',
-          worktree: null,
-          depends_on: [],
-          contract_ref: '.stackpowers/contract-merged.json',
-          evidence_ref: st === 'MERGE_READY' ? '' : null,
-          invalidated_by: [],
-        },
-      ],
-    };
-    const gPath = path.join(repoDir, `.stackpowers/g-null-${st}.json`);
-    fs.writeFileSync(gPath, JSON.stringify(nullEvGraph, null, 2), 'utf8');
-
-    const cliRes = runSp(['graph', 'reconcile', '--graph', gPath, '--repo', repoDir, '--json']);
-    assert.equal(cliRes.status, 1, `Expected FAIL for ${st} with null evidence_ref: ${cliRes.stdout}`);
-    assert.equal(cliRes.json?.reconciled, false);
-    assert.ok(cliRes.json?.drifts?.some((d) => d.code === 'EVIDENCE_MISSING'), cliRes.stdout);
-  }
-
-  // 2. MERGED and MERGE_READY under endpoint='accepted' / allow_merge=false must report E13_AUTHORITY_EXCEEDED even with valid receipt
-  for (const st of ['MERGE_READY', 'MERGED']) {
-    const authFailRec = reconcileGraph(
-      {
-        graph_id: `r8-f3-auth-${st}`,
-        contract_ref: '.stackpowers/contract.json',
-        nodes: [
-          {
-            id: 'A',
-            title: 'Unauthorized state',
-            state: st,
-            owner: 'worker-a',
-            branch: 'main',
-            worktree: null,
-            depends_on: [],
-            contract_ref: '.stackpowers/contract.json',
-            evidence_ref: '.stackpowers/runs/t5/ind.json',
-            invalidated_by: [],
-          },
-        ],
-      },
-      { repoDir },
-    );
-    assert.equal(authFailRec.exitCode, 1);
-    assert.equal(authFailRec.reconciled, false);
-    assert.ok(authFailRec.drifts.some((d) => d.code === 'E13_AUTHORITY_EXCEEDED'), JSON.stringify(authFailRec));
-  }
-
-  // 3. ACCEPTED under review-only contract must also report E13_AUTHORITY_EXCEEDED
-  const revAuthRec = reconcileGraph(
-    {
-      graph_id: 'r8-f3-review',
-      contract_ref: '.stackpowers/contract-review.json',
-      nodes: [
-        {
-          id: 'A',
-          title: 'Review-only accepted',
-          state: 'ACCEPTED',
-          owner: 'worker-a',
-          branch: 'main',
-          worktree: null,
-          depends_on: [],
-          contract_ref: '.stackpowers/contract-review.json',
-          evidence_ref: '.stackpowers/runs/t5/ind.json',
-          invalidated_by: [],
-        },
-      ],
-    },
-    { repoDir },
-  );
-  assert.equal(revAuthRec.exitCode, 1);
-  assert.ok(revAuthRec.drifts.some((d) => d.code === 'E13_AUTHORITY_EXCEEDED'), JSON.stringify(revAuthRec));
-
-  // 4. Positive controls: ACCEPTED under accepted contract, MERGED under merged contract, and RUNNING with evidence_ref: null
-  const okAccepted = reconcileGraph(
-    {
-      graph_id: 'r8-f3-ok-accepted',
-      contract_ref: '.stackpowers/contract.json',
-      nodes: [
-        {
-          id: 'A',
-          title: 'Accepted within authority',
-          state: 'ACCEPTED',
-          owner: 'worker-a',
-          branch: 'main',
-          worktree: null,
-          depends_on: [],
-          contract_ref: '.stackpowers/contract.json',
-          evidence_ref: '.stackpowers/runs/t5/ind.json',
-          invalidated_by: [],
-        },
-      ],
-    },
-    { repoDir },
-  );
-  assert.equal(okAccepted.exitCode, 0, JSON.stringify(okAccepted));
-  assert.equal(okAccepted.reconciled, true);
-
-  const okMerged = reconcileGraph(
-    {
-      graph_id: 'r8-f3-ok-merged',
-      contract_ref: '.stackpowers/contract-merged.json',
-      nodes: [
-        {
-          id: 'A',
-          title: 'Merged within authority',
-          state: 'MERGED',
-          owner: 'worker-a',
-          branch: 'main',
-          worktree: null,
-          depends_on: [],
-          contract_ref: '.stackpowers/contract-merged.json',
-          evidence_ref: '.stackpowers/runs/t5/ind.json',
-          invalidated_by: [],
-        },
-      ],
-    },
-    { repoDir },
-  );
-  assert.equal(okMerged.exitCode, 0, JSON.stringify(okMerged));
-  assert.equal(okMerged.reconciled, true);
-
-  const okRunningNull = reconcileGraph(
-    {
-      graph_id: 'r8-f3-ok-running',
-      contract_ref: '.stackpowers/contract.json',
-      nodes: [
-        {
-          id: 'A',
-          title: 'Running without evidence yet',
-          state: 'RUNNING',
-          owner: 'worker-a',
-          branch: 'main',
-          worktree: null,
-          depends_on: [],
-          contract_ref: '.stackpowers/contract.json',
-          evidence_ref: null,
-          invalidated_by: [],
-        },
-      ],
-    },
-    { repoDir },
-  );
-  assert.equal(okRunningNull.exitCode, 0, JSON.stringify(okRunningNull));
-  assert.equal(okRunningNull.reconciled, true);
-});
-
-test('Tier5 R8-F4: validateTaskGraph and transitionTask normalize worktree paths to enforce E09_WORKTREE_CONFLICT without false positives', (t) => {
-  const baseNodes = [
-    {
-      id: 'A',
-      title: 'Task A',
-      state: 'RUNNING',
-      owner: 'w1',
-      branch: 'feat/a',
-      worktree: 'wt/shared',
-      depends_on: [],
-      contract_ref: '.stackpowers/contract.json',
-      evidence_ref: null,
-      invalidated_by: [],
-    },
-    {
-      id: 'B',
-      title: 'Task B',
-      state: 'RUNNING',
-      owner: 'w2',
-      branch: 'feat/b',
-      worktree: './wt/shared',
-      depends_on: [],
-      contract_ref: '.stackpowers/contract.json',
-      evidence_ref: null,
-      invalidated_by: [],
-    },
-  ];
-
-  // 1. validateTaskGraph & sp task validate catch equivalent normalized relative worktree variants
-  const tmpDir = makeTempDir(t, 'sp-t5-r8f4-');
-  for (const variant of ['./wt/shared', 'wt\\shared', 'wt/shared/', 'wt/sub/../shared']) {
-    const g = {
-      graph_id: 'r8-f4-norm',
-      contract_ref: '.stackpowers/contract.json',
-      nodes: [baseNodes[0], { ...baseNodes[1], worktree: variant }],
-    };
-    const vRes = validateTaskGraph(g);
-    assert.equal(vRes.valid, false, `Expected E09_WORKTREE_CONFLICT for variant "${variant}"`);
-    assert.ok(vRes.errors.some((e) => e.code === 'E09_WORKTREE_CONFLICT'), JSON.stringify(vRes));
-
-    const gPath = path.join(tmpDir, 'task-graph.json');
-    fs.writeFileSync(gPath, JSON.stringify(g, null, 2), 'utf8');
-    const cliVal = runSp(['task', 'validate', '--graph', gPath, '--json']);
-    assert.equal(cliVal.status, 1, `Expected CLI task validate FAIL for "${variant}"`);
-    assert.ok(cliVal.json?.errors?.some((e) => e.code === 'E09_WORKTREE_CONFLICT'), cliVal.stdout);
-  }
-
-  // 2. Repo-relative vs absolute worktree under --repo also triggers E09_WORKTREE_CONFLICT
-  const absWt = path.join(tmpDir, 'wt', 'shared');
-  const absVal = validateTaskGraph(
-    {
-      graph_id: 'r8-f4-abs',
-      contract_ref: '.stackpowers/contract.json',
-      nodes: [baseNodes[0], { ...baseNodes[1], worktree: absWt }],
-    },
-    { repoDir: tmpDir },
-  );
-  assert.equal(absVal.valid, false);
-  assert.ok(absVal.errors.some((e) => e.code === 'E09_WORKTREE_CONFLICT'), JSON.stringify(absVal));
-
-  // 3. transitionTask rejects READY -> RUNNING with equivalent worktree variant
-  const trGraph = {
-    graph_id: 'r8-f4-tr',
-    contract_ref: '.stackpowers/contract.json',
-    nodes: [baseNodes[0], { ...baseNodes[1], state: 'READY', owner: null, worktree: null }],
-  };
-  for (const variant of ['./wt/shared', 'wt\\shared', 'wt/shared/']) {
-    const trFail = transitionTask({ graph: trGraph, id: 'B', to: 'RUNNING', owner: 'w2', worktree: variant });
-    assert.equal(trFail.ok, false, `Expected transitionTask E09 conflict for "${variant}"`);
-    assert.equal(trFail.exitCode, 1);
-    assert.match(trFail.error || '', /E09|conflict/i);
-  }
-
-  // 4. Positive controls: distinct normalized worktrees and MERGED node sharing path pass
-  const okGraph = {
-    graph_id: 'r8-f4-ok',
-    contract_ref: '.stackpowers/contract.json',
-    nodes: [
-      { ...baseNodes[0], state: 'MERGED', worktree: 'wt/shared' },
-      { ...baseNodes[1], state: 'RUNNING', worktree: './wt/shared' },
-      {
-        ...baseNodes[1],
-        id: 'C',
-        branch: 'feat/c',
-        owner: 'w3',
-        state: 'RUNNING',
-        worktree: './wt/other',
-      },
-    ],
-  };
-  const okVal = validateTaskGraph(okGraph);
-  assert.equal(okVal.valid, true, JSON.stringify(okVal));
-  assert.deepEqual(okVal.ownership_conflicts, []);
-
-  const okTr = transitionTask({ graph: trGraph, id: 'B', to: 'RUNNING', owner: 'w2', worktree: './wt/other' });
-  assert.equal(okTr.ok, true, okTr.error);
-  assert.equal(okTr.exitCode, 0);
-});
-
-
-test('Tier5 R9-F3: shipStack, computeReadyQueue, listTasks, and getGraphStatus enforce normalizeWorktreeKey across competing worktree paths', (t) => {
+test('Tier5 R9-F3: shipStack enforces normalized worktree path conflicts across competing worktree paths', (t) => {
   const contract = makeContract({
     endpoint: 'merge-ready',
     verification: { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: true },
@@ -3059,24 +2109,23 @@ test('Tier5 R9-F3: shipStack, computeReadyQueue, listTasks, and getGraphStatus e
   // Also initialize git worktrees inside wt/shared and wt/other so shipStack checks worktree-local git HEAD cleanly
   for (const sub of ['shared', 'other']) {
     const wtDir = path.join(repoDir, 'wt', sub);
-    execFileSync('git', ['init', '-b', `feat/${sub}`], { cwd: wtDir, stdio: 'ignore' });
+    execFileSync('git', ['init', '-b', 'main'], { cwd: wtDir, stdio: 'ignore' });
     execFileSync('git', ['config', 'user.email', 'test@stackpowers.local'], { cwd: wtDir, stdio: 'ignore' });
     execFileSync('git', ['config', 'user.name', 'Tier5 Tester'], { cwd: wtDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: wtDir, stdio: 'ignore' });
     fs.mkdirSync(path.join(wtDir, '.stackpowers'), { recursive: true });
+    fs.mkdirSync(path.join(wtDir, 'verify'), { recursive: true });
+    fs.writeFileSync(path.join(wtDir, 'verify', 'run-verify.mjs'), "process.exit(0);\n", 'utf8');
     fs.writeFileSync(path.join(wtDir, '.stackpowers', 'contract.json'), JSON.stringify(contract, null, 2), 'utf8');
     fs.writeFileSync(path.join(wtDir, 'file.txt'), `${sub}\n`, 'utf8');
     execFileSync('git', ['add', '-A'], { cwd: wtDir, stdio: 'ignore' });
     execFileSync('git', ['commit', '-m', `feat: ${sub}`], { cwd: wtDir, stdio: 'ignore' });
+    execFileSync('git', ['checkout', '-b', `feat/${sub}`], { cwd: wtDir, stdio: 'ignore' });
     writeFreshPassReceipt(wtDir, `.stackpowers/runs/t5/rcpt-${sub}.json`, contract, { headSha: gitHead(wtDir), actor: 'ind-verifier' });
   }
 
   const absWt = `${path.join(repoDir, 'wt', 'shared')}${path.sep}`;
-  const sharedKey = normalizeWorktreeKey('wt/shared', repoDir);
-  assert.equal(sharedKey, normalizeWorktreeKey(absWt, repoDir));
   const aliasWt = process.platform === 'win32' ? absWt.toUpperCase() : absWt;
-  if (process.platform === 'win32') {
-    assert.equal(sharedKey, normalizeWorktreeKey(aliasWt, repoDir));
-  }
 
   // 1. An absolute alias with a trailing separator (also case-folded on Windows) must conflict.
   const conflictGraph = {
@@ -3121,59 +2170,7 @@ test('Tier5 R9-F3: shipStack, computeReadyQueue, listTasks, and getGraphStatus e
   const cliShipFail = runSp(['integration', 'ship-stack', '--graph', conflictPath, '--repo', repoDir, '--ci', ciPath, '--json']);
   assert.equal(cliShipFail.status, 1, cliShipFail.stdout);
 
-  for (const args of [
-    ['task', 'ready', '--graph', conflictPath, '--repo', repoDir, '--json'],
-    ['task', 'list', '--graph', conflictPath, '--repo', repoDir, '--json'],
-    ['graph', 'ready', '--graph', conflictPath, '--repo', repoDir, '--json'],
-    ['graph', 'status', '--graph', conflictPath, '--repo', repoDir, '--json'],
-  ]) {
-    const cli = runSp(args);
-    assert.equal(cli.status, 1, `Expected CLI FAIL for ${args.join(' ')}: ${cli.stdout}`);
-    assert.ok(cli.json?.errors?.some((e) => e.code === 'E09_WORKTREE_CONFLICT'), cli.stdout);
-  }
-
-  // 2. READY / PENDING nodes with normalized worktree matching an active RUNNING node are blocked in computeReadyQueue
-  const readyLockGraph = {
-    graph_id: 'r9-f3-ready-lock',
-    contract_ref: '.stackpowers/contract.json',
-    nodes: [
-      { ...conflictGraph.nodes[0], state: 'RUNNING' },
-      { ...conflictGraph.nodes[1], state: 'READY', owner: null },
-    ],
-  };
-  const readyLockQueue = computeReadyQueue(readyLockGraph, { repoDir });
-  assert.equal(readyLockQueue.exitCode, 0);
-  assert.deepEqual(readyLockQueue.ready, []);
-  assert.ok(readyLockQueue.blocked.some((b) => b.id === 't2' && b.reasons.some((r) => /locked by active writer/i.test(r))));
-
-  if (process.platform !== 'win32') {
-    const distinctWt = path.join(repoDir, 'wt', 'SHARED');
-    assert.notEqual(sharedKey, normalizeWorktreeKey(distinctWt, repoDir));
-    const distinctQueue = computeReadyQueue({
-      ...readyLockGraph,
-      nodes: [readyLockGraph.nodes[0], { ...readyLockGraph.nodes[1], worktree: distinctWt }],
-    }, { repoDir });
-    assert.equal(distinctQueue.exitCode, 0);
-    assert.deepEqual(distinctQueue.ready, ['t2']);
-    assert.deepEqual(distinctQueue.blocked, []);
-  }
-
-  const readyWithPending = computeReadyQueue(
-    {
-      graph_id: 'r9-f3-ready-pending',
-      contract_ref: '.stackpowers/contract.json',
-      nodes: [
-        { ...conflictGraph.nodes[0], state: 'RUNNING' },
-        { id: 't3', title: 'Pending same wt', state: 'PENDING', owner: null, branch: 'feat/p', worktree: aliasWt, depends_on: [], contract_ref: '.stackpowers/contract.json', evidence_ref: null, invalidated_by: [] },
-      ],
-    },
-    { repoDir },
-  );
-  assert.equal(readyWithPending.exitCode, 0);
-  assert.deepEqual(readyWithPending.ready, []);
-  assert.ok(readyWithPending.blocked.some((b) => b.id === 't3' && b.reasons.some((r) => /locked by active writer/i.test(r))));
-
-  // 3. Positive control: distinct worktrees pass task ready, graph status, listTasks, and shipStack
+  // 2. Positive control: distinct worktrees pass shipStack
   const okGraph = {
     graph_id: 'r9-f3-ok',
     contract_ref: '.stackpowers/contract.json',
@@ -3186,13 +2183,9 @@ test('Tier5 R9-F3: shipStack, computeReadyQueue, listTasks, and getGraphStatus e
       },
     ],
   };
-  const okPath = path.join(repoDir, '.stackpowers', 'graph-ok.json');
-  fs.writeFileSync(okPath, JSON.stringify(okGraph, null, 2), 'utf8');
-  assert.equal(computeReadyQueue(okGraph, { repoDir }).exitCode, 0);
-  assert.equal(listTasks(okGraph, { repoDir }).exitCode, 0);
-  assert.equal(getGraphStatus(okGraph, { repoDir }).exitCode, 0);
-  const cliOkReady = runSp(['task', 'ready', '--graph', okPath, '--repo', repoDir, '--json']);
-  assert.equal(cliOkReady.status, 0, cliOkReady.stdout);
+  const okShip = shipStack({ graph: okGraph, repoDir, trunk: 'main', endpoint: 'merge-ready', authority: 'merge-ready', ciPath });
+  assert.equal(okShip.exitCode, 0, JSON.stringify(okShip));
+  assert.equal(okShip.ready, true);
 });
 
 test('Tier5 R9-F4: postMergeAudit enforces E05_SELF_APPROVAL under independent_required and forwards owner/ownerHistory to checkFreshness', (t) => {
@@ -3448,7 +2441,7 @@ test('Tier5 R10-F3: shipStack rejects duplicate node IDs, missing IDs, unknown s
   assert.deepEqual(okRes.order, ['A', 'B']);
 });
 
-test('Tier5 R10-F4: transitionTask fails closed on missing receipt under independent_required without repo/CI and budget enforces E05_SELF_APPROVAL', (t) => {
+test('Tier5 R10-F4: budget and evidence reuse enforce E05_SELF_APPROVAL under independent_required', (t) => {
   const contract = makeContract({
     owner: 'worker-1',
     endpoint: 'merged',
@@ -3461,58 +2454,6 @@ test('Tier5 R10-F4: transitionTask fails closed on missing receipt under indepen
   const logRel = 'verify.log';
   fs.writeFileSync(path.join(tmpDir, logRel), 'PASS\n', 'utf8');
 
-  // 1. transitionTask without --repo / --ci MUST still fail closed when independent_required=true and no receipt
-  for (const [fromState, toState] of [
-    ['VERIFYING', 'ACCEPTED'],
-    ['ACCEPTED', 'MERGE_READY'],
-    ['MERGE_READY', 'MERGED'],
-  ]) {
-    const gPath = path.join(tmpDir, `g-${toState}.json`);
-    fs.writeFileSync(
-      gPath,
-      JSON.stringify(
-        {
-          graph_id: `r10-f4-${toState}`,
-          contract_ref: contractPath,
-          nodes: [
-            {
-              id: 'A',
-              title: 'Task A',
-              state: fromState,
-              owner: 'worker-1',
-              branch: 'feat/a',
-              worktree: null,
-              depends_on: [],
-              contract_ref: contractPath,
-              evidence_ref: null,
-              invalidated_by: [],
-            },
-          ],
-        },
-        null,
-        2,
-      ),
-      'utf8',
-    );
-    const cliFail = runSp([
-      'task',
-      'transition',
-      '--graph',
-      gPath,
-      '--id',
-      'A',
-      '--to',
-      toState,
-      '--contract',
-      contractPath,
-      '--json',
-    ]);
-    assert.equal(cliFail.status, 1, `Expected ${fromState}->${toState} without receipt to fail: ${cliFail.stdout}`);
-    assert.match(cliFail.json?.error || '', /E05_INDEPENDENT_RECEIPT_REQUIRED/);
-    assert.equal(JSON.parse(fs.readFileSync(gPath, 'utf8')).nodes[0].state, fromState);
-  }
-
-  // Positive control for transitionTask without --repo/--ci when independent receipt IS provided
   const indReceipt = createReceipt({
     contractId: contract.id,
     contractRevision: contract.revision,
@@ -3533,54 +2474,7 @@ test('Tier5 R10-F4: transitionTask fails closed on missing receipt under indepen
   const indReceiptPath = path.join(tmpDir, 'ind-receipt.json');
   fs.writeFileSync(indReceiptPath, JSON.stringify(indReceipt, null, 2), 'utf8');
 
-  const gOkPath = path.join(tmpDir, 'g-ok.json');
-  fs.writeFileSync(
-    gOkPath,
-    JSON.stringify(
-      {
-        graph_id: 'r10-f4-ok',
-        contract_ref: contractPath,
-        nodes: [
-          {
-            id: 'A',
-            title: 'Task A',
-            state: 'VERIFYING',
-            owner: 'worker-1',
-            branch: 'feat/a',
-            worktree: null,
-            depends_on: [],
-            contract_ref: contractPath,
-            evidence_ref: indReceiptPath,
-            invalidated_by: [],
-          },
-        ],
-      },
-      null,
-      2,
-    ),
-    'utf8',
-  );
-  const cliPass = runSp([
-    'task',
-    'transition',
-    '--graph',
-    gOkPath,
-    '--id',
-    'A',
-    '--to',
-    'ACCEPTED',
-    '--contract',
-    contractPath,
-    '--receipt',
-    indReceiptPath,
-    '--base-dir',
-    tmpDir,
-    '--json',
-  ]);
-  assert.equal(cliPass.status, 0, cliPass.stdout);
-  assert.equal(cliPass.json?.state, 'ACCEPTED');
-
-  // 2. checkEvidenceReuseEligibility & routeBudget reject self-approval under independent_required=true
+  // 1. checkEvidenceReuseEligibility & routeBudget reject self-approval under independent_required=true
   for (const selfActor of ['worker-1', 'orch-1']) {
     const selfReceipt = { ...indReceipt, actor: selfActor };
     const selfPath = path.join(tmpDir, `self-${selfActor}.json`);
@@ -4121,100 +3015,6 @@ test('Tier5 CHAL-R17-4: assert monkeypatching and local assert/expect shadowing 
     ]);
     assert.equal(res.status, 0, `Expected PASS for:\n${nextTest}\nGot: ${res.stdout}`);
   }
-});
-
-test('Tier5 CHAL-R17-5: reconcileGraph keeps MERGED tasks clean after branch deletion and main advances while rejecting non-ancestor receipts', (t) => {
-  const mergedContract = makeContract({
-    endpoint: 'merged',
-    verification: { strategy: 'cli', driver: 'verify/run-verify.mjs', independent_required: true },
-    authority: { allow_write: true, allow_merge: true, allow_deploy: false, allow_gate_change: false, owner: 'worker-a' },
-  });
-  const repoDir = makeTempGitRepo(t, (dir) => {
-    fs.writeFileSync(path.join(dir, 'base.txt'), 'base\n', 'utf8');
-    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), JSON.stringify(mergedContract, null, 2), 'utf8');
-  });
-
-  // Create feat/t1, merge into main, delete feat/t1, then advance main with t2
-  execFileSync('git', ['-C', repoDir, 'checkout', '-b', 'feat/t1'], { stdio: 'ignore' });
-  fs.writeFileSync(path.join(repoDir, 't1.txt'), 't1\n', 'utf8');
-  const t1Sha = gitCommit(repoDir, 'feat: t1');
-  execFileSync('git', ['-C', repoDir, 'checkout', 'main'], { stdio: 'ignore' });
-  execFileSync('git', ['-C', repoDir, 'merge', '--ff-only', 'feat/t1'], { stdio: 'ignore' });
-  execFileSync('git', ['-C', repoDir, 'branch', '-d', 'feat/t1'], { stdio: 'ignore' });
-
-  // Unmerged commit on another branch (negative control)
-  execFileSync('git', ['-C', repoDir, 'checkout', '-b', 'feat/unmerged'], { stdio: 'ignore' });
-  fs.writeFileSync(path.join(repoDir, 'unmerged.txt'), 'nope\n', 'utf8');
-  const unmergedSha = gitCommit(repoDir, 'feat: unmerged');
-  execFileSync('git', ['-C', repoDir, 'checkout', 'main'], { stdio: 'ignore' });
-
-  // Advance main past t1
-  fs.writeFileSync(path.join(repoDir, 't2.txt'), 't2\n', 'utf8');
-  gitCommit(repoDir, 'feat: t2 on main');
-
-  writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/t1.json', mergedContract, { headSha: t1Sha, actor: 'verifier-ind' });
-  writeFreshPassReceipt(repoDir, '.stackpowers/runs/t5/unmerged.json', mergedContract, {
-    headSha: unmergedSha,
-    actor: 'verifier-ind',
-  });
-
-  const cleanGraphPath = path.join(repoDir, '.stackpowers', 'graph-clean.json');
-  fs.writeFileSync(
-    cleanGraphPath,
-    JSON.stringify(
-      {
-        graph_id: 'r17-5-clean',
-        contract_ref: '.stackpowers/contract.json',
-        nodes: [
-          {
-            id: 't1',
-            title: 'Merged task with deleted branch',
-            state: 'MERGED',
-            owner: 'worker-a',
-            branch: 'feat/t1',
-            worktree: null,
-            depends_on: [],
-            contract_ref: '.stackpowers/contract.json',
-            evidence_ref: '.stackpowers/runs/t1.json'.replace('runs/t1.json', 'runs/t5/t1.json'),
-            invalidated_by: [],
-          },
-        ],
-      },
-      null,
-      2,
-    ),
-    'utf8',
-  );
-  const okRes = runSp(['graph', 'reconcile', '--graph', cleanGraphPath, '--repo', repoDir, '--json']);
-  assert.equal(okRes.status, 0, `Expected reconciled=true, got: ${okRes.stdout}`);
-  assert.equal(okRes.json?.reconciled, true);
-  assert.deepEqual(okRes.json?.drifts, []);
-
-  // Negative control: MERGED node whose receipt commit is NOT an ancestor of HEAD must still fail EVIDENCE_STALE
-  const staleRes = reconcileGraph(
-    {
-      graph_id: 'r17-5-stale',
-      contract_ref: '.stackpowers/contract.json',
-      nodes: [
-        {
-          id: 't-unmerged',
-          title: 'Unmerged receipt marked MERGED',
-          state: 'MERGED',
-          owner: 'worker-a',
-          branch: 'feat/deleted-unmerged',
-          worktree: null,
-          depends_on: [],
-          contract_ref: '.stackpowers/contract.json',
-          evidence_ref: '.stackpowers/runs/t5/unmerged.json',
-          invalidated_by: [],
-        },
-      ],
-    },
-    { repoDir },
-  );
-  assert.equal(staleRes.exitCode, 1, JSON.stringify(staleRes));
-  assert.equal(staleRes.reconciled, false);
-  assert.ok(staleRes.drifts.some((d) => d.code === 'EVIDENCE_STALE'), JSON.stringify(staleRes));
 });
 
 test('Tier5 CHAL-R17-6: non-endpoint or unknown contract.authority strings fail closed and never permit merged', (t) => {

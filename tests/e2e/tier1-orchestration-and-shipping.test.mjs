@@ -8,7 +8,6 @@ import {
   runSp,
   makeTempDir,
   makeTempGitRepo,
-  seedGateVerifier,
   copyRepoSubset,
   gitHeadSha,
   readJson,
@@ -16,9 +15,11 @@ import {
   parseSkillFrontmatter,
   loadSchema,
   assertValidSchema,
+  assertValidCapabilityRegistry,
+  assertValidCapabilityEntry,
+  assertValidEvalResultRecord,
   buildContractFixture,
   buildCheckpointFixture,
-  buildTaskGraphFixture,
 } from './_helpers.mjs';
 
 const SHIPPING_CAPABILITIES = [
@@ -235,202 +236,6 @@ describe('Tier 1 — F09: Orchestration, Checkpoint, Context Brief & Budget Rout
     assert.equal(semRes.json.executor, 'agent');
     assert.strictEqual(semRes.json.cost_per_accepted_pr, 'unavailable');
   });
-
-  it('T1-F09-05 drives multi-node 10-state task DAG lifecycle with dependency gating and schema validation', (t) => {
-    const tmpRepo = makeTempGitRepo(
-      (dir) => {
-        seedGateVerifier(dir);
-        fs.mkdirSync(path.join(dir, '.stackpowers', 'runs'), { recursive: true });
-        fs.writeFileSync(path.join(dir, '.stackpowers', 'runs', 'verify.log'), 'PASS\n', 'utf8');
-        writeJson(
-          path.join(dir, '.stackpowers', 'contract.json'),
-          buildContractFixture({
-            id: 'dag-e2e-05',
-            revision: 1,
-            endpoint: 'merged',
-            authority: { allow_write: true, allow_merge: true, allow_deploy: false, allow_gate_change: false, owner: 'orch-1' },
-          })
-        );
-        writeJson(path.join(dir, '.stackpowers', 'ci-pass.json'), { status: 'pass', checks: [{ name: 'test', status: 'pass' }] });
-      },
-      { t }
-    );
-    for (const br of ['feat/a', 'feat/b', 'feat/c', 'feat/d']) {
-      gitMust(['branch', br], tmpRepo);
-    }
-    assert.equal(runCmd(process.execPath, ['verify/run-verify.mjs'], { cwd: tmpRepo }).status, 0);
-    const receiptPath = path.join(tmpRepo, '.stackpowers', 'runs', 'receipt.json');
-    const mkRcpt = runSp([
-      'evidence',
-      'create',
-      '--contract-id',
-      'dag-e2e-05',
-      '--contract-revision',
-      '1',
-      '--repo',
-      tmpRepo,
-      '--verifier-id',
-      'v-e2e',
-      '--verifier-path',
-      path.join(tmpRepo, 'verify/run-verify.mjs'),
-      '--scenario',
-      'dag-e2e-05',
-      '--command',
-      'node verify/run-verify.mjs',
-      '--exit-status',
-      '0',
-      '--expected',
-      'pass',
-      '--observed',
-      'pass',
-      '--artifacts',
-      '.stackpowers/runs/verify.log',
-      '--verdict',
-      'PASS',
-      '--actor',
-      'verifier-ind',
-      '--out',
-      receiptPath,
-      '--json',
-    ]);
-    assert.equal(mkRcpt.status, 0, `evidence create failed: ${mkRcpt.stderr}\n${mkRcpt.stdout}`);
-    const ciPassPath = path.join(tmpRepo, '.stackpowers', 'ci-pass.json');
-    const graphPath = path.join(tmpRepo, '.stackpowers', 'graph.json');
-    const graphSeed = buildTaskGraphFixture({
-      graph_id: 'graph-e2e-05',
-      nodes: [
-        {
-          id: 'A',
-          title: 'Root schema slice',
-          state: 'READY',
-          owner: null,
-          branch: 'feat/a',
-          worktree: null,
-          depends_on: [],
-          contract_ref: '.stackpowers/contract.json',
-          evidence_ref: null,
-          invalidated_by: [],
-        },
-        {
-          id: 'B',
-          title: 'Left branch slice',
-          state: 'PENDING',
-          owner: null,
-          branch: 'feat/b',
-          worktree: null,
-          depends_on: ['A'],
-          contract_ref: '.stackpowers/contract.json',
-          evidence_ref: null,
-          invalidated_by: [],
-        },
-        {
-          id: 'C',
-          title: 'Right branch slice',
-          state: 'PENDING',
-          owner: null,
-          branch: 'feat/c',
-          worktree: null,
-          depends_on: ['A'],
-          contract_ref: '.stackpowers/contract.json',
-          evidence_ref: null,
-          invalidated_by: [],
-        },
-        {
-          id: 'D',
-          title: 'Integration join slice',
-          state: 'PENDING',
-          owner: null,
-          branch: 'feat/d',
-          worktree: null,
-          depends_on: ['B', 'C'],
-          contract_ref: '.stackpowers/contract.json',
-          evidence_ref: null,
-          invalidated_by: [],
-        },
-      ],
-    });
-    writeJson(graphPath, graphSeed);
-
-    const initReady = runSp(['task', 'ready', '--graph', graphPath, '--json']);
-    assertImplementedCommand(initReady, 'task', 'T1-F09-05 initial ready');
-    assert.equal(initReady.status, 0, `task ready failed: ${initReady.stderr}\n${initReady.stdout}`);
-    assertValidJson(initReady, 'T1-F09-05 initial ready');
-    const initialReadyIds = (initReady.json.ready || initReady.json.ready_ids || []).map((n) => n.id || n);
-    assert.deepEqual(initialReadyIds, ['A']);
-
-    const runStep = (step) => {
-      const args = [
-        'task',
-        'transition',
-        '--graph',
-        graphPath,
-        '--id',
-        step.id,
-        '--to',
-        step.to,
-        '--owner',
-        step.owner,
-        '--json',
-      ];
-      if (['ACCEPTED', 'MERGE_READY', 'MERGED'].includes(step.to)) {
-        args.push('--evidence', '.stackpowers/runs/receipt.json', '--repo', tmpRepo);
-      }
-      if (['MERGE_READY', 'MERGED'].includes(step.to)) {
-        args.push('--ci', ciPassPath, '--trunk', 'main');
-      }
-      return runSp(args);
-    };
-
-    for (const step of [
-      { id: 'A', to: 'RUNNING', owner: 'worker-a' },
-      { id: 'A', to: 'VERIFYING', owner: 'worker-a' },
-      { id: 'A', to: 'ACCEPTED', owner: 'worker-a' },
-    ]) {
-      const tr = runStep(step);
-      assertImplementedCommand(tr, 'task', `T1-F09-05 ${step.id}->${step.to}`);
-      assert.equal(tr.status, 0, `transition ${step.id}->${step.to} failed: ${tr.stderr}\n${tr.stdout}`);
-    }
-
-    const midReady = runSp(['task', 'ready', '--graph', graphPath, '--json']);
-    assertImplementedCommand(midReady, 'task', 'T1-F09-05 mid ready');
-    assert.equal(midReady.status, 0);
-    assertValidJson(midReady, 'T1-F09-05 mid ready');
-    const midReadyIds = (midReady.json.ready || midReady.json.ready_ids || []).map((n) => n.id || n).sort();
-    assert.deepEqual(midReadyIds, ['B', 'C']);
-
-    for (const step of [
-      { id: 'A', to: 'MERGE_READY', owner: 'worker-a' },
-      { id: 'A', to: 'MERGED', owner: 'worker-a' },
-      { id: 'B', to: 'RUNNING', owner: 'worker-b' },
-      { id: 'B', to: 'VERIFYING', owner: 'worker-b' },
-      { id: 'B', to: 'NEEDS_FIX', owner: 'worker-b' },
-      { id: 'B', to: 'RUNNING', owner: 'worker-b' },
-      { id: 'B', to: 'VERIFYING', owner: 'worker-b' },
-      { id: 'B', to: 'ACCEPTED', owner: 'worker-b' },
-      { id: 'C', to: 'RUNNING', owner: 'worker-c' },
-      { id: 'C', to: 'VERIFYING', owner: 'worker-c' },
-      { id: 'C', to: 'ACCEPTED', owner: 'worker-c' },
-    ]) {
-      const tr = runStep(step);
-      assertImplementedCommand(tr, 'task', `T1-F09-05 ${step.id}->${step.to}`);
-      assert.equal(tr.status, 0, `transition ${step.id}->${step.to} failed: ${tr.stderr}\n${tr.stdout}`);
-    }
-
-    const finalReady = runSp(['task', 'ready', '--graph', graphPath, '--json']);
-    assertImplementedCommand(finalReady, 'task', 'T1-F09-05 final ready');
-    assert.equal(finalReady.status, 0);
-    const finalReadyIds = (finalReady.json.ready || finalReady.json.ready_ids || []).map((n) => n.id || n);
-    assert.deepEqual(finalReadyIds, ['D']);
-
-    const valRes = runSp(['graph', 'validate', '--graph', graphPath, '--json']);
-    assertImplementedCommand(valRes, 'graph', 'T1-F09-05 validate');
-    assert.equal(valRes.status, 0, `graph validate failed: ${valRes.stderr}\n${valRes.stdout}`);
-    assertValidJson(valRes, 'T1-F09-05 validate');
-    assert.equal(valRes.json.valid, true);
-    assert.equal(valRes.json.cycle_detected, false);
-    assert.deepEqual(valRes.json.ownership_conflicts || [], []);
-    assertValidSchema(readJson(graphPath), loadSchema('task-graph'), 'T1-F09-05 task-graph');
-  });
 });
 
 describe('Tier 1 — F10: Shipping & Integration Capabilities', () => {
@@ -584,15 +389,13 @@ describe('Tier 1 — F10: Shipping & Integration Capabilities', () => {
   });
 
   it('T1-F10-04 registers all 5 shipping capabilities in registry/capabilities.json with valid paths', () => {
-    const capSchema = loadSchema('capabilities');
-    const itemSchema = capSchema.properties.capabilities.items;
     const registry = readJson(path.join(REPO_ROOT, 'registry', 'capabilities.json'));
-    assertValidSchema(registry, capSchema, 'registry/capabilities.json');
+    assertValidCapabilityRegistry(registry, 'registry/capabilities.json');
 
     for (const id of SHIPPING_CAPABILITIES) {
       const entry = (registry.capabilities || []).find((c) => c.id === id);
       assert.ok(entry, `Missing shipping capability "${id}" in registry/capabilities.json`);
-      assertValidSchema(entry, itemSchema, id);
+      assertValidCapabilityEntry(entry, id);
       assert.equal(
         fs.existsSync(path.join(REPO_ROOT, entry.path)),
         true,
@@ -720,18 +523,18 @@ describe('Tier 1 — F11: Continuous Improvement & Eval Harness', () => {
     }
   });
 
-  it('T1-F11-03 runs sp eval run --tier all covering E01..E32 and unavailable telemetry semantics', () => {
-    const res = runSp(['eval', 'run', '--tier', 'all', '--json']);
+  it('T1-F11-03 runs sp eval run --tier all covering 31 active scenarios and unavailable telemetry semantics', () => {
+    const res = runSp(['eval', 'run', '--tier', 'all', '--json'], { timeout: 60000 });
     assertImplementedCommand(res, 'eval', 'T1-F11-03');
     assert.equal(res.status, 0, `sp eval run --tier all failed: ${res.stderr}\n${res.stdout}`);
     assertValidJson(res, 'T1-F11-03');
-    assert.ok(typeof res.json.total === 'number' && res.json.total >= 32, 'Expected >= 32 eval scenarios');
+    assert.equal(res.json.total, 31, 'Expected 31 active eval scenarios (E01..E33 excluding cut E09/E27)');
     assert.equal(res.json.passed, res.json.total, 'Expected all scenarios to pass');
     assert.equal(res.json.failed, 0);
     assert.equal(res.json.skipped, 0);
     assert.ok(
-      Array.isArray(res.json.scenarios) && res.json.scenarios.length >= 32,
-      'Expected >= 32 scenarios in res.json.scenarios'
+      Array.isArray(res.json.scenarios) && res.json.scenarios.length === 31,
+      'Expected 31 scenarios in res.json.scenarios'
     );
 
     const scenarios = res.json.scenarios;
@@ -746,8 +549,10 @@ describe('Tier 1 — F11: Continuous Improvement & Eval Harness', () => {
         `Expected PASS for scenario ${id}, got ${s.status || s.verdict}`
       );
     }
-    for (let i = 1; i <= 32; i += 1) {
+    const cutScenarios = new Set(['E09', 'E27']);
+    for (let i = 1; i <= 33; i += 1) {
       const id = `E${String(i).padStart(2, '0')}`;
+      if (cutScenarios.has(id)) continue;
       const entry = byId.get(id);
       assert.ok(entry, `Missing eval scenario ${id} in --tier all output`);
       assert.equal(
@@ -757,14 +562,13 @@ describe('Tier 1 — F11: Continuous Improvement & Eval Harness', () => {
       );
     }
 
-    const evalSchema = loadSchema('eval-result');
     const detailedRecords = Array.isArray(res.json.results)
       ? res.json.results
       : Array.isArray(res.json.records)
         ? res.json.records
         : [];
     for (const rec of detailedRecords) {
-      assertValidSchema(rec, evalSchema, `eval-result ${rec.eval_id || rec.id}`);
+      assertValidEvalResultRecord(rec, `eval-result ${rec.eval_id || rec.id}`);
       if (rec?.metrics && typeof rec.metrics === 'object') {
         for (const k of ['tokens_in', 'tokens_out', 'cost_usd']) {
           if (Object.prototype.hasOwnProperty.call(rec.metrics, k) && typeof rec.metrics[k] !== 'number') {
@@ -779,7 +583,7 @@ describe('Tier 1 — F11: Continuous Improvement & Eval Harness', () => {
     }
     for (const s of scenarios) {
       if (s && (s.run_id || s.controls || s.actor_execution_steps)) {
-        assertValidSchema(s, evalSchema, `eval-result ${s.eval_id || s.id}`);
+        assertValidEvalResultRecord(s, `eval-result ${s.eval_id || s.id}`);
       }
       if (s?.metrics && typeof s.metrics === 'object') {
         for (const k of ['tokens_in', 'tokens_out', 'cost_usd']) {
@@ -796,15 +600,13 @@ describe('Tier 1 — F11: Continuous Improvement & Eval Harness', () => {
   });
 
   it('T1-F11-04 registers all 8 improvement capabilities in registry/capabilities.json with valid paths', () => {
-    const capSchema = loadSchema('capabilities');
-    const itemSchema = capSchema.properties.capabilities.items;
     const registry = readJson(path.join(REPO_ROOT, 'registry', 'capabilities.json'));
-    assertValidSchema(registry, capSchema, 'registry/capabilities.json');
+    assertValidCapabilityRegistry(registry, 'registry/capabilities.json');
 
     for (const id of IMPROVEMENT_CAPABILITIES) {
       const entry = (registry.capabilities || []).find((c) => c.id === id);
       assert.ok(entry, `Missing improvement capability "${id}" in registry/capabilities.json`);
-      assertValidSchema(entry, itemSchema, id);
+      assertValidCapabilityEntry(entry, id);
       assert.equal(
         fs.existsSync(path.join(REPO_ROOT, entry.path)),
         true,

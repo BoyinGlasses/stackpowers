@@ -6,7 +6,6 @@ import { execFileSync } from 'node:child_process';
 import { runVerifier } from '../tools/lib/verifier/execution.mjs';
 import { checkVerifierDrift } from '../tools/lib/verifier/drift.mjs';
 import { evaluateGate } from '../tools/lib/gate/evaluate.mjs';
-import { checkStatechartPreservation } from '../tools/lib/statechart-check.mjs';
 import { generateKetchupBrief } from '../tools/lib/ketchup.mjs';
 import { computeFileSha256 } from '../tools/lib/evidence/git-digest.mjs';
 import { createReceipt } from '../tools/lib/evidence/receipt.mjs';
@@ -152,119 +151,6 @@ test('v0.3.12-F3: verify check-drift flags untracked files under watched_paths',
   const wildReal = checkVerifierDrift({ featureMap: wildMap, repoDir: repo, sinceSha: 'HEAD' });
   assert.equal(wildReal.verdict, 'FAIL', JSON.stringify(wildReal));
   assert.ok(wildReal.changed_files.includes('src/new.mjs'));
-});
-
-test('v0.3.12-F4: statechart-check marks reachable deadlocks UNSOUND (exit 1)', () => {
-  const deadlocked = {
-    initial: 'Idle',
-    states: [
-      { id: 'Idle', label: 'Idle' },
-      { id: 'Stuck', label: 'Stuck' },
-      { id: 'Done', label: 'Done', terminal: true },
-    ],
-    transitions: [
-      { from: 'Idle', to: 'Stuck', event: 'drop' },
-      { from: 'Idle', to: 'Done', event: 'finish' },
-    ],
-  };
-  const res = checkStatechartPreservation({ model: deadlocked });
-  assert.equal(res.verdict, 'FAIL', JSON.stringify(res.violations));
-  assert.equal(res.exitCode, 1);
-  assert.equal(res.soundness_verdict, 'UNSOUND');
-  assert.ok(res.soundness_violations.some((v) => v.code === 'REACHABLE_DEADLOCK' && v.state === 'Stuck'));
-
-  // Positive control: once the stuck state can recover, the model is sound.
-  const recovered = {
-    ...deadlocked,
-    transitions: [...deadlocked.transitions, { from: 'Stuck', to: 'Done', event: 'retry' }],
-  };
-  const ok = checkStatechartPreservation({ model: recovered });
-  assert.equal(ok.verdict, 'PASS', JSON.stringify(ok.violations));
-  assert.equal(ok.exitCode, 0);
-});
-
-test('v0.3.12-F5: statechart --replay-driver runs with strict safe-env allowlist', (t) => {
-  const dir = makeTempDir('sp-v0312-replay-', { t });
-  const dumpPath = path.join(dir, 'env-dump.json');
-  fs.writeFileSync(
-    path.join(dir, 'replay.mjs'),
-    [
-      "import fs from 'node:fs';",
-      `fs.writeFileSync(${JSON.stringify(dumpPath)}, JSON.stringify({`,
-      '  secret: process.env.SP_V0312_SECRET ?? null,',
-      '  token: process.env.SP_V0312_TOKEN ?? null,',
-      '  postgres: process.env.POSTGRES_URL ?? null,',
-      '  pgpass: process.env.PGPASSWORD ?? null,',
-      '  redis: process.env.REDIS_URL ?? null,',
-      '  bareSecret: process.env.SECRET ?? null,',
-      '  bareToken: process.env.TOKEN ?? null,',
-      '  sshSock: process.env.SSH_AUTH_SOCK ?? null,',
-      '  kubeconfig: process.env.KUBECONFIG ?? null,',
-      '  nodeOptions: process.env.NODE_OPTIONS ?? null,',
-      '  plain: process.env.SP_V0312_PLAIN ?? null,',
-      '  tz: process.env.TZ ?? null,',
-      '  nodeEnv: process.env.NODE_ENV ?? null,',
-      '  hasPath: Boolean(process.env.PATH || process.env.Path),',
-      '  counterexamples: process.env.SP_COUNTEREXAMPLES_JSON ?? null,',
-      '}));',
-    ].join('\n') + '\n',
-    'utf8',
-  );
-  const model = {
-    initial: 'Idle',
-    states: [
-      { id: 'Idle', label: 'Idle' },
-      { id: 'Bad', label: 'Bad', invariant_violation: true },
-      { id: 'Done', label: 'Done', terminal: true },
-    ],
-    transitions: [
-      { from: 'Idle', to: 'Bad', event: 'race' },
-      { from: 'Bad', to: 'Done', event: 'settle' },
-      { from: 'Idle', to: 'Done', event: 'finish' },
-    ],
-  };
-  const injected = {
-    SP_V0312_SECRET: 'top-secret',
-    SP_V0312_TOKEN: 'ghp-v0312',
-    POSTGRES_URL: 'postgres://u:p@host/db',
-    PGPASSWORD: 'pg-secret-password',
-    REDIS_URL: 'redis://:pw@host:6379',
-    SECRET: 'bare-secret',
-    TOKEN: 'bare-token',
-    SSH_AUTH_SOCK: '/tmp/ssh-agent.sock',
-    KUBECONFIG: '/tmp/kubeconfig',
-    SP_V0312_PLAIN: 'non-allowlisted',
-    TZ: 'UTC',
-    NODE_ENV: 'test',
-  };
-  const saved = Object.fromEntries(Object.keys(injected).map((k) => [k, process.env[k]]));
-  Object.assign(process.env, injected);
-  try {
-    const res = checkStatechartPreservation({ model, replayDriverPath: 'replay.mjs', repoDir: dir });
-    assert.equal(res.runtime_replayed, true, JSON.stringify(res.violations));
-  } finally {
-    for (const [k, v] of Object.entries(saved)) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-  }
-  const dump = JSON.parse(fs.readFileSync(dumpPath, 'utf8'));
-  assert.equal(dump.secret, null);
-  assert.equal(dump.token, null);
-  assert.equal(dump.postgres, null);
-  assert.equal(dump.pgpass, null);
-  assert.equal(dump.redis, null);
-  assert.equal(dump.bareSecret, null);
-  assert.equal(dump.bareToken, null);
-  assert.equal(dump.sshSock, null);
-  assert.equal(dump.kubeconfig, null);
-  assert.equal(dump.nodeOptions, null);
-  assert.equal(dump.plain, null);
-  // Positive control: allowlisted runtime variables and the counterexample payload still reach the driver.
-  assert.equal(dump.tz, 'UTC');
-  assert.equal(dump.nodeEnv, 'test');
-  assert.equal(dump.hasPath, true);
-  assert.ok(JSON.parse(dump.counterexamples).length > 0);
 });
 
 test('v0.3.12-F6: checkpoint save -> reconcile --strict passes with glob allowed_paths', (t) => {

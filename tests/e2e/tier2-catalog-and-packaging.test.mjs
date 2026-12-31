@@ -16,10 +16,8 @@ import {
   runSp,
   runHook,
   gitHeadSha,
-  loadSchema,
-  validateAgainstSchema,
+  validateCapabilityRegistry,
   buildContractFixture,
-  buildTaskGraphFixture,
 } from './_helpers.mjs';
 
 const FULL_BUNDLE_PATHS = [
@@ -129,9 +127,8 @@ describe('Tier 2 — F12: Playbooks negative & boundary controls', () => {
     delete mutatedReg.capabilities[pbIndex].routes;
     writeJson(path.join(tmp, 'registry', 'capabilities.json'), mutatedReg);
 
-    const schema = loadSchema('capabilities');
-    const schemaRes = validateAgainstSchema(mutatedReg, schema);
-    assert.equal(schemaRes.valid, false, 'Schema validator must reject playbook entry missing routes');
+    const schemaRes = validateCapabilityRegistry(mutatedReg);
+    assert.equal(schemaRes.valid, false, 'Capability validator must reject playbook entry missing routes');
 
     const res = runSp(['validate', '--root', tmp, '--json']);
     assertSpExecuted(res, 'T2-F12-02');
@@ -164,9 +161,8 @@ describe('Tier 2 — F12: Playbooks negative & boundary controls', () => {
   });
 
   it('T2-F12-04 route-minimality invariant rejects heavy orchestrated/architecture ceremony on trivial typo & review-only', (t) => {
-    const pbDir = assertBaselineExists('playbooks', 'T2-F12-04');
-    const reviewPb = listMarkdownFilesRecursive(pbDir).find((f) => /review-only/i.test(path.basename(f)));
-    assert.ok(reviewPb, 'T2-F12-04: playbooks/route-review-only.md must exist');
+    const routesPb = assertBaselineExists(path.join('playbooks', 'routes.md'), 'T2-F12-04');
+    assert.match(fs.readFileSync(routesPb, 'utf8'), /^##\s+review-only\b/m, 'T2-F12-04: playbooks/routes.md must contain ## review-only');
 
     const preflight = runSp(['route-preflight', '--prompt', 'Fix typo in README.md', '--json']);
     assertSpExecuted(preflight, 'T2-F12-04 preflight');
@@ -224,7 +220,7 @@ describe('Tier 2 — F13: Principles, Policies & Lenses negative & boundary cont
     delete mutated.capabilities[idx].upstream_decision;
     writeJson(path.join(tmp, 'registry', 'capabilities.json'), mutated);
 
-    const schemaRes = validateAgainstSchema(mutated, loadSchema('capabilities'));
+    const schemaRes = validateCapabilityRegistry(mutated);
     assert.equal(schemaRes.valid, false);
 
     const res = runSp(['validate', '--root', tmp, '--json']);
@@ -426,7 +422,7 @@ describe('Tier 2 — F14: Logical Roles negative & boundary controls', () => {
     mutated.capabilities[idx].kind = 'eighth-persona';
     writeJson(path.join(tmp, 'registry', 'capabilities.json'), mutated);
 
-    const schemaRes = validateAgainstSchema(mutated, loadSchema('capabilities'));
+    const schemaRes = validateCapabilityRegistry(mutated);
     assert.equal(schemaRes.valid, false);
 
     const res = runSp(['validate', '--root', tmp, '--json']);
@@ -448,34 +444,6 @@ describe('Tier 2 — F14: Logical Roles negative & boundary controls', () => {
       allIssues.some((i) => /sub-coordinator\.md/i.test(`${i.file} ${i.message}`)),
       `Expected strict issue mentioning sub-coordinator.md, got ${JSON.stringify(allIssues)}`
     );
-  });
-
-  it('T2-F14-05 sp task / graph rejects RUNNING task with empty or null owner', (t) => {
-    const tmp = makeTempDir('sp-e2e-task-graph-', { t });
-    const graphPath = path.join(tmp, 'task-graph.json');
-    const badGraph = buildTaskGraphFixture({
-      nodes: [
-        {
-          id: 'task-1',
-          title: 'Active task without owner',
-          state: 'RUNNING',
-          owner: '',
-          branch: 'feat/task-1',
-          worktree: null,
-          depends_on: [],
-          contract_ref: '.stackpowers/contract.json',
-          evidence_ref: null,
-          invalidated_by: [],
-        },
-      ],
-    });
-    writeJson(graphPath, badGraph);
-
-    const res = runSp(['task', 'validate', '--graph', graphPath, '--json']);
-    assertSpCommandImplemented(res, 'T2-F14-05');
-    assert.equal(res.status, 1);
-    const errText = JSON.stringify(res.json?.errors ?? res.json?.error ?? res.json?.violations ?? res.json?.message ?? '');
-    assert.match(errText, /owner/i, `Expected task validation error citing empty/null owner, got ${JSON.stringify(res.json)}`);
   });
 });
 

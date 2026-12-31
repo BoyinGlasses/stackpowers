@@ -230,20 +230,6 @@ test('P1-7: shell writes route through E09 scope and orchestrator boundary witho
     const res = await callBash(dir, cmd);
     assert.ok(isAllowed(res), `Expected allow for ${cmd}: ${JSON.stringify(res)}`);
   }
-
-  // Orchestrator-no-worker-code also catches shell writes in main repo root.
-  const wtDir = path.join(dir, '.worktrees', 'w1');
-  fs.mkdirSync(wtDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(dir, '.stackpowers', 'task-graph.json'),
-    JSON.stringify({
-      graph_id: 'g-w1',
-      nodes: [{ id: 'n1', state: 'RUNNING', worktree: wtDir }],
-    }),
-    'utf8',
-  );
-  const orchDeny = await callBash(dir, 'echo hi > src/app.mjs');
-  assert.ok(isDenied(orchDeny, /E09 \(orchestrator-no-worker-code\)/), JSON.stringify(orchDeny));
 });
 
 test('P0-3 Layer 2: read tools and nested MCP arguments enforce E33 secret-path denies', async (t) => {

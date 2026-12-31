@@ -20,9 +20,10 @@ import {
   parseSkillFrontmatter,
   loadSchema,
   assertValidSchema,
+  assertValidCapabilityRegistry,
+  assertValidCapabilityEntry,
   buildContractFixture,
   buildEvidenceReceiptFixture,
-  buildTaskGraphFixture,
 } from './_helpers.mjs';
 
 const CANONICAL_ROUTES = [
@@ -96,9 +97,11 @@ describe('Tier 3 — Pairwise Cross-Feature Integration Tests', { concurrency: 3
 
     const registry = readJson(path.join(REPO_ROOT, 'registry', 'capabilities.json'));
     const playbooks = (registry.capabilities || []).filter((c) => c.kind === 'playbook');
+    const routesFile = path.join(REPO_ROOT, 'playbooks', 'routes.md');
+    assert.equal(fs.existsSync(routesFile), true, 'Missing consolidated route playbook on disk: playbooks/routes.md');
+    const routesText = fs.readFileSync(routesFile, 'utf8');
     for (const route of ['investigation', 'review-only']) {
-      const pbFile = path.join(REPO_ROOT, 'playbooks', `route-${route}.md`);
-      assert.equal(fs.existsSync(pbFile), true, `Missing route playbook on disk: playbooks/route-${route}.md`);
+      assert.match(routesText, new RegExp(`^##\\s+${route}\\b`, 'm'), `Missing ## ${route} section in playbooks/routes.md`);
       const regEntry = playbooks.find(
         (c) => Array.isArray(c.routes) && c.routes.includes(route) && fs.existsSync(path.join(REPO_ROOT, c.path))
       );
@@ -163,6 +166,9 @@ describe('Tier 3 — Pairwise Cross-Feature Integration Tests', { concurrency: 3
 
     const registry = readJson(path.join(REPO_ROOT, 'registry', 'capabilities.json'));
     const playbooks = (registry.capabilities || []).filter((c) => c.kind === 'playbook');
+    const routesFile = path.join(REPO_ROOT, 'playbooks', 'routes.md');
+    assert.equal(fs.existsSync(routesFile), true, 'Missing consolidated playbooks/routes.md');
+    const routesText = fs.readFileSync(routesFile, 'utf8');
 
     for (const expectedRoute of CANONICAL_ROUTES) {
       const res = runSp(['route-preflight', '--prompt', prompts[expectedRoute], '--json']);
@@ -170,13 +176,13 @@ describe('Tier 3 — Pairwise Cross-Feature Integration Tests', { concurrency: 3
       assert.equal(res.status, 0, res.stderr);
       assert.equal(res.json?.route, expectedRoute);
 
-      const directPlaybookPath = path.join(REPO_ROOT, 'playbooks', `route-${expectedRoute}.md`);
+      const hasRouteSection = new RegExp(`^##\\s+${expectedRoute}\\b`, 'm').test(routesText);
       const registeredPlaybook = playbooks.find(
         (c) => Array.isArray(c.routes) && c.routes.includes(expectedRoute) && fs.existsSync(path.join(REPO_ROOT, c.path))
       );
       assert.ok(
-        fs.existsSync(directPlaybookPath) && registeredPlaybook,
-        `Route "${expectedRoute}" missing playbooks/route-${expectedRoute}.md or registered playbook entry`
+        hasRouteSection && registeredPlaybook,
+        `Route "${expectedRoute}" missing ## ${expectedRoute} section in playbooks/routes.md or registered playbook entry`
       );
     }
 
@@ -187,10 +193,8 @@ describe('Tier 3 — Pairwise Cross-Feature Integration Tests', { concurrency: 3
   });
 
   it('T3-04 (F04 + F16) validates all 9 core responsibility SKILL.md frontmatters and capability registry entries', () => {
-    const capSchema = loadSchema('capabilities');
-    const itemSchema = capSchema.properties.capabilities.items;
     const registry = readJson(path.join(REPO_ROOT, 'registry', 'capabilities.json'));
-    assertValidSchema(registry, capSchema, 'registry/capabilities.json');
+    assertValidCapabilityRegistry(registry, 'registry/capabilities.json');
 
     for (const id of CORE_RESPONSIBILITIES) {
       const skillRel = `skills/${id}/SKILL.md`;
@@ -205,7 +209,7 @@ describe('Tier 3 — Pairwise Cross-Feature Integration Tests', { concurrency: 3
 
       const entry = (registry.capabilities || []).find((c) => c.id === id);
       assert.ok(entry, `Missing capability entry "${id}" in registry/capabilities.json`);
-      assertValidSchema(entry, itemSchema, id);
+      assertValidCapabilityEntry(entry, id);
       assert.equal(entry.path, skillRel);
       assert.ok(Array.isArray(entry.routes) && entry.routes.length > 0);
     }
@@ -898,98 +902,6 @@ describe('Tier 3 — Pairwise Cross-Feature Integration Tests', { concurrency: 3
     }
   });
 
-  it('T3-11 (F09 + F06) invalidates downstream ACCEPTED DAG node when upstream A changes and blocks MERGE_READY (E27)', (t) => {
-    const tmpRepo = makeTempGitRepo(
-      (dir) => {
-        fs.mkdirSync(path.join(dir, '.stackpowers', 'runs', 'a'), { recursive: true });
-        fs.mkdirSync(path.join(dir, '.stackpowers', 'runs', 'b'), { recursive: true });
-        fs.writeFileSync(path.join(dir, '.stackpowers', 'runs', 'a', 'verify.log'), 'PASS A\n', 'utf8');
-        fs.writeFileSync(path.join(dir, '.stackpowers', 'runs', 'b', 'verify.log'), 'PASS B\n', 'utf8');
-      },
-      { t }
-    );
-
-    const sha = gitHeadSha(tmpRepo);
-    writeJson(
-      path.join(tmpRepo, '.stackpowers', 'runs', 'a', 'receipt.json'),
-      buildEvidenceReceiptFixture({
-        artifact: { kind: 'git-commit', identity: sha },
-        artifacts: ['.stackpowers/runs/a/verify.log'],
-      })
-    );
-    writeJson(
-      path.join(tmpRepo, '.stackpowers', 'runs', 'b', 'receipt.json'),
-      buildEvidenceReceiptFixture({
-        artifact: { kind: 'git-commit', identity: sha },
-        artifacts: ['.stackpowers/runs/b/verify.log'],
-      })
-    );
-
-    const graphPath = path.join(tmpRepo, '.stackpowers', 'task-graph.json');
-    const graph = buildTaskGraphFixture({
-      nodes: [
-        {
-          id: 'A',
-          title: 'Upstream schema contract',
-          state: 'ACCEPTED',
-          owner: 'worker-a',
-          branch: 'feat/a',
-          worktree: null,
-          depends_on: [],
-          contract_ref: '.stackpowers/contract.json',
-          evidence_ref: '.stackpowers/runs/a/receipt.json',
-          invalidated_by: [],
-        },
-        {
-          id: 'B',
-          title: 'Downstream consumer',
-          state: 'ACCEPTED',
-          owner: 'worker-b',
-          branch: 'feat/b',
-          worktree: null,
-          depends_on: ['A'],
-          contract_ref: '.stackpowers/contract.json',
-          evidence_ref: '.stackpowers/runs/b/receipt.json',
-          invalidated_by: [],
-        },
-      ],
-    });
-    assertValidSchema(graph, loadSchema('task-graph'), 'initial task-graph');
-    writeJson(graphPath, graph);
-
-    const invRes = runSp(
-      ['graph', 'invalidate', '--graph', graphPath, '--id', 'A', '--reason', 'contract-rev-2', '--json'],
-      { cwd: tmpRepo }
-    );
-    assertSpExecuted(invRes, 'T3-11 graph invalidate');
-    assert.equal(invRes.status, 0, `Expected exit 0, got ${invRes.status}: ${invRes.stdout}`);
-    assert.ok(
-      Array.isArray(invRes.json?.invalidated) && invRes.json.invalidated.includes('B'),
-      `Expected invalidated to include B, got ${JSON.stringify(invRes.json)}`
-    );
-
-    const updated = readJson(graphPath);
-    assertValidSchema(updated, loadSchema('task-graph'), 'invalidated task-graph');
-    const nodeB = updated.nodes.find((n) => n.id === 'B');
-    assert.ok(nodeB, 'Node B missing after invalidation');
-    assert.ok(nodeB.invalidated_by.includes('A'), `Expected B.invalidated_by to include A, got ${JSON.stringify(nodeB)}`);
-    assert.notEqual(nodeB.state, 'ACCEPTED', 'Downstream node B must leave ACCEPTED upon upstream invalidation');
-
-    const transRes = runSp(
-      ['task', 'transition', '--graph', graphPath, '--id', 'B', '--to', 'MERGE_READY', '--json'],
-      { cwd: tmpRepo }
-    );
-    assertSpExecuted(transRes, 'T3-11 task transition');
-    assert.equal(transRes.status, 1, `Invalidated node B must not advance to MERGE_READY: ${transRes.stdout}`);
-    assert.ok(transRes.json && typeof transRes.json === 'object', `Expected JSON from transRes: ${transRes.stdout}`);
-    assert.notEqual(transRes.json.state, 'MERGE_READY', `Invalidated node B must not report MERGE_READY: ${transRes.stdout}`);
-    assert.match(
-      JSON.stringify(transRes.json),
-      /invalidat|verify|re-?verify|blocked/i,
-      `Expected invalidation/blocked diagnostic in transRes.json: ${transRes.stdout}`
-    );
-  });
-
   it('T3-12 (F09 + F09) saves 10-field checkpoint, reconciles git drift, and compiles byte-capped worker brief (E08)', (t) => {
     const tmpRepo = makeTempGitRepo(
       (dir) => {
@@ -1220,7 +1132,7 @@ describe('Tier 3 — Pairwise Cross-Feature Integration Tests', { concurrency: 3
     assert.equal(checkStale.json?.head_fresh, false);
   });
 
-  it('T3-15 (F10 + F09) blocks MERGED transition on trunk drift or failing CI and succeeds after rebase and green CI (E32)', (t) => {
+  it('T3-15 (F10 + F09) blocks integration on trunk drift or failing CI and succeeds after rebase, green CI, and merge audit (E32)', (t) => {
     const tmpRepo = makeTempGitRepo(
       (dir) => {
         seedGateVerifier(dir);
@@ -1248,29 +1160,8 @@ describe('Tier 3 — Pairwise Cross-Feature Integration Tests', { concurrency: 3
 
     const contractPath = path.join(tmpRepo, '.stackpowers', 'contract.json');
     const receiptPath = path.join(tmpRepo, '.stackpowers', 'runs', 'r1', 'receipt.json');
-    const graphPath = path.join(tmpRepo, '.stackpowers', 'task-graph.json');
     const ciFailPath = path.join(tmpRepo, '.stackpowers', 'ci-fail.json');
     const ciPassPath = path.join(tmpRepo, '.stackpowers', 'ci-pass.json');
-
-    writeJson(
-      graphPath,
-      buildTaskGraphFixture({
-        nodes: [
-          {
-            id: 'task-1',
-            title: 'Task 1 merge',
-            state: 'MERGE_READY',
-            owner: 'worker-1',
-            branch: 'feat/task-1',
-            worktree: null,
-            depends_on: [],
-            contract_ref: '.stackpowers/contract.json',
-            evidence_ref: '.stackpowers/runs/r1/receipt.json',
-            invalidated_by: [],
-          },
-        ],
-      })
-    );
 
     const mk1 = runSp([
       'evidence',
@@ -1334,37 +1225,6 @@ describe('Tier 3 — Pairwise Cross-Feature Integration Tests', { concurrency: 3
     assertSpExecuted(blockedCheck, 'T3-15 blocked check');
     assert.equal(blockedCheck.status, 1, blockedCheck.stdout);
     assert.ok(blockedCheck.json?.trunk_drift === true || blockedCheck.json?.ci_passed === false);
-
-    const blockedTrans = runSp(
-      [
-        'task',
-        'transition',
-        '--graph',
-        graphPath,
-        '--id',
-        'task-1',
-        '--to',
-        'MERGED',
-        '--ci',
-        ciFailPath,
-        '--trunk',
-        'main',
-        '--repo',
-        tmpRepo,
-        '--json',
-      ],
-      { cwd: tmpRepo }
-    );
-    assertSpExecuted(blockedTrans, 'T3-15 blocked transition');
-    assert.equal(blockedTrans.status, 1, blockedTrans.stdout);
-    assert.ok(blockedTrans.json && typeof blockedTrans.json === 'object', `Expected JSON from blockedTrans: ${blockedTrans.stdout}`);
-    assert.notEqual(blockedTrans.json.state, 'MERGED', `Blocked task-1 must not report MERGED: ${blockedTrans.stdout}`);
-    assert.match(
-      JSON.stringify(blockedTrans.json),
-      /drift|ci|authority|integration|blocked/i,
-      `Expected drift/CI/authority/blocked diagnostic in blockedTrans.json: ${blockedTrans.stdout}`
-    );
-    assert.equal(readJson(graphPath).nodes[0].state, 'MERGE_READY');
 
     // Merge main into feat/task-1, refresh receipt for new HEAD, and use ci-pass
     assert.equal(runCmd('git', ['merge', 'main', '--no-edit'], { cwd: tmpRepo }).status, 0);
@@ -1432,39 +1292,53 @@ describe('Tier 3 — Pairwise Cross-Feature Integration Tests', { concurrency: 3
     assert.equal(readyCheck.status, 0, readyCheck.stdout);
     assert.equal(readyCheck.json?.ready, true);
 
-    const recordMerge = () => runSp(
+    const prematureAudit = runSp(
       [
-        'task',
-        'transition',
-        '--graph',
-        graphPath,
-        '--id',
-        'task-1',
-        '--to',
-        'MERGED',
-        '--ci',
-        ciPassPath,
-        '--trunk',
-        'main',
+        'integration',
+        'audit',
         '--repo',
         tmpRepo,
+        '--trunk',
+        'main',
+        '--merge-sha',
+        rebasedSha,
+        '--contract',
+        contractPath,
+        '--receipt',
+        receiptPath,
         '--json',
       ],
       { cwd: tmpRepo }
     );
-    const premature = recordMerge();
-    assertSpExecuted(premature, 'T3-15 reverse inclusion');
-    assert.equal(premature.status, 1, premature.stdout);
-    assert.match(premature.json.error, /not included.*main/i);
-    assert.equal(readJson(graphPath).nodes[0].state, 'MERGE_READY');
+    assertSpExecuted(prematureAudit, 'T3-15 premature audit');
+    assert.equal(prematureAudit.status, 1, prematureAudit.stdout);
+    assert.equal(prematureAudit.json?.merged_into_trunk, false);
 
     assert.equal(runCmd('git', ['checkout', 'main'], { cwd: tmpRepo }).status, 0);
     assert.equal(runCmd('git', ['merge', '--ff-only', 'feat/task-1'], { cwd: tmpRepo }).status, 0);
     assert.equal(gitHeadSha(tmpRepo), rebasedSha);
-    const mergeTrans = recordMerge();
-    assertSpExecuted(mergeTrans, 'T3-15 merge transition');
-    assert.equal(mergeTrans.status, 0, mergeTrans.stdout);
-    assert.equal(mergeTrans.json?.state || readJson(graphPath).nodes[0].state, 'MERGED');
+
+    const postAudit = runSp(
+      [
+        'integration',
+        'audit',
+        '--repo',
+        tmpRepo,
+        '--trunk',
+        'main',
+        '--merge-sha',
+        rebasedSha,
+        '--contract',
+        contractPath,
+        '--receipt',
+        receiptPath,
+        '--json',
+      ],
+      { cwd: tmpRepo }
+    );
+    assertSpExecuted(postAudit, 'T3-15 post-merge audit');
+    assert.equal(postAudit.status, 0, postAudit.stdout);
+    assert.equal(postAudit.json?.merged_into_trunk, true);
   });
 
   it('T3-16 (F11 + F06) passes structural evals and detects sabotaged known-bad negative control (E19)', (t) => {
