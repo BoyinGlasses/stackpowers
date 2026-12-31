@@ -26,6 +26,10 @@ export {
   HOOK_TRACE_META, getVerdictTraceMeta,
 };
 
+function denyGate({ host, eventName, mode, reason, repoRoot = null, contract = null }) {
+  return formatHookVerdict({ host, eventName, mode, reason, repoRoot, contract });
+}
+
 function hasDeclaredSurfaces(contract) {
   return Array.isArray(contract?.verification?.surfaces) && contract.verification.surfaces.length > 0;
 }
@@ -307,29 +311,27 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
       const canonRepoRoot = canonicalizePath(repoRoot);
       const insideRoot = (targetKey, baseKey) => targetKey === baseKey || targetKey.startsWith(`${baseKey}${path.sep}`);
       const relFor = makeRelResolver(repoRoot, canonicalizePath, resolveTargetWorktreeRoot, insideRoot);
-      // Explicit PreToolUse denials for `sp evidence create` and `sp contract close`,
-      // including under read-only contracts.
+      // Explicit PreToolUse denials for `sp evidence create`, `sp contract close`,
+      // and forbidden `sp verify run --driver` overrides, including under read-only contracts.
       const blockedSpRef = shell.fileRefs.find(
         (r) =>
-          (r.spBlockedKind === 'evidence-create' || r.spBlockedKind === 'contract-close') &&
+          (r.spBlockedKind === 'evidence-create' ||
+            r.spBlockedKind === 'contract-close' ||
+            r.spBlockedKind === 'verify-driver-forbidden') &&
           (hit === baseContractHit || relFor(r.path).inRepo),
       );
       if (blockedSpRef) {
-        if (blockedSpRef.spBlockedKind === 'evidence-create') {
-          return formatHookVerdict({
-            host,
-            eventName,
-            mode,
-            reason: `E31/E33 (RECEIPT_FORGERY): Direct invocation of "sp evidence create" / createReceipt is forbidden while active contract "${contract.id || 'current'}" exists. Generate receipts only through verified execution ("sp verify run").`,
-            repoRoot,
-            contract,
-          });
-        }
+        const blockedSpReason =
+          blockedSpRef.spBlockedKind === 'evidence-create'
+            ? `E31/E33 (RECEIPT_FORGERY): Direct invocation of "sp evidence create" / createReceipt is forbidden while active contract "${contract.id || 'current'}" exists. Generate receipts only through verified execution ("sp verify run").`
+            : blockedSpRef.spBlockedKind === 'verify-driver-forbidden'
+              ? `E33 (VERIFY_DRIVER_FORBIDDEN): Forbidden inline eval flag or raw shell interpreter in "sp verify run --driver" while active contract "${contract.id || 'current'}" exists.`
+              : `E33 (CONTRACT_TAMPER): Direct invocation of "sp contract close" / closeContract is forbidden while active contract "${contract.id || 'current'}" exists. Contract closure must be executed out-of-band by the human owner outside agent tool calls.`;
         return formatHookVerdict({
           host,
           eventName,
           mode,
-          reason: `E33 (CONTRACT_TAMPER): Direct invocation of "sp contract close" / closeContract is forbidden while active contract "${contract.id || 'current'}" exists. Contract closure must be executed out-of-band by the human owner outside agent tool calls.`,
+          reason: blockedSpReason,
           repoRoot,
           contract,
         });
