@@ -27,7 +27,6 @@ Design, calibrate, execute, and maintain real-product verification bound to 14-f
 **Specialized modes:**
 - `feature-map` / `runtime-verification` (`E06`, `E20`): map `cli|ui|api|service|db` in [feature-map.json](../../templates/feature-map.json).
 - `mutation-testing`: `sp verify run --driver <path> --negative-control <path>`.
-- `formal-verification`: `sp verify statechart-check` ([formal-verification.md](../../playbooks/formal-verification.md)); `BLOCKED` if no prover (`E10`).
 - `visual-verification`: rendered UI parity checklist only (not persistence; see [visual-parity-checklist.md](references/visual-parity-checklist.md) and [browser-qa-brief.md](references/browser-qa-brief.md)).
 - `regression-verification` (`E20`, `E24`): [blast-radius.md](../../playbooks/blast-radius.md).
 - `performance-verification` (`E18`): matched workloads, vet via `sp perf vet`, `"unavailable"` for missing metrics.
@@ -44,7 +43,7 @@ Partial evidence stays `INCONCLUSIVE`.
 - Any commit/rebase invalidates old receipts absent valid `equivalence_justification` (`E07`).
 
 ## References
-- [route-verifier-maintenance.md](../../playbooks/route-verifier-maintenance.md),
+- [routes.md](../../playbooks/routes.md#verifier-maintenance),
   [prove-it-works.md](../../principles/prove-it-works.md), [test-behavior.md](../../principles/test-behavior.md),
   [verifiable-units.md](../../principles/verifiable-units.md), [policies.md](../../principles/policies.md),
   [verification-gap.md](../../lenses/verification-gap.md)
