@@ -30,8 +30,85 @@ function denyGate({ host, eventName, mode, reason, repoRoot = null, contract = n
   return formatHookVerdict({ host, eventName, mode, reason, repoRoot, contract });
 }
 
+const SWARM_TOOL_RE = /^swarm$/i;
+const SUBAGENT_TOOL_RE = /^(?:invoke_subagent|Agent|Task|spawn_agent)$/i;
+const READ_ONLY_SUBAGENT_TYPES = new Set([
+  'research',
+  'researcher',
+  'explore',
+  'explorer',
+  'code-reviewer',
+  'reviewer',
+  'security-auditor',
+  'auditor',
+  'read-only',
+  'readonly',
+]);
+const SUBAGENT_ROLE_KEYS = [
+  'subagent_type', 'SubagentType', 'agent_type', 'agentType',
+  'subagent_name', 'SubagentName', 'role', 'Role', 'agent', 'Agent', 'type', 'Type',
+];
+
 function isWorkflowToolName(toolName) {
   return /^run_workflow$/i.test(String(toolName || '').trim());
+}
+
+function isSwarmToolName(toolName) {
+  return SWARM_TOOL_RE.test(String(toolName || '').trim());
+}
+
+function isSubagentToolName(toolName) {
+  return SUBAGENT_TOOL_RE.test(String(toolName || '').trim());
+}
+
+function extractSubagentRole(args) {
+  if (!args || typeof args !== 'object') return '';
+  for (const key of SUBAGENT_ROLE_KEYS) {
+    if (typeof args[key] === 'string' && args[key].trim()) {
+      return args[key].trim().toLowerCase();
+    }
+  }
+  return '';
+}
+
+function hasWriteDelegationFlags(args) {
+  if (!args || typeof args !== 'object') return false;
+  if (args.allow_write === true || args.allowWrite === true || args.writable === true) return true;
+  if (args.read_only === false || args.readOnly === false || args.readonly === false) return true;
+  if (typeof args.workspace === 'string' && /^(?:share|branch|worktree|write)$/i.test(args.workspace.trim())) return true;
+  if (typeof args.isolation === 'string' && /worktree/i.test(args.isolation.trim())) return true;
+  if (typeof args.mode === 'string' && /(?:write|edit|bypass|acceptEdits|dontAsk|full|danger)/i.test(args.mode.trim())) return true;
+  if (typeof args.sandbox === 'string' && /(?:write|danger|full)/i.test(args.sandbox.trim())) return true;
+  if (typeof args.permission_mode === 'string' && /(?:write|edit|bypass|acceptEdits|dontAsk)/i.test(args.permission_mode.trim())) return true;
+  return false;
+}
+
+function isExplicitlyReadOnlySubagent(toolName, args) {
+  if (isSwarmToolName(toolName) || !isSubagentToolName(toolName)) return false;
+  if (hasWriteDelegationFlags(args)) return false;
+  const role = extractSubagentRole(args);
+  if (!role || role === 'self') return false;
+  return READ_ONLY_SUBAGENT_TYPES.has(role);
+}
+
+function isOrchestrationPermitted(contract) {
+  if (!contract || typeof contract !== 'object' || isReadOnlyContract(contract)) return false;
+  if (contract.authority && typeof contract.authority === 'object') {
+    if (contract.authority.allow_subagents === false) return false;
+    if (contract.authority.allow_subagents === true) return true;
+  }
+  return typeof contract.route === 'string' && contract.route.trim().toLowerCase() === 'program-orchestration';
+}
+
+function extractDelegationTargetDirs(args, entryCwd) {
+  const dirs = [];
+  if (!args || typeof args !== 'object') return dirs;
+  for (const key of ['path', 'Path', 'target_dir', 'workspace_path', 'workspacePath', 'directory']) {
+    if (typeof args[key] === 'string' && args[key].trim()) {
+      dirs.push(path.resolve(entryCwd, args[key].trim()));
+    }
+  }
+  return dirs;
 }
 
 function extractWorkflowTargets(args, entryCwd) {
@@ -246,9 +323,15 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
     const isOptionalPathMcpWrite = isOptionalPathMcpWriteToolName(toolName, host);
     const hasNonReadOnlyMcp = isMcpTool && !isMcpReadOnlyTool;
     const isWorkflowTool = isWorkflowToolName(toolName);
+    const isSwarmTool = isSwarmToolName(toolName);
+    const isSubagentTool = isSubagentToolName(toolName);
+    const isDelegationTool = isSwarmTool || isSubagentTool;
+    const subagentRole = isSubagentTool ? extractSubagentRole(args) : '';
+    const isReadOnlySubagent = isSubagentTool && isExplicitlyReadOnlySubagent(toolName, args);
     const workflowTargets = isWorkflowTool ? extractWorkflowTargets(args, entryCwd) : [];
+    const delegationTargetDirs = isDelegationTool ? extractDelegationTargetDirs(args, entryCwd) : [];
     const isWriteTool = isFileWriteToolName(toolName) || isMcpWriteTool;
-    const isReadTool = !isWriteTool && !isMcpMergeTool && !isWorkflowTool && (isFileReadToolName(toolName, host) || isMcpReadOnlyTool);
+    const isReadTool = !isWriteTool && !isMcpMergeTool && !isWorkflowTool && !isDelegationTool && (isFileReadToolName(toolName, host) || isMcpReadOnlyTool);
     const writeTargets = isWriteTool ? extractTargetWritePaths(args, entryCwd, toolName) : [];
     const readTargets = isReadTool ? extractTargetReadPaths(args, entryCwd, toolName) : [];
     // MultiEdit may share one outer file. Per-file lists must identify every target.
@@ -276,8 +359,8 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
       ? analyzeShellCommands(commandEntries)
       : { actions: [], candidateDirs: [], hasShellMutation: false, fileRefs: [] };
     const hasFileRefs = Array.isArray(shell.fileRefs) && shell.fileRefs.length > 0;
-    if (!baseContractHit && !mayHopDirectory && !isWriteTool && !isReadTool && !ambiguous && !hasFileRefs && !hasNonReadOnlyMcp && !isWorkflowTool) return allowPayload;
-    if (!isWriteTool && !isReadTool && !shell.hasShellMutation && !hasFileRefs && !hasNonReadOnlyMcp && !isWorkflowTool) return allowPayload;
+    if (!baseContractHit && !mayHopDirectory && !isWriteTool && !isReadTool && !ambiguous && !hasFileRefs && !hasNonReadOnlyMcp && !isWorkflowTool && !isDelegationTool) return allowPayload;
+    if (!isWriteTool && !isReadTool && !shell.hasShellMutation && !hasFileRefs && !hasNonReadOnlyMcp && !isWorkflowTool && !isDelegationTool) return allowPayload;
 
     const workspaceDirs = ambiguous
       ? input.workspacePaths
@@ -304,6 +387,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
       ...writeTargets.map(targetDirOf),
       ...readTargets.map(targetDirOf),
       ...workflowTargets.map(targetDirOf),
+      ...delegationTargetDirs.map(targetDirOf),
       ...shell.fileRefs.map(r => (r.archiveExtract ? r.path : path.dirname(r.path))),
       ...shell.candidateDirs,
     ]);
@@ -396,15 +480,20 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
         });
       }
       const hasShellWriteRef = shell.fileRefs.some((r) => r.write || r.destructive);
+      const isWriteCapableDelegation = isSwarmTool || (isSubagentTool && !isReadOnlySubagent);
       if (isReadOnlyContract(contract)) {
-        if (isWriteTool || isWorkflowTool || shell.hasShellMutation || hasShellWriteRef || hasNonReadOnlyMcp) {
+        if (isWriteTool || isWorkflowTool || isWriteCapableDelegation || shell.hasShellMutation || hasShellWriteRef || hasNonReadOnlyMcp) {
           const operation = isWriteTool
             ? 'file modification via ' + toolName
             : isWorkflowTool
               ? 'workflow execution via ' + toolName
-              : hasNonReadOnlyMcp
-                ? 'non-read-only MCP tool ' + toolName
-                : 'mutating shell commands';
+              : isSwarmTool
+                ? 'swarm delegation via ' + toolName
+                : isWriteCapableDelegation
+                  ? `write-capable or unscoped subagent delegation via ${toolName} (role="${subagentRole || 'unspecified'}")`
+                  : hasNonReadOnlyMcp
+                    ? 'non-read-only MCP tool ' + toolName
+                    : 'mutating shell commands';
           return formatHookVerdict({
             host, eventName, mode,
             reason: `E15: Active contract "${contract.id || 'current'}" is read-only (endpoint=${contract.endpoint}); ${operation} forbidden.`,
@@ -419,6 +508,16 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
           eventName,
           mode,
           reason: `E09/E33 (WORKFLOW_DELEGATION_FORBIDDEN): Executing workflow via "${toolName}" is denied under active contract "${contract.id || 'current'}" because workflow scripts and spawned agents can bypass scope/E33 boundaries. Grant contract.authority.allow_workflows=true or route="program-orchestration".`,
+          repoRoot,
+          contract,
+        });
+      }
+      if (isWriteCapableDelegation && !isOrchestrationPermitted(contract)) {
+        return denyGate({
+          host,
+          eventName,
+          mode,
+          reason: `E09/E33 (DELEGATION_FORBIDDEN): Unscoped or write-capable delegation via "${toolName}" (role="${subagentRole || (isSwarmTool ? 'swarm' : 'unspecified')}") is denied under active contract "${contract.id || 'current'}" because child agents can bypass scope/E33 boundaries. Grant contract.authority.allow_subagents=true or route="program-orchestration", or delegate to an explicitly read-only subagent.`,
           repoRoot,
           contract,
         });
