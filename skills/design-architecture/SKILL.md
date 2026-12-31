@@ -42,6 +42,7 @@ Design minimal, single-owner, deep-module boundaries and verifiable vertical sli
    inspect the plan visually via `sp plan preview`, and compile `.stackpowers/task-graph.json` via `sp plan to-graph`.
 
 ## References
+- Pre-mortem & assumptions: [premortem-and-assumptions.md](references/premortem-and-assumptions.md)
 - [formal-verification.md](../../playbooks/formal-verification.md),
   [route-feature.md](../../playbooks/route-feature.md),
   [architecture.md](../../lenses/architecture.md),
