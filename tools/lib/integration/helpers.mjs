@@ -1,7 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { canonicalTrunkRef } from '../graph/helpers.mjs';
+
+export function canonicalTrunkRef(trunk) {
+  if (!isNonEmptyString(trunk)) return null;
+  const name = trunk.trim();
+  const ref = name.startsWith('refs/') ? name : `refs/heads/${name}`;
+  if (!/^refs\/(?:heads|remotes\/[^/]+)\/[^/-]/.test(ref) ||
+      /\/HEAD$|[\s~^:]|@\{|\.\./.test(ref) || /^(?:[\da-f]{40}|[\da-f]{64})$/i.test(name)) return null;
+  return ref;
+}
 
 export const RECEIPT_REQUIRED_ENDPOINTS = new Set(['merge-ready', 'merged', 'deployed']);
 
@@ -24,6 +32,23 @@ export const PENDING_STATUSES = new Set(['pending', 'queued', 'in_progress', 'ru
 
 export function isNonEmptyString(val) {
   return typeof val === 'string' && val.trim().length > 0;
+}
+
+export function getNodeRequiredCodeInputs(node) {
+  const out = [];
+  const seen = new Set();
+  for (const field of ['input_dependencies', 'code_inputs']) {
+    if (!Array.isArray(node?.[field])) continue;
+    for (const raw of node[field]) {
+      if (!isNonEmptyString(raw)) continue;
+      const id = raw.trim();
+      if (!seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+  }
+  return out;
 }
 
 export function runGit(repoDir, args) {

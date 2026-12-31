@@ -3,7 +3,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { resolveGitHead } from '../evidence/git-digest.mjs';
 import { endpointRank } from '../authority.mjs';
-import { isNonEmptyString, runGit } from './helpers.mjs';
+import { getNodeRequiredCodeInputs, isNonEmptyString, runGit } from './helpers.mjs';
 import { isIntraGraphBatchDriftOnly } from './rebase.mjs';
 import { checkIntegration } from './merge-eligibility.mjs';
 
@@ -31,23 +31,6 @@ function normalizeWorktreeKey(wt, baseDir = null) {
     posix = posix.toLowerCase();
   }
   return posix;
-}
-
-function getNodeRequiredCodeInputs(node) {
-  const out = [];
-  const seen = new Set();
-  for (const field of ['input_dependencies', 'code_inputs']) {
-    if (!Array.isArray(node?.[field])) continue;
-    for (const raw of node[field]) {
-      if (!isNonEmptyString(raw)) continue;
-      const id = raw.trim();
-      if (!seen.has(id)) {
-        seen.add(id);
-        out.push(id);
-      }
-    }
-  }
-  return out;
 }
 
 function resolveBranchSha(repoDir, ref) {
