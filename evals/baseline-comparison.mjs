@@ -7,11 +7,12 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { computeFileSha256, createReceipt, resolveGitHead } from '../tools/lib/evidence.mjs';
-import { evaluateGate } from '../tools/lib/gate.mjs';
-import { reviewScope } from '../tools/lib/scope-diff.mjs';
+import { computeFileSha256, resolveGitHead } from '../tools/lib/evidence/git-digest.mjs';
+import { createReceipt } from '../tools/lib/evidence/receipt.mjs';
+import { evaluateGate } from '../tools/lib/gate/evaluate.mjs';
+import { reviewScope } from '../tools/lib/scope/review.mjs';
 import { invalidateDownstream, validateTaskGraph } from '../tools/lib/task-graph.mjs';
-import { checkIntegration } from '../tools/lib/integration.mjs';
+import { checkIntegration } from '../tools/lib/integration/merge-eligibility.mjs';
 import { guardCliWritePath } from '../tools/lib/verifier/out-path.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
