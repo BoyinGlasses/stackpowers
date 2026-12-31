@@ -72,6 +72,7 @@ function copyCommonContent(srcRoot, dstRoot, outDirAbs, { host = 'unified' } = {
   }
   for (const dirRel of COMMON_DIRS) {
     copyDirRecursive(path.join(srcRoot, dirRel), path.join(dstRoot, dirRel), {
+      excludeRelPaths: dirRel === 'assets' ? new Set(['assets/banner.png']) : new Set(),
       srcRoot,
       outDirAbs,
     });
