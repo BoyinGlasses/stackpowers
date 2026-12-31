@@ -8,6 +8,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
+import { createCachedRepoFactory } from './_helpers.mjs';
 import {
   buildContractFixture,
   gitHeadSha,
@@ -934,8 +935,8 @@ test('E10: direct checkIntegration without --ci blocks with exitCode 2 even on c
 {
 // Both branches have genuine, different, verified commits. Only A is accepted.
 // The offline CI file simulates forge checks; no remote or live model is used.
-function stack(t) {
-  const repo = makeTempGitRepo((dir) => {
+const cloneStackRepo = createCachedRepoFactory('sp-v035-stack-', (repo) => {
+  const seed = makeTempGitRepo((dir) => {
     fs.writeFileSync(path.join(dir, '.gitignore'), '.stackpowers/\n');
     // Receipts bind exact verifier bytes across Git worktree checkouts.
     fs.writeFileSync(path.join(dir, '.gitattributes'), '/verify.mjs text eol=lf\n');
@@ -944,7 +945,12 @@ function stack(t) {
       "import fs from 'node:fs';",
       "assert.match(fs.readFileSync('fields.csv', 'utf8').trim(), /^id,name(,note)?$/);",
     ].join('\n'));
-  }, { t });
+  });
+  try {
+    fs.cpSync(seed, repo, { recursive: true });
+  } finally {
+    fs.rmSync(seed, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+  }
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: 'pipe' }).trim();
   const contract_ref = '.stackpowers/contract.json';
   const contract = buildContractFixture({
@@ -972,8 +978,20 @@ function stack(t) {
   const a = slice('A', 'ACCEPTED', [], 'id,name');
   const b = slice('B', 'PENDING', ['A'], 'id,name,note');
   const graph = { graph_id: 'fields', integration_branch: 'main', contract_ref, nodes: [b, a] };
+  writeJson(graphPath, graph);
+  return { a, b, graph };
+});
+
+function stack(t) {
+  const cloned = cloneStackRepo(t);
+  const repo = cloned.repoDir;
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: 'pipe' }).trim();
+  const a = structuredClone(cloned.a);
+  const b = structuredClone(cloned.b);
+  const graph = { ...structuredClone(cloned.graph), nodes: [b, a] };
+  const graphPath = path.join(repo, '.stackpowers/task-graph.json');
+  const ciPath = path.join(repo, '.stackpowers/ci.json');
   const save = () => writeJson(graphPath, graph);
-  save();
 
   function cli(args, expected = 0) {
     const result = runSp([...args, '--repo', repo, '--json'], { cwd: repo });
