@@ -14,6 +14,13 @@ import { resolveSpCliCommand as resolveContractInitCli } from '../tools/lib/cont
 import { createReceipt } from '../tools/lib/evidence/receipt.mjs';
 import { isIgnorableUntrackedStateLine, probeRepoCleanliness } from '../tools/lib/evidence/git-digest.mjs';
 import { probeGitState } from '../tools/lib/checkpoint/validate.mjs';
+import {
+  appendNdjsonAtomic,
+  readNdjsonSafe,
+  updateJsonAtomic,
+  withFileLock,
+  writeJsonAtomicSync,
+} from '../tools/lib/store-lock.mjs';
 import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -807,4 +814,91 @@ test('Item 5: contract-init infers polyglot allowed_paths and repo context for P
   const plainSearch = initContract({ prompt: 'Add search bar', repoDir: plainDir, dryRun: true });
   assert.equal(plainSearch.rigor, 'verified');
   assert.deepEqual(inferAllowedPaths('Fix escaping in src/csv.mjs', pyDir), ['src/csv.mjs']);
+});
+
+test('store-lock: ABA stale-lock reclaim protects live locks and serializes concurrent contenders', async (t) => {
+  const dir = makeTempDir(t, 'sp-aba-lock-');
+  const lockPath = path.join(dir, 'shared.lock');
+  fs.writeFileSync(
+    lockPath,
+    JSON.stringify({ pid: 999999, nonce: 'dead-initial', acquired_at: Date.now() - 120_000 }),
+    'utf8',
+  );
+
+  let activeHolders = 0;
+  let maxOverlap = 0;
+  let completed = 0;
+  await Promise.all(
+    Array.from({ length: 8 }, (_, idx) =>
+      withFileLock(
+        lockPath,
+        async () => {
+          activeHolders++;
+          maxOverlap = Math.max(maxOverlap, activeHolders);
+          await new Promise((r) => setTimeout(r, 15));
+          assert.equal(fs.existsSync(lockPath), true, `lock must remain intact while holder ${idx} owns it`);
+          activeHolders--;
+          completed++;
+        },
+        { leaseMs: 1000, timeoutMs: 10_000, retryMinMs: 5, retryMaxMs: 20 },
+      ),
+    ),
+  );
+  assert.equal(completed, 8);
+  assert.equal(maxOverlap, 1, 'at most one contender may hold lock at any time');
+  assert.equal(fs.existsSync(lockPath), false);
+  assert.equal(fs.existsSync(`${lockPath}.reclaim`), false);
+});
+
+test('store-lock: async updateJsonAtomic and appendNdjsonAtomic enforce concurrency, revisions, and seq', async (t) => {
+  const dir = makeTempDir(t, 'sp-async-store-');
+  const jsonPath = path.join(dir, 'state.json');
+  writeJsonAtomicSync(jsonPath, { graph_id: 'g1', graph_revision: 1, count: 0 });
+
+  const updated = await updateJsonAtomic(
+    jsonPath,
+    async (doc) => {
+      await new Promise((r) => setTimeout(r, 10));
+      return { ...doc, count: doc.count + 1 };
+    },
+    { expectedRevision: 1 },
+  );
+  assert.equal(updated.graph_revision, 2);
+  assert.equal(updated.count, 1);
+
+  await assert.rejects(
+    () => updateJsonAtomic(jsonPath, (doc) => doc, { expectedRevision: 1 }),
+    (err) => err?.code === 'REVISION_CONFLICT' && err.expectedRevision === 1 && err.actualRevision === 2,
+  );
+
+  await Promise.all(
+    Array.from({ length: 6 }, () =>
+      updateJsonAtomic(jsonPath, async (doc) => {
+        await new Promise((r) => setTimeout(r, 5));
+        return { ...doc, count: doc.count + 1 };
+      }),
+    ),
+  );
+  const finalDoc = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+  assert.equal(finalDoc.count, 7);
+  assert.equal(finalDoc.graph_revision, 8);
+
+  const ledgerPath = path.join(dir, 'events.jsonl');
+  fs.writeFileSync(ledgerPath, '{"seq":1,"ts":"2026-01-01T00:00:00Z","kind":"INIT"}\n{"seq":2,"broken', 'utf8');
+  const appended = await Promise.all(
+    Array.from({ length: 5 }, (_, i) =>
+      appendNdjsonAtomic(ledgerPath, { kind: 'EVENT', idx: i, note: `tok sk-proj-1234567890abcdef123456` }),
+    ),
+  );
+  assert.deepEqual(
+    appended.map((r) => r.seq).sort((a, b) => a - b),
+    [2, 3, 4, 5, 6],
+  );
+  for (const rec of appended) {
+    assert.match(rec.note, /<REDACTED_KEY>/);
+  }
+  const parsed = readNdjsonSafe(ledgerPath);
+  assert.equal(parsed.corruptLines, 0);
+  assert.equal(parsed.records.length, 6);
+  assert.equal(parsed.lastSeq, 6);
 });
