@@ -398,21 +398,8 @@ export async function handleCoreCommand({ cmd, sub, flags, jsonMode, dryRun, cli
         return 2;
       }
       const res = initContract({
-        prompt: flags.prompt,
-        repoDir,
-        host,
-        id,
-        owner,
-        outPath,
-        dryRun,
-        route,
-        endpoint,
-        allowPaths,
-        deniedPaths,
-        driver,
-        rigor,
-        saveReadonly,
-        treeEquivalence,
+        prompt: flags.prompt, repoDir, host, id, owner, outPath, dryRun,
+        route, endpoint, allowPaths, deniedPaths, driver, rigor, saveReadonly, treeEquivalence,
       });
       emit(res, jsonMode, [
         res.ok
@@ -490,12 +477,7 @@ export async function handleCoreCommand({ cmd, sub, flags, jsonMode, dryRun, cli
           }
         }
 
-        const outPayload = {
-          valid: validation.valid,
-          ...(dryRun ? { dry_run: true, would_write: outAbs } : {}),
-          receipt,
-          errors: validation.errors,
-        };
+        const outPayload = { valid: validation.valid, ...(dryRun ? { dry_run: true, would_write: outAbs } : {}), receipt, errors: validation.errors };
         emit(outPayload, jsonMode, [
           `evidence create: valid=${validation.valid} verdict=${receipt.verdict}${typeof flags.out === 'string' ? ` out=${flags.out}` : ''}`,
           ...validation.errors.map((e) => `  ERROR [${e.code}] ${e.message}`),
