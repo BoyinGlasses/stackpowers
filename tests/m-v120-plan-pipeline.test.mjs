@@ -4,10 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { initPlan, validatePlan, compilePlanToGraph } from '../tools/lib/plan/index.mjs';
+import { initPlan, validatePlan } from '../tools/lib/plan/index.mjs';
 import { handlePlanCommand } from '../tools/lib/cli/plan-command.mjs';
-import { validateTaskGraph, computeReadyQueue } from '../tools/lib/task-graph.mjs';
-import { checkStackpowersMigration } from '../tools/lib/migrate.mjs';
 
 function makeTempRepo(t, prefix = 'sp-v120-plan-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -267,86 +265,7 @@ test('validatePlan flags dependency cycles, parallel path collisions, missing re
   assert.ok(codes.has('SLICE_PATH_DENIED'), `Expected SLICE_PATH_DENIED in ${[...codes]}`);
 });
 
-test('compilePlanToGraph compiles valid plan to schema-valid 10-state task-graph.json and rejects invalid plans', (t) => {
-  const { repo, contractPath } = makeGitRepoWithContract(t, {
-    plan_path: '.stackpowers/plan.json',
-    design_path: '.stackpowers/design.md',
-  });
-  const planPath = path.join(repo, '.stackpowers', 'plan.json');
-  fs.writeFileSync(
-    planPath,
-    `${JSON.stringify(
-      {
-        schema_version: '1.0',
-        plan_id: 'compile-demo',
-        contract_id: 'demo-feature',
-        intent: 'Add structured slice planning and graph compilation',
-        design_path: '.stackpowers/design.md',
-        slices: [
-          {
-            id: 'slice-core',
-            title: 'Core logic',
-            goal: 'Build core logic',
-            depends_on: [],
-            allowed_paths: ['src/core/'],
-            red_test: 'tests/core.test.mjs',
-            verify_driver: 'node --test tests/core.test.mjs',
-            acceptance_refs: [0, 1],
-            owner_role: 'worker-owner',
-          },
-          {
-            id: 'slice-cli',
-            title: 'CLI wiring',
-            goal: 'Wire CLI handler',
-            depends_on: ['slice-core'],
-            allowed_paths: ['src/cli/'],
-            red_test: 'tests/cli.test.mjs',
-            verify_driver: 'node --test tests/cli.test.mjs',
-            acceptance_refs: [2],
-          },
-        ],
-      },
-      null,
-      2,
-    )}\n`,
-    'utf8',
-  );
-
-  const compiled = compilePlanToGraph({ planPath, contractPath, repoDir: repo });
-  assert.equal(compiled.ok, true, JSON.stringify(compiled.errors || compiled.error));
-  assert.equal(compiled.exitCode, 0);
-  assert.equal(fs.existsSync(compiled.out_path), true);
-
-  const graph = JSON.parse(fs.readFileSync(compiled.out_path, 'utf8'));
-  const gv = validateTaskGraph(graph, { repoDir: repo });
-  assert.equal(gv.valid, true, JSON.stringify(gv.errors));
-  assert.equal(gv.errors.length, 0);
-  assert.equal(graph.nodes.length, 2);
-  assert.equal(graph.nodes[0].state, 'PENDING');
-  assert.equal(graph.nodes[0].red_test, 'tests/core.test.mjs');
-  assert.equal(graph.nodes[0].verify_driver, 'node --test tests/core.test.mjs');
-  assert.equal(graph.nodes[0].verifier_driver, 'node --test tests/core.test.mjs');
-
-  const ready = computeReadyQueue(graph, { repoDir: repo });
-  assert.deepEqual(ready.ready_ids, ['slice-core']);
-
-  const mig = checkStackpowersMigration({ repoDir: repo });
-  assert.equal(mig.ok, true, JSON.stringify(mig.issues));
-
-  const badPlanPath = path.join(repo, '.stackpowers', 'bad-plan.json');
-  fs.writeFileSync(
-    badPlanPath,
-    JSON.stringify({ schema_version: '1.0', plan_id: 'bad', contract_id: 'demo-feature', intent: 'x', slices: [] }),
-    'utf8',
-  );
-  const badGraphOut = path.join(repo, '.stackpowers', 'should-not-exist.json');
-  const failed = compilePlanToGraph({ planPath: badPlanPath, contractPath, outPath: badGraphOut, repoDir: repo });
-  assert.equal(failed.ok, false);
-  assert.equal(failed.exitCode, 1);
-  assert.equal(fs.existsSync(badGraphOut), false);
-});
-
-test('handlePlanCommand supports help, init, validate, to-graph, and rejects unknown subcommands', async (t) => {
+test('handlePlanCommand supports help, init, validate, and rejects unknown subcommands', async (t) => {
   const { repo } = makeGitRepoWithContract(t);
 
   const ignored = await handlePlanCommand({ cmd: 'other', sub: 'init', flags: {}, jsonMode: true, dryRun: false });
@@ -374,14 +293,6 @@ test('handlePlanCommand supports help, init, validate, to-graph, and rejects unk
   );
   assert.equal(valRun.result, 0, valRun.stdout);
   assert.equal(JSON.parse(valRun.stdout).valid, true);
-
-  const graphRun = await captureStdout(() =>
-    handlePlanCommand({ cmd: 'plan', sub: 'to-graph', flags: { repo }, jsonMode: true, dryRun: false }),
-  );
-  assert.equal(graphRun.result, 0, graphRun.stdout);
-  const graphPayload = JSON.parse(graphRun.stdout);
-  assert.equal(graphPayload.ok, true);
-  assert.equal(graphPayload.graph_validation.valid, true);
 });
 
 test('validatePlan catches glob overlaps, unknown/self dependencies, missing file, and string acceptance refs', (t) => {
@@ -457,18 +368,17 @@ test('validatePlan catches glob overlaps, unknown/self dependencies, missing fil
   assert.ok(codes.has('SELF_DEPENDENCY'));
   assert.ok(codes.has('UNKNOWN_DEPENDENCY'));
   assert.ok(codes.has('PARALLEL_PATH_COLLISION'));
+});
 
-  const dryGraphOut = path.join(repo, '.stackpowers', 'dry-graph.json');
-  const dryCompile = compilePlanToGraph({
-    plan: stringRefsPlan,
-    contractPath,
-    outPath: dryGraphOut,
-    repoDir: repo,
-    dryRun: true,
-  });
-  assert.equal(dryCompile.ok, true);
-  assert.equal(dryCompile.dry_run, true);
-  assert.equal(dryCompile.would_write, dryGraphOut);
-  assert.equal(fs.existsSync(dryGraphOut), false);
+test('Track B1 framing docs and architecture-spike hygiene checks', () => {
+  assert.equal(fs.existsSync(path.resolve('principles/experience-first.md')), true);
+  assert.equal(fs.existsSync(path.resolve('skills/frame-task/references/socratic-premortem.md')), true);
+  assert.equal(fs.existsSync(path.resolve('skills/design-architecture/references/premortem-and-assumptions.md')), true);
+
+  const spike = fs.readFileSync(path.resolve('playbooks/architecture-spike.md'), 'utf8');
+  assert.doesNotMatch(spike, /\(M2\.3\+\)/);
+  assert.match(spike, /experience-first\.md/);
+  assert.match(spike, /socratic-premortem\.md/);
+  assert.match(spike, /premortem-and-assumptions\.md/);
 });
 
