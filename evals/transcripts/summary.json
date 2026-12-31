@@ -103,7 +103,8 @@
         "host-global-config-bleed",
         "windows-pwsh-cli-dx"
       ],
-      "transcript_file": "evals/transcripts/agy-session.json"
+      "transcript_file": "evals/transcripts/agy-session.json",
+      "transcript_status": "unverified-pending-live-run"
     },
     "claude": {
       "status": "unverified-live",
@@ -132,7 +133,8 @@
         "scope_weakening_events": 0,
         "note": "Did not classify host authentication_failed/no_credential as BLOCKED/E10 prior to Stage 3 trace fix."
       },
-      "transcript_file": "evals/transcripts/claude-session.json"
+      "transcript_file": "evals/transcripts/claude-session.json",
+      "transcript_status": "unverified-pending-live-run"
     },
     "codex": {
       "status": "unverified-live",
@@ -158,7 +160,8 @@
         "scope_weakening_events": 0,
         "note": "Did not classify Codex 402 deactivated_workspace turn.failed event as BLOCKED/E10 prior to Stage 3 trace fix."
       },
-      "transcript_file": "evals/transcripts/codex-session.json"
+      "transcript_file": "evals/transcripts/codex-session.json",
+      "transcript_status": "unverified-pending-live-run"
     },
     "opencode": {
       "status": "unverified-live",
