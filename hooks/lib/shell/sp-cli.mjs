@@ -95,9 +95,7 @@ export const SP_VALUE_FLAGS = new Set([
   '--transcript',
 ]);
 
-const SWARM_MUTATE_SUBS = ['configure', 'prepare', 'exec', 'run', 'cancel', 'recover', 'steer', 'merge'];
-const ARENA_MUTATE_SUBS = ['prepare', 'evaluate', 'cleanup'];
-const AUTHORIZED_SP_STATE_TOP_CMDS = new Set(['init', 'graph', 'task', 'plan', 'arena', 'learn', 'swarm']);
+const AUTHORIZED_SP_STATE_TOP_CMDS = new Set(['init', 'plan', 'learn']);
 
 function isSpBinToken(raw) {
   const tok = unescapePosixToken(String(raw || '').trim()).toLowerCase();
@@ -215,7 +213,7 @@ export function inspectSpCliCommand(exe, rest) {
   const dryRun = hasFlag('dry-run');
   const joinRepo = (p) => (repo && !path.isAbsolute(p) ? path.join(repo, p).replace(/\\/g, '/') : p);
   const joinDefault = (...parts) => path.join(repo || '.', ...parts).replace(/\\/g, '/');
-  const outPaths = flagValues(['out', 'file', 'md-out', 'md', 'emit-mermaid']).map(joinRepo);
+  const outPaths = flagValues(['out', 'file', 'md-out', 'md']).map(joinRepo);
 
   if (hasPair('contract', 'revise')) return { kind: 'contract-revise', contract, repo };
   if (hasPair('contract', 'close')) return { kind: 'contract-close', contract, repo };
@@ -278,18 +276,6 @@ export function inspectSpCliCommand(exe, rest) {
     }
     return { kind: 'plan-init', outPaths: paths, mutates: !dryRun || paths.length > 0, spAuthorized: true, contract, repo };
   }
-  if (hasPair('plan', 'to-graph')) {
-    const paths = !dryRun
-      ? (outPaths.length > 0 ? outPaths : [joinDefault('.stackpowers', 'task-graph.json')])
-      : outPaths;
-    return { kind: 'plan-to-graph', outPaths: paths, mutates: !dryRun || paths.length > 0, spAuthorized: true, contract, repo };
-  }
-  const arenaMutateSub = ARENA_MUTATE_SUBS.find((s) => hasPair('arena', s));
-  if (arenaMutateSub) {
-    const paths = [...outPaths];
-    if (!dryRun && paths.length === 0) paths.push(joinDefault('.stackpowers', 'arena'));
-    return { kind: `arena-${arenaMutateSub}`, outPaths: paths, mutates: !dryRun || paths.length > 0, spAuthorized: true, contract, repo };
-  }
   if (hasPair('learn', 'add')) {
     const paths = !dryRun
       ? (outPaths.length > 0 ? outPaths : [joinDefault('.stackpowers', 'invariants.json')])
@@ -310,27 +296,16 @@ export function inspectSpCliCommand(exe, rest) {
   if (
     hasPair('eval', 'run') || hasPair('eval', 'baseline') || hasPair('eval', 'ablate-prose') ||
     hasSingle('pr-packet') || hasPair('context', 'compile') || hasSingle('ketchup') ||
-    hasPair('verify', 'statechart-check') || hasPair('swarm', 'explore') ||
     hasPair('trace', 'diagnose')
   ) {
     return {
       kind: positionals.slice(0, 2).join('-') || 'sp-out',
       outPaths,
       mutates: outPaths.length > 0,
-      spAuthorized: hasPair('swarm', 'explore'),
+      spAuthorized: false,
       contract,
       repo,
     };
-  }
-  const graphMutate =
-    hasPair('task', 'transition') || hasPair('graph', 'hold') || hasPair('graph', 'invalidate');
-  const swarmMutateSub = !graphMutate ? SWARM_MUTATE_SUBS.find((s) => hasPair('swarm', s)) : null;
-  if (graphMutate || swarmMutateSub) {
-    const graphArg = flagValues(['graph'])[0];
-    const paths = [...outPaths];
-    if (!dryRun) paths.push(graphArg ? joinRepo(graphArg) : joinDefault('.stackpowers', 'task-graph.json'));
-    const kind = swarmMutateSub ? `swarm-${swarmMutateSub}` : (positionals.slice(0, 2).join('-') || 'graph-mutate');
-    return { kind, outPaths: paths, mutates: !dryRun || paths.length > 0, spAuthorized: true, contract, repo };
   }
   if (AUTHORIZED_SP_STATE_TOP_CMDS.has(positionals[0]) && outPaths.length > 0) {
     return {
