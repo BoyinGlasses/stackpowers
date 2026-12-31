@@ -22,7 +22,7 @@ Smallest route, rigor, and real proof; no ceremony on trivial edits.
 10. Stop at authorized endpoint; missing metrics = `"unavailable"` (never `0`).
 
 ## 7 Tier-1 Core Commands
-- `sp contract` (`init|revise|close`), `sp verify` (`scaffold|run|fault-probe|check-drift`), `sp gate` (`evaluate`), `sp scope` (`review`), `sp garden` (`audit`), `sp graph` / `sp task`, `sp trace` (`summary|diagnose`).
+- `sp contract` (`init|revise|close`), `sp verify` (`scaffold|run|fault-probe|check-drift`), `sp gate` (`evaluate`), `sp scope` (`review`), `sp garden` (`audit`), `sp plan` (`init|validate`), `sp trace` (`summary|diagnose`).
 - **Boundaries:** `explain`/`plan`/`review` = zero writes (`E15`); `INCONCLUSIVE`/`BLOCKED` != `PASS`; never silently advance `accepted` -> `merge-ready` -> `merged` -> `deployed`.
 
 ## References
