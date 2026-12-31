@@ -19,8 +19,8 @@ Coordinate vertical-slice plans (`plan.json`), `1 writer per branch` locks (`E09
 ## Capabilities
 - **Plan & ownership:** Scaffold and validate acyclic slices via `sp plan init` and `sp plan validate` (`E09`). Prove 1 root slice first; compile/pack bounded worker briefs via `sp context compile` and `sp context pack`.
 - **Parallelism & `E30`:** Fan out only disjoint `allowed_paths` on separate worktrees; codemod uniform N-file edits.
-- **Checkpoints, budgets & `ketchup` (`E08`, `E26`):** Persist handoffs via `sp checkpoint save|load|reconcile`;
-  route & audit cost via `sp budget route|report`; surface One-Way Doors via `sp ketchup`. Prefer fresh subagents over polluted transcripts.
+- **Checkpoints, budgets & `ketchup` (`E08`, `E26`):** Persist handoffs via `sp checkpoint save`, `sp checkpoint load`, `sp checkpoint reconcile`;
+  route & audit cost via `sp budget route`, `sp budget report`; surface One-Way Doors via `sp ketchup`. Prefer fresh subagents over polluted transcripts.
 - **Host-native subagent + `T0` loop:** Follow [native-subagent-loop.md](references/native-subagent-loop.md) for the 4-stage Plan/Compile -> Native Implementer -> 0-token `T0` Gate -> Independent Spec/Quality Reviewer loop (`E03`, `E05`, `E09`, `E10`).
 - **`E10` honesty:** Check `sp route-preflight` / `sp doctor` host capabilities; fall back sequentially if the host lacks native subagents, and refuse unattended promises when `background_wake_daemon` is `false`.
 
