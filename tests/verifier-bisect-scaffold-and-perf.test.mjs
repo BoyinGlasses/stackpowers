@@ -1367,17 +1367,18 @@ test('cleanupGitFixtureCache removes the cached template directory cleanly', () 
 test('resolveTestConcurrency bounds defaults and honors valid SP_TEST_CONCURRENCY', () => {
   assert.equal(resolveTestConcurrency({}, 1), 2);
   assert.equal(resolveTestConcurrency({}, 2), 2);
-  assert.equal(resolveTestConcurrency({}, 4), 2);
-  assert.equal(resolveTestConcurrency({}, 6), 3);
-  assert.equal(resolveTestConcurrency({}, 8), 4);
-  assert.equal(resolveTestConcurrency({}, 16), 4);
+  assert.equal(resolveTestConcurrency({}, 4), 3);
+  assert.equal(resolveTestConcurrency({}, 6), 4);
+  assert.equal(resolveTestConcurrency({}, 8), 6);
+  assert.equal(resolveTestConcurrency({}, 12), 8);
+  assert.equal(resolveTestConcurrency({}, 16), 8);
 
   assert.equal(resolveTestConcurrency({ SP_TEST_CONCURRENCY: '1' }, 16), 1);
   assert.equal(resolveTestConcurrency({ SP_TEST_CONCURRENCY: '3' }, 2), 3);
   assert.equal(resolveTestConcurrency({ SP_TEST_CONCURRENCY: '6' }, 12), 6);
 
   for (const bad of ['', '0', '-2', 'abc', '1.5']) {
-    assert.equal(resolveTestConcurrency({ SP_TEST_CONCURRENCY: bad }, 12), 4, `bad=${bad}`);
+    assert.equal(resolveTestConcurrency({ SP_TEST_CONCURRENCY: bad }, 12), 8, `bad=${bad}`);
   }
 });
 
@@ -1393,7 +1394,7 @@ test('buildTestArgs honors SP_TEST_CONCURRENCY, supports all suite, and preserve
   assert.equal(args22[1], '--test-concurrency=3');
   assert.equal(args22[2], `--test-skip-pattern=${SKIP_HOST_BIN_PATTERN}`);
   assert.equal(args22[3], path.join('tests', 'tier5-adversarial.test.mjs'));
-  assert.ok(args22.slice(3, 10).includes(path.join('tests', 'e2e', 'tier4-workloads-and-gates.test.mjs')));
+  assert.ok(args22.slice(3, 10).includes(path.join('tests', 'release-packaging.test.mjs')));
   assert.ok(args22.some((a) => a.startsWith(path.join('tests', 'e2e') + path.sep)));
   assert.ok(args22.some((a) => a === path.join('tests', 'verifier-bisect-scaffold-and-perf.test.mjs')));
 
