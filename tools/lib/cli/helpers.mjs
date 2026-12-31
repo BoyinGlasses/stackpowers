@@ -44,7 +44,7 @@ const BOOLEAN_FLAGS = new Set([
   'once',
 ]);
 
-const REPEATABLE_FLAGS = new Set(['allow-paths', 'denied-paths']);
+const REPEATABLE_FLAGS = new Set(['allow-paths', 'allowed-paths', 'denied-paths']);
 
 export function parseArgs(argv) {
   const positionals = [];

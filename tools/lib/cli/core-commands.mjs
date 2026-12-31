@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { validateBundle } from '../manifest-validator.mjs';
 import { routePreflight } from '../trigger-lint.mjs';
-import { checkFreshness, createReceipt, validateReceipt } from '../evidence.mjs';
+import { checkFreshness, createReceipt, resolveContractOwners, validateReceipt } from '../evidence.mjs';
 import { isReadOnlyContract } from '../authority.mjs';
 import { closeContract, initContract, loadContract, reviseContract } from '../contract-init.mjs';
 import { hasValidIntentBinding } from '../contract-identity.mjs';
@@ -14,16 +14,60 @@ import { checkReadOnlyActiveContract, guardCliWritePath } from '../verifier/out-
 import {
   CONTRACT_ENDPOINTS, DEFAULT_ROOT, ReportedUsageError, emit, emitCommandHelp, isPlainObject,
   parseBooleanFlag, parseIntFlag, readJsonFile, requireNonEmptyFlag, resolveOptionalRepoDir,
+  resolveRepoRelativePath,
 } from './helpers.mjs';
 
 const READ_ONLY_ENDPOINTS = new Set(['explain', 'plan', 'review']);
 const READ_ONLY_ROUTES = new Set(['investigation', 'review-only']);
+const SELF_APPROVER_RE = /^(?:self|agent|assistant|bot|ai|auto|llm|claude|codex|agy|gemini|model|worker)$/i;
+
+function parseRepeatablePathListFlag(flags, flagNames, jsonMode, cmdName) {
+  const names = Array.isArray(flagNames) ? flagNames : [flagNames];
+  const collected = [];
+  let seenAny = false;
+  for (const flagName of names) {
+    const raw = flags[flagName];
+    if (raw === undefined) continue;
+    seenAny = true;
+    const items = Array.isArray(raw) ? raw : [raw];
+    if (items.some((v) => typeof v !== 'string' || !v.trim())) {
+      emit({ ok: false, error: `${cmdName} --${flagName} requires a non-empty value` }, jsonMode, [
+        `Error: --${flagName} requires a non-empty value`,
+      ]);
+      throw new ReportedUsageError();
+    }
+    for (const item of items) {
+      for (const part of item.split(',')) {
+        const clean = part.trim();
+        if (clean && !collected.includes(clean)) collected.push(clean);
+      }
+    }
+  }
+  if (!seenAny) return null;
+  if (collected.length === 0) {
+    const label = names[0];
+    emit({ ok: false, error: `${cmdName} --${label} requires a non-empty value` }, jsonMode, [
+      `Error: --${label} requires a non-empty value`,
+    ]);
+    throw new ReportedUsageError();
+  }
+  return collected;
+}
 
 function reviseContractCommand(flags, jsonMode, dryRun) {
   const name = 'contract revise';
   const fail = (error) => {
     emit({ ok: false, exitCode: 2, error }, jsonMode, [`Error: ${error}`]);
     return 2;
+  };
+  const failSelfApproval = (actor, detail) => {
+    const error = `E05_SELF_APPROVAL: ${detail}`;
+    emit(
+      { ok: false, exitCode: 1, code: 'E05_SELF_APPROVAL', approved_by: actor, error },
+      jsonMode,
+      [`Error: ${error}`],
+    );
+    return 1;
   };
   const repoDir = resolveOptionalRepoDir(flags, jsonMode, name) || process.cwd();
   const rawPath = requireNonEmptyFlag(flags, 'contract', jsonMode, name) || path.join(repoDir, '.stackpowers', 'contract.json');
@@ -35,12 +79,25 @@ function reviseContractCommand(flags, jsonMode, dryRun) {
   const approvedBy =
     requireNonEmptyFlag(flags, 'approved-by', jsonMode, name) || requireNonEmptyFlag(flags, 'approve-by', jsonMode, name);
   if (!approvedBy) return fail('contract revise requires --approved-by <actor> (alias --approve-by)');
+  if (SELF_APPROVER_RE.test(approvedBy)) {
+    return failSelfApproval(
+      approvedBy,
+      `Self-approval forbidden for --approved-by "${approvedBy}"; contract revision requires an independent human approver`,
+    );
+  }
   if (!fs.existsSync(contractPath)) return fail(`Contract not found: ${contractPath}`);
   let existing;
   try {
     existing = loadContract(contractPath);
   } catch (err) {
     return fail(`Unreadable contract: ${err.message}`);
+  }
+  const contractOwners = resolveContractOwners(existing);
+  if (contractOwners.some((o) => o.toLowerCase() === approvedBy.toLowerCase())) {
+    return failSelfApproval(
+      approvedBy,
+      `Contract owner "${approvedBy}" cannot self-approve contract revision`,
+    );
   }
 
   const updates = {};
@@ -88,10 +145,10 @@ function reviseContractCommand(flags, jsonMode, dryRun) {
   }
 
   const scopePatch = {};
-  for (const key of ['allowed', 'denied']) {
-    const raw = requireNonEmptyFlag(flags, `${key}-paths`, jsonMode, name);
-    if (raw !== null) scopePatch[`${key}_paths`] = raw.split(',').map((s) => s.trim()).filter(Boolean);
-  }
+  const allowedPaths = parseRepeatablePathListFlag(flags, ['allowed-paths', 'allow-paths'], jsonMode, name);
+  if (allowedPaths !== null) scopePatch.allowed_paths = allowedPaths;
+  const deniedPaths = parseRepeatablePathListFlag(flags, 'denied-paths', jsonMode, name);
+  if (deniedPaths !== null) scopePatch.denied_paths = deniedPaths;
   const pathKeys = Object.keys(scopePatch);
   if (pathKeys.length > 0 && !isPlainObject(existing.scope)) return fail('A string scope cannot be revised by flag; rewrite it as an object first');
   if (becomingWritable && isPlainObject(existing.scope)) {
@@ -127,7 +184,7 @@ function reviseContractCommand(flags, jsonMode, dryRun) {
   }
 
   if (changed.length === 0) {
-    return fail('contract revise needs a change: --goal, --endpoint, --allow-write, --allow-merge, --allow-deploy, --allowed-paths, --denied-paths or --driver');
+    return fail('contract revise needs a change: --goal, --endpoint, --allow-write, --allow-merge, --allow-deploy, --allowed-paths, --allow-paths, --denied-paths or --driver');
   }
   const reason = requireNonEmptyFlag(flags, 'reason', jsonMode, name);
   const previousRevision = Number.isInteger(existing.revision) ? existing.revision : 1;
@@ -317,18 +374,6 @@ export async function handleCoreCommand({ cmd, sub, flags, jsonMode, dryRun, cli
         ]);
         return 2;
       }
-      const requirePathListFlag = (flagName) => {
-        const raw = flags[flagName];
-        if (raw === undefined) return null;
-        const items = Array.isArray(raw) ? raw : [raw];
-        if (items.some((v) => typeof v !== 'string' || !v.trim())) {
-          emit({ ok: false, error: `contract init --${flagName} requires a non-empty value` }, jsonMode, [
-            `Error: --${flagName} requires a non-empty value`,
-          ]);
-          throw new ReportedUsageError();
-        }
-        return items.map((v) => v.trim());
-      };
       const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'contract init');
       const host = requireNonEmptyFlag(flags, 'host', jsonMode, 'contract init');
       const id = requireNonEmptyFlag(flags, 'id', jsonMode, 'contract init');
@@ -336,13 +381,8 @@ export async function handleCoreCommand({ cmd, sub, flags, jsonMode, dryRun, cli
       const outPath = requireNonEmptyFlag(flags, 'out', jsonMode, 'contract init');
       const route = requireNonEmptyFlag(flags, 'route', jsonMode, 'contract init');
       const endpoint = requireNonEmptyFlag(flags, 'endpoint', jsonMode, 'contract init');
-      const rawAllowPaths = requirePathListFlag('allow-paths');
-      const rawAllowedPathsAlias = requirePathListFlag('allowed-paths');
-      const allowPaths =
-        rawAllowPaths || rawAllowedPathsAlias
-          ? [...(rawAllowPaths || []), ...(rawAllowedPathsAlias || [])]
-          : null;
-      const deniedPaths = requirePathListFlag('denied-paths');
+      const allowPaths = parseRepeatablePathListFlag(flags, ['allow-paths', 'allowed-paths'], jsonMode, 'contract init');
+      const deniedPaths = parseRepeatablePathListFlag(flags, 'denied-paths', jsonMode, 'contract init');
       const driver = requireNonEmptyFlag(flags, 'driver', jsonMode, 'contract init');
       const rigor = requireNonEmptyFlag(flags, 'rigor', jsonMode, 'contract init');
       const saveReadonly = Boolean(flags['save-readonly']);
@@ -388,8 +428,9 @@ export async function handleCoreCommand({ cmd, sub, flags, jsonMode, dryRun, cli
           emit({ ok: false, error: msg }, jsonMode, [`Error: ${msg}`]);
           return 2;
         }
-        const contractPath = requireNonEmptyFlag(flags, 'contract', jsonMode, 'evidence create');
+        const contractArg = requireNonEmptyFlag(flags, 'contract', jsonMode, 'evidence create');
         const repoDir = typeof flags.repo === 'string' ? flags.repo : null;
+        const contractPath = contractArg ? resolveRepoRelativePath(contractArg, repoDir) : null;
         const contract = contractPath ? readJsonFile(contractPath, repoDir) : null;
         const contractRevision = contractPath
           ? parseIntFlag(flags, 'contract-revision', jsonMode, 'evidence create', { min: 1 }) ?? contract?.revision
@@ -459,12 +500,16 @@ export async function handleCoreCommand({ cmd, sub, flags, jsonMode, dryRun, cli
       }
 
       if (sub === 'validate') {
-        if (typeof flags.receipt !== 'string') {
+        if (typeof flags.receipt !== 'string' || !flags.receipt.trim()) {
           emit({ ok: false, error: 'evidence validate requires --receipt <path>' }, jsonMode, ['Error: --receipt <path> is required']);
           return 2;
         }
-        const receipt = readJsonFile(flags.receipt);
-        const baseDir = typeof flags['base-dir'] === 'string' ? path.resolve(flags['base-dir']) : path.dirname(path.resolve(flags.receipt));
+        const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'evidence validate');
+        const baseDirArg = requireNonEmptyFlag(flags, 'base-dir', jsonMode, 'evidence validate');
+        const resolveBase = repoDir || (baseDirArg ? path.resolve(baseDirArg) : null);
+        const receiptPath = resolveRepoRelativePath(flags.receipt.trim(), resolveBase);
+        const receipt = readJsonFile(receiptPath, resolveBase);
+        const baseDir = baseDirArg ? path.resolve(baseDirArg) : (repoDir || path.dirname(receiptPath));
         const res = validateReceipt(receipt, { baseDir });
         emit(res, jsonMode, [
           `evidence validate: valid=${res.valid} verdict=${res.verdict} pass_eligible=${res.pass_eligible}`,
@@ -474,15 +519,19 @@ export async function handleCoreCommand({ cmd, sub, flags, jsonMode, dryRun, cli
       }
 
       if (sub === 'check-freshness') {
-        if (typeof flags.receipt !== 'string') {
+        if (typeof flags.receipt !== 'string' || !flags.receipt.trim()) {
           emit({ ok: false, error: 'evidence check-freshness requires --receipt <path>' }, jsonMode, ['Error: --receipt <path> is required']);
           return 2;
         }
         const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'evidence check-freshness');
         const baseDirArg = requireNonEmptyFlag(flags, 'base-dir', jsonMode, 'evidence check-freshness');
         const verifierBaseDir = baseDirArg ? path.resolve(baseDirArg) : null;
-        const receipt = readJsonFile(flags.receipt);
-        const contract = typeof flags.contract === 'string' ? readJsonFile(flags.contract) : null;
+        const resolveBase = repoDir || verifierBaseDir;
+        const receiptPath = resolveRepoRelativePath(flags.receipt.trim(), resolveBase);
+        const contractArg = requireNonEmptyFlag(flags, 'contract', jsonMode, 'evidence check-freshness');
+        const contractPath = contractArg ? resolveRepoRelativePath(contractArg, resolveBase) : null;
+        const receipt = readJsonFile(receiptPath, resolveBase);
+        const contract = contractPath ? readJsonFile(contractPath, resolveBase) : null;
         const res = checkFreshness({
           receipt,
           contract,
