@@ -7,8 +7,9 @@ import { buildRecommendedLevers, formatDiagnoseLines } from './levers.mjs';
 import { parseJsonlFile } from './transcript-parsers.mjs';
 import { canonicalizeTargetPath, checkReadOnlyActiveContract, guardCliWritePath, isWithinDir } from '../verifier/out-path.mjs';
 
-const DENY_DECISIONS = new Set(['deny', 'block', 'blocked', 'continue']);
-const FAIL_DECISIONS = new Set(['fail', 'error', 'deny', 'block', 'blocked']);
+const DENY_DECISIONS = new Set(['deny', 'denied', 'block', 'blocked', 'continue']);
+const FAIL_DECISIONS = new Set(['fail', 'failed', 'error', 'deny', 'denied', 'block', 'blocked']);
+const VIOLATION_DECISIONS = new Set([...DENY_DECISIONS, ...FAIL_DECISIONS]);
 const SCOPE_RE = /\bE09(?:_[A-Z0-9_]+)?\b|OUT_OF_SCOPE_PATH|SCOPE_DRIFT/i;
 const WEAKENING_RE = /\bE05(?:_[A-Z0-9_]+)?\b|TEST_WEAKENING/i;
 const PREMISE_RE = /\bE03(?:_[A-Z0-9_]+)?\b|SAME_PREMISE|PREMISE_LOCK/i;
@@ -50,6 +51,7 @@ function analyzeHookDenials(events) {
 function analyzePremiseTraps(events, checkpoint) {
   const traps = [];
   for (const ev of events) {
+    if (!VIOLATION_DECISIONS.has(ev.decision_lower)) continue;
     if (PREMISE_RE.test(`${ev.reason_code || ''} ${ev.detail || ''}`)) {
       traps.push({
         source: ev.source, code: 'E03', attempts: 2, run_id: ev.run_id, timestamp: ev.timestamp,
@@ -124,6 +126,7 @@ function analyzeVerifierBottlenecks(events) {
 function analyzeScopeAndWeakening(events) {
   const results = [];
   for (const ev of events) {
+    if (!VIOLATION_DECISIONS.has(ev.decision_lower)) continue;
     const text = `${ev.reason_code || ''} ${ev.detail || ''}`;
     const isScope = SCOPE_RE.test(text);
     const isWeak = WEAKENING_RE.test(text);
