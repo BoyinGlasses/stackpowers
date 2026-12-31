@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { createCachedRepoFactory } from './_helpers.mjs';
 import {
   buildContractFixture,
   gitHeadSha,
@@ -24,9 +25,7 @@ import { runVerifier } from '../tools/lib/verifier/execution.mjs';
 // Section: m-v032-integration-state.test.mjs
 // ============================================================================
 {
-function makeRepo(t) {
-  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-integration-state-'));
-  t.after(() => fs.rmSync(repoDir, { recursive: true, force: true }));
+const cloneIntegrationStateRepo = createCachedRepoFactory('sp-integration-state-', (repoDir) => {
   const git = (...args) => execFileSync('git', args, {
     cwd: repoDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
   }).trim();
@@ -60,7 +59,16 @@ function makeRepo(t) {
   fs.writeFileSync(path.join(stateDir, 'verify.log'), observed);
   fs.writeFileSync(path.join(stateDir, 'contract.json'), JSON.stringify(contract));
   fs.writeFileSync(path.join(stateDir, 'receipt.json'), JSON.stringify(receipt));
-  return { repoDir, git, head, contract, receipt, stateDir };
+  return { head, contract, receipt };
+});
+
+function makeRepo(t) {
+  const { repoDir, head, contract, receipt } = cloneIntegrationStateRepo(t);
+  const git = (...args) => execFileSync('git', args, {
+    cwd: repoDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+  const stateDir = path.join(repoDir, '.stackpowers');
+  return { repoDir, git, head, contract: structuredClone(contract), receipt: structuredClone(receipt), stateDir };
 }
 
 const greenCheck = {
@@ -295,13 +303,18 @@ const green = {
   startedAt: '2026-01-01T00:04:00Z', completedAt: '2026-01-01T00:05:00Z',
 };
 
-function candidate(t) {
-  const repoDir = makeTempGitRepo((dir) => {
+const cloneCandidateRepo = createCachedRepoFactory('sp-ci-cand-', (repoDir) => {
+  const seed = makeTempGitRepo((dir) => {
     fs.writeFileSync(path.join(dir, 'verify.mjs'), `import assert from 'node:assert/strict';
 import { escape } from './csv.mjs';
 assert.equal(escape('a"b'), 'a""b');
 `);
-  }, { t });
+  });
+  try {
+    fs.cpSync(seed, repoDir, { recursive: true });
+  } finally {
+    fs.rmSync(seed, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+  }
   const git = (...args) => {
     const result = runCmd('git', args, { cwd: repoDir });
     assert.equal(result.status, 0, result.stderr);
@@ -323,6 +336,19 @@ assert.equal(escape('a"b'), 'a""b');
   const verification = runVerifier({ repoDir, contract, driverPath: 'verify.mjs', outPath });
   assert.equal(verification.verdict, 'PASS', verification.error);
   assert.equal(verification.receipt.artifact.identity, head);
+  return { base, head };
+});
+
+function candidate(t) {
+  const { repoDir, base, head } = cloneCandidateRepo(t);
+  const git = (...args) => {
+    const result = runCmd('git', args, { cwd: repoDir });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const state = path.join(repoDir, '.stackpowers');
+  const contractPath = path.join(state, 'contract.json');
+  const outPath = path.join(state, 'receipt.json');
 
   // Substitute only the forge transport. Run the actual integration CLI, Git and receipt checks.
   const win = process.platform === 'win32';
