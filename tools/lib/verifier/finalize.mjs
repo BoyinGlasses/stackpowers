@@ -2,8 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createReceipt, isIgnorableUntrackedStateLine, resolveGitHead, validateReceipt } from '../evidence.mjs';
-import { probeGitState } from '../checkpoint.mjs';
+import { createReceipt, probeRepoCleanliness, resolveGitHead, validateReceipt } from '../evidence.mjs';
 import { sanitizeSecrets } from '../store-lock.mjs';
 import { storeBlob, tailExcerpt } from '../blob-store.mjs';
 import { appendTraceEvent } from '../trace-ledger.mjs';
@@ -11,6 +10,7 @@ import { isReadOnlyContract } from '../authority.mjs';
 import { computeExecutionWitness } from '../witness.mjs';
 import {
   checkReadOnlyActiveContract,
+  isWithinDir,
   normalizePathKey,
   resolvePathAgainst,
   safeRealPath,
@@ -53,12 +53,15 @@ export function persistBlockedReceipt({
   if (!checkReadOnlyActiveContract([resolvedRepo, logDir], 'sp verify run').ok) return null;
   if (!validateVerifierOutPath(outPath, { repoDir: resolvedRepo, contractPath }).ok) return null;
 
-  const gitState = resolvedRepo ? probeGitState(resolvedRepo) : null;
-  const dirtyRepoFiles = gitState?.isGitRepo
-    ? gitState.dirtyFiles.filter((line) => !isIgnorableUntrackedStateLine(line, resolvedRepo))
-    : [];
-  const isDirtyGitRepo = Boolean(gitState?.isGitRepo && dirtyRepoFiles.length > 0);
-  const headSha = gitState?.isGitRepo ? gitState.head : resolvedRepo ? resolveGitHead(resolvedRepo) : null;
+  const gitState = resolvedRepo ? probeRepoCleanliness(resolvedRepo) : null;
+  const isDirtyGitRepo = Boolean(gitState?.isGitRepo && (gitState.gitUnavailable || gitState.dirty));
+  const headSha = gitState?.gitUnavailable
+    ? null
+    : gitState?.isGitRepo
+      ? gitState.head
+      : resolvedRepo
+        ? resolveGitHead(resolvedRepo)
+        : null;
   const artifactKind = headSha && !isDirtyGitRepo ? 'git-commit' : 'working-tree';
   const artifactIdentity = headSha ? (isDirtyGitRepo ? `working-tree@${headSha}` : headSha) : 'working-tree';
 
@@ -251,11 +254,21 @@ export function writeLogAndPrepareArtifacts(ctx, driverProc, driverOutcome, negS
     overallExitCode = 2;
   }
 
-  const gitState = ctx.resolvedRepo ? probeGitState(ctx.resolvedRepo) : null;
-  const dirtyRepoFiles = gitState?.isGitRepo
-    ? gitState.dirtyFiles.filter((line) => !isIgnorableUntrackedStateLine(line, ctx.resolvedRepo))
-    : [];
-  const isDirtyGitRepo = Boolean(gitState?.isGitRepo && dirtyRepoFiles.length > 0);
+  const probeTarget =
+    ctx.resolvedRepo ||
+    (ctx.execCwd && (!ctx.absDriver || isWithinDir(ctx.absDriver, ctx.execCwd)) ? ctx.execCwd : null);
+  const rawGitState = probeTarget ? probeRepoCleanliness(probeTarget) : null;
+  const gitState = ctx.resolvedRepo
+    ? rawGitState
+    : rawGitState?.gitUnavailable
+      ? rawGitState
+      : null;
+  const gitUnavailableError = gitState?.gitUnavailable ? gitState.error : null;
+  const isDirtyGitRepo = Boolean(gitState?.isGitRepo && (gitState.gitUnavailable || gitState.dirty));
+  if (gitUnavailableError) {
+    overallVerdict = 'BLOCKED';
+    overallExitCode = 2;
+  }
 
   let logDir;
   if (ctx.outPath) {
@@ -280,6 +293,7 @@ export function writeLogAndPrepareArtifacts(ctx, driverProc, driverOutcome, negS
     `driver_verdict=${driverOutcome.verdict}`,
     ...(ctx.absDoctor ? [`doctor=${ctx.absDoctor}`] : []),
     ...(ctx.absNeg ? [`negative_control=${ctx.absNeg}`, negState.negDetails] : []),
+    ...(gitUnavailableError ? [`git_error=${sanitizeSecrets(gitUnavailableError)}`] : []),
     `overall_verdict=${overallVerdict}`,
     ...(blob ? [`blob_path=${blob.blob_path}`, `blob_sha256=${blob.blob_sha256}`] : []),
     `stdout=${tailExcerpt(stdoutText)}`,
@@ -309,6 +323,7 @@ export function writeLogAndPrepareArtifacts(ctx, driverProc, driverOutcome, negS
     covered,
     uncovered,
     gitState,
+    gitUnavailableError,
     isDirtyGitRepo,
     logPath,
     baseForValidation,
@@ -336,7 +351,13 @@ export function finalizeVerifierExecution(ctx, driverOutcome, state, cleanupExit
     survivalError = `E31_ARTIFACT_DELETED_BY_CLEANUP: Receipt artifact(s) missing after cleanup: ${deletedByCleanup.join(', ')}`;
   }
 
-  const headSha = state.gitState?.isGitRepo ? state.gitState.head : ctx.resolvedRepo ? resolveGitHead(ctx.resolvedRepo) : null;
+  const headSha = state.gitState?.gitUnavailable
+    ? null
+    : state.gitState?.isGitRepo
+      ? state.gitState.head
+      : ctx.resolvedRepo
+        ? resolveGitHead(ctx.resolvedRepo)
+        : null;
   const artifactKind = headSha && !state.isDirtyGitRepo ? 'git-commit' : 'working-tree';
   const artifactIdentity = headSha ? (state.isDirtyGitRepo ? `working-tree@${headSha}` : headSha) : 'working-tree';
 
@@ -355,9 +376,11 @@ export function finalizeVerifierExecution(ctx, driverOutcome, state, cleanupExit
     : 'Positive driver exits 0 with PASS';
   const observedStr = survivalError
     ? survivalError
-    : ctx.absNeg
-      ? `driver=${driverOutcome.verdict} (exit ${driverOutcome.status}), negative_control=${ctx.negativeControlPath}, negative_control_caught=${state.negativeControlCaught}`
-      : `driver=${driverOutcome.verdict} (exit ${driverOutcome.status})`;
+    : state.gitUnavailableError
+      ? state.gitUnavailableError
+      : ctx.absNeg
+        ? `driver=${driverOutcome.verdict} (exit ${driverOutcome.status}), negative_control=${ctx.negativeControlPath}, negative_control_caught=${state.negativeControlCaught}`
+        : `driver=${driverOutcome.verdict} (exit ${driverOutcome.status})`;
 
   const receipt = createReceipt({
     contractId: ctx.contract?.id || 'ad-hoc-verify',
@@ -444,7 +467,10 @@ export function finalizeVerifierExecution(ctx, driverOutcome, state, cleanupExit
     cleanup_exit_status: cleanupExitStatus,
     artifacts_survived_cleanup: deletedByCleanup.length === 0,
     ...(survivalError ? { code: 'E31_ARTIFACT_DELETED_BY_CLEANUP', error: survivalError } : {}),
-    ...(!survivalError && (driverOutcome.errorCode === 'ENOENT' || driverOutcome.errorCode === 'EACCES')
+    ...(!survivalError && state.gitUnavailableError
+      ? { code: 'E10_GIT_UNAVAILABLE', error: state.gitUnavailableError }
+      : {}),
+    ...(!survivalError && !state.gitUnavailableError && (driverOutcome.errorCode === 'ENOENT' || driverOutcome.errorCode === 'EACCES')
       ? { code: 'E10_RUNTIME_UNAVAILABLE', error: driverOutcome.detail }
       : {}),
     negative_control: ctx.negativeControlPath || null,
