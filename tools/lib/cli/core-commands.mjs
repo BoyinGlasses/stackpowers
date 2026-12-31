@@ -14,6 +14,7 @@ import { checkReadOnlyActiveContract, guardCliWritePath } from '../verifier/out-
 import {
   CONTRACT_ENDPOINTS, DEFAULT_ROOT, ReportedUsageError, emit, emitCommandHelp, isPlainObject,
   parseBooleanFlag, parseIntFlag, readJsonFile, requireNonEmptyFlag, resolveOptionalRepoDir,
+  resolveRepoRelativePath,
 } from './helpers.mjs';
 
 const READ_ONLY_ENDPOINTS = new Set(['explain', 'plan', 'review']);
@@ -427,8 +428,9 @@ export async function handleCoreCommand({ cmd, sub, flags, jsonMode, dryRun, cli
           emit({ ok: false, error: msg }, jsonMode, [`Error: ${msg}`]);
           return 2;
         }
-        const contractPath = requireNonEmptyFlag(flags, 'contract', jsonMode, 'evidence create');
+        const contractArg = requireNonEmptyFlag(flags, 'contract', jsonMode, 'evidence create');
         const repoDir = typeof flags.repo === 'string' ? flags.repo : null;
+        const contractPath = contractArg ? resolveRepoRelativePath(contractArg, repoDir) : null;
         const contract = contractPath ? readJsonFile(contractPath, repoDir) : null;
         const contractRevision = contractPath
           ? parseIntFlag(flags, 'contract-revision', jsonMode, 'evidence create', { min: 1 }) ?? contract?.revision
@@ -498,12 +500,16 @@ export async function handleCoreCommand({ cmd, sub, flags, jsonMode, dryRun, cli
       }
 
       if (sub === 'validate') {
-        if (typeof flags.receipt !== 'string') {
+        if (typeof flags.receipt !== 'string' || !flags.receipt.trim()) {
           emit({ ok: false, error: 'evidence validate requires --receipt <path>' }, jsonMode, ['Error: --receipt <path> is required']);
           return 2;
         }
-        const receipt = readJsonFile(flags.receipt);
-        const baseDir = typeof flags['base-dir'] === 'string' ? path.resolve(flags['base-dir']) : path.dirname(path.resolve(flags.receipt));
+        const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'evidence validate');
+        const baseDirArg = requireNonEmptyFlag(flags, 'base-dir', jsonMode, 'evidence validate');
+        const resolveBase = repoDir || (baseDirArg ? path.resolve(baseDirArg) : null);
+        const receiptPath = resolveRepoRelativePath(flags.receipt.trim(), resolveBase);
+        const receipt = readJsonFile(receiptPath, resolveBase);
+        const baseDir = baseDirArg ? path.resolve(baseDirArg) : (repoDir || path.dirname(receiptPath));
         const res = validateReceipt(receipt, { baseDir });
         emit(res, jsonMode, [
           `evidence validate: valid=${res.valid} verdict=${res.verdict} pass_eligible=${res.pass_eligible}`,
@@ -513,15 +519,19 @@ export async function handleCoreCommand({ cmd, sub, flags, jsonMode, dryRun, cli
       }
 
       if (sub === 'check-freshness') {
-        if (typeof flags.receipt !== 'string') {
+        if (typeof flags.receipt !== 'string' || !flags.receipt.trim()) {
           emit({ ok: false, error: 'evidence check-freshness requires --receipt <path>' }, jsonMode, ['Error: --receipt <path> is required']);
           return 2;
         }
         const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'evidence check-freshness');
         const baseDirArg = requireNonEmptyFlag(flags, 'base-dir', jsonMode, 'evidence check-freshness');
         const verifierBaseDir = baseDirArg ? path.resolve(baseDirArg) : null;
-        const receipt = readJsonFile(flags.receipt);
-        const contract = typeof flags.contract === 'string' ? readJsonFile(flags.contract) : null;
+        const resolveBase = repoDir || verifierBaseDir;
+        const receiptPath = resolveRepoRelativePath(flags.receipt.trim(), resolveBase);
+        const contractArg = requireNonEmptyFlag(flags, 'contract', jsonMode, 'evidence check-freshness');
+        const contractPath = contractArg ? resolveRepoRelativePath(contractArg, resolveBase) : null;
+        const receipt = readJsonFile(receiptPath, resolveBase);
+        const contract = contractPath ? readJsonFile(contractPath, resolveBase) : null;
         const res = checkFreshness({
           receipt,
           contract,
