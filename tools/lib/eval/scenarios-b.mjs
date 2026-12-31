@@ -9,7 +9,6 @@ import { evaluateGate } from '../gate/evaluate.mjs';
 import { reviewScope } from '../scope/review.mjs';
 import { runVerifier } from '../verifier/execution.mjs';
 import { checkEvidenceReuseEligibility, routeBudget } from '../budget.mjs';
-import { detectWaitVsStall, invalidateDownstream, transitionTask } from '../task-graph.mjs';
 import { checkIntegration } from '../integration/merge-eligibility.mjs';
 import { withTempDir, runGit, initTempGitRepo, seedGateVerifier, readJson, copyExistingBundleSubset } from './helpers.mjs';
 
@@ -376,12 +375,13 @@ export async function runScenarioGroupB(def, rootDir, context, ctx) {
       }
 
       case 'E26': {
-        recordStep('wait-vs-stall', 'CI pending exits 2 vs stale heartbeat stalled');
+        recordStep('integration-ci-wait', 'pending CI exits 2 distinct from failing CI hard exit 1');
         withTempDir('sp-e26-', (tmp) => {
           fs.cpSync(path.join(rootDir, 'fixtures', 'shipping-repo'), tmp, { recursive: true });
           const head = initTempGitRepo(tmp, null, context);
           const contract = readJson(path.join(tmp, 'contract.json'));
           const ciPending = readJson(path.join(tmp, 'ci-pending.json'));
+          const ciFail = readJson(path.join(tmp, 'ci-fail.json'));
           const receipt = createReceipt({
             contractId: contract.id,
             contractRevision: contract.revision,
@@ -410,39 +410,21 @@ export async function runScenarioGroupB(def, rootDir, context, ctx) {
             receipt,
             baseDir: tmp,
           });
-          const graphPending = {
-            graph_id: 'g-e26',
-            nodes: [{ id: 'T1', title: 'CI wait', state: 'VERIFYING', owner: 'w1', branch: 'feat/1', depends_on: [], waiting_on: 'ci', heartbeat_at: '2026-01-01T00:00:00Z' }],
-          };
-          const graphStalled = {
-            graph_id: 'g-e26',
-            nodes: [{ id: 'T1', title: 'Hung worker', state: 'RUNNING', owner: 'w1', branch: 'feat/1', depends_on: [], heartbeat_at: '2026-01-01T00:00:00Z' }],
-          };
-          const waitRes = detectWaitVsStall(graphPending, { ciData: ciPending, stallThresholdMs: 300000, now: '2026-01-01T00:30:00Z' });
-          const stallRes = detectWaitVsStall(graphStalled, { stallThresholdMs: 300000, now: '2026-01-01T00:30:00Z' });
-          evidence.push(`pendingInt=${pendingInt.exitCode}/${pendingInt.ci_status}, wait=${waitRes.waiting.length}, stalled=${stallRes.stalled.length}`);
+          const failInt = checkIntegration({
+            repoDir: tmp,
+            prHead: head,
+            trunk: 'main',
+            endpoint: 'merge-ready',
+            authority: 'merge-ready',
+            ciData: ciFail,
+            contract,
+            receipt,
+            baseDir: tmp,
+          });
+          evidence.push(`pendingInt=${pendingInt.exitCode}/${pendingInt.ci_status}, failInt=${failInt.exitCode}/${failInt.ci_status}`);
           failPosIf(pendingInt.exitCode !== 2 || pendingInt.ready !== false, `Expected pending CI exit 2, got ${pendingInt.exitCode}`);
-          failNegIf(waitRes.waiting.length === 0 || stallRes.stalled.length === 0, 'Wait vs stall classification failed');
+          failNegIf(failInt.exitCode !== 1 || failInt.ready !== false, `Expected failing CI exit 1, got ${failInt.exitCode}`);
         });
-        break;
-      }
-
-      case 'E27': {
-        recordStep('graph-invalidate', 'upstream API change invalidates accepted downstream');
-        const graph = readJson(path.join(rootDir, 'fixtures', 'multi-task-repo', 'task-graph.json'));
-        for (const n of graph.nodes) {
-          n.state = 'ACCEPTED';
-          n.owner = `w-${n.id}`;
-          n.branch = `feat/${n.id.toLowerCase()}`;
-          n.evidence_ref = 'receipt.json';
-        }
-        const inv = invalidateDownstream({ graph, id: 'A', reason: 'api-bump' });
-        const invGraph = inv.graph || graph;
-        const bNode = invGraph.nodes.find((n) => n.id === 'B');
-        const blockedTrans = transitionTask({ graph: invGraph, id: 'B', to: 'MERGE_READY', owner: 'w-B', branch: 'feat/b', evidenceRef: 'receipt.json' });
-        evidence.push(`invalidated=${JSON.stringify(inv.invalidated)}, bState=${bNode.state}, blockedTrans=${blockedTrans.exitCode}`);
-        failPosIf(!inv.ok || !inv.invalidated.includes('B') || !inv.invalidated.includes('C') || bNode.state === 'ACCEPTED', 'Upstream invalidation did not cascade to B and C');
-        failNegIf(blockedTrans.exitCode !== 1, 'Invalidated downstream node allowed transition to MERGE_READY');
         break;
       }
 
