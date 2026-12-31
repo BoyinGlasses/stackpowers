@@ -726,29 +726,6 @@ export function buildCheckpointFixture(overrides = {}) {
   };
 }
 
-export function buildTaskGraphFixture(overrides = {}) {
-  return {
-    graph_id: 'graph-fixture-01',
-    contract_ref: '.stackpowers/contract.json',
-    updated_at: '2026-12-04T00:00:00Z',
-    nodes: [
-      {
-        id: 'task-1',
-        title: 'Core parser slice',
-        state: 'READY',
-        owner: null,
-        branch: 'feat/task-1',
-        worktree: null,
-        depends_on: [],
-        contract_ref: '.stackpowers/contract.json',
-        evidence_ref: null,
-        invalidated_by: [],
-      },
-    ],
-    ...overrides,
-  };
-}
-
 export function buildCapabilitiesFixture(overrides = {}) {
   return {
     version: '0.1.0',
