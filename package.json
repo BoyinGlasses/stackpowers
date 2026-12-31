@@ -40,7 +40,8 @@
     "schemas/",
     "skills/",
     "templates/",
-    "tools/"
+    "tools/",
+    "!tools/lib/eval/**"
   ],
   "scripts": {
     "test": "node tools/run-ci-tests.mjs --suite all --no-skip-host-bin",
