@@ -146,7 +146,7 @@ test('sp route-preflight classifies workflow-eval prompts cleanly', () => {
   assert.equal(res.json?.trigger_lint?.clean, true);
 });
 
-test('M5 playbooks (evaluate-workflow.md, route-workflow-eval.md) exist, avoid prose duplication, and resolve all links', () => {
+test('M5 playbooks (evaluate-workflow.md, routes.md) exist, avoid prose duplication, and resolve all links', () => {
   const entrypointPath = path.join(REPO_ROOT, 'skills', 'using-stackpowers', 'SKILL.md');
   const entrypointSnippet = fs.readFileSync(entrypointPath, 'utf8')
     .split(/\r?\n/)
@@ -155,7 +155,7 @@ test('M5 playbooks (evaluate-workflow.md, route-workflow-eval.md) exist, avoid p
     .trim();
   assert.ok(entrypointSnippet.length > 40);
 
-  for (const fileName of ['evaluate-workflow.md', 'route-workflow-eval.md']) {
+  for (const fileName of ['evaluate-workflow.md', 'routes.md']) {
     const pbPath = path.join(REPO_ROOT, 'playbooks', fileName);
     assert.equal(fs.existsSync(pbPath), true, `Missing playbooks/${fileName}`);
     const text = fs.readFileSync(pbPath, 'utf8');
@@ -165,7 +165,11 @@ test('M5 playbooks (evaluate-workflow.md, route-workflow-eval.md) exist, avoid p
       false,
       `playbooks/${fileName} duplicates lines 13-22 of using-stackpowers/SKILL.md`,
     );
-    assert.match(text, /sp\s+eval/i);
+    if (fileName === 'evaluate-workflow.md') {
+      assert.match(text, /sp\s+eval/i);
+    } else {
+      assert.match(text, /workflow-eval/i);
+    }
 
     for (const { filePart } of extractMarkdownLinksWithAnchors(text)) {
       if (!filePart) continue;
@@ -269,7 +273,7 @@ test('registry/capabilities.json and UPSTREAM.md register all M5 capabilities cl
     ['improve-workflow', 'skill', 'skills/improve-workflow/SKILL.md'],
     ...IMPROVEMENT_CAPABILITIES.map((id) => [id, 'reference', 'skills/improve-workflow/SKILL.md']),
     ['evaluate-workflow', 'playbook', 'playbooks/evaluate-workflow.md'],
-    ['route-workflow-eval', 'playbook', 'playbooks/route-workflow-eval.md'],
+    ['route-workflow-eval', 'playbook', 'playbooks/routes.md'],
     ['eval-runner', 'tool', 'tools/lib/eval-runner.mjs'],
     ['package-release', 'tool', 'tools/package-release.mjs'],
     ['archive-release', 'tool', 'tools/archive-release.mjs'],
