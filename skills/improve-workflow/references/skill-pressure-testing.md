@@ -44,8 +44,7 @@ Run every pressure scenario as a controlled RED -> GREEN -> HARDEN cycle:
 5. **Separate evidence & keep telemetry honest:** Never mix `deterministic-cli`, `simulated`,
    `live`, and `not-executed` evidence. Unmeasured telemetry (`tokens_in`, `tokens_out`,
    `cost_usd`, `duration_ms`, `retries`) stays literal `"unavailable"`, never `0` or `null`
-   ([eval-result.schema.json](../../../schemas/eval-result.schema.json),
-   [explain-the-number.md](../../../principles/explain-the-number.md)).
+   ([explain-the-number.md](../../../principles/explain-the-number.md)).
 
 ## 3. Measurable Pass/Fail Rubric & Negative Controls
 
@@ -74,4 +73,4 @@ Every prose line is a recurring token tax. Enforce subtraction before every skil
 ## References
 - [improve-workflow](../SKILL.md), [evaluate-workflow.md](../../../playbooks/evaluate-workflow.md)
 - [encode-lessons.md](../../../principles/encode-lessons.md), [explain-the-number.md](../../../principles/explain-the-number.md)
-- [laziness-protocol.md](../../../principles/laziness-protocol.md), [eval-result.schema.json](../../../schemas/eval-result.schema.json)
+- [laziness-protocol.md](../../../principles/laziness-protocol.md)
