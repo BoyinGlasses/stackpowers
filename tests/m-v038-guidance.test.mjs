@@ -90,10 +90,13 @@ test('S (E23): all 11 route links in routes.md resolve to existing playbooks', (
   );
 
   for (const [, routeId, relTarget] of links) {
-    const absTarget = path.resolve(path.dirname(routesPath), relTarget);
+    const [filePart, anchor] = relTarget.split('#');
+    const absTarget = path.resolve(path.dirname(routesPath), filePart);
     assert.ok(absTarget.startsWith(REPO_ROOT), `Route ${routeId} link escapes repo root: ${relTarget}`);
     assert.equal(fs.existsSync(absTarget), true, `Missing route playbook for ${routeId}: ${relTarget}`);
-    assert.equal(path.basename(absTarget), `route-${routeId}.md`);
+    assert.equal(path.basename(absTarget), 'routes.md');
+    assert.equal(anchor, routeId, `Route ${routeId} anchor mismatch: ${relTarget}`);
+    assert.match(fs.readFileSync(absTarget, 'utf8'), new RegExp(`^##\\s+${routeId}\\b`, 'm'));
   }
 });
 
@@ -163,9 +166,9 @@ test('S (E12/E15): review without an active contract stays read-only without cre
   assert.equal(fs.existsSync(path.join(repoDir, '.stackpowers')), false);
 
   // Guidance gates both commands on contract/receipt existence
-  const reviewPlaybook = fs.readFileSync(path.join(REPO_ROOT, 'playbooks', 'route-review-only.md'), 'utf8');
+  const routesPlaybook = fs.readFileSync(path.join(REPO_ROOT, 'playbooks', 'routes.md'), 'utf8');
   const reviewSkill = fs.readFileSync(path.join(REPO_ROOT, 'skills', 'review-work', 'SKILL.md'), 'utf8');
-  assert.match(reviewPlaybook, /no active contract exists, skip `sp scope review` and `sp gate evaluate`/i);
+  assert.match(routesPlaybook, /Without an active contract, skip `sp scope review`\/`sp gate evaluate`/i);
   assert.match(reviewSkill, /no contract exists, skip both without creating `\.stackpowers\/contract\.json`/i);
 });
 
@@ -471,14 +474,14 @@ test('S (E22/E23): corrected CLI examples in docs/integrations/playbooks/skills/
   const docAssertions = [
     ['integrations/README.md', /route-preflight --prompt "<task>" --json/, /route-preflight --json/],
     ['integrations/forge-github-gitlab.md', /route-preflight --prompt "<task>" --repo <dir> --json/, /route-preflight --repo <dir> --json/],
-    ['playbooks/route-bug-fix.md', /verify fault-probe --driver <path> --mode base-red --repo <dir> --json/, /verify fault-probe --mode base-red`/],
-    ['playbooks/route-verifier-maintenance.md', /verify run --driver <path> --negative-control <path>/, /verify run --negative-control`/],
+    ['playbooks/routes.md', /verify fault-probe --driver <path> --mode base-red --repo <dir> --json/, /verify fault-probe --mode base-red`/],
+    ['playbooks/routes.md', /verify run --driver <path> --negative-control <path>/, /verify run --negative-control`/],
     ['lenses/scope-integrity.md', /scope review --contract <path> --repo <dir> --json/, /scope review --json/],
     ['skills/execute-work/SKILL.md', /gate evaluate --contract <path> --receipt <path> --history <path>/, /gate evaluate --history <path>/],
     ['skills/finish-work/SKILL.md', /integration babysit --repo <dir> \[--pr <num\|url>\]/, /integration babysit \[--pr/],
     ['skills/finish-work/SKILL.md', /integration check --repo <dir> \[--pr <num\|url>\] \[--smart-rebase\]/, /integration check \[--pr/],
     ['skills/finish-work/SKILL.md', /integration audit --repo <dir> --trunk <ref> --merge-sha <sha>/, /integration audit --merge-sha <sha>/],
-    ['playbooks/route-pr-finishing.md', /integration audit --repo <dir> --trunk <ref> --merge-sha <sha>/, /integration audit --merge-sha <sha>/],
+    ['playbooks/routes.md', /integration audit --repo <dir> --trunk <ref> --merge-sha <sha>/, /integration audit --merge-sha <sha>/],
     ['docs/host-compatibility.md', /route-preflight --prompt "<task>" --host cursor/, /route-preflight --host cursor/],
     ['adapters/codex/README.md', /route-preflight --prompt "<task>" --host codex/, /route-preflight --host codex/],
     ['adapters/MATRIX.md', /route-preflight --prompt "<task>" --host cursor/, /route-preflight --host (?:cursor|opencode)/],
