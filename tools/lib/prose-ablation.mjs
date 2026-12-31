@@ -1,3 +1,4 @@
+// Static prose budget & T0-overlap linter (no live LLM ablation executed).
 import { Buffer } from 'node:buffer';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -147,7 +148,7 @@ export function runProseAblation({ rootDir = process.cwd(), outPath = null, dryR
                 estimatedTokens > tierLimits.max_estimated_tokens ||
                 file.bytes > tierLimits.max_bytes
               ? `Trim ${tier} prose exceeding line/token/byte budget; delegate mechanical checks to sp CLI / gate-hook`
-              : 'Candidate for /no-prose ablation: >=3 rules already mechanically enforced by T0 CLI & hooks',
+              : 'Static T0-overlap finding: >=3 rules already mechanically enforced by T0 CLI & hooks; trim redundant prose',
       });
     }
   }
@@ -164,13 +165,13 @@ export function runProseAblation({ rootDir = process.cwd(), outPath = null, dryR
 
   const arms = {
     arm_a_full: {
-      label: 'Full Prose + T0 CLI + Hooks',
+      label: 'Static full-prose size profile (all 7 knowledge dirs; no live LLM run)',
       bytes: armABytes,
       estimated_tokens: toTokens(armABytes),
       file_count: armAFileCount,
     },
     arm_b_router_plus_t0: {
-      label: 'Router Skill + T0 CLI + Hooks (/no-prose playbooks)',
+      label: 'Static always-loaded profile (rules + router SKILL.md; no live LLM run)',
       bytes: armBBytes,
       estimated_tokens: toTokens(armBBytes),
       token_reduction_vs_full_pct:
@@ -178,7 +179,7 @@ export function runProseAblation({ rootDir = process.cwd(), outPath = null, dryR
       file_count: rulesStats.files.length + routerSkillStats.files.length,
     },
     arm_c_minimal_rule: {
-      label: 'Minimal Core Rule + Opt-in Gate Hooks Only',
+      label: 'Static minimal-rule profile (rules only; no live LLM run)',
       bytes: armCBytes,
       estimated_tokens: toTokens(armCBytes),
       token_reduction_vs_full_pct:
@@ -192,6 +193,10 @@ export function runProseAblation({ rootDir = process.cwd(), outPath = null, dryR
     ok: !strictFailed,
     verdict: strictFailed ? 'FAIL' : 'PASS',
     exitCode: strictFailed ? 1 : 0,
+    mode: 'static-linter',
+    tool_kind: 'static-prose-budget-and-t0-overlap-linter',
+    live_ablation_executed: false,
+    summary: `Static prose budget & T0-overlap linter (live_ablation_executed=false): ${ablationCandidates.length} budget/overlap finding(s) across ${armAFileCount} files.`,
     strict: Boolean(strict),
     root: absRoot,
     scanned_directories: [...KNOWLEDGE_DIRS],
