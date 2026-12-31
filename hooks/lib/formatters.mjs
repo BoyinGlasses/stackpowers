@@ -1,5 +1,5 @@
 import { isReadOnlyContract } from '../../tools/lib/authority.mjs';
-import { appendTraceEvent } from '../../tools/lib/trace-ledger.mjs';
+import { appendTraceEvent } from '../../tools/lib/trace/ledger.mjs';
 
 export const NON_CONTINUABLE_STOP_REASONS = new Set([
   'ERROR',
