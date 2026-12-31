@@ -318,11 +318,21 @@ export function runDoctor({ repoDir = process.cwd(), pluginRoot = PLUGIN_ROOT, c
   };
 }
 
-export function resolveRepoDir(args, ctx) {
-  const raw = args.repo_dir ?? ctx.defaultRepoDir ?? process.cwd();
+export function resolveRepoDir(args, ctx = {}) {
+  const hasExplicit = typeof args?.repo_dir === 'string' && args.repo_dir.trim().length > 0;
+  const raw = hasExplicit ? args.repo_dir.trim() : (ctx?.defaultRepoDir ?? process.cwd());
   const abs = path.resolve(raw);
   if (!fs.existsSync(abs) || !fs.statSync(abs).isDirectory()) {
     return { ok: false, error: `Repository directory does not exist: ${raw}`, repo: abs };
+  }
+  const pluginRoot = ctx?.pluginRoot ? path.resolve(ctx.pluginRoot) : PLUGIN_ROOT;
+  const norm = (p) => (process.platform === 'win32' ? canonicalizePath(p).toLowerCase() : canonicalizePath(p));
+  if (!hasExplicit && norm(abs) === norm(pluginRoot) && !findGitMarker(abs)) {
+    return {
+      ok: false,
+      error: `Explicit repo_dir is required: MCP server cwd defaulted to installed plugin root (${abs}), which is not a git repository. Pass repo_dir: "<path-to-target-repo>".`,
+      repo: abs,
+    };
   }
   return { ok: true, repoDir: abs };
 }
