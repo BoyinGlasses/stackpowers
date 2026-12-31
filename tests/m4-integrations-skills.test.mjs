@@ -160,7 +160,7 @@ test('M4 playbooks follow conventions, avoid SKILL.md prose duplication and inva
   assert.match(autonomousText, /clarification_needed/i);
 });
 
-test('Optional integrations docs cover all 7 areas, read-only DB default, literal unavailable telemetry, and valid links', () => {
+test('Optional integrations docs cover retained forge/browser guides, remove prose-only stubs, enforce read-only/unavailable rules, and resolve links', () => {
   const integrationsDir = path.join(REPO_ROOT, 'integrations');
   assert.equal(fs.existsSync(integrationsDir), true, 'Missing integrations/ directory');
 
@@ -168,12 +168,18 @@ test('Optional integrations docs cover all 7 areas, read-only DB default, litera
     'README.md',
     'forge-github-gitlab.md',
     'browser-playwright.md',
+  ];
+  const deletedStubs = [
     'code-intelligence.md',
     'issue-tracker-linear.md',
     'observability.md',
     'database.md',
     'documentation-knowledge.md',
   ];
+
+  for (const removed of deletedStubs) {
+    assert.equal(fs.existsSync(path.join(integrationsDir, removed)), false, `Deleted stub must stay absent: integrations/${removed}`);
+  }
 
   let combined = '';
   for (const fileName of expectedFiles) {
@@ -192,37 +198,33 @@ test('Optional integrations docs cover all 7 areas, read-only DB default, litera
   for (const pattern of [
     /github|gitlab|forge/i,
     /playwright|browser/i,
-    /code\s*intelligence|symbol/i,
-    /linear|issue/i,
-    /observability|trace/i,
-    /database/i,
-    /documentation|knowledge/i,
     /optional/i,
     /authoriz/i,
     /read-only/i,
+    /"unavailable"/,
   ]) {
     assert.match(combined, pattern, `integrations/*.md combined text missing pattern ${pattern}`);
   }
-
-  const dbText = fs.readFileSync(path.join(integrationsDir, 'database.md'), 'utf8');
-  assert.match(dbText, /read-only\s+by\s+default/i);
-  assert.match(dbText, /isolated/i);
-  assert.match(dbText, /seeded\s+test/i);
-  assert.match(dbText, /zero\s+real-user|never\s+run\s+mutations.*production/i);
-
-  const obsText = fs.readFileSync(path.join(integrationsDir, 'observability.md'), 'utf8');
-  assert.match(obsText, /"unavailable"/);
-  assert.match(obsText, /TELEMETRY_UNAVAILABLE/);
 });
 
-test('registry/capabilities.json and UPSTREAM.md register all M4 skills, playbooks, tools, shipping, and integrations', () => {
-  const schema = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'schemas', 'capabilities.schema.json'), 'utf8'));
-  const itemSchema = schema.properties.capabilities.items;
-  const requiredFields = itemSchema.required;
-  const validKinds = new Set(itemSchema.properties.kind.enum);
-  const validRigors = new Set(itemSchema.properties.rigor_min.enum);
-  const validExecutors = new Set(itemSchema.properties.executor.enum);
-  const validDecisions = new Set(itemSchema.properties.upstream_decision.enum);
+test('registry/capabilities.json and UPSTREAM.md register retained M4 skills, playbooks, tools, shipping, and integrations', () => {
+  const requiredFields = ['id', 'kind', 'path', 'routes', 'rigor_min', 'executor', 'upstream_source', 'upstream_decision'];
+  const validKinds = new Set([
+    'meta',
+    'skill',
+    'playbook',
+    'principle',
+    'lens',
+    'role',
+    'reference',
+    'tool',
+    'hook',
+    'adapter',
+    'integration',
+  ]);
+  const validRigors = new Set(['direct', 'verified', 'engineered', 'orchestrated', 'product-engineering']);
+  const validExecutors = new Set(['T0', 'T1', 'T2', 'T3', 'T4', 'adaptive', 'host']);
+  const validDecisions = new Set(['inherit', 'merge', 'improve', 'replace', 'exclude', 'extend']);
 
   const reg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'registry', 'capabilities.json'), 'utf8'));
   assert.ok(typeof reg.version === 'string' && reg.version.length > 0);
@@ -244,31 +246,28 @@ test('registry/capabilities.json and UPSTREAM.md register all M4 skills, playboo
     assert.equal(fs.existsSync(path.join(REPO_ROOT, cap.path)), true, `${cap.id}: missing path ${cap.path}`);
   }
 
+  for (const removedId of [
+    'task-graph',
+    'integration-code-intel',
+    'integration-tracker',
+    'integration-observability',
+    'integration-database',
+    'integration-docs',
+  ]) {
+    assert.equal(byId.has(removedId), false, `Deleted capability must be absent from registry: ${removedId}`);
+  }
+
   const expectedEntries = [
     ['orchestrate-program', 'skill', 'skills/orchestrate-program/SKILL.md'],
     ['finish-work', 'skill', 'skills/finish-work/SKILL.md'],
     ['ship-pr-stack', 'playbook', 'playbooks/ship-pr-stack.md'],
-    ['route-program-orchestration', 'playbook', 'playbooks/route-program-orchestration.md'],
-    ['route-pr-finishing', 'playbook', 'playbooks/route-pr-finishing.md'],
-    ['route-autonomous-run', 'playbook', 'playbooks/route-autonomous-run.md'],
-    ['task-graph', 'tool', 'tools/lib/task-graph.mjs'],
-    ['integration-engine', 'tool', 'tools/lib/integration.mjs'],
-    ['dispatch', 'reference', 'skills/orchestrate-program/SKILL.md'],
-    ['swarm', 'reference', 'skills/orchestrate-program/SKILL.md'],
-    ['recover-worker', 'reference', 'skills/orchestrate-program/SKILL.md'],
-    ['autonomous-loop', 'reference', 'playbooks/route-autonomous-run.md'],
+    ['integration-engine', 'tool', 'tools/lib/integration/merge-eligibility.mjs'],
     ['verification-before-completion', 'reference', 'skills/finish-work/SKILL.md'],
-    ['babysit-pr', 'reference', 'playbooks/route-pr-finishing.md'],
     ['ship-pr', 'reference', 'skills/finish-work/SKILL.md'],
     ['ship-stack', 'reference', 'playbooks/ship-pr-stack.md'],
     ['post-merge-audit', 'reference', 'skills/finish-work/SKILL.md'],
     ['integration-forge', 'integration', 'integrations/forge-github-gitlab.md'],
     ['integration-browser', 'integration', 'integrations/browser-playwright.md'],
-    ['integration-code-intel', 'integration', 'integrations/code-intelligence.md'],
-    ['integration-tracker', 'integration', 'integrations/issue-tracker-linear.md'],
-    ['integration-observability', 'integration', 'integrations/observability.md'],
-    ['integration-database', 'integration', 'integrations/database.md'],
-    ['integration-docs', 'integration', 'integrations/documentation-knowledge.md'],
     ['integrations-overview', 'reference', 'integrations/README.md'],
   ];
 
