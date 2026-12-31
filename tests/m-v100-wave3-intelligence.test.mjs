@@ -43,17 +43,17 @@ test('wave3: two-tier prose budget classifies tiers and enforces 75/160 line lim
   assert.equal(byFile.has('skills/demo/references/ok-ref.md'), false);
 });
 
-test('wave3: all 10 on-demand playbooks/references carry cognitive depth tables within prose budget', () => {
+test('wave3: all on-demand playbooks/references carry cognitive depth tables within prose budget', () => {
   const expectations = [
     ['playbooks/test-driven-development.md', /## Anti-Rationalization/, /\| Rationalization \| Reality \| Mechanical Counter \|/],
     ['playbooks/systematic-debugging.md', /## Anti-Rationalization/, /\| Rationalization \| Reality \| Mechanical Counter \|/],
-    ['playbooks/route-pr-finishing.md', /## Anti-Rationalization/, /\| Rationalization \| Reality \| Mechanical Counter \|/],
+    ['playbooks/routes.md', /### Anti-Rationalization/, /\| Rationalization \| Reality \| Mechanical Counter \|/],
     ['skills/using-stackpowers/references/rigor-modes.md', /## Anti-Rationalization/, /\| Rationalization \| Reality \| Mechanical Counter \|/],
-    ['playbooks/route-feature.md', /## Socratic Framing: Fast-Exit vs Deep-Probe/, /Fast-Exit[\s\S]*Deep-Probe/],
+    ['playbooks/routes.md', /Socratic Framing \(`Fast-Exit` vs `Deep-Probe`\)/, /Fast-Exit[\s\S]*Deep-Probe/],
     ['skills/using-stackpowers/references/adaptive-router.md', /## Socratic Framing: Fast-Exit vs Deep-Probe/, /Fast-Exit[\s\S]*Deep-Probe/],
-    ['playbooks/route-review-only.md', /## 2-Stage Subagent Review/, /Stage 1: Spec Compliance[\s\S]*Stage 2: Code Quality/],
+    ['playbooks/routes.md', /2-Stage Subagent Review/, /Stage 1: Spec Compliance[\s\S]*Stage 2: Code Quality/],
     ['playbooks/bot-review-triage.md', /## 2-Stage Subagent Review/, /Stage 1: Spec Compliance[\s\S]*Stage 2: Code Quality/],
-    ['playbooks/compare-solutions.md', /## `arena` Base\+Graft Decision Matrix/, /\*\*Base\*\*[\s\S]*\*\*Graft\*\*/],
+    ['playbooks/compare-solutions.md', /## Base\+Graft Decision Matrix/, /\*\*Base\*\*[\s\S]*\*\*Graft\*\*/],
     ['playbooks/figure-it-out.md', /## Phased Migration Decision Table/, /Keep Criterion[\s\S]*Revert \/ Escalate/],
   ];
   for (const [rel, headingRe, bodyRe] of expectations) {
