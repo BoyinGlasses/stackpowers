@@ -16,7 +16,7 @@
 
 `PreToolUse` reports a denial in `hookSpecificOutput.permissionDecision`. A warning supplies only context, leaving Claude Code to enforce its own permissions. `Stop` can request one continuation when a writable task lacks evidence. `PreCompact` emits a `<=500`-token constraint anchor for active contracts across nested subdirectories and linked worktrees. Hooks enforce cooperative guardrails (not an OS sandbox) and support session/out-of-repo HMAC `execution_witness` verification; see [native gate decisions](../../docs/host-compatibility.md#native-gate-decisions) and [cooperative guardrails threat model](../../docs/host-compatibility.md#cooperative-guardrails--precompact-parity).
 
-## 8-Area Capability Mapping (`05-catalog-and-packaging.md`)
+## 8-Area Capability Mapping
 
 | Area | Claude Code (`claude`) Behavior | Verified Scope & Caveats |
 |---|---|---|

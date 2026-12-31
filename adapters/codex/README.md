@@ -18,7 +18,7 @@ The [Codex hook contract](https://learn.chatgpt.com/docs/hooks) uses `Bash` for 
 2. Review the installed scripts and all four hook definitions (`SessionStart`, `PreToolUse`, `Stop`, `PreCompact`) in **Settings > Hooks** (CLI: `/hooks`) before trusting them. New or changed hooks are skipped until trusted. These local hooks do not run in cloud-orchestrated Work.
 3. From the source checkout, `node --test tests/m-codex-hooks.test.mjs` checks the packaged Node commands with fixture payloads without invoking Codex. The earlier live CLI result above does **not** verify host delivery of these new events.
 
-## 8-Area Capability Mapping (`05-catalog-and-packaging.md`)
+## 8-Area Capability Mapping
 
 | Area | Codex CLI (`codex`) Behavior | Verified Scope & Caveats |
 |---|---|---|

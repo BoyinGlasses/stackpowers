@@ -10,7 +10,7 @@
 - [`.opencode/plugins/stackpowers.js`](../../.opencode/plugins/stackpowers.js) — Dual V1 (`StackpowersPlugin` with `experimental.chat.messages.transform`) + V2 (`setup` with `skill.transform` and `session.hook` on `['context', 'compaction', 'generate']`) plugin, with child-session deduplication (`parentID`) and `BOOTSTRAP_MARKER` (adapting frontmatter/bootstrap/child-session patterns from `obra/superpowers`, MIT `Copyright (c) 2025 Jesse Vincent`).
 - [`skills/using-stackpowers/SKILL.md`](../../skills/using-stackpowers/SKILL.md) — Referenced dynamically via `getBootstrapContent` during unit tests.
 
-## 8-Area Capability Mapping (`05-catalog-and-packaging.md`)
+## 8-Area Capability Mapping
 
 | Area | OpenCode (`opencode`) Behavior | Verified Scope & Caveats |
 |---|---|---|
