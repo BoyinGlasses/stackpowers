@@ -223,14 +223,24 @@ test('docs/*.md and CHANGELOG.md cover the package version with zero broken rela
   }
 });
 
-test('registry/capabilities.json and UPSTREAM.md register all M5 capabilities cleanly against capabilities.schema.json', () => {
-  const schema = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'schemas', 'capabilities.schema.json'), 'utf8'));
-  const itemSchema = schema.properties.capabilities.items;
-  const requiredFields = itemSchema.required;
-  const validKinds = new Set(itemSchema.properties.kind.enum);
-  const validRigors = new Set(itemSchema.properties.rigor_min.enum);
-  const validExecutors = new Set(itemSchema.properties.executor.enum);
-  const validDecisions = new Set(itemSchema.properties.upstream_decision.enum);
+test('registry/capabilities.json and UPSTREAM.md register all M5 capabilities cleanly against canonical catalog rules', () => {
+  const requiredFields = ['id', 'kind', 'path', 'routes', 'rigor_min', 'executor', 'upstream_source', 'upstream_decision'];
+  const validKinds = new Set([
+    'meta',
+    'skill',
+    'playbook',
+    'principle',
+    'lens',
+    'role',
+    'reference',
+    'tool',
+    'hook',
+    'adapter',
+    'integration',
+  ]);
+  const validRigors = new Set(['direct', 'verified', 'engineered', 'orchestrated', 'product-engineering']);
+  const validExecutors = new Set(['T0', 'T1', 'T2', 'T3', 'T4', 'adaptive', 'host']);
+  const validDecisions = new Set(['inherit', 'merge', 'improve', 'replace', 'exclude', 'extend']);
 
   const reg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'registry', 'capabilities.json'), 'utf8'));
   assert.ok(typeof reg.version === 'string' && reg.version.length > 0);
