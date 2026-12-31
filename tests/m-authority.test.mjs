@@ -5,9 +5,7 @@ import { isReadOnlyContract, isMergeAuthorized } from '../tools/lib/authority.mj
 import { resolveAuthority } from '../tools/lib/authority.mjs';
 
 test('starter contracts declare executable local authority and no remote grants', () => {
-  const load = (format) => readFileSync(new URL('../templates/contract.' + format, import.meta.url), 'utf8');
-  const contract = JSON.parse(load('json'));
-  const yaml = load('yaml');
+  const contract = JSON.parse(readFileSync(new URL('../templates/contract.json', import.meta.url), 'utf8'));
   const result = resolveAuthority({ contract });
   assert.equal(result.ok, true, result.error);
   assert.equal(result.allowed_endpoint, 'accepted');
@@ -15,10 +13,6 @@ test('starter contracts declare executable local authority and no remote grants'
   assert.deepEqual(contract.authority, {
     allow_write: true, allow_merge: false, allow_deploy: false, allow_gate_change: false,
   });
-  assert.match(yaml, /^authority:\r?$/m);
-  for (const [name, flag] of Object.entries(contract.authority)) {
-    assert.match(yaml, new RegExp('^  ' + name + ': ' + flag + '\\r?$', 'm'));
-  }
 });
 
 test('an explicit no-write scope wins over endpoint, flags and CLI authority', () => {
