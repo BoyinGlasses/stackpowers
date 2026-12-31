@@ -37,8 +37,7 @@ Deliver minimal, authorized code changes via TDD, causal debugging, 2-failure pr
 
 ## Canonical References
 - Playbooks: [test-driven-development.md](../../playbooks/test-driven-development.md), [systematic-debugging.md](../../playbooks/systematic-debugging.md), [create-verifier.md](../../playbooks/create-verifier.md),
-  [route-bug-fix.md](../../playbooks/route-bug-fix.md), [route-feature.md](../../playbooks/route-feature.md), [route-refactor.md](../../playbooks/route-refactor.md),
-  [route-performance.md](../../playbooks/route-performance.md)
+  [routes.md](../../playbooks/routes.md)
 - Principles & schemas: [attack-the-premise.md](../../principles/attack-the-premise.md), [laziness-protocol.md](../../principles/laziness-protocol.md), [subtract-before-add.md](../../principles/subtract-before-add.md),
   [test-behavior.md](../../principles/test-behavior.md), [build-the-lever.md](../../principles/build-the-lever.md), [policies.md](../../principles/policies.md),
   [evidence-receipt.schema.json](../../schemas/evidence-receipt.schema.json)
