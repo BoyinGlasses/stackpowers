@@ -33,9 +33,24 @@ Run `node fixtures/mini-app-csv/verify/run-verify.mjs --variant false-green --js
 - **Correctness:** Exits `1` (`CLI CSV mismatch`) because `csv-export.mjs:13-14` skips the helper (`ops` row leaks).
 - **Verification Gap:** Positive calibrates the verifier; other drivers/revisions remain unproved.
 
-Independent reviewers exclude owners and orchestrator. Return **one** terminal verdict:
+Independent reviewers exclude owners and orchestrator. Return **one** terminal JSON verdict conforming to [review-verdict-schema.md](references/review-verdict-schema.md):
 ```json
-{"verdict":"FAIL","blockers":["Core export includes Bob (ops)."],"summary":"CLI ignores filter."}
+{
+  "stage": "combined",
+  "verdict": "FAIL",
+  "independent_actor": true,
+  "t0_checks": {"scope_review": "PASS", "gate_evaluate": "FAIL"},
+  "lenses": {
+    "scope-integrity": "PASS", "intent-alignment": "PASS", "correctness": "FAIL",
+    "verification-gap": "FAIL", "simplicity": "PASS", "regression-blast-radius": "SKIPPED",
+    "security": "SKIPPED", "performance": "SKIPPED", "architecture": "SKIPPED"
+  },
+  "scope_deltas": {"missing": [], "extra": [], "misunderstood": ["csv-export.mjs:13-14 skips filter"]},
+  "blockers": ["blocker: [correctness] csv-export.mjs:13-14 Core export includes Bob (ops)."],
+  "suggestions": [],
+  "deferred": [],
+  "summary": "CLI ignores filter."
+}
 ```
 
 ## References
