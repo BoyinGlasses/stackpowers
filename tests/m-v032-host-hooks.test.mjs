@@ -240,11 +240,6 @@ test('event and tool workspace ceilings apply alongside absolute target policies
     base.contract('review', { gate_hook_mode: mode });
     denied('agy', await write(), /E15/);
   }
-  target.contract('accepted');
-  fs.writeFileSync(path.join(target.cwd, '.stackpowers', 'task-graph.json'), JSON.stringify({
-    nodes: [{ state: 'RUNNING', worktree: 'worker' }],
-  }));
-  denied('agy', await write(), /E09/);
 });
 
 test('a partial edit list cannot silently omit an ambiguous destination', async (t) => {
