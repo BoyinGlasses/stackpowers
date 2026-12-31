@@ -23,7 +23,7 @@ Deliver grounded, lens-separated review verdicts across scope, intent, correctne
   Add [intent-alignment.md](../../lenses/intent-alignment.md), [blast-radius.md](../../playbooks/blast-radius.md),
   [security.md](../../lenses/security.md), [performance.md](../../lenses/performance.md),
   [architecture.md](../../lenses/architecture.md), or [deslop.md](../../playbooks/deslop.md) by risk.
-- **`interrogate`:** Runtime/regression `blocker` claims require repro commands or `file:line` proof ([bot-review-triage.md](../../playbooks/bot-review-triage.md)).
+- **`interrogate`:** Runtime/regression `blocker` claims require repro commands or `file:line` proof ([bot-review-triage.md](../../playbooks/bot-review-triage.md), [adversarial-interrogation.md](references/adversarial-interrogation.md)).
 - **`requesting-review` / `receiving-review`:** Bundle diff, contract, receipts, and scope output. Triage feedback via `fix | dismiss | ask`. Run `sp garden audit --diff-only` and check [minimize-reader-load.md](../../principles/minimize-reader-load.md).
 - **`deferred-work` (`E25`):** In read-only review, reply inline; write [deferred-work.md](../../templates/deferred-work.md) only when writable.
 
