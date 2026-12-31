@@ -110,18 +110,6 @@ export function resolveRepoGitHead(repoDir) {
   }
 }
 
-export function loadTaskGraphSafe(repoDir) {
-  if (!repoDir) return null;
-  const graphPath = path.join(repoDir, '.stackpowers', 'task-graph.json');
-  if (!fs.existsSync(graphPath)) return null;
-  try {
-    const parsed = JSON.parse(fs.readFileSync(graphPath, 'utf8'));
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
 export function findLatestReceiptPath(repoDir) {
   if (!repoDir) return null;
   const absRepo = path.resolve(repoDir);
@@ -169,22 +157,6 @@ export function findLatestReceiptPath(repoDir) {
     try {
       walk(runsDir);
     } catch {
-    }
-  }
-
-  const graph = loadTaskGraphSafe(absRepo);
-  if (Array.isArray(graph?.nodes)) {
-    for (const node of graph.nodes) {
-      if (typeof node?.evidence_ref !== 'string' || !node.evidence_ref.trim()) continue;
-      const evRef = node.evidence_ref.trim();
-      const primary = path.isAbsolute(evRef) ? path.resolve(evRef) : path.resolve(absRepo, evRef);
-      addCandidate(primary, ++seq);
-      if (!candidateMap.has(primary) && typeof node?.worktree === 'string' && node.worktree.trim()) {
-        const wtDir = path.isAbsolute(node.worktree.trim())
-          ? path.resolve(node.worktree.trim())
-          : path.resolve(absRepo, node.worktree.trim());
-        addCandidate(path.resolve(wtDir, evRef), ++seq);
-      }
     }
   }
 
