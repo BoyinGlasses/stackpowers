@@ -99,8 +99,8 @@ test('diagnoseTrace: detects hook denials, E03 traps, slow verify_run percentile
   ]);
 
   const res = diagnoseTrace({ repoDir: repo, transcriptPath });
-  assert.equal(res.ok, true);
-  assert.equal(res.exitCode, 0);
+  assert.equal(res.ok, false);
+  assert.equal(res.exitCode, 2);
   assert.equal(res.summary.status, 'parse_error');
   assert.equal(res.summary.runs_scanned, 2);
   assert.equal(res.summary.events_analyzed, 15);
@@ -463,7 +463,7 @@ test('diagnoseTrace: parses real Codex exec --json (item.completed commands, exi
   assert.equal(res.verifier_bottlenecks.by_type.mcp_tool.count, 1);
 });
 
-test('diagnoseTrace: parseErrors > 0 ALWAYS returns summary.status = "parse_error" (never "clean")', (t) => {
+test('diagnoseTrace: parseErrors > 0 ALWAYS returns ok=false, exitCode=2, and summary.status = "parse_error"', (t) => {
   const repo = makeTempRepo(t, 'sp-v130-parse-err-');
   const transcriptPath = path.join(repo, 'corrupt.jsonl');
   writeJsonl(transcriptPath, [
@@ -473,17 +473,20 @@ test('diagnoseTrace: parseErrors > 0 ALWAYS returns summary.status = "parse_erro
   ]);
 
   const res = diagnoseTrace({ repoDir: repo, transcriptPath });
-  assert.equal(res.ok, true);
+  assert.equal(res.ok, false);
+  assert.equal(res.exitCode, 2);
   assert.equal(res.parse_errors, 2);
   assert.equal(res.summary.parse_errors, 2);
   assert.equal(res.summary.status, 'parse_error');
   assert.notEqual(res.summary.status, 'clean');
 
-  // Even a repo with ONLY malformed checkpoint.json and zero events returns parse_error
+  // Even a repo with ONLY malformed checkpoint.json and zero events returns parse_error + exitCode 2
   const cpRepo = makeTempRepo(t, 'sp-v130-bad-cp-');
   fs.mkdirSync(path.join(cpRepo, '.stackpowers'), { recursive: true });
   fs.writeFileSync(path.join(cpRepo, '.stackpowers', 'checkpoint.json'), '{broken checkpoint', 'utf8');
   const cpRes = diagnoseTrace({ repoDir: cpRepo });
+  assert.equal(cpRes.ok, false);
+  assert.equal(cpRes.exitCode, 2);
   assert.equal(cpRes.parse_errors, 1);
   assert.equal(cpRes.summary.status, 'parse_error');
 });
