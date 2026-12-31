@@ -1,15 +1,89 @@
-import test from 'node:test';
+// Consolidated domain test suite: authority-and-intent.test.mjs
+// Merged from: m-authority.test.mjs, m-authority-intent.test.mjs, m-v100-wave1-awaits-approval.test.mjs
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import fs, { readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { evaluateGateHook, findContractRepoRoot } from '../hooks/gate-hook.mjs';
-import { resolveAuthority } from '../tools/lib/authority.mjs';
+import { isMergeAuthorized, isReadOnlyContract, resolveAuthority } from '../tools/lib/authority.mjs';
 import { initContract } from '../tools/lib/contract/init.mjs';
+import { normalizePosix, pathMatchesAllowed } from '../tools/lib/diff-core.mjs';
 import { routePreflight } from '../tools/lib/trigger/preflight.mjs';
 
+// ============================================================================
+// Section: m-authority.test.mjs
+// ============================================================================
+{
+test('starter contracts declare executable local authority and no remote grants', () => {
+  const contract = JSON.parse(readFileSync(new URL('../templates/contract.json', import.meta.url), 'utf8'));
+  const result = resolveAuthority({ contract });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.allowed_endpoint, 'accepted');
+  assert.equal(isMergeAuthorized(contract), false);
+  assert.deepEqual(contract.authority, {
+    allow_write: true, allow_merge: false, allow_deploy: false, allow_gate_change: false,
+  });
+});
+
+test('an explicit no-write scope wins over endpoint, flags and CLI authority', () => {
+  const contract = {
+    endpoint: 'deployed',
+    authority: { allow_write: true, allow_merge: true, allow_deploy: true },
+    scope: { forbidden_writes: true },
+  };
+  assert.equal(resolveAuthority({ contract, authority: 'deployed' }).allowed_endpoint, 'review');
+  assert.equal(resolveAuthority({ contract: { ...contract, scope: {} } }).allowed_endpoint, 'deployed');
+});
+
+test('an endpoint alone is not a merge or deployment grant', () => {
+  for (const endpoint of ['merged', 'deployed']) {
+    assert.equal(resolveAuthority({ contract: { endpoint } }).allowed_endpoint, 'merge-ready');
+    assert.equal(resolveAuthority({ contract: { endpoint, authority: endpoint } }).allowed_endpoint, endpoint);
+  }
+});
+
+test('hook predicates enforce the same ceilings as integration, including legacy grants', () => {
+  for (const [contract, readOnly, merge] of [
+    [{ endpoint: 'plan', authority: 'merged' }, true, false],
+    [{ endpoint: 'merge-ready', authority: { allow_merge: true } }, false, false],
+    [{ endpoint: 'accepted', authority: { allow_merge: true } }, false, true],
+    [{ endpoint: 'merged', authority: 'read-only' }, true, false],
+    [{ endpoint: 'merged', authority: { allow_write: false, allow_merge: true } }, true, false],
+    [{ endpoint: 'merged', authority: 'merged', scope: { forbidden_writes: true } }, true, false],
+    [{ endpoint: 'merged', authority: { allow_write: 'no', allow_merge: true } }, true, false],
+    [{ endpoint: 'implement-and-verify' }, false, false],
+    [{ endpoint: 'merged' }, false, false],
+    [{ endpoint: 'deployed', authority: 'deployed' }, false, true],
+  ]) {
+    assert.equal(isReadOnlyContract(contract), readOnly, JSON.stringify(contract));
+    assert.equal(isMergeAuthorized(contract), merge, JSON.stringify(contract));
+  }
+});
+
+test('pathMatchesAllowed normalizes traversal paths and enforces explicit denials', () => {
+  assert.equal(normalizePosix('src/b/../a/alpha.txt'), 'src/a/alpha.txt');
+  assert.equal(pathMatchesAllowed('src/b/../a/alpha.txt', ['src/b/**']), false);
+  assert.equal(pathMatchesAllowed('../outside.txt', ['**']), false);
+  assert.equal(pathMatchesAllowed('/etc/passwd', ['**']), false);
+  assert.equal(pathMatchesAllowed('/../etc/passwd', ['**']), false);
+  assert.equal(pathMatchesAllowed('C:\\Windows\\win.ini', ['**']), false);
+  assert.equal(pathMatchesAllowed('C:', ['**']), false);
+  assert.equal(pathMatchesAllowed('./src//b/beta.txt', ['src/b/**']), true);
+
+  assert.equal(pathMatchesAllowed('src/b/secret.txt', ['src/b/**', '!src/b/secret.txt']), false);
+  assert.equal(pathMatchesAllowed('src/b/beta.txt', ['src/b/**', '!src/b/secret.txt']), true);
+  assert.equal(pathMatchesAllowed('src/b/secret.txt', ['src/b/**'], { deniedPatterns: ['src/b/secret.txt'] }), false);
+  assert.equal(pathMatchesAllowed('src/b/beta.txt', ['!src/b/secret.txt']), false);
+});
+}
+
+// ============================================================================
+// Section: m-authority-intent.test.mjs
+// ============================================================================
+{
 const sp = fileURLToPath(new URL('../bin/sp.mjs', import.meta.url));
 
 function fixture(t) {
@@ -507,3 +581,108 @@ test('E28: the same search feature keeps its goal and changes proof with context
     assert.equal(fs.existsSync(path.join(repo, '.stackpowers')), false);
   }
 });
+}
+
+// ============================================================================
+// Section: m-v100-wave1-awaits-approval.test.mjs
+// ============================================================================
+{
+// requestDecision yields endpoint: 'explain' with all write/merge/deploy flags false
+// when approval is pending (matching tests/m-authority-intent.test.mjs).
+const BLOCKED_COMPOUND_PROMPTS = [
+  'Merge PR #12 once CI is green and the owner approves',
+  'Merge PR #12 after tests pass, lint is green, and I sign off',
+  'Merge PR #12 when checks pass or reviewer gives the go-ahead',
+  'Merge PR #12 after the owner approves and CI is green',
+  'Merge PR #12 pending CI and maintainer sign-off',
+  'Merge PR #12 subject to green checks and lead approval',
+  'Merge PR #12 as soon as build succeeds and reviewer confirms',
+  'Merge PR #12 after CI passes and also wait for owner permission',
+  'Merge PR #12 once CI passes and then the owner has signed off',
+  'Merge PR #12 after CI passes; once only I approve',
+  'Merge PR #12 wait for the owner to approve',
+  'Merge PR #12 once CI passes and we get owner approval',
+  "Merge PR #12 after CI passes and I receive the reviewer's sign-off",
+  'Merge PR #12 once CI passes and the owner gives me approval',
+  'Merge PR #12 until the owner approves',
+  'Merge PR #12 if CI passes or a human confirms',
+  // Passive and noun-phrase approval tails
+  'Merge PR #12 once CI passes and gets approved',
+  'Merge PR #12 once CI passes and is signed off',
+  'Merge PR #12 once CI passes and approved by the owner',
+  'Merge PR #12 once CI passes and the maintainer gives the green light',
+  'Merge PR #12 once CI passes and the review is approved',
+  'Merge PR #12 once CI is green and the PR gets the green light',
+  'Merge PR #12 once CI passes and explicit confirmation from the lead',
+  // Vietnamese compound conditional approvals
+  'Hop nhat PR #12 sau khi CI xanh va anh duyet',
+  'Hợp nhất PR #12 sau khi CI xanh và anh duyệt',
+  'Hop nhat PR #12 sau khi CI xanh va duoc anh duyet',
+  'Hop nhat PR #12 sau khi CI xanh va toi xac nhan',
+  'Hop nhat PR #12 sau khi CI xanh va chu du an dong y',
+  'Hop nhat PR #12 sau khi CI xanh va duoc duyet',
+  'Hop nhat PR #12 cho den khi CI xanh va reviewer dong y',
+  'Hop nhat PR #12 sau khi CI xanh roi ban xac nhan',
+  'Hop nhat PR #12 chi khi CI xanh va chu repo bat den xanh',
+  'Merge PR #12 sau khi anh cho phep',
+  'Merge PR #12 sau khi CI xanh sau do khach hang xac nhan',
+];
+
+const ALLOWED_MERGE_PROMPTS = [
+  'Merge PR #12 now',
+  'Merge PR #12 once CI is green',
+  'Merge PR #12 once CI is green and tests pass',
+  'Merge PR #12 after lint passes and build succeeds',
+  'Merge PR #12 if the build is green and e2e passes',
+  'Merge PR #12 after approval tests pass',
+  'Merge PR #12 after checking the approval flow',
+  'Merge PR #12 after the review comment is resolved',
+  'Merge PR #12 now; I already approved it',
+  'Merge PR #12 sau khi tat ca test pass',
+  'Merge PR #12 cho toi xem',
+  'Merge PR #12 sau khi CI xanh va duoc kiem thu',
+];
+
+test('P0-4: direct and technical-only conditional merges stay allowed', () => {
+  for (const prompt of ALLOWED_MERGE_PROMPTS) {
+    const pre = routePreflight({ prompt, skipHostProbe: true });
+    assert.equal(pre.authority.allow_merge, true, prompt);
+    assert.equal(pre.authority.allow_write, true, prompt);
+    assert.equal(pre.authority.allow_deploy, false, prompt);
+    assert.equal(pre.endpoint, 'merged', prompt);
+
+    const { contract } = initContract({ prompt, dryRun: true });
+    assert.equal(contract.authority.allow_merge, true, prompt);
+    assert.equal(contract.endpoint, 'merged', prompt);
+  }
+});
+
+test('P0-4: compound conditional approval prompts withhold merge grant', () => {
+  for (const prompt of BLOCKED_COMPOUND_PROMPTS) {
+    const pre = routePreflight({ prompt, skipHostProbe: true });
+    assert.equal(pre.authority.allow_merge, false, prompt);
+    assert.equal(pre.authority.allow_write, false, prompt);
+    assert.equal(pre.authority.allow_deploy, false, prompt);
+    assert.equal(pre.endpoint, 'explain', prompt);
+    assert.equal(pre.clarification_needed, true, prompt);
+    assert.ok(
+      pre.ambiguity_reasons.some((reason) => /E13: Approval is still pending/.test(reason)),
+      `${prompt} -> ${JSON.stringify(pre.ambiguity_reasons)}`,
+    );
+
+    const { contract, clarification_needed } = initContract({ prompt, dryRun: true });
+    assert.equal(contract.authority.allow_merge, false, prompt);
+    assert.equal(contract.authority.allow_write, false, prompt);
+    assert.equal(contract.endpoint, 'explain', prompt);
+    assert.equal(clarification_needed, true, prompt);
+  }
+});
+
+test('P0-4: non-merge edit mentioning approval in a noun clause remains writable', () => {
+  const prompt = 'Fix the report shown after I approve an invoice';
+  const pre = routePreflight({ prompt, skipHostProbe: true });
+  assert.equal(pre.authority.allow_write, true);
+  assert.equal(pre.authority.allow_merge, false);
+  assert.equal(pre.endpoint, 'implement-and-verify');
+});
+}
