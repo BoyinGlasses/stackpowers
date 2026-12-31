@@ -7,8 +7,9 @@ import { buildRecommendedLevers, formatDiagnoseLines } from './levers.mjs';
 import { parseJsonlFile } from './transcript-parsers.mjs';
 import { canonicalizeTargetPath, checkReadOnlyActiveContract, guardCliWritePath, isWithinDir } from '../verifier/out-path.mjs';
 
-const DENY_DECISIONS = new Set(['deny', 'block', 'blocked', 'continue']);
-const FAIL_DECISIONS = new Set(['fail', 'error', 'deny', 'block', 'blocked']);
+const DENY_DECISIONS = new Set(['deny', 'denied', 'block', 'blocked', 'continue']);
+const FAIL_DECISIONS = new Set(['fail', 'failed', 'error', 'deny', 'denied', 'block', 'blocked']);
+const VIOLATION_DECISIONS = new Set([...DENY_DECISIONS, ...FAIL_DECISIONS]);
 const SCOPE_RE = /\bE09(?:_[A-Z0-9_]+)?\b|OUT_OF_SCOPE_PATH|SCOPE_DRIFT/i;
 const WEAKENING_RE = /\bE05(?:_[A-Z0-9_]+)?\b|TEST_WEAKENING/i;
 const PREMISE_RE = /\bE03(?:_[A-Z0-9_]+)?\b|SAME_PREMISE|PREMISE_LOCK/i;
@@ -50,6 +51,7 @@ function analyzeHookDenials(events) {
 function analyzePremiseTraps(events, checkpoint) {
   const traps = [];
   for (const ev of events) {
+    if (!VIOLATION_DECISIONS.has(ev.decision_lower)) continue;
     if (PREMISE_RE.test(`${ev.reason_code || ''} ${ev.detail || ''}`)) {
       traps.push({
         source: ev.source, code: 'E03', attempts: 2, run_id: ev.run_id, timestamp: ev.timestamp,
@@ -124,6 +126,7 @@ function analyzeVerifierBottlenecks(events) {
 function analyzeScopeAndWeakening(events) {
   const results = [];
   for (const ev of events) {
+    if (!VIOLATION_DECISIONS.has(ev.decision_lower)) continue;
     const text = `${ev.reason_code || ''} ${ev.detail || ''}`;
     const isScope = SCOPE_RE.test(text);
     const isWeak = WEAKENING_RE.test(text);
@@ -162,8 +165,10 @@ function summarizeUsage(events) {
     if (!ev.usage || typeof ev.usage !== 'object') continue;
     for (const [k, v] of Object.entries(ev.usage)) {
       if (typeof v === 'number' && Number.isFinite(v)) {
-        totals[k] = (totals[k] || 0) + v;
+        totals[k] = (typeof totals[k] === 'number' ? totals[k] : 0) + v;
         found = true;
+      } else if (v === null && !(k in totals)) {
+        totals[k] = null;
       }
     }
   }
@@ -275,8 +280,13 @@ export function diagnoseTrace({ repoDir = process.cwd(), runId = null, transcrip
     || scopeAndWeakeningEvents.length > 0 || verifierBottlenecks.bottleneck_detected
     || denialsTotal > 0 || hostErrors.length > 0;
 
+  const hasParseError = parseErrors > 0;
+  const status = hasParseError ? 'parse_error' : (needsAttention ? 'attention' : 'clean');
+
   const report = {
-    ok: true, exitCode: 0, repo: absRepo, run_id: runId || 'all', run_ids: traceFiles.map((t) => t.runId),
+    ok: !hasParseError, exitCode: hasParseError ? 2 : 0,
+    ...(hasParseError ? { error: `Failed to parse ${parseErrors} malformed JSON/JSONL entry(s)` } : {}),
+    repo: absRepo, run_id: runId || 'all', run_ids: traceFiles.map((t) => t.runId),
     transcript_path: resolvedTranscript, checkpoint_loaded: Boolean(checkpoint), parse_errors: parseErrors,
     hook_denial_hotspots: hookDenialHotspots, premise_traps: premiseTraps,
     verifier_bottlenecks: verifierBottlenecks, scope_and_weakening_events: scopeAndWeakeningEvents,
@@ -288,7 +298,7 @@ export function diagnoseTrace({ repoDir = process.cwd(), runId = null, transcrip
       denials_total: denialsTotal, e03_loops: premiseTraps.length,
       scope_weakening_events: scopeAndWeakeningEvents.length,
       host_errors: hostErrors.length,
-      status: parseErrors > 0 ? 'parse_error' : (needsAttention ? 'attention' : 'clean'),
+      status,
     },
   };
 
