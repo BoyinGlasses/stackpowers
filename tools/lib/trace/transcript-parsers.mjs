@@ -4,9 +4,10 @@ import fs from 'node:fs';
 
 const HOOK_EVENT_RE = /^(?:hook[_:-]|pretooluse$|stop$|posttooluse$)/i;
 const HOOK_DENIAL_TEXT_RE =
-  /\b(?:PreToolUse|PostToolUse|Stop)\b[^\n]*\b(?:hook|denied|blocked|error)\b|\b(?:hook\s+(?:error|denied|blocked)|(?:denied|blocked)\s+by\s+(?:a\s+)?hook)\b|"permissionDecision"\s*:\s*"(?:deny|block)"|"decision"\s*:\s*"(?:deny|block|continue)"|Stackpowers Gate/i;
+  /\b(?:PreToolUse|PostToolUse|Stop)\b[^\n]*\b(?:hook|denied|blocked|error)\b|\b(?:hook\s+(?:error|denied|blocked)|(?:denied|blocked)\s+by\s+(?:a\s+)?(?:[\w-]+\s+)?hook)\b|"permissionDecision"\s*:\s*"(?:deny|block)"|"decision"\s*:\s*"(?:deny|block|continue)"|Stackpowers Gate/i;
 const HOOK_CODE_TEXT_RE =
   /\b(?:E07|E09|E13|E15|E31|E33)(?:_[A-Z0-9_]+)?\b|OUT_OF_SCOPE_PATH|CONTRACT_TAMPER|STATE_TAMPER|SECRET_PATH|RECEIPT_FORGERY/i;
+const DENY_STATUS_SET = new Set(['deny', 'denied', 'block', 'blocked', 'declined']);
 const CODEX_SKIP_TYPES = new Set(['thread.started', 'turn.started', 'turn.completed', 'item.started', 'item.updated']);
 const CODEX_SKIP_ITEMS = new Set(['agent_message', 'reasoning', 'todo_list', 'web_search']);
 const AGY_SKIP_EVENTS = new Set([
@@ -77,8 +78,38 @@ function parseJsonObject(text) {
 function extractText(val) {
   if (typeof val === 'string') return val;
   if (Array.isArray(val)) return val.map((c) => (typeof c === 'string' ? c : (c?.text || c?.content || ''))).filter(Boolean).join('\n');
-  if (isObj(val)) return String(val.message || val.user_error_message || val.text || val.error || '');
+  if (isObj(val)) {
+    const direct = val.hookSpecificOutput?.permissionDecisionReason || val.message || val.user_error_message ||
+      val.reason || val.text || (typeof val.error === 'string' ? val.error : '') ||
+      val.stderr || (typeof val.content === 'string' ? val.content : '');
+    if (direct) return String(direct);
+    if (isObj(val.error)) return extractText(val.error);
+  }
   return '';
+}
+
+function isHookDenyObj(obj) {
+  if (!isObj(obj)) return false;
+  if (obj.blocked === true) return true;
+  const perm = String(obj.hookSpecificOutput?.permissionDecision || '').toLowerCase();
+  const dec = String(obj.decision || '').toLowerCase();
+  const out = String(obj.outcome || '').toLowerCase();
+  return perm === 'deny' || perm === 'block' || DENY_STATUS_SET.has(dec) || dec === 'continue' ||
+    obj.exit_code === 2 || out === 'blocked' || out === 'denied';
+}
+
+function makeHookDenyEvent({ timestamp, text, parsedObj, fallbackDetail, toolName, durationMs, host, hookHint }, ctx) {
+  const hookObj = parsedObj?.hookSpecificOutput;
+  const hookEv = hookObj?.hookEventName || parsedObj?.hook_event || hookHint ||
+    text.match(/\b(PreToolUse|PostToolUse|Stop)\b/i)?.[1] ||
+    (/\b(?:E07|E31)\b/.test(text) ? 'Stop' : 'PreToolUse');
+  const detail = hookObj?.permissionDecisionReason || parsedObj?.reason || parsedObj?.systemMessage ||
+    (typeof parsedObj?.stderr === 'string' && parsedObj.stderr.trim()) || text || fallbackDetail || '';
+  return normalizeEvent({
+    timestamp, event_type: `hook_${hookEv}`, hook_event: hookEv,
+    decision: 'deny', reason: detail, reason_code: parsedObj?.reason_code || null,
+    duration_ms: durationMs ?? null, tool_name: toolName || null, host,
+  }, ctx);
 }
 
 function parseDurationMs(...candidates) {
@@ -133,7 +164,9 @@ export function normalizeEvent(raw, { source, runId }) {
 }
 
 function normalizeHookResponse(raw, ctx) {
-  const outObj = parseJsonObject(raw.stdout) || parseJsonObject(raw.output) || (isObj(raw.response) ? raw.response : null);
+  const outObj = parseJsonObject(raw.stdout) || parseJsonObject(raw.output) ||
+    (isObj(raw.hook_output) ? raw.hook_output : parseJsonObject(raw.hook_output)) ||
+    (isObj(raw.response) ? raw.response : null);
   const hookObj = outObj?.hookSpecificOutput || raw.hookSpecificOutput || null;
   const rawName = typeof raw.hook_name === 'string' ? raw.hook_name.split(':')[0].trim() : '';
   const hookEvent = raw.hook_event || hookObj?.hookEventName || rawName || 'PreToolUse';
@@ -174,15 +207,9 @@ function normalizeClaudeMessage(raw, ctx) {
     const text = extractText(block.content) || extractText(raw.tool_use_result);
     const parsedOut = parseJsonObject(text);
     const isErr = block.is_error === true || block.isError === true;
-    const isHookDeny = Boolean(parsedOut?.hookSpecificOutput?.permissionDecision === 'deny' || parsedOut?.decision === 'block') ||
-      HOOK_DENIAL_TEXT_RE.test(text) || (isErr && HOOK_CODE_TEXT_RE.test(text));
+    const isHookDeny = isHookDenyObj(parsedOut) || HOOK_DENIAL_TEXT_RE.test(text) || (isErr && HOOK_CODE_TEXT_RE.test(text));
     if (isHookDeny) {
-      const hookEv = parsedOut?.hookSpecificOutput?.hookEventName || text.match(/\b(PreToolUse|PostToolUse|Stop)\b/i)?.[1] || 'PreToolUse';
-      const detail = parsedOut?.hookSpecificOutput?.permissionDecisionReason || parsedOut?.reason || text;
-      out.push(normalizeEvent({
-        timestamp: raw.timestamp, event_type: `hook_${hookEv}`, hook_event: hookEv,
-        decision: 'deny', reason: detail, tool_name: block.tool_use_id || null, host: 'claude',
-      }, ctx));
+      out.push(makeHookDenyEvent({ timestamp: raw.timestamp, text, parsedObj: parsedOut, toolName: block.tool_use_id || null, host: 'claude' }, ctx));
     } else if (isErr) {
       out.push(normalizeEvent({
         timestamp: raw.timestamp, event_type: 'tool_result', decision: 'FAIL',
@@ -208,16 +235,10 @@ function normalizeCodexItem(raw, ctx) {
     const exitCode = typeof item.exit_code === 'number' ? item.exit_code : null;
     const st = String(item.status || '').toLowerCase();
     const cmd = typeof item.command === 'string' ? item.command.trim() : '';
-    const isHookDeny = Boolean(parsedOut?.hookSpecificOutput?.permissionDecision === 'deny' || parsedOut?.decision === 'block') ||
-      st === 'declined' || st === 'denied' || st === 'blocked' ||
+    const isHookDeny = isHookDenyObj(parsedOut) || DENY_STATUS_SET.has(st) ||
       HOOK_DENIAL_TEXT_RE.test(output) || ((exitCode === 2 || st === 'failed') && HOOK_CODE_TEXT_RE.test(output));
     if (isHookDeny) {
-      const hookEv = parsedOut?.hookSpecificOutput?.hookEventName || output.match(/\b(PreToolUse|PostToolUse|Stop)\b/i)?.[1] || 'PreToolUse';
-      const detail = parsedOut?.hookSpecificOutput?.permissionDecisionReason || parsedOut?.reason || output || cmd;
-      return [normalizeEvent({
-        timestamp: raw.timestamp, event_type: `hook_${hookEv}`, hook_event: hookEv,
-        decision: 'deny', reason: detail, duration_ms: durationMs, tool_name: cmd || 'command_execution', host: 'codex',
-      }, ctx)];
+      return [makeHookDenyEvent({ timestamp: raw.timestamp, text: output, parsedObj: parsedOut, fallbackDetail: cmd, toolName: cmd || 'command_execution', durationMs, host: 'codex' }, ctx)];
     }
     const failed = (exitCode !== null && exitCode !== 0) || st === 'failed' || st === 'error';
     const isVerify = /\bsp\s+verify\b|verify\/|node\s+--test/i.test(cmd);
@@ -283,23 +304,12 @@ function normalizeAgyStepUpdate(raw, ctx) {
   const hookText = errText || outputText;
   const isStepFail = status === 'error' || status === 'failed';
   const isHookDeny =
-    Boolean(parsedErr?.hookSpecificOutput?.permissionDecision === 'deny' ||
-      ['deny', 'block', 'continue'].includes(String(parsedErr?.decision || '').toLowerCase())) ||
-    status === 'denied' || status === 'blocked' ||
-    HOOK_DENIAL_TEXT_RE.test(errText) ||
-    (Boolean(errText) && HOOK_CODE_TEXT_RE.test(errText)) ||
+    isHookDenyObj(parsedErr) || DENY_STATUS_SET.has(status) ||
+    HOOK_DENIAL_TEXT_RE.test(errText) || (Boolean(errText) && HOOK_CODE_TEXT_RE.test(errText)) ||
     (isStepFail && (HOOK_DENIAL_TEXT_RE.test(outputText) || HOOK_CODE_TEXT_RE.test(outputText)));
 
   if (isHookDeny) {
-    const hookEv = parsedErr?.hookSpecificOutput?.hookEventName ||
-      hookText.match(/\b(PreToolUse|PostToolUse|Stop)\b/i)?.[1] ||
-      (/\b(?:E07|E31)\b/.test(hookText) ? 'Stop' : 'PreToolUse');
-    const detail = parsedErr?.hookSpecificOutput?.permissionDecisionReason || parsedErr?.reason || hookText || cmd;
-    return [normalizeEvent({
-      timestamp, event_type: `hook_${hookEv}`, hook_event: hookEv,
-      decision: 'deny', reason: detail, duration_ms: durationMs,
-      tool_name: toolName || cmd || null, host: 'agy',
-    }, ctx)];
+    return [makeHookDenyEvent({ timestamp, text: hookText, parsedObj: parsedErr, fallbackDetail: cmd, toolName: toolName || cmd || null, durationMs, host: 'agy' }, ctx)];
   }
   if (errText || isStepFail) {
     if (!toolInfo && !toolName) {
