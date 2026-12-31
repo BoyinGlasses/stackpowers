@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { evaluateGate } from '../gate.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -215,11 +214,7 @@ export const COMMAND_EXAMPLES = {
   ],
   plan: [
     'sp plan init --repo . --dry-run --json',
-    'sp plan preview --plan .stackpowers/plan.json --no-open --once --json',
-  ],
-  arena: [
-    'sp arena prepare --candidates a,b --repo . --dry-run --json',
-    'sp arena evaluate --arena <id> --driver "node --test" --repo . --json',
+    'sp plan validate --plan .stackpowers/plan.json --contract .stackpowers/contract.json --json',
   ],
   learn: [
     'sp learn add --kind forbidden-pattern --pattern "eval\\\\(" --message "Avoid eval" --positive-sample "eval(x)" --negative-sample "parse(x)" --repo . --dry-run --json',
@@ -247,14 +242,6 @@ export const COMMAND_EXAMPLES = {
     'sp budget route --step-type tool --risk low --json',
     'sp budget report --metrics .stackpowers/metrics.json --json',
   ],
-  task: [
-    'sp task ready --graph .stackpowers/task-graph.json --json',
-    'sp task transition --graph .stackpowers/task-graph.json --id t1 --to RUNNING --owner w1 --dry-run --json',
-  ],
-  graph: [
-    'sp graph status --graph .stackpowers/task-graph.json --json',
-    'sp graph hold --graph .stackpowers/task-graph.json --reason "Andon freeze" --json',
-  ],
   integration: [
     'sp integration check --repo . --trunk main --endpoint merge-ready --json',
     'sp integration check --repo . --pr 42 --trunk main --json',
@@ -279,12 +266,6 @@ export const COMMAND_EXAMPLES = {
   ],
   migrate: [
     'sp migrate --check --repo . --json',
-  ],
-  swarm: [
-    'sp swarm doctor --repo . --json',
-    'sp swarm prepare --graph .stackpowers/task-graph.json --repo . --json',
-    'sp swarm run --graph .stackpowers/task-graph.json --max-concurrency 3 --repo . --json',
-    'sp swarm status --graph .stackpowers/task-graph.json --board --repo .',
   ],
 };
 
@@ -350,22 +331,16 @@ export function usageText() {
     '  verify run [--driver <path>] [--runtime <node|python|go|cargo|pwsh|sh|exec>] [--doctor <path>] [--cleanup <path>] [--negative-control <path>] [--contract <path>] [--feature-map <path>] [--repo <dir>] [--out <path>] [--surface <id|all>] [--run <id>] [--actor <name>] [--scenario <name>] [--dry-run] [--json]',
     '  verify fault-probe --driver <path> [--runtime <rt>] [--mode <auto|base-red|negative-control|hunk-revert>] [--route <route>] [--base <ref>] [--negative-control <path>] [--unauthorized-probe] [--contract <path>] [--repo <dir>] [--json]',
     '  verify check-drift --feature-map <path> [--receipt <path>] [--since <sha>] [--repo <dir>] [--json]',
-    '  verify statechart-check --model <path> [--mermaid <path>] [--emit-mermaid <path>] [--replay-driver <path>] [--require-replay] [--max-states <n>] [--bridge <off|auto|tlc|lean>] [--tla-cfg <path>] [--repo <dir>] [--dry-run] [--json]',
     '  verify bisect-polluter --target <testFile> (--candidates <csv> | --dir <dir>) [--cmd <runner>] [--repo <dir>] [--timeout-ms <n>] [--dry-run] [--json]',
     '  plan init [--repo <dir>] [--contract <path>] [--out <path>] [--design <path>] [--dry-run] [--json]',
     '  plan validate [--repo <dir>] [--plan <path>] [--contract <path>] [--json]',
-    '  plan to-graph [--repo <dir>] [--plan <path>] [--contract <path>] [--out <path>] [--trunk <branch>] [--dry-run] [--json]',
-    '  plan preview [--repo <dir>] [--file <path> | --plan <path>] [--host <addr>] [--port <n>] [--no-open] [--once] [--dry-run] [--json]',
-    '  arena prepare --candidates <a,b[,c]> [--id <id>] [--repo <dir>] [--dry-run] [--json]',
-    '  arena evaluate --arena <id|path> [--contract <path>] [--driver <cmd>] [--perf-cmd <cmd>] [--trials <n>] [--out <path>] [--repo <dir>] [--dry-run] [--json]',
-    '  arena cleanup --arena <id|path> [--repo <dir>] [--dry-run] [--json]',
     '  learn add --kind <layer-boundary|forbidden-package|canonical-helper|forbidden-pattern> [--id <id>] [--from-glob <g>] [--forbid-import <g>] [--package <name>] [--pattern <re>] [--prefer <text>] [--glob <g>] [--message <text>] [--positive-sample <s>] [--negative-sample <s>] [--repo <dir>] [--dry-run] [--json]',
     '  learn list [--repo <dir>] [--json]',
     '  learn verify [--diff-base <ref>] [--contract <path>] [--repo <dir>] [--json]',
     '  checkpoint save [--file <path>] [--in <path>] [--contract <path>] [--repo <dir>] [--md <path>] [--owner <name>] [--branch <name>] [--stage <stage>] [--next-step <text>] [--dry-run] [--json]',
     '  checkpoint load [--file <path>] [--repo <dir>] [--json]',
     '  checkpoint reconcile [--file <path>] [--repo <dir>] [--contract <path>] [--base-dir <dir>] [--strict] [--json]',
-    '  context compile --task <id> [--checkpoint <path>] [--contract <path>] [--graph <path>] [--ledger <path>] [--repo <dir>] [--max-bytes <n>] [--max-tokens <n>] [--out <path>] [--dry-run] [--json]',
+    '  context compile --task <id> [--checkpoint <path>] [--contract <path>] [--ledger <path>] [--repo <dir>] [--max-bytes <n>] [--max-tokens <n>] [--out <path>] [--dry-run] [--json]',
     '  context recall [--checkpoint <path>] [--contract <path>] [--repo <dir>] [--query <text>] [--section <name>] [--max-bytes <n>] [--git] [--symbol <fn>] [--path <file>] [--max-commits <n>] [--json]',
     '  context pack [--repo <dir>] [--contract <path>] [--checkpoint <path>] [--receipt <path>] [--history <path>] [--max-tokens <n>] [--json]',
     '  pr-packet --contract <path> (--receipt <path> | --receipts <dir|a,b>) [--repo <dir>] [--pr-head <sha>] [--diff-base <ref>] [--base-dir <dir>] [--out <path>] [--json]',
@@ -374,39 +349,17 @@ export function usageText() {
     '  trace diagnose [--repo <dir>] [--run <id>] [--transcript <path>] [--out <path>] [--json]',
     '  budget route --step-type <tool|semantic> [--risk <low|med|high>] [--host <name>] [--metrics <path>] [--receipt <path>] [--contract <path>] [--repo <dir>] [--head <sha>] [--verifier-path <p>] [--verifier-rev <rev>] [--base-dir <dir>] [--escalate] [--json]',
     '  budget report [--metrics <path>] [--ledger <path>] [--repo <dir>] [--json]',
-    '  task validate --graph <path> [--repo <dir>] [--json]',
-    '  task ready --graph <path> [--base <ref>] [--repo <dir>] [--json]',
-    '  task list [--graph <path>] [--repo <dir>] [--json]',
-    '  task transition --graph <path> --id <id> --to <state> [--owner <name>] [--branch <name>] [--worktree <path>] [--evidence <path>] [--receipt <path>] [--contract <path>] [--ci <path>] [--trunk <ref>] [--base <ref>] [--repo <dir>] [--base-dir <dir>] [--reason <text>] [--clear-invalidation] [--dry-run] [--json]',
-    '  task check-stall --graph <path> [--stale-ms <n>] [--ci <path>] [--now <iso>] [--json]',
-    '  graph validate --graph <path> [--repo <dir>] [--json]',
-    '  graph ready --graph <path> [--base <ref>] [--repo <dir>] [--json]',
-    '  graph status [--graph <path>] [--repo <dir>] [--stale-ms <n>] [--ci <path>] [--now <iso>] [--json]',
-    '  graph invalidate --graph <path> --id <id> [--reason <text>] [--dry-run] [--json]',
-    '  graph hold --graph <path> [--reason <text>] [--release] [--actor <name>] [--repo <dir>] [--dry-run] [--json]',
-    '  graph reconcile --graph <path> [--repo <dir>] [--base-dir <dir>] [--dry-run] [--json]',
     '  integration check --repo <dir> [--pr <num|url>] [--pr-head <sha>] [--gh-bin <path>] [--trunk <ref>] [--smart-rebase] [--rebase-count <n>] [--endpoint <ep>] [--authority <auth>] [--ci <path>] [--contract <path>] [--receipt <path>] [--verifier-path <p>] [--verifier-rev <rev>] [--base-dir <dir>] [--json]',
     '  integration babysit --repo <dir> [--pr <num|url>] [--pr-head <sha>] [--gh-bin <path>] [--trunk <ref>] [--smart-rebase] [--rebase-count <n>] [--endpoint <ep>] [--authority <auth>] [--ci <path>] [--contract <path>] [--receipt <path>] [--verifier-path <p>] [--verifier-rev <rev>] [--base-dir <dir>] [--json]',
     '  integration ship-stack --graph <path> [--repo <dir>] [--trunk <ref>] [--endpoint <ep>] [--authority <auth>] [--ci <path>] [--base-dir <dir>] [--dry-run] [--json]',
     '  integration audit --repo <dir> [--trunk <ref>] [--merge-sha <sha>] [--contract <path>] [--receipt <path>] [--base-dir <dir>] [--json]',
-    '  ketchup [--repo <dir>] [--contract <path>] [--checkpoint <path>] [--graph <path>] [--receipt <path>] [--out <path>] [--dry-run] [--json]',
+    '  ketchup [--repo <dir>] [--contract <path>] [--checkpoint <path>] [--receipt <path>] [--out <path>] [--dry-run] [--json]',
     '  eval run [--tier <all|structural|M0..M6>] [--filter <id>] [--root <dir>] [--out <path>] [--dry-run] [--json]',
     '  eval list [--tier <all|structural|M0..M6>] [--filter <id>] [--root <dir>] [--json]',
     '  eval baseline [--root <dir>] [--in <path>] [--out <path>] [--dry-run] [--json]',
     '  eval ablate-prose [--root <dir>] [--out <path>] [--strict] [--dry-run] [--json]',
     '  garden audit [--repo <dir>] [--diff-only] [--since <ref>] [--out <path>] [--save] [--dry-run] [--json]',
     '  perf vet --report <path> [--json]',
-    '  swarm doctor [--worker <harness[:model][#effort][@agent]>] [--reviewer <spec>] [--explorer <spec>] [--profile <path>] [--trust-repo-profile] [--live] [--repo <dir>] [--json]',
-    '  swarm configure [--worker <spec>] [--reviewer <spec>] [--explorer <spec>] [--max-concurrency <n>] [--scope <user|repo>] [--repo <dir>] [--dry-run] [--json]',
-    '  swarm explore --prompt <text> [--paths <csv>] [--explorer <spec>] [--max-bytes <n>] [--out <path>] [--profile <path>] [--trust-repo-profile] [--worktree-root <dir>] [--repo <dir>] [--dry-run] [--json]',
-    '  swarm prepare [--graph <path>] [--base <ref>] [--worker <spec>] [--reviewer <spec>] [--profile <path>] [--trust-repo-profile] [--max-concurrency <n>] [--no-pilot] [--worktree-root <dir>] [--reset] [--repo <dir>] [--dry-run] [--json]',
-    '  swarm exec --task <id> [--role <worker-owner|reviewer>] [--tier <T1..T4>] [--base <ref>] [--worker <spec>] [--reviewer <spec>] [--graph <path>] [--profile <path>] [--trust-repo-profile] [--worktree-root <dir>] [--reset] [--repo <dir>] [--dry-run] [--json]',
-    '  swarm run [--graph <path>] [--base <ref>] [--worker <spec>] [--reviewer <spec>] [--profile <path>] [--trust-repo-profile] [--max-concurrency <n>] [--stagger-ms <n>] [--backoff-ms <n>] [--no-pilot] [--max-rounds <n>] [--worktree-root <dir>] [--repo <dir>] [--dry-run] [--json]',
-    '  swarm status [--graph <path>] [--limit <n>] [--board] [--repo <dir>] [--json]',
-    '  swarm cancel --task <id> [--dispatch-id <id>] [--reason <text>] [--graph <path>] [--repo <dir>] [--dry-run] [--json]',
-    '  swarm recover --task <id> [--role <auto|worker-owner|reviewer>] [--reason <text>] [--graph <path>] [--repo <dir>] [--dry-run] [--json]',
-    '  swarm steer --task <id> --note <text> [--no-cancel] [--graph <path>] [--repo <dir>] [--dry-run] [--json]',
-    '  swarm merge [--graph <path>] [--target <branch>] [--authority <ep>] [--ci <path>] [--profile <path>] [--trust-repo-profile] [--no-cleanup] [--repo <dir>] [--dry-run] [--json]',
   ].join('\n');
 }
 
