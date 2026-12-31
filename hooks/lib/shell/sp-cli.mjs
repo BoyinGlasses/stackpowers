@@ -167,7 +167,7 @@ export function inspectSpCliCommand(exe, rest) {
     return { kind: 'contract-init', outPaths: paths, mutates: !dryRun || paths.length > 0, contract, repo };
   }
   if (hasSingle('init')) {
-    const paths = !dryRun ? [...outPaths, joinDefault('.gitignore')] : outPaths;
+    const paths = !dryRun ? [...outPaths, joinDefault('.git', 'info', 'exclude')] : outPaths;
     return { kind: 'init', outPaths: paths, mutates: !dryRun || paths.length > 0, spAuthorized: true, contract, repo };
   }
   if (hasPair('verify', 'run')) {
