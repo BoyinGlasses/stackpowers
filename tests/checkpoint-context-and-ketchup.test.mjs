@@ -1,17 +1,40 @@
-import test from 'node:test';
+// Consolidated domain test suite: checkpoint-context-and-ketchup.test.mjs
+// Merged from: m3-checkpoint.test.mjs, m3-context-budget.test.mjs, m-v050-context-pack.test.mjs, m-v200-rc1-cli-ketchup.test.mjs
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { REQUIRED_CHECKPOINT_FIELDS, VALID_CHECKPOINT_STAGES, validateCheckpoint } from '../tools/lib/checkpoint/validate.mjs';
-import { buildCheckpointFromContext, saveCheckpoint } from '../tools/lib/checkpoint/store.mjs';
+import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
+import { runPreCompactHook } from '../hooks/pre-compact.mjs';
+import {
+  checkEvidenceReuseEligibility,
+  computeCostMetrics,
+  normalizeTelemetry,
+  routeBudget,
+} from '../tools/lib/budget.mjs';
 import { parseCheckpointMarkdown, serializeCheckpointMarkdown } from '../tools/lib/checkpoint/markdown.mjs';
 import { reconcileCheckpoint } from '../tools/lib/checkpoint/reconcile.mjs';
+import { buildCheckpointFromContext, saveCheckpoint } from '../tools/lib/checkpoint/store.mjs';
+import { REQUIRED_CHECKPOINT_FIELDS, VALID_CHECKPOINT_STAGES, validateCheckpoint } from '../tools/lib/checkpoint/validate.mjs';
+import { parseArgs } from '../tools/lib/cli/helpers.mjs';
+import { compileBrief, packContextAnchor, recallContext } from '../tools/lib/context-compiler.mjs';
+import { generateKetchupBrief } from '../tools/lib/ketchup.mjs';
+import {
+  checkMarkdownLinks,
+  extractMarkdownHeadingSlugs,
+  extractMarkdownLinks,
+  slugifyHeading,
+} from '../tools/lib/manifest/links.mjs';
 import { routePreflight } from '../tools/lib/trigger/preflight.mjs';
-import { cloneCachedGitRepo } from './_git-fixture-cache.mjs';
+import { computeExecutionWitness } from '../tools/lib/witness.mjs';
 
+// ============================================================================
+// Section: m3-checkpoint.test.mjs
+// ============================================================================
+{
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -2251,3 +2274,1030 @@ test('Bare CLI from repo cwd: untracked .stackpowers checkpoint save+reconcile a
   assert.equal(noSourceSave.status, 2);
   assert.ok(noSourceSave.json?.errors?.some((e) => e.code === 'E08_MISSING_SOURCE'));
 });
+}
+
+// ============================================================================
+// Section: m3-context-budget.test.mjs
+// ============================================================================
+{
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '..');
+const SP_CLI = path.join(REPO_ROOT, 'bin', 'sp.mjs');
+
+function runSp(args, cwd = REPO_ROOT) {
+  try {
+    const stdout = execFileSync(process.execPath, [SP_CLI, ...args], {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return { status: 0, stdout, stderr: '', json: JSON.parse(stdout) };
+  } catch (err) {
+    const stdout = String(err.stdout || '');
+    let json = null;
+    try {
+      json = JSON.parse(stdout);
+    } catch {
+      json = null;
+    }
+    return { status: err.status ?? 1, stdout, stderr: String(err.stderr || ''), json };
+  }
+}
+
+function makeFixtureCheckpoint() {
+  return {
+    goal_intent: {
+      goal: 'Implement CSV escaping with RFC 4180 compliance.',
+      original_intent: 'Preserve quoted commas cleanly.',
+      contract_id: 'csv-01',
+      contract_revision: 1,
+    },
+    non_goals_authority: {
+      non_goals: ['Do not add Redis cache', 'Do not modify auth middleware'],
+      invariants: ['Existing CSV headers preserved'],
+      authority: 'implement-and-verify',
+    },
+    ownership: {
+      owner: 'worker-1',
+      branch: 'feat/csv',
+      worktree: null,
+      artifact_identity: 'abcdef1234567890abcdef1234567890abcdef12',
+    },
+    implementation_status: {
+      implemented: ['src/csv.mjs'],
+      not_implemented: [],
+      stage: 'implemented',
+    },
+    verified_state: {
+      items: [
+        {
+          what: 'csv parser',
+          how: 'node verify.mjs',
+          revision: 'abcdef1234567890abcdef1234567890abcdef12',
+          evidence_pointer: '.stackpowers/runs/r1/receipt.json',
+          verdict: 'PASS',
+        },
+      ],
+    },
+    decisions: [
+      { decision: 'Use Node ESM only', rationale: 'Avoid external runtime deps' },
+    ],
+    rejected_hypotheses: [
+      { hypothesis: 'Naive comma split', attempt: 1, reason: 'Fails on embedded commas' },
+    ],
+    open_blockers: {
+      findings: ['Check CRLF edge case'],
+      blockers: [],
+      waiting_events: [],
+    },
+    budget_next_step: {
+      remaining_budget: '10 steps left',
+      authorized_next_step: 'Run verification suite',
+    },
+    files_to_read: ['src/csv.mjs', 'tests/csv.test.mjs'],
+  };
+}
+
+test('compileBrief preserves E08 invariants and enforces hard multi-byte-safe UTF-8 byte caps', () => {
+  const cp = makeFixtureCheckpoint({
+    goal_intent: {
+      goal: '🚀 Implement Unicode-safe CSV escaping with tiếng Việt & 日本語 test strings.',
+      original_intent: 'Deliver safe UTF-8 CSV escaping.',
+      contract_id: 'unicode-task',
+      contract_revision: 1,
+    },
+  });
+
+  const full = compileBrief({ taskId: 'unicode-task', checkpoint: cp, maxBytes: 2048 });
+  assert.equal(full.ok, true);
+  assert.equal(full.truncated, false);
+  assert.ok(full.byte_count <= 2048);
+  assert.ok(full.brief.includes('Do not add Redis cache'));
+  assert.ok(full.brief.includes('Naive comma split'));
+  assert.ok(full.brief.includes('src/csv.mjs'));
+
+  // Combined --max-bytes and --max-tokens uses Math.min
+  const minCap = compileBrief({ taskId: 'unicode-task', checkpoint: cp, maxBytes: 400, maxTokens: 32 });
+  assert.equal(minCap.ok, true);
+  assert.equal(minCap.max_bytes, 128);
+  assert.ok(Buffer.byteLength(minCap.brief, 'utf8') <= 128);
+
+  // Tiny 64-byte cap with multi-byte UTF-8 characters must not overflow or corrupt surrogates
+  const tiny = compileBrief({ taskId: 'unicode-task', checkpoint: cp, maxBytes: 64 });
+  assert.equal(tiny.ok, true);
+  assert.equal(tiny.truncated, true);
+  assert.ok(tiny.brief.length > 0);
+  assert.ok(Buffer.byteLength(tiny.brief, 'utf8') <= 64);
+  assert.equal(tiny.brief.includes('\uFFFD'), false);
+
+  // Invalid caps rejected with exitCode 2
+  assert.equal(compileBrief({ taskId: 't1', maxBytes: 0 }).exitCode, 2);
+  assert.equal(compileBrief({ taskId: 't1', maxBytes: -10 }).exitCode, 2);
+  assert.equal(compileBrief({ taskId: 't1', maxTokens: 'abc' }).exitCode, 2);
+});
+
+test('recallContext filters by section and query within byte budget', () => {
+  const cp = makeFixtureCheckpoint();
+  const bySection = recallContext({ checkpoint: cp, section: 'rejected_hypotheses', query: 'comma' });
+  assert.equal(bySection.ok, true);
+  assert.equal(bySection.matches.rejected_hypotheses.length, 1);
+  assert.equal(bySection.matches.decisions, undefined);
+
+  const noMatch = recallContext({ checkpoint: cp, section: 'decisions', query: 'nonexistent-xyz' });
+  assert.equal(noMatch.ok, true);
+  assert.equal(noMatch.matches.decisions.length, 0);
+
+  const badSection = recallContext({ checkpoint: cp, section: 'unknown-sec' });
+  assert.equal(badSection.ok, false);
+  assert.equal(badSection.exitCode, 2);
+});
+
+test('routeBudget routes tool steps to T0 across all risks (E21) and semantic steps to T1-T4', () => {
+  for (const risk of ['low', 'med', 'high']) {
+    const toolRoute = routeBudget({ stepType: 'tool', risk });
+    assert.equal(toolRoute.ok, true);
+    assert.equal(toolRoute.tier, 'T0');
+    assert.equal(toolRoute.executor, 'tool');
+    assert.equal(toolRoute.model_required, false);
+    assert.strictEqual(toolRoute.cost_per_accepted_pr, 'unavailable');
+  }
+
+  assert.equal(routeBudget({ stepType: 'semantic', risk: 'low' }).tier, 'T1');
+  assert.equal(routeBudget({ stepType: 'semantic', risk: 'med' }).tier, 'T2');
+  assert.equal(routeBudget({ stepType: 'semantic', risk: 'high' }).tier, 'T3');
+  assert.equal(routeBudget({ stepType: 'semantic', risk: 'high', escalate: true }).tier, 'T4');
+});
+
+test('normalizeTelemetry and computeCostMetrics strictly report unavailable for missing/negative/zero-accepted inputs and handle E11 shapes', () => {
+  const emptyTel = normalizeTelemetry({ duration_ms: 15, tokens_in: null, cost_usd: -1 });
+  assert.strictEqual(emptyTel.duration_ms, 15);
+  assert.strictEqual(emptyTel.tokens_in, 'unavailable');
+  assert.strictEqual(emptyTel.tokens_out, 'unavailable');
+  assert.strictEqual(emptyTel.cost_usd, 'unavailable');
+  assert.strictEqual(emptyTel.retries, 'unavailable');
+
+  // Stage breakdown + separate human effort without unit mixing
+  const stageCost = computeCostMetrics({
+    coord: 0.5,
+    impl: 2.0,
+    verify: 0.5,
+    review: 0.5,
+    repair: 0.5,
+    accepted: 2,
+    human_minutes: 12,
+  });
+  assert.equal(stageCost.cost_per_accepted_pr, 2);
+  assert.equal(stageCost.human_effort.human_minutes, 12);
+
+  // Zero accepted -> strictly unavailable (never 0 or Infinity)
+  const zeroAccepted = computeCostMetrics({
+    coord: 1,
+    impl: 1,
+    verify: 1,
+    review: 1,
+    repair: 1,
+    accepted: 0,
+  });
+  assert.strictEqual(zeroAccepted.cost_per_accepted_pr, 'unavailable');
+
+  // E11 comparisons map: cheap (1*8=8) vs strong (3*2=6)
+  const comp = computeCostMetrics({
+    comparisons: {
+      cheap: { unit_cost: 1, calls: 8, accepted_prs: 1 },
+      strong: { unit_cost: 3, calls: 2, accepted_prs: 1 },
+    },
+  });
+  assert.equal(comp.comparison.cheap_total_cost, 8);
+  assert.equal(comp.comparison.strong_total_cost, 6);
+  assert.equal(comp.comparison.recommended, 'strong');
+  assert.equal(comp.cost_per_accepted_pr, 7);
+
+  // Candidates retry-adjusted cost
+  const cand = computeCostMetrics({
+    candidates: [
+      { model: 'cheap', tokens_in: 100, tokens_out: 50, cost_usd: 0.01, retries: 5, accepted: true },
+      { model: 'strong', tokens_in: 100, tokens_out: 50, cost_usd: 0.03, retries: 0, accepted: true },
+    ],
+  });
+  assert.equal(cand.cost_per_accepted_pr, 0.045);
+  assert.equal(cand.metrics.tokens_in, 200);
+  assert.equal(cand.comparison.recommended, 'strong');
+});
+
+test('routeBudget enforces E10 host honesty for cursor, unknown hosts, and opencode', () => {
+  const cursorRes = routeBudget({ stepType: 'semantic', risk: 'high', host: 'cursor' });
+  assert.equal(cursorRes.exitCode, 2);
+  assert.equal(cursorRes.status, 'BLOCKED');
+  assert.equal(cursorRes.unsupported, true);
+  assert.equal(cursorRes.tier, null);
+
+  const unknownRes = routeBudget({ stepType: 'tool', risk: 'low', host: 'unknown-ide' });
+  assert.equal(unknownRes.exitCode, 2);
+  assert.equal(unknownRes.unsupported, true);
+  assert.equal(unknownRes.tier, null);
+
+  const opencodeSem = routeBudget({ stepType: 'semantic', risk: 'med', host: 'opencode' });
+  assert.equal(opencodeSem.exitCode, 2);
+  assert.equal(opencodeSem.status, 'BLOCKED');
+  assert.equal(opencodeSem.host_status, 'unverified-live');
+  assert.equal(opencodeSem.tier, null);
+
+  const opencodeTool = routeBudget({ stepType: 'tool', risk: 'low', host: 'opencode' });
+  assert.equal(opencodeTool.exitCode, 0);
+  assert.equal(opencodeTool.tier, 'T0');
+  assert.equal(opencodeTool.host_status, 'unverified-live');
+});
+
+test('checkEvidenceReuseEligibility enforces E24 freshness, non-self-approval, and verdict rules', (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-m3-e24-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const logFile = path.join(tmpDir, 'verify.log');
+  fs.writeFileSync(logFile, 'PASS\n', 'utf8');
+
+  const contract = { id: 'c1', revision: 1, owner: 'worker-1' };
+  const withWitness = (receipt) => ({
+    ...receipt,
+    execution_witness: computeExecutionWitness(receipt),
+  });
+  const baseReceipt = withWitness({
+    contract_id: 'c1',
+    contract_revision: 1,
+    artifact: { kind: 'git-commit', identity: 'sha-1' },
+    verifier: { id: 'v1', revision: 'vrev-1' },
+    scenario: 'e24',
+    properties: ['p1'],
+    environment: 'node',
+    command: 'node v.mjs',
+    exit_status: 0,
+    expected: 'ok',
+    observed: 'ok',
+    artifacts: ['verify.log'],
+    verdict: 'PASS',
+    actor: 'verifier-1',
+  });
+
+  const freshRes = checkEvidenceReuseEligibility({
+    receipt: baseReceipt,
+    contract,
+    headSha: 'sha-1',
+    verifierRevision: 'vrev-1',
+    baseDir: tmpDir,
+  });
+  assert.equal(freshRes.reusable, true);
+  assert.equal(freshRes.required_tier, 'T0');
+
+  const staleRes = checkEvidenceReuseEligibility({
+    receipt: baseReceipt,
+    contract,
+    headSha: 'sha-2',
+    verifierRevision: 'vrev-1',
+    baseDir: tmpDir,
+  });
+  assert.equal(staleRes.reusable, false);
+  assert.equal(staleRes.required_tier, 'T2');
+
+  const justifiedRes = checkEvidenceReuseEligibility({
+    receipt: {
+      ...baseReceipt,
+      equivalence_justification: { reason: 'Docs-only change after sha-1', approved_by: 'reviewer-2' },
+    },
+    contract,
+    headSha: 'sha-2',
+    verifierRevision: 'vrev-1',
+    baseDir: tmpDir,
+  });
+  assert.equal(justifiedRes.reusable, true);
+  assert.equal(justifiedRes.justified, true);
+  assert.equal(justifiedRes.required_tier, 'T0');
+
+  const selfApprovedRes = checkEvidenceReuseEligibility({
+    receipt: {
+      ...baseReceipt,
+      equivalence_justification: { reason: 'Trust me', approved_by: 'worker-1' },
+    },
+    contract,
+    headSha: 'sha-2',
+    verifierRevision: 'vrev-1',
+    baseDir: tmpDir,
+  });
+  assert.equal(selfApprovedRes.reusable, false);
+
+  const failVerdictRes = checkEvidenceReuseEligibility({
+    receipt: withWitness({ ...baseReceipt, verdict: 'FAIL', exit_status: 1 }),
+    contract,
+    headSha: 'sha-1',
+    verifierRevision: 'vrev-1',
+    baseDir: tmpDir,
+  });
+  assert.equal(failVerdictRes.reusable, false);
+});
+
+test('sp CLI context, budget, and bare-flag guards return clean exit codes without UNIMPLEMENTED', (t) => {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-m3-cli-'));
+  t.after(() => fs.rmSync(workDir, { recursive: true, force: true }));
+
+  // Minimal context compile without --checkpoint (T1-F15-02)
+  const outBrief = path.join(workDir, 'brief.md');
+  const ctxMin = runSp(['context', 'compile', '--task', 'task-1', '--out', outBrief, '--json']);
+  assert.equal(ctxMin.status, 0);
+  assert.equal(ctxMin.json.ok, true);
+  assert.notEqual(ctxMin.json.status, 'UNIMPLEMENTED');
+  assert.equal(fs.existsSync(outBrief), true);
+
+  // Bare/missing flags -> exit 2
+  assert.equal(runSp(['checkpoint', '--json']).status, 2);
+  assert.equal(runSp(['context', '--json']).status, 2);
+  assert.equal(runSp(['budget', '--json']).status, 2);
+  assert.equal(runSp(['context', 'compile', '--json']).status, 2);
+  assert.equal(runSp(['context', 'compile', '--task', 't1', '--max-bytes', '0', '--json']).status, 2);
+  assert.equal(runSp(['context', 'compile', '--task', 't1', '--checkpoint', path.join(workDir, 'nope.json'), '--json']).status, 2);
+  assert.equal(runSp(['budget', 'route', '--json']).status, 2);
+  assert.equal(runSp(['budget', 'route', '--step-type', 'tool', '--risk', '--json']).status, 2);
+
+  // budget report with metrics
+  const metricsPath = path.join(workDir, 'metrics.json');
+  fs.writeFileSync(metricsPath, JSON.stringify({ duration_ms: 42 }), 'utf8');
+  const rep = runSp(['budget', 'report', '--metrics', metricsPath, '--json']);
+  assert.equal(rep.status, 0);
+  assert.strictEqual(rep.json.cost_per_accepted_pr, 'unavailable');
+  assert.strictEqual(rep.json.metrics.tokens_in, 'unavailable');
+  assert.strictEqual(rep.json.metrics.duration_ms, 42);
+});
+
+test('computeCostMetrics never recommends 0-accepted variants, flags missing failed-run cost, and aggregates duplicate model labels', () => {
+  // comparisons: cheap failed (0 accepted) at lower cost vs strong accepted
+  const compFailCheap = computeCostMetrics({
+    comparisons: {
+      cheap: { total_cost: 5, accepted_prs: 0 },
+      strong: { total_cost: 6, accepted_prs: 1 },
+    },
+  });
+  assert.equal(compFailCheap.comparison.recommended, 'strong');
+  assert.equal(compFailCheap.cost_per_accepted_pr, 11);
+
+  // comparisons: zero accepted PRs overall -> recommended: null
+  const compNoneAccepted = computeCostMetrics({
+    comparisons: {
+      cheap: { total_cost: 2, accepted_prs: 0 },
+      strong: { total_cost: 6, accepted_prs: 0 },
+    },
+  });
+  assert.equal(compNoneAccepted.comparison.recommended, null);
+  assert.strictEqual(compNoneAccepted.cost_per_accepted_pr, 'unavailable');
+
+  // candidates: failed cheap vs accepted strong
+  const candFailCheap = computeCostMetrics({
+    candidates: [
+      { model: 'cheap', cost_usd: 0.01, retries: 1, accepted: false },
+      { model: 'strong', cost_usd: 2.0, retries: 0, accepted: true },
+    ],
+  });
+  assert.equal(candFailCheap.comparison.recommended, 'strong');
+  assert.equal(candFailCheap.cost_per_accepted_pr, 2.02);
+
+  // candidates: missing cost on failed run must propagate as 'unavailable'
+  const candMissingFailedCost = computeCostMetrics({
+    candidates: [
+      { model: 'cheap', accepted: false, retries: 5 },
+      { model: 'strong', cost_usd: 2.0, retries: 0, accepted: true },
+    ],
+  });
+  assert.strictEqual(candMissingFailedCost.cost_per_accepted_pr, 'unavailable');
+  assert.equal(candMissingFailedCost.comparison.entries.cheap.has_missing_cost, true);
+  assert.equal(candMissingFailedCost.comparison.recommended, 'strong');
+
+  // candidates: duplicate model labels aggregate rather than overwrite
+  const candDup = computeCostMetrics({
+    candidates: [
+      { model: 'cheap', cost_usd: 5.0, accepted: false },
+      { model: 'cheap', cost_usd: 1.0, accepted: true },
+      { model: 'strong', cost_usd: 3.0, accepted: true },
+    ],
+  });
+  assert.equal(candDup.comparison.entries.cheap.total_cost, 6);
+  assert.equal(candDup.comparison.entries.cheap.accepted_prs, 1);
+  assert.equal(candDup.comparison.entries.cheap.cost_per_accepted_pr, 6);
+  assert.equal(candDup.comparison.entries.strong.total_cost, 3);
+  assert.equal(candDup.comparison.recommended, 'strong');
+  assert.equal(candDup.cost_per_accepted_pr, 4.5);
+});
+
+test('compileBrief preserves higher-priority non_goals under tight maxBytes without skipping to lower-priority sections', () => {
+  const cp = makeFixtureCheckpoint();
+  cp.non_goals_authority.non_goals = [
+    'Do not add database storage or external cache layer',
+    'Do not rewrite CLI argument parser or subcommands',
+    'Do not touch unrelated E2E test directories',
+    'Do not add runtime dependencies in package.json',
+  ];
+
+  const tight = compileBrief({ taskId: 'csv-01', checkpoint: cp, maxBytes: 300 });
+  assert.equal(tight.ok, true);
+  assert.equal(tight.truncated, true);
+  assert.ok(tight.byte_count <= 300);
+  assert.deepEqual(tight.sections_included, ['header', 'non_goals']);
+  assert.ok(tight.brief.includes('Do not add database storage'));
+  assert.equal(tight.brief.includes('## Files to Read'), false);
+  assert.equal(tight.brief.includes('## Rejected Hypotheses'), false);
+
+  // Single huge non-goal that overflows remaining bytes -> truncateUtf8 prefix still keeps non_goals ahead of lower sections
+  cp.non_goals_authority.non_goals = [
+    'Do not introduce any external persistent datastore, distributed message broker, caching proxy, or background worker daemon into this CLI repository',
+  ];
+  const singleOverflow = compileBrief({ taskId: 'csv-01', checkpoint: cp, maxBytes: 240 });
+  assert.equal(singleOverflow.ok, true);
+  assert.equal(singleOverflow.truncated, true);
+  assert.ok(singleOverflow.byte_count <= 240);
+  assert.deepEqual(singleOverflow.sections_included, ['header', 'non_goals']);
+  assert.equal(singleOverflow.brief.includes('## Files to Read'), false);
+});
+
+test('sp CLI parses --escalate=false/true properly and supports --help on M3 commands', () => {
+  const escFalse = runSp(['budget', 'route', '--step-type', 'semantic', '--risk', 'high', '--escalate=false', '--json']);
+  assert.equal(escFalse.status, 0);
+  assert.equal(escFalse.json.tier, 'T3');
+
+  const escTrue = runSp(['budget', 'route', '--step-type', 'semantic', '--risk', 'high', '--escalate=true', '--json']);
+  assert.equal(escTrue.status, 0);
+  assert.equal(escTrue.json.tier, 'T4');
+
+  const escInvalid = runSp(['budget', 'route', '--step-type', 'semantic', '--risk', 'high', '--escalate=maybe', '--json']);
+  assert.equal(escInvalid.status, 2);
+
+  for (const cmd of ['checkpoint', 'context', 'budget']) {
+    const helpRes = runSp([cmd, '--help', '--json']);
+    assert.equal(helpRes.status, 0);
+    assert.equal(helpRes.json.ok, true);
+    assert.match(helpRes.json.usage, new RegExp(cmd));
+  }
+});
+
+test('computeCostMetrics handles __proto__ model/comparison keys safely while preserving Object.prototype for deepStrictEqual', () => {
+  const candRes = computeCostMetrics({
+    candidates: [
+      { model: '__proto__', cost_usd: 1.0, accepted: true },
+      { model: 'normal', cost_usd: 2.0, accepted: true },
+    ],
+  });
+  assert.notEqual(candRes.comparison, null);
+  assert.equal(Object.prototype.hasOwnProperty.call(candRes.comparison.entries, '__proto__'), true);
+  assert.equal(candRes.comparison.entries['__proto__'].total_cost, 1);
+  assert.equal(candRes.comparison.entries.normal.total_cost, 2);
+  assert.equal(candRes.comparison.recommended, '__proto__');
+  assert.equal(Object.getPrototypeOf(candRes.comparison.entries), Object.prototype);
+  assert.equal(JSON.parse(JSON.stringify(candRes.comparison.entries))['__proto__'].total_cost, 1);
+  assert.equal(Object.getPrototypeOf({}), Object.prototype);
+
+  const compRes = computeCostMetrics({
+    comparisons: JSON.parse('{"__proto__":{"total_cost":1,"accepted_prs":1},"normal":{"total_cost":2,"accepted_prs":1}}'),
+  });
+  assert.notEqual(compRes.comparison, null);
+  assert.equal(Object.prototype.hasOwnProperty.call(compRes.comparison.entries, '__proto__'), true);
+  assert.equal(compRes.comparison.entries['__proto__'].total_cost, 1);
+  assert.equal(compRes.comparison.entries.normal.total_cost, 2);
+  assert.equal(compRes.comparison.recommended, '__proto__');
+  assert.equal(compRes.cost_per_accepted_pr, 1.5);
+
+  const plainComp = computeCostMetrics({
+    comparisons: {
+      cheap: { total_cost: 8, accepted_prs: 1 },
+      strong: { total_cost: 6, accepted_prs: 1 },
+    },
+  });
+  assert.deepStrictEqual(plainComp.comparison.entries, {
+    cheap: { total_cost: 8, accepted_prs: 1, cost_per_accepted_pr: 8 },
+    strong: { total_cost: 6, accepted_prs: 1, cost_per_accepted_pr: 6 },
+  });
+});
+
+test('P1-2: budget route --host opencode preserves truthful binary_available while keeping semantic BLOCKED and tool T0', (t) => {
+  const fakeBin = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-m3-oc-'));
+  t.after(() => fs.rmSync(fakeBin, { recursive: true, force: true }));
+  const isWin = process.platform === 'win32';
+  const shim = path.join(fakeBin, isWin ? 'opencode.cmd' : 'opencode');
+  fs.writeFileSync(shim, isWin ? '@echo 1.0.0\r\n' : '#!/bin/sh\necho 1.0.0\n', { mode: 0o755 });
+  const env = { ...process.env, SP_DISABLE_PROBE_CACHE: '1', PATH: `${fakeBin}${path.delimiter}${process.env.PATH || ''}` };
+
+  const runWithEnv = (args) => {
+    try {
+      const stdout = execFileSync(process.execPath, [SP_CLI, ...args], {
+        cwd: REPO_ROOT,
+        env,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      return { status: 0, json: JSON.parse(stdout) };
+    } catch (err) {
+      return { status: err.status ?? 1, json: JSON.parse(String(err.stdout || '{}')) };
+    }
+  };
+
+  const sem = runWithEnv(['budget', 'route', '--step-type', 'semantic', '--risk', 'med', '--host', 'opencode', '--json']);
+  assert.equal(sem.status, 2);
+  assert.equal(sem.json.status, 'BLOCKED');
+  assert.equal(sem.json.host_status, 'unverified-live');
+  assert.equal(sem.json.binary_available, true);
+  assert.equal(sem.json.adapter_verified, false);
+
+  const tool = runWithEnv(['budget', 'route', '--step-type', 'tool', '--risk', 'low', '--host', 'opencode', '--json']);
+  assert.equal(tool.status, 0);
+  assert.equal(tool.json.tier, 'T0');
+  assert.equal(tool.json.host_status, 'unverified-live');
+  assert.equal(tool.json.binary_available, true);
+  assert.equal(tool.json.adapter_verified, false);
+});
+}
+
+// ============================================================================
+// Section: m-v050-context-pack.test.mjs
+// ============================================================================
+{
+const SP_BIN = path.resolve('bin/sp.mjs');
+
+test('sp context pack stays <=500 tokens on large contracts and preserves authority and premise locks', (t) => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-v050-pack-'));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(repo, '.stackpowers'), { recursive: true });
+  const contractPath = path.join(repo, '.stackpowers', 'contract.json');
+  fs.writeFileSync(contractPath, JSON.stringify({
+    id: 'big-contract',
+    revision: 3,
+    intent: `Review authentication flow carefully without modifying code ${'detail '.repeat(80)}`,
+    endpoint: 'review',
+    authority: { allow_write: false, allow_merge: false, allow_deploy: false },
+    non_goals: ['No code edits', 'No merge', 'No deploy', 'No DB schema change', 'No new deps'],
+    scope: { allowed_paths: [] },
+  }), 'utf8');
+  const historyPath = path.join(repo, '.stackpowers', 'history.json');
+  fs.writeFileSync(historyPath, JSON.stringify([
+    { gate: 'auth-test', premise: 'cookie-domain', verdict: 'FAIL' },
+    { gate: 'auth-test', premise: 'cookie-domain', verdict: 'FAIL' },
+  ]), 'utf8');
+
+  const packed = packContextAnchor({ repoDir: repo, contractPath, historyPath, maxTokens: 500 });
+  assert.equal(packed.ok, true);
+  assert.ok(packed.estimated_tokens <= 500, `Exceeded 500 tokens: ${packed.estimated_tokens}`);
+  assert.match(packed.anchor, /endpoint: review/);
+  assert.match(packed.anchor, /write=false,merge=false,deploy=false/);
+  assert.match(packed.anchor, /premise_lock: auth-test:cookie-domain/);
+
+  const cli = spawnSync(process.execPath, [SP_BIN, 'context', 'pack', '--repo', repo, '--history', historyPath, '--json'], { encoding: 'utf8' });
+  assert.equal(cli.status, 0, cli.stdout + cli.stderr);
+  assert.ok(JSON.parse(cli.stdout).estimated_tokens <= 500);
+
+  const hookOut = runPreCompactHook({ cwd: repo, host: 'claude' });
+  assert.equal(hookOut.hookSpecificOutput.hookEventName, 'PreCompact');
+  assert.match(hookOut.hookSpecificOutput.additionalContext, /endpoint: review/);
+});
+}
+
+// ============================================================================
+// Section: m-v200-rc1-cli-ketchup.test.mjs
+// ============================================================================
+{
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SP_BIN = path.join(REPO_ROOT, 'bin', 'sp.mjs');
+
+function makeTempDir(t, prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }));
+  return dir;
+}
+
+function makeGitRepo(t, prefix, files = {}) {
+  const dir = makeTempDir(t, prefix);
+  execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: dir, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir, stdio: 'pipe' });
+  for (const [rel, content] of Object.entries(files)) {
+    const abs = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(
+      abs,
+      typeof content === 'string' ? content : `${JSON.stringify(content, null, 2)}\n`,
+      'utf8',
+    );
+  }
+  execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'pipe' });
+  execFileSync('git', ['commit', '-m', 'chore: init fixture'], { cwd: dir, stdio: 'pipe' });
+  const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8' }).trim();
+  return { dir, head };
+}
+
+function runSp(args, { cwd = REPO_ROOT } = {}) {
+  const res = spawnSync(process.execPath, [SP_BIN, ...args], {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: 30000,
+  });
+  let json = null;
+  try {
+    json = JSON.parse(res.stdout);
+  } catch {
+    json = null;
+  }
+  return { status: res.status, stdout: res.stdout, stderr: res.stderr, json };
+}
+
+function writeContract(repoDir, overrides = {}) {
+  const contract = {
+    id: 'rc1-cli-task',
+    revision: 1,
+    intent: 'Implement scoped CLI fix',
+    goal: 'Implement scoped CLI fix',
+    non_goals: ['No unrelated rewrites'],
+    invariants: ['Tests pass'],
+    acceptance: ['CLI checks pass'],
+    verification: { strategy: 'cli', driver: 'verify/run.mjs' },
+    scope: { rule: 'authorized paths only', allowed_paths: ['src/**'], forbidden_writes: false },
+    endpoint: 'implement-and-verify',
+    authority: { allow_write: true, allow_merge: false, allow_deploy: false, owner: 'worker-1' },
+    budget: { max_retries: 2 },
+    base_sha: 'a'.repeat(40),
+    ...overrides,
+  };
+  const contractFile = path.join(repoDir, '.stackpowers', 'contract.json');
+  fs.mkdirSync(path.dirname(contractFile), { recursive: true });
+  fs.writeFileSync(contractFile, `${JSON.stringify(contract, null, 2)}\n`, 'utf8');
+  return { contract, contractFile };
+}
+
+// ============================================================================
+// F7-P1a: sp contract revise --approved-by self-approval guard
+// ============================================================================
+
+test('F7-P1a: sp contract revise rejects self-approvers and contract executing owner with exit 1 (E05_SELF_APPROVAL)', (t) => {
+  const repoDir = makeTempDir(t, 'sp-rc1-revise-self-');
+  const { contractFile } = writeContract(repoDir, {
+    authority: { allow_write: true, allow_merge: false, allow_deploy: false, owner: 'worker-1' },
+  });
+  const beforeBytes = fs.readFileSync(contractFile, 'utf8');
+
+  const blockedActors = [
+    'agent',
+    'Agent',
+    'assistant',
+    'self',
+    'auto',
+    'bot',
+    'claude',
+    'CLAUDE',
+    'codex',
+    'agy',
+    'gemini',
+    'llm',
+    'ai',
+    'model',
+    'worker',
+    'worker-1',
+  ];
+
+  for (const actor of blockedActors) {
+    const res = runSp([
+      'contract', 'revise',
+      '--repo', repoDir,
+      '--approved-by', actor,
+      '--goal', 'escalated goal',
+      '--json',
+    ]);
+    assert.equal(res.status, 1, `Expected exit 1 for --approved-by ${actor}, got ${res.status}: ${res.stdout}`);
+    assert.equal(res.json?.ok, false);
+    assert.equal(res.json?.exitCode, 1);
+    assert.equal(res.json?.code, 'E05_SELF_APPROVAL');
+    assert.match(res.json?.error || '', /E05_SELF_APPROVAL/);
+  }
+
+  // Alias --approve-by and --dry-run must also reject self-approval
+  const aliasRes = runSp([
+    'contract', 'revise',
+    '--repo', repoDir,
+    '--approve-by', 'agent',
+    '--goal', 'sneaky alias',
+    '--dry-run',
+    '--json',
+  ]);
+  assert.equal(aliasRes.status, 1, aliasRes.stdout);
+  assert.equal(aliasRes.json?.code, 'E05_SELF_APPROVAL');
+
+  // Contract file must remain untouched after all rejected attempts
+  assert.equal(fs.readFileSync(contractFile, 'utf8'), beforeBytes);
+
+  // Legitimate independent human approver succeeds
+  const okRes = runSp([
+    'contract', 'revise',
+    '--repo', repoDir,
+    '--approved-by', 'alice',
+    '--goal', 'approved goal',
+    '--json',
+  ]);
+  assert.equal(okRes.status, 0, okRes.stdout + okRes.stderr);
+  assert.equal(okRes.json?.ok, true);
+  assert.equal(okRes.json?.revision, 2);
+  assert.equal(okRes.json?.approved_by, 'alice');
+});
+
+// ============================================================================
+// F7-P1b: --allow-paths alias + repeatable --allowed-paths / --denied-paths
+// ============================================================================
+
+test('F7-P1b: parseArgs, contract init, and contract revise combine repeatable --allow-paths and --allowed-paths', (t) => {
+  const parsed = parseArgs([
+    'contract', 'revise',
+    '--allowed-paths', 'src/**',
+    '--allowed-paths', 'lib/**',
+    '--allow-paths', 'tests/**',
+    '--denied-paths', 'secrets/**',
+    '--denied-paths', 'dist/**',
+  ]);
+  assert.deepEqual(parsed.flags['allowed-paths'], ['src/**', 'lib/**']);
+  assert.equal(parsed.flags['allow-paths'], 'tests/**');
+  assert.deepEqual(parsed.flags['denied-paths'], ['secrets/**', 'dist/**']);
+
+  const { dir } = makeGitRepo(t, 'sp-rc1-paths-', {
+    '.gitignore': '.stackpowers/\n',
+    'src/app.mjs': 'export const ok = 1;\n',
+    'lib/util.mjs': 'export const u = 2;\n',
+    'tests/app.test.mjs': 'export const t = 3;\n',
+  });
+
+  // contract init: repeatable --allowed-paths combined with --allow-paths + comma lists
+  const initRes = runSp([
+    'contract', 'init',
+    '--prompt', 'Implement helper updates',
+    '--repo', dir,
+    '--allow-paths', 'src/**,lib/**',
+    '--allowed-paths', 'tests/**',
+    '--allowed-paths', 'docs/**',
+    '--denied-paths', 'secrets/**',
+    '--denied-paths', 'dist/**',
+    '--json',
+  ]);
+  assert.equal(initRes.status, 0, initRes.stdout + initRes.stderr);
+  assert.deepEqual(initRes.json?.contract?.scope?.allowed_paths, ['src/**', 'lib/**', 'tests/**', 'docs/**']);
+  assert.deepEqual(initRes.json?.contract?.scope?.denied_paths, ['secrets/**', 'dist/**']);
+
+  // contract revise: --allow-paths alias alone
+  const revAlias = runSp([
+    'contract', 'revise',
+    '--repo', dir,
+    '--allow-paths', 'src/**',
+    '--allow-paths', 'lib/**',
+    '--approved-by', 'alice',
+    '--json',
+  ]);
+  assert.equal(revAlias.status, 0, revAlias.stdout + revAlias.stderr);
+  assert.deepEqual(revAlias.json?.contract?.scope?.allowed_paths, ['src/**', 'lib/**']);
+
+  // contract revise: repeatable --allowed-paths + --allow-paths combined + repeatable --denied-paths
+  const revCombined = runSp([
+    'contract', 'revise',
+    '--repo', dir,
+    '--allowed-paths', 'src/**,tools/**',
+    '--allowed-paths', 'tests/**',
+    '--allow-paths', 'docs/**',
+    '--denied-paths', '.env',
+    '--denied-paths', 'certs/**',
+    '--approved-by', 'bob',
+    '--json',
+  ]);
+  assert.equal(revCombined.status, 0, revCombined.stdout + revCombined.stderr);
+  assert.deepEqual(revCombined.json?.contract?.scope?.allowed_paths, ['src/**', 'tools/**', 'tests/**', 'docs/**']);
+  assert.deepEqual(revCombined.json?.contract?.scope?.denied_paths, ['.env', 'certs/**']);
+
+  // Empty values fail closed with usage exit code 2
+  const badRes = runSp([
+    'contract', 'revise',
+    '--repo', dir,
+    '--allow-paths', ',',
+    '--approved-by', 'alice',
+    '--json',
+  ]);
+  assert.equal(badRes.status, 2, badRes.stdout);
+  assert.equal(badRes.json?.ok, false);
+});
+
+// ============================================================================
+// F7-P1c: sp evidence check-freshness & validate relative paths with --repo
+// ============================================================================
+
+test('F7-P1c: evidence validate and check-freshness resolve relative --receipt and --contract against --repo from external CWD', (t) => {
+  const target = makeGitRepo(t, 'sp-rc1-ev-target-', {
+    '.gitignore': '.stackpowers/\n',
+    'src/app.mjs': 'export const add = (a, b) => a + b;\n',
+    'verify/run.mjs': 'console.log(JSON.stringify({ verdict: "PASS", properties: ["math"] }));\n',
+  });
+  const decoy = makeGitRepo(t, 'sp-rc1-ev-decoy-', {
+    '.gitignore': '.stackpowers/\n',
+    'src/other.mjs': 'export const other = true;\n',
+  });
+  const externalCwd = makeTempDir(t, 'sp-rc1-ev-extcwd-');
+
+  // Create real contract + witnessed receipt inside target repo
+  const initTarget = runSp([
+    'contract', 'init',
+    '--prompt', 'Update src/app.mjs math helper',
+    '--driver', 'verify/run.mjs',
+    '--repo', target.dir,
+    '--json',
+  ], { cwd: externalCwd });
+  assert.equal(initTarget.status, 0, initTarget.stdout + initTarget.stderr);
+
+  const verifyTarget = runSp([
+    'verify', 'run',
+    '--driver', 'verify/run.mjs',
+    '--contract', '.stackpowers/contract.json',
+    '--out', path.join(target.dir, '.stackpowers', 'receipt.json'),
+    '--repo', target.dir,
+    '--json',
+  ], { cwd: externalCwd });
+  assert.equal(verifyTarget.status, 0, verifyTarget.stdout + verifyTarget.stderr);
+  assert.equal(verifyTarget.json?.verdict, 'PASS');
+
+  // Place a DIFFERENT invalid decoy contract & receipt in decoy CWD to prove --repo takes precedence over CWD
+  fs.mkdirSync(path.join(decoy.dir, '.stackpowers'), { recursive: true });
+  fs.writeFileSync(path.join(decoy.dir, '.stackpowers', 'contract.json'), '{"id":"decoy","revision":99}\n', 'utf8');
+  fs.writeFileSync(path.join(decoy.dir, '.stackpowers', 'receipt.json'), '{"contract_id":"decoy"}\n', 'utf8');
+
+  // 1. From external CWD with NO .stackpowers/
+  const freshExt = runSp([
+    'evidence', 'check-freshness',
+    '--repo', target.dir,
+    '--receipt', '.stackpowers/receipt.json',
+    '--contract', '.stackpowers/contract.json',
+    '--json',
+  ], { cwd: externalCwd });
+  assert.equal(freshExt.status, 0, freshExt.stdout + freshExt.stderr);
+  assert.equal(freshExt.json?.fresh, true);
+
+  const valExt = runSp([
+    'evidence', 'validate',
+    '--repo', target.dir,
+    '--receipt', '.stackpowers/receipt.json',
+    '--json',
+  ], { cwd: externalCwd });
+  assert.equal(valExt.status, 0, valExt.stdout + valExt.stderr);
+  assert.equal(valExt.json?.valid, true);
+
+  // 2. From decoy repo CWD that has its own .stackpowers/{contract,receipt}.json
+  const freshDecoy = runSp([
+    'evidence', 'check-freshness',
+    '--repo', target.dir,
+    '--receipt', '.stackpowers/receipt.json',
+    '--contract', '.stackpowers/contract.json',
+    '--json',
+  ], { cwd: decoy.dir });
+  assert.equal(freshDecoy.status, 0, freshDecoy.stdout + freshDecoy.stderr);
+  assert.equal(freshDecoy.json?.fresh, true);
+
+  const valDecoy = runSp([
+    'evidence', 'validate',
+    '--repo', target.dir,
+    '--receipt', '.stackpowers/receipt.json',
+    '--json',
+  ], { cwd: decoy.dir });
+  assert.equal(valDecoy.status, 0, valDecoy.stdout + valDecoy.stderr);
+  assert.equal(valDecoy.json?.valid, true);
+});
+
+// ============================================================================
+// F10-P2a: sp ketchup fails closed on corrupt contract JSON
+// ============================================================================
+
+test('F10-P2a: sp ketchup fails closed (exit 2, INVALID, contract_error) on corrupt contract JSON and still handles missing contract', (t) => {
+  const { dir } = makeGitRepo(t, 'sp-rc1-ketchup-', {
+    '.gitignore': '.stackpowers/\n',
+    'README.md': '# Demo\n',
+  });
+
+  // 1. Missing contract -> ok: true, exitCode: 0, "Goal: No active contract"
+  const missing = generateKetchupBrief({ repoDir: dir });
+  assert.equal(missing.ok, true);
+  assert.equal(missing.exitCode, 0);
+  assert.match(missing.brief, /Goal: No active contract/);
+
+  // 2. Malformed JSON in .stackpowers/contract.json -> ok: false, exitCode: 2, verdict: INVALID, contract_error
+  const spDir = path.join(dir, '.stackpowers');
+  fs.mkdirSync(spDir, { recursive: true });
+  const contractFile = path.join(spDir, 'contract.json');
+  fs.writeFileSync(contractFile, '{ "id": "broken", invalid json', 'utf8');
+
+  const outFile = path.join(spDir, 'ketchup-brief.md');
+  const corruptLib = generateKetchupBrief({ repoDir: dir, outPath: outFile });
+  assert.equal(corruptLib.ok, false);
+  assert.equal(corruptLib.exitCode, 2);
+  assert.equal(corruptLib.verdict, 'INVALID');
+  assert.match(corruptLib.contract_error || '', /corrupt|unreadable/i);
+  assert.equal(fs.existsSync(outFile), false, 'Must not write brief output when contract is corrupt');
+
+  const corruptCli = runSp(['ketchup', '--repo', dir, '--json']);
+  assert.equal(corruptCli.status, 2, corruptCli.stdout + corruptCli.stderr);
+  assert.equal(corruptCli.json?.ok, false);
+  assert.equal(corruptCli.json?.verdict, 'INVALID');
+  assert.ok(corruptCli.json?.contract_error);
+  assert.doesNotMatch(corruptCli.stdout, /No active contract/);
+
+  // 3. Non-object JSON (array) in contract.json -> also fails closed
+  fs.writeFileSync(contractFile, '["not", "an", "object"]\n', 'utf8');
+  const nonObj = generateKetchupBrief({ repoDir: dir });
+  assert.equal(nonObj.ok, false);
+  assert.equal(nonObj.exitCode, 2);
+  assert.equal(nonObj.verdict, 'INVALID');
+  assert.match(nonObj.contract_error || '', /object/i);
+});
+
+// ============================================================================
+// F10-P2b: tools/lib/manifest/links.mjs #anchor GFM validation
+// ============================================================================
+
+test('F10-P2b: links.mjs validates GFM heading slugs, duplicate suffixes, same-file anchors, and reports E23_BROKEN_MD_ANCHOR', (t) => {
+  assert.equal(slugifyHeading('Worker Ownership, Scope & Retry Decisions (E02, E03, E09)'), 'worker-ownership-scope--retry-decisions-e02-e03-e09');
+  assert.equal(slugifyHeading('Cooperative Guardrails & `PreCompact` Parity'), 'cooperative-guardrails--precompact-parity');
+
+  const sampleDoc = [
+    '# Guide Title',
+    '## Overview',
+    '```md',
+    '## Not A Heading Inside Fence',
+    '[ignored](#nonexistent-in-fence)',
+    '```',
+    '## Overview',
+    '## Overview',
+    '## Scope & Retry (`E03`)',
+    '<a id="explicit-html-anchor"></a>',
+    'Inline code `[ignored](#also-ignored)` should not trigger.',
+    '[same-ok](#overview)',
+    '[same-dup1](#overview-1)',
+    '[same-dup2](#overview-2)',
+    '[same-amp](#scope--retry-e03)',
+    '[same-html](#explicit-html-anchor)',
+    '[cross-ok](other.md#target-heading)',
+    '[code-line](app.mjs#L10-L20)',
+    '[remote](https://example.com/doc#anything)',
+  ].join('\n');
+
+  const slugs = extractMarkdownHeadingSlugs(sampleDoc);
+  assert.equal(slugs.has('guide-title'), true);
+  assert.equal(slugs.has('overview'), true);
+  assert.equal(slugs.has('overview-1'), true);
+  assert.equal(slugs.has('overview-2'), true);
+  assert.equal(slugs.has('overview-3'), false);
+  assert.equal(slugs.has('scope--retry-e03'), true);
+  assert.equal(slugs.has('explicit-html-anchor'), true);
+  assert.equal(slugs.has('not-a-heading-inside-fence'), false);
+
+  const extracted = extractMarkdownLinks(sampleDoc);
+  assert.deepEqual(extracted, [
+    { target: '', anchor: 'overview' },
+    { target: '', anchor: 'overview-1' },
+    { target: '', anchor: 'overview-2' },
+    { target: '', anchor: 'scope--retry-e03' },
+    { target: '', anchor: 'explicit-html-anchor' },
+    { target: 'other.md', anchor: 'target-heading' },
+    { target: 'app.mjs', anchor: 'L10-L20' },
+  ]);
+
+  // Temp bundle with valid links, duplicate-heading links, and broken anchors
+  const root = makeTempDir(t, 'sp-rc1-links-');
+  const otherMd = path.join(root, 'other.md');
+  const appJs = path.join(root, 'app.mjs');
+  const validMd = path.join(root, 'valid.md');
+  const brokenMd = path.join(root, 'broken.md');
+
+  fs.writeFileSync(otherMd, '# Target Heading\n## Notes\n## Notes\n', 'utf8');
+  fs.writeFileSync(appJs, 'export const x = 1;\n', 'utf8');
+  fs.writeFileSync(validMd, `${sampleDoc}\n[dup-target](other.md#notes-1)\n`, 'utf8');
+  fs.writeFileSync(
+    brokenMd,
+    [
+      '# Broken Checks',
+      '## Local Section',
+      '[bad-same](#missing-local)',
+      '[bad-cross](other.md#nonexistent-heading)',
+      '[bad-dup](other.md#notes-2)',
+      '[bad-file](does-not-exist.md#anything)',
+    ].join('\n'),
+    'utf8',
+  );
+
+  // Valid file produces zero errors
+  const validChecked = [];
+  const validErrors = [];
+  checkMarkdownLinks(validMd, root, validChecked, validErrors);
+  assert.deepEqual(validErrors, [], `Expected zero errors on valid.md, got ${JSON.stringify(validErrors)}`);
+
+  // Broken file reports E23_BROKEN_MD_ANCHOR for bad anchors and E23_BROKEN_MD_LINK for missing file
+  const brokenChecked = [];
+  const brokenErrors = [];
+  checkMarkdownLinks(brokenMd, root, brokenChecked, brokenErrors);
+  const anchorErrors = brokenErrors.filter((e) => e.code === 'E23_BROKEN_MD_ANCHOR');
+  const fileErrors = brokenErrors.filter((e) => e.code === 'E23_BROKEN_MD_LINK');
+  assert.equal(anchorErrors.length, 3, `Expected 3 broken anchor errors, got ${JSON.stringify(brokenErrors)}`);
+  assert.ok(anchorErrors.some((e) => e.message.includes('#missing-local')));
+  assert.ok(anchorErrors.some((e) => e.message.includes('other.md#nonexistent-heading')));
+  assert.ok(anchorErrors.some((e) => e.message.includes('other.md#notes-2')));
+  assert.equal(fileErrors.length, 1, `Expected 1 missing file error, got ${JSON.stringify(brokenErrors)}`);
+  assert.ok(fileErrors[0].message.includes('does-not-exist.md'));
+});
+}
