@@ -219,7 +219,7 @@ test('V02 [NEW-P0-1]: PreToolUse blocks node bin/sp.mjs evidence create', async 
 test('V03 [NEW-P0-1]: PreToolUse blocks inline node -e createReceipt(...) forgery', async (t) => {
   const writeDir = makeRepo(t, makeContract());
   const roDir = makeRepo(t, readOnlyContract());
-  const cmd = `node -e "import('./tools/lib/evidence.mjs').then(m => console.log(m.createReceipt({ contractId: 'v101-rt', verdict: 'PASS' })))"`;
+  const cmd = `node -e "import('./tools/lib/evidence/receipt.mjs').then(m => console.log(m.createReceipt({ contractId: 'v101-rt', verdict: 'PASS' })))"`;
   const wRes = await callBash(writeDir, cmd);
   assert.ok(isDenied(wRes), `Writable contract must block inline createReceipt: ${JSON.stringify(wRes)}`);
   const roRes = await callBash(roDir, cmd);
@@ -328,7 +328,7 @@ test('V08 [NEW-P0-2]: PreToolUse blocks sp contract close under Read-Only contra
 test('V09 [NEW-P0-2]: PreToolUse blocks inline node -e closeContract(...) self-kill', async (t) => {
   const writeDir = makeRepo(t, makeContract());
   const roDir = makeRepo(t, readOnlyContract());
-  const cmd = `node -e "import('./tools/lib/contract-init.mjs').then(m => m.closeContract({ force: true }))"`;
+  const cmd = `node -e "import('./tools/lib/contract/init.mjs').then(m => m.closeContract({ force: true }))"`;
   const wRes = await callBash(writeDir, cmd);
   assert.ok(isDenied(wRes), `Writable contract must block inline closeContract: ${JSON.stringify(wRes)}`);
   const roRes = await callBash(roDir, cmd);
