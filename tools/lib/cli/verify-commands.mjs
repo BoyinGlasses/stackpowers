@@ -20,7 +20,7 @@ const VERIFY_RUN_FLAGS = new Set([
 ]);
 
 const VERIFY_BISECT_FLAGS = new Set([
-  'target', 'candidates', 'dir', 'cmd', 'repo', 'timeout-ms',
+  'target', 'candidates', 'dir', 'cmd', 'reset-cmd', 'repo', 'timeout-ms',
   'dry-run', 'json', 'help',
 ]);
 
@@ -307,6 +307,7 @@ export async function handleVerifyCommand({ cmd, sub, flags, jsonMode, dryRun })
           cleanupPath,
           negativeControlPath,
           contract,
+          contractPath: contractArg ? resolveRepoRelativePath(contractArg, repoDir) : null,
           featureMap,
           featureMapPath: featureMapArg,
           repoDir,
@@ -445,12 +446,14 @@ export async function handleVerifyCommand({ cmd, sub, flags, jsonMode, dryRun })
         const candidates = requireNonEmptyFlag(flags, 'candidates', jsonMode, 'verify bisect-polluter');
         const dir = requireNonEmptyFlag(flags, 'dir', jsonMode, 'verify bisect-polluter');
         const cmdTemplate = requireNonEmptyFlag(flags, 'cmd', jsonMode, 'verify bisect-polluter') || undefined;
+        const resetCmd = requireNonEmptyFlag(flags, 'reset-cmd', jsonMode, 'verify bisect-polluter') || null;
         const timeoutMs = parseIntFlag(flags, 'timeout-ms', jsonMode, 'verify bisect-polluter', { min: 100 });
         const res = bisectPolluter({
           target,
           candidates: candidates ?? undefined,
           dir: dir ?? undefined,
           cmd: cmdTemplate,
+          resetCmd,
           repoDir,
           ...(timeoutMs !== null ? { timeoutMs } : {}),
           dryRun,
