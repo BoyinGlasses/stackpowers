@@ -135,7 +135,7 @@ test('sp validate rejects extra YAML frontmatter keys, unsafe bash hooks, root A
 });
 
 test('M2-M5 CLI dispatch enforces subcommands, unknown-subcommand errors, eval help/list, and unknown-command exit 2', () => {
-  for (const cmd of ['scope', 'verify', 'checkpoint', 'context', 'budget', 'task', 'graph', 'integration', 'eval']) {
+  for (const cmd of ['scope', 'verify', 'checkpoint', 'context', 'budget', 'integration', 'eval']) {
     const bare = runSp([cmd, '--json']);
     assert.equal(bare.status, 2, `Expected exit 2 for bare command ${cmd}`);
     const bareParsed = JSON.parse(bare.stdout);
@@ -148,6 +148,14 @@ test('M2-M5 CLI dispatch enforces subcommands, unknown-subcommand errors, eval h
     const badSubParsed = JSON.parse(badSub.stdout);
     assert.equal(badSubParsed.ok, false);
     assert.match(badSubParsed.error || '', new RegExp(`Unknown ${cmd} subcommand`, 'i'));
+  }
+
+  for (const cutCmd of ['task', 'graph', 'swarm', 'arena']) {
+    const removed = runSp([cutCmd, '--json']);
+    assert.equal(removed.status, 2, `Expected exit 2 for removed command ${cutCmd}`);
+    const removedParsed = JSON.parse(removed.stdout);
+    assert.equal(removedParsed.ok, false);
+    assert.match(removedParsed.error || '', /Unknown command/i);
   }
 
   const evalHelp = runSp(['eval', '--help', '--json']);
@@ -490,6 +498,9 @@ test('P0-5: package-release stages self-contained unified evals and strict-valid
     JSON.parse(fs.readFileSync(path.join(unifiedDir, 'package.json'), 'utf8')).main,
     '.opencode/plugins/stackpowers.js',
   );
+  assert.equal(fs.existsSync(path.join(unifiedDir, 'registry')), false, 'unified bundle must exclude registry/');
+  assert.equal(fs.existsSync(path.join(unifiedDir, 'tools', 'package-release.mjs')), false, 'unified bundle must exclude dev packager');
+  assert.equal(fs.existsSync(path.join(unifiedDir, 'tools', 'run-ci-tests.mjs')), false, 'unified bundle must exclude CI runner');
 
   const unifiedSp = path.join(unifiedDir, 'bin', 'sp.mjs');
   const baseOut = JSON.parse(
@@ -502,7 +513,7 @@ test('P0-5: package-release stages self-contained unified evals and strict-valid
   assert.equal(e02Out.ok, true);
   assert.equal(e02Out.passed, 1);
 
-  // Per-host bundles pass strict validateBundle with exact host profile, scoped adapters, main & registry
+  // Per-host bundles pass strict validateBundle with exact host profile, scoped adapters, main & excluded registry/dev tools
   for (const host of ['claude', 'agy', 'codex', 'opencode']) {
     const hostDir = path.join(outDir, 'hosts', host);
     const hVal = runSp(['validate', '--root', hostDir, '--strict', '--json']);
@@ -512,6 +523,9 @@ test('P0-5: package-release stages self-contained unified evals and strict-valid
     assert.equal(hValJson.bundleProfile, host);
     assert.deepEqual(hValJson.errors, []);
     assert.deepEqual(hValJson.warnings, []);
+    assert.equal(fs.existsSync(path.join(hostDir, 'registry')), false, `${host} bundle must exclude registry/`);
+    assert.equal(fs.existsSync(path.join(hostDir, 'tools', 'package-release.mjs')), false, `${host} bundle must exclude dev packager`);
+    assert.equal(fs.existsSync(path.join(hostDir, 'tools', 'lib', 'eval-runner.mjs')), false, `${host} bundle must exclude eval-runner`);
 
     const hPkg = JSON.parse(fs.readFileSync(path.join(hostDir, 'package.json'), 'utf8'));
     if (host === 'opencode') {

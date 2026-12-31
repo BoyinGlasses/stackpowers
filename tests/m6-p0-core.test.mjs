@@ -288,32 +288,6 @@ test('M1: cli-for-agents --dry-run performs zero disk writes and --help emits la
       ),
       'utf8',
     );
-    fs.writeFileSync(
-      path.join(dir, '.stackpowers', 'task-graph.json'),
-      JSON.stringify(
-        {
-          graph_id: 'dry-graph',
-          contract_ref: '.stackpowers/contract.json',
-          nodes: [
-            {
-              id: 't1',
-              title: 'Task 1',
-              state: 'READY',
-              owner: null,
-              branch: 'feat/t1',
-              worktree: null,
-              depends_on: [],
-              contract_ref: '.stackpowers/contract.json',
-              evidence_ref: null,
-              invalidated_by: [],
-            },
-          ],
-        },
-        null,
-        2,
-      ),
-      'utf8',
-    );
   });
 
   // 1. checkpoint save --dry-run does not create checkpoint.json
@@ -333,28 +307,7 @@ test('M1: cli-for-agents --dry-run performs zero disk writes and --help emits la
   assert.equal(cpRes.json?.saved, false);
   assert.equal(fs.existsSync(cpTarget), false);
 
-  // 2. task transition --dry-run does not mutate task-graph.json on disk
-  const graphPath = path.join(repo, '.stackpowers', 'task-graph.json');
-  const beforeGraph = fs.readFileSync(graphPath, 'utf8');
-  const trRes = runSp([
-    'task',
-    'transition',
-    '--graph',
-    graphPath,
-    '--id',
-    't1',
-    '--to',
-    'RUNNING',
-    '--owner',
-    'worker-1',
-    '--dry-run',
-    '--json',
-  ]);
-  assert.equal(trRes.status, 0, trRes.stdout);
-  assert.equal(trRes.json?.dry_run, true);
-  assert.equal(fs.readFileSync(graphPath, 'utf8'), beforeGraph);
-
-  // 3. verify run --dry-run does not write receipt
+  // 2. verify run --dry-run does not write receipt
   const rcptOut = path.join(repo, '.stackpowers', 'dry-receipt.json');
   const vrRes = runSp([
     'verify',

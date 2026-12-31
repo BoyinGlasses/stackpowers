@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { REQUIRED_CHECKPOINT_FIELDS, validateCheckpoint } from '../tools/lib/checkpoint/validate.mjs';
+import { REQUIRED_CHECKPOINT_FIELDS, VALID_CHECKPOINT_STAGES, validateCheckpoint } from '../tools/lib/checkpoint/validate.mjs';
 import { buildCheckpointFromContext, saveCheckpoint } from '../tools/lib/checkpoint/store.mjs';
 import { parseCheckpointMarkdown, serializeCheckpointMarkdown } from '../tools/lib/checkpoint/markdown.mjs';
 import { reconcileCheckpoint } from '../tools/lib/checkpoint/reconcile.mjs';
@@ -2104,4 +2104,150 @@ test('trigger-lint Iteration 15: objectless adjunct tails, risking/generating ge
     assert.equal(r.write_allowed, expectedWrite);
     assert.ok(dt < 5000, `Iteration 15 ReDoS n=4000 took ${dt.toFixed(1)}ms`);
   }
+});
+
+test('Bug #4: checkpoint schema and CLI support blocked/BLOCKED stage for E10 stop honesty without weakening invalid stage checks', (t) => {
+  assert.equal(VALID_CHECKPOINT_STAGES.has('blocked'), true);
+  const schema = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'schemas', 'checkpoint.schema.json'), 'utf8'));
+  assert.ok(schema.properties.implementation_status.properties.stage.enum.includes('blocked'));
+
+  const contract = {
+    id: 'v021-cp-blocked',
+    revision: 1,
+    intent: 'Deliver feature slice safely.',
+    goal: 'Verify blocked checkpoint handling.',
+    non_goals: ['No production deployment'],
+    invariants: ['Preserve E07, E10, E13, and E32 guarantees'],
+    acceptance: ['All checks verify cleanly'],
+    verification: { strategy: 'cli', driver: 'verify/run.mjs', independent_required: true },
+    scope: { rule: 'src only', allowed_paths: ['src/base.mjs'], forbidden_writes: false },
+    endpoint: 'implement-and-verify',
+    authority: {
+      allow_write: true,
+      allow_merge: true,
+      allow_deploy: false,
+      allow_gate_change: false,
+      owner: 'orchestrator',
+    },
+    budget: { max_retries: 2, stop_on_blocked: true },
+    owner: 'orchestrator',
+  };
+  const repo = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(dir, '.stackpowers'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'base.mjs'), 'export const base = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(dir, '.stackpowers', 'contract.json'), `${JSON.stringify(contract, null, 2)}\n`, 'utf8');
+  }, 'sp-v021-cp-');
+  const contractPath = path.join(repo, '.stackpowers', 'contract.json');
+  const cpJson = path.join(repo, '.stackpowers', 'checkpoint.json');
+  const cpMd = path.join(repo, '.stackpowers', 'checkpoint.md');
+
+  const saveUpper = runSp([
+    'checkpoint',
+    'save',
+    '--file',
+    cpJson,
+    '--md',
+    cpMd,
+    '--contract',
+    contractPath,
+    '--repo',
+    repo,
+    '--stage',
+    'BLOCKED',
+    '--next-step',
+    'Await missing host capability',
+    '--json',
+  ]);
+  assert.equal(saveUpper.status, 0, saveUpper.stdout);
+  assert.equal(saveUpper.json?.valid, true);
+  assert.equal(saveUpper.json?.checkpoint?.implementation_status?.stage, 'blocked');
+  assert.equal(saveUpper.json?.checkpoint?.implementation_status?.stage.toUpperCase(), 'BLOCKED');
+
+  const loaded = runSp(['checkpoint', 'load', '--file', cpJson, '--repo', repo, '--json']);
+  assert.equal(loaded.status, 0, loaded.stdout);
+  assert.equal(loaded.json?.valid, true);
+
+  const parsedMd = parseCheckpointMarkdown(serializeCheckpointMarkdown(loaded.json.checkpoint));
+  assert.equal(validateCheckpoint(parsedMd).valid, true);
+  assert.equal(parsedMd.implementation_status.stage, 'blocked');
+
+  const rec = reconcileCheckpoint({ filePath: cpJson, repoDir: repo, contract });
+  assert.equal(rec.exitCode, 0, JSON.stringify(rec));
+  assert.equal(rec.reconciled, true);
+
+  const brief = runSp([
+    'context',
+    'compile',
+    '--task',
+    'T01',
+    '--checkpoint',
+    cpJson,
+    '--contract',
+    contractPath,
+    '--repo',
+    repo,
+    '--json',
+  ]);
+  assert.equal(brief.status, 0, brief.stdout);
+  assert.match(brief.json?.brief || '', /Stage:\s*blocked/);
+
+  const badSave = saveCheckpoint({ filePath: cpJson, contract, repoDir: repo, stage: 'DONE', dryRun: true });
+  assert.equal(badSave.ok, false);
+  assert.equal(badSave.exitCode, 1);
+  assert.ok(badSave.errors.some((e) => e.code === 'E08_BAD_FIELD' && e.field === 'implementation_status.stage'));
+});
+
+test('Bare CLI from repo cwd: untracked .stackpowers checkpoint save+reconcile and negative controls', (t) => {
+  const repo = makeTempGitRepo(t, (dir) => {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'base.mjs'), 'export const base = 1;\n', 'utf8');
+  }, 'sp-v021-bare-cp-');
+  execFileSync('git', ['-C', repo, 'checkout', '-b', 'plan/new-boss-death'], { stdio: 'ignore' });
+
+  const contract = {
+    id: 'boss-death-epic',
+    revision: 1,
+    intent: 'Deliver feature slices safely.',
+    goal: 'Verify bare CLI checkpoint save and reconcile.',
+    non_goals: ['No production deployment'],
+    invariants: ['Preserve E08 guarantees'],
+    acceptance: ['Checkpoint saves and reconciles cleanly'],
+    verification: { strategy: 'cli', driver: 'verify/run.mjs', independent_required: true },
+    scope: { rule: 'src only', allowed_paths: ['src/**'], forbidden_writes: false },
+    endpoint: 'implement-and-verify',
+    authority: { allow_write: true, allow_merge: true, allow_deploy: false, allow_gate_change: false, owner: 'orchestrator' },
+    budget: { max_retries: 2, stop_on_blocked: true },
+    owner: 'orchestrator',
+  };
+
+  fs.mkdirSync(path.join(repo, '.stackpowers'), { recursive: true });
+  fs.writeFileSync(path.join(repo, '.stackpowers', 'contract.json'), `${JSON.stringify(contract, null, 2)}\n`, 'utf8');
+  fs.writeFileSync(path.join(repo, '.stackpowers', 'verify.log'), 'suite ok\n', 'utf8');
+
+  const cpSave = runSp(['checkpoint', 'save', '--stage', 'BLOCKED', '--json'], repo);
+  assert.equal(cpSave.status, 0, `Expected bare checkpoint save exit 0: ${cpSave.stdout}\n${cpSave.stderr}`);
+  assert.equal(cpSave.json?.checkpoint?.implementation_status?.stage, 'blocked');
+  assert.equal(cpSave.json?.checkpoint?.ownership?.branch, 'plan/new-boss-death');
+  assert.equal(cpSave.json?.checkpoint?.ownership?.artifact_identity, gitHead(repo));
+
+  const cpRec = runSp(['checkpoint', 'reconcile', '--json'], repo);
+  assert.equal(cpRec.status, 0, `Expected bare checkpoint reconcile exit 0: ${cpRec.stdout}\n${cpRec.stderr}`);
+  assert.equal(cpRec.json?.reconciled, true);
+  assert.equal(cpRec.json?.git_dirty, false);
+  assert.deepEqual(cpRec.json?.drift, []);
+
+  const extraFile = path.join(repo, '.stackpowers', 'extra.txt');
+  fs.writeFileSync(extraFile, 'unexpected\n', 'utf8');
+  const dirtyRec = runSp(['checkpoint', 'reconcile', '--json'], repo);
+  assert.equal(dirtyRec.status, 1);
+  assert.equal(dirtyRec.json?.git_dirty, true);
+  assert.ok(dirtyRec.json?.drift?.some((d) => d.code === 'GIT_DIRTY_WORKING_TREE'));
+  fs.rmSync(extraFile);
+
+  const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-v021-empty-cp-'));
+  t.after(() => fs.rmSync(emptyDir, { recursive: true, force: true }));
+  const noSourceSave = runSp(['checkpoint', 'save', '--stage', 'BLOCKED', '--json'], emptyDir);
+  assert.equal(noSourceSave.status, 2);
+  assert.ok(noSourceSave.json?.errors?.some((e) => e.code === 'E08_MISSING_SOURCE'));
 });

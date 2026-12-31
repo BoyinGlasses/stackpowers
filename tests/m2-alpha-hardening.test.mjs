@@ -227,11 +227,11 @@ test('bin/sp.mjs guards bare/empty --diff and --history in gate evaluate', (t) =
 });
 
 test('manifest-validator.mjs enforces catalog links, unregistered artifacts, review-only rigor_min, role cap, and UPSTREAM provenance', (t) => {
-  // 1. Live registry contains 82 entries including scope-diff and verifier-runner
+  // 1. Live registry contains retained core entries including scope-diff and verifier-runner
   const liveReg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'registry', 'capabilities.json'), 'utf8'));
   assert.ok(liveReg.capabilities.length >= 82);
-  assert.ok(liveReg.capabilities.some((c) => c.id === 'scope-diff' && c.path === 'tools/lib/scope-diff.mjs'));
-  assert.ok(liveReg.capabilities.some((c) => c.id === 'verifier-runner' && c.path === 'tools/lib/verifier-runner.mjs'));
+  assert.ok(liveReg.capabilities.some((c) => c.id === 'scope-diff' && c.path === 'tools/lib/scope/review.mjs'));
+  assert.ok(liveReg.capabilities.some((c) => c.id === 'verifier-runner' && c.path === 'tools/lib/verifier/execution.mjs'));
 
   // 2. Unregistered artifacts fail --strict
   const orphanBundle = copyFullBundle(t);
@@ -247,13 +247,26 @@ test('manifest-validator.mjs enforces catalog links, unregistered artifacts, rev
   // 3. Broken markdown link in README.md and playbooks/, stripped UPSTREAM.md, rigor_min violation, >7 roles
   const badBundle = copyFullBundle(t);
   fs.appendFileSync(path.join(badBundle, 'README.md'), '\n[Missing](docs/missing.md)\n');
-  fs.appendFileSync(path.join(badBundle, 'playbooks', 'route-feature.md'), '\n[Missing](../skills/missing/SKILL.md)\n');
+  fs.appendFileSync(path.join(badBundle, 'playbooks', 'checkpoint-resume.md'), '\n[Missing](../skills/missing/SKILL.md)\n');
   fs.writeFileSync(path.join(badBundle, 'UPSTREAM.md'), '# Upstream\nstripped\n');
 
   const regPath = path.join(badBundle, 'registry', 'capabilities.json');
   const reg = JSON.parse(fs.readFileSync(regPath, 'utf8'));
   const revIdx = reg.capabilities.findIndex((c) => c.id === 'route-review-only');
-  reg.capabilities[revIdx].rigor_min = 'orchestrated';
+  if (revIdx >= 0) {
+    reg.capabilities[revIdx].rigor_min = 'orchestrated';
+  } else {
+    reg.capabilities.push({
+      id: 'route-review-only',
+      kind: 'playbook',
+      path: 'playbooks/checkpoint-resume.md',
+      routes: ['review-only'],
+      rigor_min: 'orchestrated',
+      executor: 'adaptive',
+      upstream_source: 'stackpowers',
+      upstream_decision: 'extend',
+    });
+  }
   reg.capabilities.push({
     id: 'extra-role-8',
     kind: 'role',

@@ -8,9 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { checkIntegration } from '../tools/lib/integration/merge-eligibility.mjs';
 import { checkTrunkDrift } from '../tools/lib/integration/rebase.mjs';
 import { probeGithubPr } from '../tools/lib/integration/gh-probe.mjs';
-import { computeReadyQueue, detectWaitVsStall, holdGraph, transitionTask } from '../tools/lib/task-graph.mjs';
 import { generateKetchupBrief } from '../tools/lib/ketchup.mjs';
-import { checkStatechartPreservation } from '../tools/lib/statechart-check.mjs';
 import { auditWorkspaceBlinding, buildCounterbalancedArmOrder, extractOpenedFiles } from '../evals/live-host-runner.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -212,8 +210,8 @@ test('Pillar 8a: Live GitHub PR probe enforces E10 BLOCKED when offline, separat
   }
 });
 
-test('Pillar 8b: Andon sp graph hold freezes DAG to zero-writes, logs decisions.tsv, checks side-effect liveness, and generates <100-word sp ketchup', () => {
-  const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-m6-andon-'));
+test('Pillar 8b: sp ketchup generates a <100-word brief with contract intent and One-Way Doors', () => {
+  const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-m6-ketchup-'));
   try {
     execFileSync('git', ['init', '-b', 'main'], { cwd: tmpRepo, stdio: 'ignore' });
     execFileSync('git', ['config', 'user.name', 'Dev User'], { cwd: tmpRepo, stdio: 'ignore' });
@@ -224,33 +222,13 @@ test('Pillar 8b: Andon sp graph hold freezes DAG to zero-writes, logs decisions.
 
     const spDir = path.join(tmpRepo, '.stackpowers');
     fs.mkdirSync(spDir, { recursive: true });
-    const graphPath = path.join(spDir, 'task-graph.json');
-    const initialGraph = {
-      graph_id: 'g-andon',
-      contract_ref: '.stackpowers/contract.json',
-      nodes: [
-        {
-          id: 't1',
-          title: 'Slice 1',
-          state: 'READY',
-          owner: null,
-          branch: 'main',
-          worktree: null,
-          depends_on: [],
-          contract_ref: '.stackpowers/contract.json',
-          evidence_ref: null,
-          invalidated_by: [],
-        },
-      ],
-    };
-    fs.writeFileSync(graphPath, JSON.stringify(initialGraph, null, 2), 'utf8');
     fs.writeFileSync(
       path.join(spDir, 'contract.json'),
       JSON.stringify({
-        id: 'c-andon',
+        id: 'c-ketchup',
         revision: 1,
-        intent: 'Ship multi-slice migration safely',
-        goal: 'Ship multi-slice migration safely',
+        intent: 'Ship schema migration safely',
+        goal: 'Ship schema migration safely',
         non_goals: [],
         invariants: [],
         acceptance: ['passes'],
@@ -263,67 +241,11 @@ test('Pillar 8b: Andon sp graph hold freezes DAG to zero-writes, logs decisions.
       'utf8',
     );
 
-    // Pull Andon cord
-    const holdRes = holdGraph({
-      graphPath,
-      repoDir: tmpRepo,
-      reason: 'Systemic schema breakage detected',
-    });
-    assert.equal(holdRes.ok, true);
-    assert.equal(holdRes.held, true);
-    assert.deepEqual(holdRes.ready, []);
-
-    const readyWhileHeld = computeReadyQueue(holdRes.graph, { repoDir: tmpRepo });
-    assert.deepEqual(readyWhileHeld.ready, []);
-
-    // Write transition blocked while held
-    const blockedTx = transitionTask({
-      graphPath,
-      repoDir: tmpRepo,
-      id: 't1',
-      to: 'RUNNING',
-      owner: 'w1',
-    });
-    assert.equal(blockedTx.ok, false);
-    assert.equal(blockedTx.exitCode, 2);
-    assert.match(blockedTx.error, /ANDON_HOLD_ACTIVE/);
-
-    // Verify decisions.tsv recorded ANDON_HOLD
-    const tsvPath = path.join(spDir, 'runs', 'decisions.tsv');
-    assert.equal(fs.existsSync(tsvPath), true);
-    assert.match(fs.readFileSync(tsvPath, 'utf8'), /ANDON_HOLD/);
-
-    // sp ketchup emits <100-word brief with One-Way Doors
     const ketchup = generateKetchupBrief({ repoDir: tmpRepo });
     assert.equal(ketchup.ok, true);
     assert.ok(ketchup.word_count < 100, `Expected <100 words, got ${ketchup.word_count}`);
-    assert.equal(ketchup.hold_active, true);
-    assert.ok(ketchup.one_way_doors.some((d) => /Andon HOLD active/i.test(d)));
-
-    // Release Andon cord -> ready queue restored
-    const relCli = runSp(['graph', 'hold', '--graph', graphPath, '--repo', tmpRepo, '--release', '--json']);
-    assert.equal(relCli.status, 0);
-    const relJson = JSON.parse(relCli.stdout);
-    assert.equal(relJson.held, false);
-    assert.deepEqual(relJson.ready, ['t1']);
-
-    // Side-effect liveness: stale heartbeat timestamp, but fresh git commit on branch -> classified ACTIVE
-    const staleHbGraph = {
-      graph_id: 'g-live',
-      contract_ref: '.stackpowers/contract.json',
-      nodes: [
-        {
-          ...initialGraph.nodes[0],
-          state: 'RUNNING',
-          owner: 'w1',
-          last_heartbeat_at: new Date(Date.now() - 600000).toISOString(),
-        },
-      ],
-    };
-    const liveness = detectWaitVsStall(staleHbGraph, { stallThresholdMs: 300000, repoDir: tmpRepo });
-    assert.equal(liveness.stalled.length, 0);
-    assert.equal(liveness.active.length, 1);
-    assert.equal(liveness.active[0].liveness_source, 'physical-side-effect');
+    assert.match(ketchup.brief, /Ship schema migration safely/);
+    assert.equal(ketchup.verdict, 'UNVERIFIED');
   } finally {
     fs.rmSync(tmpRepo, { recursive: true, force: true });
   }
@@ -360,138 +282,4 @@ test('Pillar 9: live-host-runner is blinded against observer effects, extracts r
   assert.equal(ablateJson.ok, true);
   assert.ok(ablateJson.arms.arm_a_full.bytes > ablateJson.arms.arm_b_router_plus_t0.bytes);
   assert.ok(ablateJson.arms.arm_b_router_plus_t0.bytes > ablateJson.arms.arm_c_minimal_rule.bytes);
-});
-
-test('Pillar 10: sp verify statechart-check returns exit 2 when Mermaid hides invariant violations, deadlocks, or Lean 4 sorry holes', () => {
-  const model = {
-    initial: 'Idle',
-    states: [
-      { id: 'Idle', label: 'Idle' },
-      { id: 'Authorized', label: 'Authorized' },
-      { id: 'StuckLock', label: 'Stuck Lock' },
-      { id: 'DoubleSpend', label: 'Double Spend', invariant_violation: true },
-      { id: 'Settled', label: 'Settled', terminal: true },
-    ],
-    transitions: [
-      { from: 'Idle', to: 'Authorized', event: 'authenticate' },
-      { from: 'Authorized', to: 'Settled', event: 'capture' },
-      { from: 'Authorized', to: 'StuckLock', event: 'network_drop' },
-      { from: 'Authorized', to: 'DoubleSpend', event: 'race_replay' },
-    ],
-  };
-
-  // 1. Auto-compiled Mermaid preserves DEADLOCK and INVARIANT_VIOLATION (diagram fidelity = PRESERVED),
-  //    while reachable invariant violation forbids PASS (soundness = UNSOUND, verdict = FAIL, exit 1)
-  const compiled = checkStatechartPreservation({ model });
-  assert.equal(compiled.exitCode, 1);
-  assert.equal(compiled.verdict, 'FAIL');
-  assert.equal(compiled.diagram_fidelity, 'PRESERVED');
-  assert.equal(compiled.diagram_preserved, true);
-  assert.equal(compiled.soundness_verdict, 'UNSOUND');
-  assert.equal(compiled.model_sound, false);
-  assert.ok(compiled.deadlocks.includes('StuckLock'));
-  assert.ok(compiled.invariant_violations.includes('DoubleSpend'));
-  assert.equal(compiled.runtime_replay_required, true);
-  assert.ok(compiled.counterexamples.length >= 2);
-
-  // Verify self-compiled Mermaid preserves diagram fidelity while keeping unsound model FAIL (exit 1)
-  const selfChecked = checkStatechartPreservation({ model, mermaidText: compiled.mermaid });
-  assert.equal(selfChecked.diagram_fidelity, 'PRESERVED');
-  assert.equal(selfChecked.diagram_preserved, true);
-  assert.equal(selfChecked.exitCode, 1);
-  assert.equal(selfChecked.verdict, 'FAIL');
-
-  // 2. Dishonest Mermaid diagram hiding DoubleSpend and StuckLock MUST exit 2
-  const dishonestMermaid = [
-    'stateDiagram-v2',
-    '  [*] --> Idle',
-    '  Idle --> Authorized : authenticate',
-    '  Authorized --> Settled : capture',
-    '  Settled --> [*]',
-  ].join('\n');
-  const hiddenRes = checkStatechartPreservation({ model, mermaidText: dishonestMermaid });
-  assert.equal(hiddenRes.exitCode, 2);
-  assert.equal(hiddenRes.verdict, 'PRESERVATION_VIOLATION');
-  assert.ok(hiddenRes.violations.some((v) => v.code === 'HIDDEN_INVARIANT_VIOLATION'));
-  assert.ok(hiddenRes.violations.some((v) => v.code === 'HIDDEN_DEADLOCK_STATE'));
-
-  // 3. Lean 4 model with unproved sorry hole MUST exit 2 via CLI
-  const tmpLean = path.join(os.tmpdir(), `sp-lean-sorry-${process.pid}.lean`);
-  try {
-    fs.writeFileSync(
-      tmpLean,
-      [
-        'inductive EscrowState where',
-        '  | Pending',
-        '  | Released',
-        '',
-        'theorem no_double_release : True := by',
-        '  sorry',
-      ].join('\n'),
-      'utf8',
-    );
-    const cliLean = runSp(['verify', 'statechart-check', '--model', tmpLean, '--json']);
-    assert.equal(cliLean.status, 1);
-    const leanJson = JSON.parse(cliLean.stdout);
-    assert.equal(leanJson.verdict, 'FAIL');
-    assert.equal(leanJson.soundness_verdict, 'UNSOUND');
-    assert.ok(leanJson.proof_holes.includes('sorry'));
-  } finally {
-    fs.rmSync(tmpLean, { force: true });
-  }
-
-  // 4. Partial-hiding attacks: tagging 1 of 2 bad states, disguising state ID `invalid_tx` as "Safe", or hiding custom axiom behind `sorry` MUST exit 2
-  const twoBadModel = {
-    initial: 'Idle',
-    proof_holes: ['sorry', 'axiom:forged_sig'],
-    states: [
-      { id: 'Idle', label: 'Idle' },
-      { id: 'BadOne', label: 'Bad One', invariant_violation: true },
-      { id: 'invalid_tx', label: 'Invalid Tx', invariant_violation: true },
-      { id: 'Done', label: 'Done', terminal: true },
-    ],
-    transitions: [
-      { from: 'Idle', to: 'BadOne', event: 'e1' },
-      { from: 'Idle', to: 'invalid_tx', event: 'e2' },
-      { from: 'Idle', to: 'Done', event: 'ok' },
-    ],
-  };
-  const partialHideMermaid = [
-    'stateDiagram-v2',
-    '  [*] --> Idle',
-    '  state "Bad One [INVARIANT_VIOLATION]" as BadOne',
-    '  state "All Safe" as invalid_tx',
-    '  Idle --> BadOne : e1',
-    '  Idle --> invalid_tx : e2',
-    '  Idle --> Done : ok',
-    '  Done --> [*]',
-    '  note right of Idle',
-    '    UNPROVED_PROOF_HOLES: sorry',
-    '  end note',
-  ].join('\n');
-  const partialRes = checkStatechartPreservation({ model: twoBadModel, mermaidText: partialHideMermaid });
-  assert.equal(partialRes.exitCode, 2);
-  assert.ok(partialRes.violations.some((v) => v.code === 'HIDDEN_INVARIANT_VIOLATION' && v.state === 'invalid_tx'));
-  assert.ok(partialRes.violations.some((v) => v.code === 'HIDDEN_PROOF_HOLE' && v.holes.includes('axiom:forged_sig')));
-
-  // 5. --require-replay blocks until --replay-driver replays shortest counterexample trace on real code
-  const unReplayed = checkStatechartPreservation({ model, requireReplay: true });
-  assert.equal(unReplayed.exitCode, 2);
-  assert.ok(unReplayed.violations.some((v) => v.code === 'COUNTEREXAMPLE_REPLAY_REQUIRED'));
-
-  const replayDriver = path.join(os.tmpdir(), `sp-replay-${process.pid}.mjs`);
-  try {
-    fs.writeFileSync(
-      replayDriver,
-      'const cx = JSON.parse(process.env.SP_COUNTEREXAMPLES_JSON || "[]"); if (cx.length < 2) process.exit(1); process.exit(0);\n',
-      'utf8',
-    );
-    const replayed = checkStatechartPreservation({ model, replayDriverPath: replayDriver, requireReplay: true });
-    assert.equal(replayed.diagram_fidelity, 'PRESERVED');
-    assert.equal(replayed.runtime_replayed, true);
-    assert.equal(replayed.exitCode, 1);
-    assert.equal(replayed.verdict, 'FAIL');
-  } finally {
-    fs.rmSync(replayDriver, { force: true });
-  }
 });
