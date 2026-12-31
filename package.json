@@ -21,6 +21,7 @@
     "index.js",
     "plugin.json",
     "hooks.json",
+    "mcp_config.json",
     ".claude-plugin/",
     ".codex-plugin/",
     ".agents/plugins/",
@@ -40,7 +41,8 @@
     "schemas/",
     "skills/",
     "templates/",
-    "tools/"
+    "tools/",
+    "!tools/lib/eval/**"
   ],
   "scripts": {
     "test": "node tools/run-ci-tests.mjs --suite all --no-skip-host-bin",

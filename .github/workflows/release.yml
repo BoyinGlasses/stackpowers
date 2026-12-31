@@ -80,12 +80,18 @@ jobs:
         run: node bin/sp.mjs eval run --tier all --json
 
       - name: Run unit test suite
+        env:
+          SP_REQUIRE_HOST_BIN: ${{ vars.SP_REQUIRE_HOST_BIN == 'true' && '1' || '' }}
         run: node tools/run-ci-tests.mjs --suite unit
 
       - name: Run E2E test suite
+        env:
+          SP_REQUIRE_HOST_BIN: ${{ vars.SP_REQUIRE_HOST_BIN == 'true' && '1' || '' }}
         run: node tools/run-ci-tests.mjs --suite e2e
 
       - name: Run Tier 5 adversarial test suite
+        env:
+          SP_REQUIRE_HOST_BIN: ${{ vars.SP_REQUIRE_HOST_BIN == 'true' && '1' || '' }}
         run: node tools/run-ci-tests.mjs --suite tier5
 
       - name: Build deterministic release archives
@@ -101,6 +107,10 @@ jobs:
           mkdir -p "$EXT"
           tar -xzf "stackpowers-v${{ steps.meta.outputs.version }}-unified.tar.gz" -C "$EXT"
           node "$EXT/bin/sp.mjs" validate --root "$EXT" --strict --json
+
+      - name: Isolated npm tarball install smoke test
+        run: |
+          node -e "const fs=require('fs'),os=require('os'),path=require('path'),cp=require('child_process');const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'sp-rel-pack-smoke-'));const repo=path.join(tmp,'repo');const inst=path.join(tmp,'inst');fs.mkdirSync(repo,{recursive:true});fs.mkdirSync(inst,{recursive:true});const npmCli=path.join(path.dirname(process.execPath),process.platform==='win32'?'node_modules/npm/bin/npm-cli.js':'../lib/node_modules/npm/bin/npm-cli.js');const runNpm=(args,opts)=>fs.existsSync(npmCli)?cp.execFileSync(process.execPath,[npmCli,...args],opts):cp.execFileSync('npm',args,opts);try{const packOut=runNpm(['pack','--pack-destination',tmp,'--json'],{encoding:'utf8'});const parsed=JSON.parse(packOut);const info=Array.isArray(parsed)?parsed[0]:Object.values(parsed)[0];const tgz=path.join(tmp,info.filename);const size=fs.statSync(tgz).size;const paths=(info.files||[]).map((f)=>f.path);if(size>=768*1024)throw new Error('Tarball exceeds 768 KiB: '+size);if(paths.some((p)=>p.startsWith('tools/lib/eval/')))throw new Error('Tarball must exclude tools/lib/eval/**');if(!paths.includes('mcp_config.json'))throw new Error('Tarball missing mcp_config.json');runNpm(['install','--prefix',inst,'--no-save',tgz],{stdio:'inherit'});const pkgRoot=path.join(inst,'node_modules','stackpowers');const spBin=path.join(pkgRoot,'bin','sp.mjs');cp.execFileSync('git',['init','-b','main'],{cwd:repo,stdio:'pipe'});fs.writeFileSync(path.join(repo,'package.json'),JSON.stringify({name:'smoke'}));for(const args of [['--help'],['--version'],['validate','--root',pkgRoot,'--strict','--json'],['doctor','--repo',repo,'--json']]){cp.execFileSync(process.execPath,[spBin,...args],{stdio:'inherit'});}}finally{fs.rmSync(tmp,{recursive:true,force:true});}"
 
       - name: Dry-run npm publish
         run: npm publish --dry-run

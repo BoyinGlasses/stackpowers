@@ -16,5 +16,14 @@
     "engineering",
     "workflows"
   ],
-  "icon": "./assets/icon.png"
+  "icon": "./assets/icon.png",
+  "mcpServers": {
+    "stackpowers": {
+      "command": "node",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/bin/sp.mjs",
+        "mcp"
+      ]
+    }
+  }
 }

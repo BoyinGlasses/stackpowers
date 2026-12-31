@@ -17,6 +17,7 @@
   ],
   "skills": "./skills/",
   "hooks": "./hooks/codex-hooks.json",
+  "mcpServers": "./mcp_config.json",
   "interface": {
     "displayName": "Stackpowers",
     "shortDescription": "Adaptive, verification-first engineering plugin framework",
