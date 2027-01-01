@@ -474,17 +474,17 @@ function createInProcessPollutionSuite(t, { count = 12, polluterIndex = 3 } = {}
     const body =
       i === polluterIndex
         ? [
-            "import test from 'node:test';",
-            `test('candidate ${id} mutates global and env', () => {`,
+            'export function run() {',
             "  globalThis.__SP_SHARED_CACHE__ = 'corrupted';",
             "  process.env.SP_LEAKED_FLAG = '1';",
-            '});',
+            '}',
             '',
           ].join('\n')
         : [
-            "import test from 'node:test';",
             "import assert from 'node:assert/strict';",
-            `test('candidate ${id} isolated', () => { assert.equal(2 * 2, 4); });`,
+            'export function run() {',
+            '  assert.equal(2 * 2, 4);',
+            '}',
             '',
           ].join('\n');
     fs.writeFileSync(path.join(repo, rel), body, 'utf8');
@@ -493,12 +493,25 @@ function createInProcessPollutionSuite(t, { count = 12, polluterIndex = 3 } = {}
   fs.writeFileSync(
     path.join(testsDir, 'target.test.mjs'),
     [
-      "import test from 'node:test';",
       "import assert from 'node:assert/strict';",
-      "test('target expects clean globals and env', () => {",
+      'export function run() {',
       '  assert.equal(globalThis.__SP_SHARED_CACHE__, undefined);',
       '  assert.equal(process.env.SP_LEAKED_FLAG, undefined);',
-      '});',
+      '}',
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+
+  fs.writeFileSync(
+    path.join(repo, 'run-in-process.mjs'),
+    [
+      "import path from 'node:path';",
+      "import { pathToFileURL } from 'node:url';",
+      'for (const rel of process.argv.slice(2)) {',
+      '  const mod = await import(pathToFileURL(path.resolve(rel)).href);',
+      '  if (typeof mod.run === "function") await mod.run();',
+      '}',
       '',
     ].join('\n'),
     'utf8',
@@ -544,7 +557,7 @@ test('m-v200: bisect-polluter isolates in-process global/env polluter with --can
   const res = bisectPolluter({
     target: 'tests/target.test.mjs',
     candidates: candidateRelPaths.join(','),
-    cmd: 'node --test --test-isolation=none --test-concurrency=1 {files}',
+    cmd: 'node run-in-process.mjs {files}',
     repoDir: repo,
   });
 
