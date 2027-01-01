@@ -173,6 +173,8 @@ test('Codex-only package runs native hook fixtures without Claude bootstrap', as
     const verdict = run('Stop', { stop_hook_active: false });
     assert.equal(verdict.decision, 'block');
     assert.match(verdict.reason, /no evidence receipt/i);
+    assert.match(verdict.reason, /automatically writes a witnessed PASS or BLOCKED receipt/i);
+    assert.doesNotMatch(verdict.reason, /record an honest BLOCKED/i);
     assert.deepEqual(run('Stop', { stop_hook_active: true }), {});
     write('checkpoint.json', { implementation_status: { stage: 'BLOCKED' } });
     assert.equal(run('Stop').decision, 'block');
@@ -1357,9 +1359,10 @@ test('P0-6: SemVer gate rejects older/malformed prereleases and accepts >= curre
   const agy = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'hooks.json'), 'utf8'))['stackpowers-session-start'];
   const ssScript = extractAgyScript(agy.SessionStart[0].command);
 
-  const [maj, min, pat] = PKG_VERSION.split('+')[0].split('-')[0].split('.').map(Number);
+  const [coreVer, preTag = ''] = PKG_VERSION.split('+')[0].split(/-(.+)/);
+  const [maj, min, pat] = coreVer.split('.').map(Number);
   const nextPatchPre = `${maj}.${min}.${pat + 1}-rc.1`;
-  const curPre = `${maj}.${min}.${pat}-rc.10`;
+  const olderPre = preTag ? `${maj}.${min}.${pat}-alpha.1` : `${maj}.${min}.${pat}-rc.10`;
 
   for (const [ver, shouldAllow] of [
     ['0.3.10', false],
@@ -1368,7 +1371,8 @@ test('P0-6: SemVer gate rejects older/malformed prereleases and accepts >= curre
     ['invalid', false],
     ['', false],
     [PKG_VERSION, true],
-    [curPre, false],
+    [olderPre, false],
+    ...(preTag ? [[`${maj}.${min}.${pat}-rc.0`, false], [`${maj}.${min}.${pat}`, true]] : []),
     [nextPatchPre, true],
     ['9.9.9', true],
   ]) {

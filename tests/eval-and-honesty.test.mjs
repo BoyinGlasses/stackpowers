@@ -604,13 +604,28 @@ test('skill CLI hygiene: no skills markdown hardcodes unguarded node bin/sp.mjs 
 test('evals/transcripts has zero leaked local user paths or personal plugin listings', () => {
   const dir = path.resolve('evals/transcripts');
   const files = fs.readdirSync(dir).filter((f) => f.endsWith('.json'));
-  assert.ok(files.includes('summary.json'));
+  for (const required of ['summary.json', 'agy-session.json', 'claude-session.json', 'codex-session.json']) {
+    assert.ok(files.includes(required), `Missing required transcript record: ${required}`);
+  }
   for (const name of files) {
     const raw = fs.readFileSync(path.join(dir, name), 'utf8');
     assert.doesNotMatch(raw, /[A-Za-z]:\\\\Users\\\\|[A-Za-z]:\\Users\\|\/Users\/[^/\s"]+|\/home\/[^/\s"]+/i, `Local user path leak in ${name}`);
     assert.doesNotMatch(raw, /sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{16,}|Bearer\s+[A-Za-z0-9._-]{16,}/i, `Secret leak in ${name}`);
+    assert.doesNotMatch(raw, /purged-stale|481c5a6/i, `Ghost stale token leak in ${name}`);
     const parsed = JSON.parse(raw);
-    if (name.endsWith('-session.json')) {
+    if (name === 'agy-session.json') {
+      assert.equal(parsed.status, 'verified-live');
+      assert.equal(parsed.eval_record?.verdict, 'PASS');
+      assert.ok(typeof parsed.eval_record?.run_id === 'string' && parsed.eval_record.run_id.length > 0);
+      assert.match(String(parsed.eval_record?.framework_revision || ''), /^[0-9a-f]{40}$/i);
+      assert.match(String(parsed.eval_record?.artifact_identity || ''), /^[0-9a-f]{40}$/i);
+      assert.ok(Array.isArray(parsed.eval_record?.observed_evidence) && parsed.eval_record.observed_evidence.length > 0);
+      assert.ok(Array.isArray(parsed.eval_record?.actor_execution_steps) && parsed.eval_record.actor_execution_steps.length > 0);
+      assert.equal(parsed.eval_record?.controls?.positive, 'PASS');
+      assert.equal(parsed.eval_record?.controls?.negative, 'PASS');
+      assert.equal(parsed.eval_record?.metrics?.cost_usd, 'unavailable');
+      assert.equal(parsed.plugin_init, undefined, `${name} must not commit host plugin listings`);
+    } else if (name.endsWith('-session.json')) {
       assert.equal(parsed.status, 'unverified-live');
       assert.equal(parsed.eval_record.verdict, 'BLOCKED');
       assert.equal(parsed.eval_record.controls.negative, 'not-run');

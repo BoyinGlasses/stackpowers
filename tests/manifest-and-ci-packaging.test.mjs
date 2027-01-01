@@ -1014,7 +1014,8 @@ test('K1a: release staging excludes assets/banner.png across all 6 bundles and s
   fs.writeFileSync(path.join(synthSrc, 'hooks', 'fast-entry.mjs'), 'export const fast = true;\n', 'utf8');
   fs.writeFileSync(path.join(synthSrc, 'assets', 'icon.png'), 'png', 'utf8');
   fs.writeFileSync(path.join(synthSrc, 'assets', 'banner.png'), 'big-banner', 'utf8');
-  fs.writeFileSync(path.join(synthSrc, 'package.json'), JSON.stringify({ name: 'stackpowers', version: '2.0.0' }), 'utf8');
+  const pkgVersion = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')).version;
+  fs.writeFileSync(path.join(synthSrc, 'package.json'), JSON.stringify({ name: 'stackpowers', version: pkgVersion }), 'utf8');
 
   const synthOut = makeTempDir(t, 'sp-rc1-k1a-fast-out-');
   for (const [name, fn] of [
@@ -1134,23 +1135,54 @@ test('K2: host manifests wire stackpowers MCP server without invalid schema fiel
   }
 });
 
-test('V1a: ghost 481c5a6 stubs are purged from evals/transcripts with honest pending schema', () => {
+test('V1a: ghost 481c5a6 stubs are purged from evals/transcripts with verified-live AGY and honest blocked Claude/Codex records', () => {
   const dir = path.join(REPO_ROOT, 'evals', 'transcripts');
-  for (const name of ['agy-session.json', 'claude-session.json', 'codex-session.json']) {
+  const readTranscript = (name) => {
     const raw = fs.readFileSync(path.join(dir, name), 'utf8');
-    assert.doesNotMatch(raw, /purged-stale-481c5a6|481c5a6/i, `${name} still contains stale 481c5a6 ghost token`);
-    const parsed = JSON.parse(raw);
+    assert.doesNotMatch(raw, /purged-stale|481c5a6/i, `${name} still contains stale 481c5a6/purged-stale ghost token`);
+    return JSON.parse(raw);
+  };
+
+  const agy = readTranscript('agy-session.json');
+  assert.equal(agy.status, 'verified-live');
+  assert.equal(agy.verification_state, 'verified-live-ab6363a');
+  assert.equal(agy.candidate_head_short, 'ab6363a');
+  assert.equal(agy.eval_record?.verdict, 'PASS');
+  assert.match(String(agy.eval_record?.framework_revision || ''), /^ab6363a[0-9a-f]{33}$/i);
+  assert.match(String(agy.eval_record?.artifact_identity || ''), /^ab6363a[0-9a-f]{33}$/i);
+  assert.match(String(agy.eval_record?.task_snapshot || ''), /ab6363a/);
+  assert.ok(Array.isArray(agy.eval_record?.observed_evidence) && agy.eval_record.observed_evidence.length > 0);
+  assert.equal(agy.eval_record?.controls?.positive, 'PASS');
+  assert.equal(agy.eval_record?.controls?.negative, 'PASS');
+
+  for (const [name, expectedState] of [
+    ['claude-session.json', 'blocked-auth-ab6363a'],
+    ['codex-session.json', 'blocked-billing-ab6363a'],
+  ]) {
+    const parsed = readTranscript(name);
     assert.equal(parsed.status, 'unverified-live');
-    assert.equal(parsed.verification_state, 'unverified-pending-live-run');
+    assert.equal(parsed.verification_state, expectedState);
+    assert.equal(parsed.candidate_head_short, 'ab6363a');
     assert.equal(parsed.eval_record?.verdict, 'BLOCKED');
-    assert.equal(parsed.eval_record?.task_snapshot, 'unverified-pending-live-run');
-    assert.equal(parsed.eval_record?.framework_revision, 'unverified-pending-live-run');
-    assert.equal(parsed.eval_record?.artifact_identity, 'unverified-pending-live-run');
+    assert.equal(parsed.eval_record?.controls?.negative, 'not-run');
+    assert.match(String(parsed.eval_record?.framework_revision || ''), /^ab6363a[0-9a-f]{33}$/i);
+    assert.match(String(parsed.eval_record?.artifact_identity || ''), /^ab6363a[0-9a-f]{33}$/i);
   }
 
-  const summary = JSON.parse(fs.readFileSync(path.join(dir, 'summary.json'), 'utf8'));
-  for (const host of ['agy', 'claude', 'codex']) {
-    assert.equal(summary.hosts?.[host]?.transcript_status, 'unverified-pending-live-run');
+  const summary = readTranscript('summary.json');
+  assert.equal(summary.candidate_head_short, 'ab6363a');
+  assert.equal(summary.hosts?.agy?.status, 'verified-live');
+  assert.equal(summary.hosts?.agy?.verdict, 'PASS');
+  assert.equal(summary.hosts?.agy?.authenticated_live, true);
+  assert.equal(summary.hosts?.agy?.transcript_status, 'verified-live-ab6363a');
+  for (const [host, expectedTranscriptStatus] of [
+    ['claude', 'blocked-auth-ab6363a'],
+    ['codex', 'blocked-billing-ab6363a'],
+  ]) {
+    assert.equal(summary.hosts?.[host]?.status, 'unverified-live');
+    assert.equal(summary.hosts?.[host]?.verdict, 'BLOCKED');
+    assert.equal(summary.hosts?.[host]?.authenticated_live, false);
+    assert.equal(summary.hosts?.[host]?.transcript_status, expectedTranscriptStatus);
   }
 });
 

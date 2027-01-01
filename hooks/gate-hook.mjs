@@ -1030,7 +1030,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
           host,
           eventName,
           mode,
-          reason: `E07/E31: Active contract "${contract.id}" (endpoint=${contract.endpoint}) has no surface evidence receipts. Run "${verifyCmd}" or record honest BLOCKED surface receipts before stopping.`,
+          reason: `E07/E31: Active contract "${contract.id}" (endpoint=${contract.endpoint}) has no surface evidence receipts. Run "${verifyCmd}" (automatically writes witnessed PASS or BLOCKED surface receipts) before stopping.`,
           repoRoot,
           contract,
         });
@@ -1091,7 +1091,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
         host,
         eventName,
         mode,
-        reason: `E07/E31: Cannot close active contract "${contract.id}" with ${gateRes.verdict} surface gate (${codes}). Re-run verification on fresh HEAD via "${verifyCmd}" or emit honest BLOCKED surface receipts.`,
+        reason: `E07/E31: Cannot close active contract "${contract.id}" with ${gateRes.verdict} surface gate (${codes}). Re-run verification on fresh HEAD via "${verifyCmd}" (automatically writes witnessed PASS or BLOCKED surface receipts).`,
         repoRoot,
         contract,
       });
@@ -1104,7 +1104,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
         host,
         eventName,
         mode,
-        reason: `E07/E31: Active contract "${contract.id}" (endpoint=${contract.endpoint}) has no evidence receipt. Run "${verifyCmd}" or record an honest BLOCKED receipt before stopping.`,
+        reason: `E07/E31: Active contract "${contract.id}" (endpoint=${contract.endpoint}) has no evidence receipt. Run "${verifyCmd}" (automatically writes a witnessed PASS or BLOCKED receipt) before stopping.`,
         repoRoot,
         contract,
       });
@@ -1187,7 +1187,7 @@ async function evaluateEvent({ effectiveCwd, eventName, input, host, rawMode, to
         host,
         eventName,
         mode,
-        reason: `E07/E31: Cannot close active contract "${contract.id}" with ${gateRes.verdict} gate (${codes}). Re-run verification on fresh HEAD via "${verifyCmd}" or emit an honest BLOCKED receipt.`,
+        reason: `E07/E31: Cannot close active contract "${contract.id}" with ${gateRes.verdict} gate (${codes}). Re-run verification on fresh HEAD via "${verifyCmd}" (automatically writes a witnessed PASS or BLOCKED receipt).`,
         repoRoot,
         contract,
       });
