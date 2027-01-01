@@ -1014,7 +1014,8 @@ test('K1a: release staging excludes assets/banner.png across all 6 bundles and s
   fs.writeFileSync(path.join(synthSrc, 'hooks', 'fast-entry.mjs'), 'export const fast = true;\n', 'utf8');
   fs.writeFileSync(path.join(synthSrc, 'assets', 'icon.png'), 'png', 'utf8');
   fs.writeFileSync(path.join(synthSrc, 'assets', 'banner.png'), 'big-banner', 'utf8');
-  fs.writeFileSync(path.join(synthSrc, 'package.json'), JSON.stringify({ name: 'stackpowers', version: '2.0.0' }), 'utf8');
+  const pkgVersion = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')).version;
+  fs.writeFileSync(path.join(synthSrc, 'package.json'), JSON.stringify({ name: 'stackpowers', version: pkgVersion }), 'utf8');
 
   const synthOut = makeTempDir(t, 'sp-rc1-k1a-fast-out-');
   for (const [name, fn] of [
