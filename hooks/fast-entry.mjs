@@ -77,12 +77,15 @@ export function hasContractAtDir(startDir, includeClosed = false) {
   }
 }
 
-function readStdinOnce(preRead) {
+async function readStdinOnce(preRead) {
   let hasIn = false, raw = '', ev = null, evOk = false;
   if (typeof preRead === 'string') { hasIn = true; raw = preRead; }
   else if (!process.stdin.isTTY) {
     hasIn = true;
-    try { raw = fs.readFileSync(0, 'utf8'); } catch { return { hasIn, raw: '', ev: null, evOk: false }; }
+    try {
+      process.stdin.setEncoding('utf8');
+      for await (const chunk of process.stdin) raw += chunk;
+    } catch { return { hasIn, raw: '', ev: null, evOk: false }; }
   }
   try { if (raw.trim()) { ev = JSON.parse(raw); if (isObj(ev)) evOk = true; } } catch {}
   return { hasIn, raw, ev, evOk };
@@ -225,7 +228,7 @@ export async function runFastEntry({ host, event, root, stdinRaw } = {}) {
     return;
   }
 
-  const stdin = readStdinOnce(stdinRaw);
+  const stdin = await readStdinOnce(stdinRaw);
   if (evn === 'PreCompact') {
     let cwd = process.cwd();
     if (isObj(stdin.ev)) {
