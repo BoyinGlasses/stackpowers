@@ -68,6 +68,14 @@ function hasNodeConcurrencyFlag(args) {
   return args.some((tok) => tok === '--test-concurrency' || tok.startsWith('--test-concurrency='));
 }
 
+function hasNodeIsolationNone(args) {
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--test-isolation=none') return true;
+    if (args[i] === '--test-isolation' && args[i + 1] === 'none') return true;
+  }
+  return false;
+}
+
 export function resolveBisectCommand(cmdTemplate = DEFAULT_BISECT_CMD, { baseDir = process.cwd(), env = process.env } = {}) {
   const raw = typeof cmdTemplate === 'string' && cmdTemplate.trim() ? cmdTemplate.trim() : DEFAULT_BISECT_CMD;
   if (SHELL_META_RE.test(raw)) {
@@ -139,7 +147,12 @@ export function resolveBisectCommand(cmdTemplate = DEFAULT_BISECT_CMD, { baseDir
   const resolvedArgs = [...inv.args];
   let insertAt = Math.min(extraPrefixCount + rawArgInsert, resolvedArgs.length);
 
-  if (parsed.bin === 'node' && resolvedArgs.includes('--test') && !hasNodeConcurrencyFlag(resolvedArgs)) {
+  if (
+    parsed.bin === 'node' &&
+    resolvedArgs.includes('--test') &&
+    !hasNodeConcurrencyFlag(resolvedArgs) &&
+    !hasNodeIsolationNone(resolvedArgs)
+  ) {
     const testFlagIdx = resolvedArgs.indexOf('--test');
     resolvedArgs.splice(testFlagIdx + 1, 0, '--test-concurrency=1');
     if (insertAt > testFlagIdx) insertAt += 1;
