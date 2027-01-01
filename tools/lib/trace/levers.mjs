@@ -1,4 +1,3 @@
-// Engineering lever recommendations and human-readable formatter for `sp trace diagnose`.
 
 export function buildRecommendedLevers({ hotspots, premiseTraps, verifierBottlenecks, scopeAndWeakening }) {
   const levers = [];

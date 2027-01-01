@@ -20,7 +20,6 @@ function parseInlineList(raw) {
       const parsed = JSON.parse(s);
       if (Array.isArray(parsed)) return parsed.map(String);
     } catch {
-      // fall through
     }
   }
   if (s.includes('; ')) {
@@ -197,8 +196,6 @@ export function parseCheckpointMarkdown(markdown) {
     }
   }
 
-  // Empty lists are legitimate, missing sections are not. Check before
-  // filling lists so a truncated handoff cannot acquire a valid shape.
   if (REQUIRED_CHECKPOINT_FIELDS.some((_, index) => !sections.has(index + 1))) {
     throw new Error('Incomplete 10-section checkpoint');
   }
@@ -313,7 +310,6 @@ export function parseCheckpointMarkdown(markdown) {
         });
         continue;
       } catch {
-        // fall through
       }
     }
     const colonIdx = m[1].indexOf(': ');

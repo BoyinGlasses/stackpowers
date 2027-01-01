@@ -1,7 +1,7 @@
 {
   "name": "stackpowers",
   "description": "Adaptive, verification-first agentic engineering plugin framework with dynamic routing, real product verification, and evidence-gated completion.",
-  "version": "1.3.0",
+  "version": "2.0.0-rc.1",
   "author": {
     "name": "BoyinGlasses",
     "url": "https://github.com/BoyinGlasses"
@@ -16,5 +16,14 @@
     "engineering",
     "workflows"
   ],
-  "icon": "./assets/icon.png"
+  "icon": "./assets/icon.png",
+  "mcpServers": {
+    "stackpowers": {
+      "command": "node",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/bin/sp.mjs",
+        "mcp"
+      ]
+    }
+  }
 }

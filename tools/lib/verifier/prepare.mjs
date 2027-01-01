@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { hasValidIntentBinding } from '../contract-identity.mjs';
-import { resolveRuntimeInvocation } from '../fault-probe.mjs';
+import { hasValidIntentBinding } from '../contract/identity.mjs';
+import { resolveRuntimeInvocation } from '../fault-probe/runtime.mjs';
 import {
   commandFormDriver,
   featureDriver,
@@ -21,68 +21,17 @@ import {
   validateVerifierOutPath,
 } from './out-path.mjs';
 
+import {
+  buildMissingDriverBlockedReturn,
+  checkRuntimeOverrideConflict,
+  isDeclaredDoctorPath,
+  isReadableRegularFile,
+  matchesDeclaredVerificationDriver,
+} from './driver-match.mjs';
+
+export { matchesDeclaredVerificationDriver };
+
 const SCRUB_ENV_KEY_RE = /^(?:AWS_|GITHUB_TOKEN$|GH_TOKEN$|OPENAI_API_KEY$|ANTHROPIC_API_KEY$|GEMINI_API_KEY$|GOOGLE_API_KEY$|DATABASE_URL$|NPM_TOKEN$|NODE_AUTH_TOKEN$|.*_SECRET$|.*_API_KEY$|.*_TOKEN$|.*_PASSWORD$|.*_PASSWD$|.*_PRIVATE_KEY$)/i;
-
-function contractDeclaresVerification(contract) {
-  const v = contract && typeof contract === 'object' && contract.active !== false ? contract.verification : null;
-  return Boolean(v && typeof v === 'object' && ((typeof v.driver === 'string' && v.driver.trim()) || (Array.isArray(v.surfaces) && v.surfaces.length > 0)));
-}
-
-function canonicalRuntimeName(rt) {
-  const n = String(rt || '').trim().toLowerCase();
-  if (!n) return null;
-  if (/^(?:python|python3|py)$/.test(n)) return 'python';
-  if (n === 'go run' || n === 'go') return 'go';
-  if (n === 'node' || n === 'nodejs') return 'node';
-  return /^(?:pwsh|powershell|powershell\.exe)$/.test(n) ? 'pwsh' : n;
-}
-
-function impliedRuntimeForDriver(driverRaw, explicitRuntime = null) {
-  if (explicitRuntime) return canonicalRuntimeName(explicitRuntime);
-  const trimmed = String(driverRaw || '').trim();
-  if (!trimmed) return null;
-  const opts = resolveContractDriverOptions(trimmed);
-  if (opts.runtime) return canonicalRuntimeName(opts.runtime);
-  if (opts.verifySpec?.command) {
-    const parsed = parseSafeCommandForm([opts.verifySpec.command, ...(opts.verifySpec.args || [])]);
-    return canonicalRuntimeName(parsed?.runtime || path.basename(opts.verifySpec.command));
-  }
-  const ext = path.extname(opts.driverPath || trimmed).toLowerCase();
-  return { '.mjs': 'node', '.js': 'node', '.cjs': 'node', '.py': 'python', '.go': 'go', '.sh': 'sh', '.ps1': 'pwsh' }[ext] || null;
-}
-
-function checkRuntimeOverrideConflict({ contract, surface, explicitRuntime }) {
-  if (!explicitRuntime || !contractDeclaresVerification(contract)) return null;
-  const want = canonicalRuntimeName(explicitRuntime);
-  if (surface) {
-    const implied = impliedRuntimeForDriver(surface.driver, surface.runtime || null);
-    return implied && want !== implied ? implied : null;
-  }
-  const v = contract.verification;
-  if (typeof v.driver === 'string' && v.driver.trim()) {
-    const implied = impliedRuntimeForDriver(v.driver);
-    return implied && want !== implied ? implied : null;
-  }
-  const impliedList = (Array.isArray(v.surfaces) ? v.surfaces : []).map((s) => impliedRuntimeForDriver(s?.driver, s?.runtime || null)).filter(Boolean);
-  return impliedList.length > 0 && !impliedList.includes(want) ? impliedList[0] : null;
-}
-
-function isDeclaredDoctorPath({ contract, surface, absDoctor, baseResolveDir, resolvedRepo }) {
-  if (!contractDeclaresVerification(contract)) return true;
-  if (!absDoctor) return false;
-  const pick = (val) => (typeof val === 'string' && val.trim() ? [val.trim()] : []);
-  const rawList = surface
-    ? (pick(surface.doctor).length ? pick(surface.doctor) : pick(contract?.verification?.doctor))
-    : [...pick(contract?.verification?.doctor), ...(Array.isArray(contract?.verification?.surfaces) ? contract.verification.surfaces.flatMap((s) => pick(s?.doctor)) : [])];
-  if (!rawList.length) return false;
-  const canon = (p) => (process.platform === 'win32' ? canonicalizeTargetPath(p).toLowerCase() : canonicalizeTargetPath(p));
-  const targetKey = canon(absDoctor);
-  const bases = [baseResolveDir, resolvedRepo].filter(Boolean);
-  return rawList.some((raw) => bases.some((base) => {
-    const resolved = resolvePathAgainst(base, raw);
-    return Boolean(resolved && canon(resolved) === targetKey);
-  }));
-}
 
 export function buildScrubbedEnv(extraEnv = {}) {
   const clean = {};
@@ -168,8 +117,40 @@ export function prepareVerifierExecution({
     };
   }
   let preArgs = Array.isArray(inputPreArgs) ? inputPreArgs.map(String) : [];
+  const declaredContractDriver =
+    !surface &&
+    contract &&
+    typeof contract === 'object' &&
+    contract.active !== false &&
+    typeof contract?.verification?.driver === 'string' &&
+    contract.verification.driver.trim()
+      ? contract.verification.driver.trim()
+      : null;
+  const hasExplicitDriverInput = Boolean(
+    (typeof driverPath === 'string' && driverPath.trim()) ||
+    (verifySpec && typeof verifySpec === 'object' && typeof verifySpec.command === 'string' && verifySpec.command.trim()),
+  );
+  const declaredDriverForCheck =
+    (surface && typeof surface.driver === 'string' && surface.driver.trim() ? surface.driver.trim() : null) ||
+    declaredContractDriver;
+  if (!hasExplicitDriverInput && featureMap === null && !featureMapPath && declaredDriverForCheck) {
+    const defaultCandidate = resolvePathAgainst(baseResolveDir, declaredDriverForCheck);
+    const defaultIsFile = isReadableRegularFile(defaultCandidate);
+    const defaultOpts = defaultIsFile ? { driverPath: declaredDriverForCheck } : resolveContractDriverOptions(declaredDriverForCheck);
+    if (!defaultOpts.error) {
+      if (defaultOpts.driverPath) {
+        driverPath = defaultOpts.driverPath;
+        if (defaultOpts.runtime && !runtime) runtime = defaultOpts.runtime;
+        if (Array.isArray(defaultOpts.driverArgs) && defaultOpts.driverArgs.length) {
+          driverArgs = [...defaultOpts.driverArgs, ...(Array.isArray(driverArgs) ? driverArgs : [])];
+        }
+      } else if (defaultOpts.verifySpec) {
+        verifySpec = defaultOpts.verifySpec;
+      }
+    }
+  }
   const driverCandidateFile = typeof driverPath === 'string' && driverPath.trim() ? resolvePathAgainst(baseResolveDir, driverPath) : null;
-  const driverIsExistingFile = Boolean(driverCandidateFile && fs.existsSync(driverCandidateFile) && fs.statSync(driverCandidateFile).isFile());
+  const driverIsExistingFile = isReadableRegularFile(driverCandidateFile);
   const commandForm = commandFormDriver({ verifySpec, driverPath, driverIsExistingFile, featureMap, featureMapPath, contract });
   if (commandForm?.blocked) {
     return {
@@ -179,30 +160,78 @@ export function prepareVerifierExecution({
         exitCode: 2,
         code: commandForm.code,
         driver: typeof driverPath === 'string' && driverPath.trim() ? driverPath.trim() : contract?.verification?.driver || null,
+        receipt_path: null,
         error: commandForm.error,
       },
     };
   }
-  let polyglotCommand = null;
-  if (commandForm?.kind === 'node-script') {
-    const commandScript = resolvePathAgainst(baseResolveDir, commandForm.script);
-    if (commandScript && (!runtime || runtime === 'node') && fs.existsSync(commandScript) && fs.statSync(commandScript).isFile()) {
-      // Run the script as a driver so the receipt binds its file digest, not a spec digest.
-      verifySpec = null;
-      driverPath = commandForm.script;
-      runtime = 'node';
-      preArgs = [...commandForm.preArgs, ...preArgs];
-      driverArgs = [...commandForm.args, ...(Array.isArray(driverArgs) ? driverArgs : [])];
-    } else if (typeof driverPath === 'string' && /\s/.test(driverPath.trim())) {
+  if (declaredContractDriver && hasExplicitDriverInput) {
+    const matchesDeclared = matchesDeclaredVerificationDriver({
+      declaredDriver: declaredContractDriver,
+      driverPath,
+      verifySpec,
+      runtime: explicitRuntime,
+      preArgs,
+      driverArgs,
+      baseResolveDir,
+      resolvedRepo,
+      contractPath,
+      featureMapPath,
+    });
+    if (!matchesDeclared) {
+      const requestedLabel =
+        (typeof driverPath === 'string' && driverPath.trim()) ||
+        [verifySpec?.command, ...(Array.isArray(verifySpec?.args) ? verifySpec.args : [])].filter(Boolean).join(' ') ||
+        null;
       return {
         earlyReturn: {
           ok: false,
           verdict: 'BLOCKED',
           exitCode: 2,
-          driver: commandForm.script,
-          error: `Driver file not found: ${commandForm.script}`,
+          phase: 'preflight',
+          code: 'E33_DRIVER_OVERRIDE_FORBIDDEN',
+          driver: requestedLabel,
+          declared_driver: declaredContractDriver,
+          receipt_path: null,
+          error: `E33_DRIVER_OVERRIDE_FORBIDDEN: Explicit driver "${requestedLabel}" cannot override active contract verification.driver "${declaredContractDriver}".`,
         },
       };
+    }
+  }
+  let polyglotCommand = null;
+  if (commandForm?.kind === 'node-script') {
+    const commandScript = resolvePathAgainst(baseResolveDir, commandForm.script);
+    if (commandScript && (!runtime || runtime === 'node') && isReadableRegularFile(commandScript)) {
+      verifySpec = null;
+      driverPath = commandForm.script;
+      runtime = 'node';
+      preArgs = [...commandForm.preArgs, ...preArgs];
+      driverArgs = [...commandForm.args, ...(Array.isArray(driverArgs) ? driverArgs : [])];
+    } else if ((!runtime || runtime === 'node') && ((typeof driverPath === 'string' && /\s/.test(driverPath.trim())) || declaredDriverForCheck)) {
+      const surfaceFeatureIds = surface && Array.isArray(surface.properties)
+        ? surface.properties.filter((id) => typeof id === 'string' && id.trim())
+        : [];
+      return buildMissingDriverBlockedReturn({
+        missingDriverArg: commandForm.script,
+        absMissingDriver: commandScript,
+        missingPreArgs: [...commandForm.preArgs, ...preArgs],
+        missingExtraArgs: [...commandForm.args, ...(Array.isArray(driverArgs) ? driverArgs : [])],
+        missingRuntime: 'node',
+        declaredDriverForCheck,
+        contract,
+        contractPath,
+        surface,
+        featureIds: surfaceFeatureIds,
+        actor,
+        scenario,
+        outPath,
+        dryRun,
+        explicitRepo,
+        resolvedRepo,
+        inferredSource,
+        baseResolveDir,
+        featureMapPath,
+      });
     }
   } else if (commandForm?.kind === 'polyglot') {
     polyglotCommand = commandForm;
@@ -211,7 +240,6 @@ export function prepareVerifierExecution({
   }
   const hasVerifySpec = Boolean(verifySpec && typeof verifySpec === 'object' && typeof verifySpec.command === 'string' && verifySpec.command.trim());
   const features = Array.isArray(featureMap?.features) ? featureMap.features : [];
-  // A declared surface names the claims its single driver must demonstrate.
   const featureIds = (surface ? surface.properties : features.map((f) => f?.id))
     .filter((id) => typeof id === 'string' && id.trim());
   const specs = features.map(featureDriver);
@@ -219,7 +247,6 @@ export function prepareVerifierExecution({
   const explicit = resolvePathAgainst(baseResolveDir, driverPath);
   let mapRoot = baseResolveDir;
   if (featureMap !== null || featureMapPath) {
-    // Without --repo, resolve a portable map from its own project, never by suffix.
     if (!resolvedRepo && featureMapPath) {
       const dir = path.dirname(path.resolve(featureMapPath));
       mapRoot = path.basename(dir) === '.stackpowers' ? path.dirname(dir) : dir;
@@ -238,6 +265,36 @@ export function prepareVerifierExecution({
           uncovered_features: featureIds,
         },
       };
+    }
+    if (declaredContractDriver && !hasExplicitDriverInput) {
+      const mapMatchesDeclared = matchesDeclaredVerificationDriver({
+        declaredDriver: declaredContractDriver,
+        driverPath: mapSpec.driverPath,
+        runtime: mapSpec.runtime || explicitRuntime,
+        preArgs,
+        driverArgs: [...(mapSpec.extraArgs || []), ...(Array.isArray(driverArgs) ? driverArgs : [])],
+        baseResolveDir,
+        resolvedRepo,
+        contractPath,
+        featureMapPath,
+        actualBaseDir: mapRoot,
+        checkArgs: false,
+      });
+      if (!mapMatchesDeclared) {
+        return {
+          earlyReturn: {
+            ok: false,
+            verdict: 'BLOCKED',
+            exitCode: 2,
+            phase: 'preflight',
+            code: 'E33_DRIVER_OVERRIDE_FORBIDDEN',
+            driver: mapSpec.driverPath,
+            declared_driver: declaredContractDriver,
+            receipt_path: null,
+            error: `E33_DRIVER_OVERRIDE_FORBIDDEN: Feature map driver "${mapSpec.driverPath}" cannot override active contract verification.driver "${declaredContractDriver}".`,
+          },
+        };
+      }
     }
   }
   const effectiveDriverArg = hasVerifySpec
@@ -267,16 +324,29 @@ export function prepareVerifierExecution({
   let absDriver = null;
   if (!hasVerifySpec) {
     absDriver = explicit || resolvePathAgainst(mapRoot, effectiveDriverArg);
-    if (effectiveRuntime !== 'cargo' && (!absDriver || !fs.existsSync(absDriver) || !fs.statSync(absDriver).isFile())) {
-      return {
-        earlyReturn: {
-          ok: false,
-          verdict: 'BLOCKED',
-          exitCode: 2,
-          driver: effectiveDriverArg,
-          error: `Driver file not found: ${effectiveDriverArg}`,
-        },
-      };
+    if (effectiveRuntime !== 'cargo' && !isReadableRegularFile(absDriver)) {
+      return buildMissingDriverBlockedReturn({
+        missingDriverArg: effectiveDriverArg,
+        absMissingDriver: absDriver,
+        missingPreArgs: preArgs,
+        missingExtraArgs: baseExtraArgs,
+        missingRuntime: effectiveRuntime,
+        declaredDriverForCheck,
+        contract,
+        contractPath,
+        surface,
+        featureIds,
+        actor,
+        scenario,
+        outPath,
+        dryRun,
+        explicitRepo,
+        resolvedRepo,
+        inferredSource,
+        baseResolveDir,
+        featureMapPath,
+        actualBaseDir: mapRoot,
+      });
     }
   } else {
     const cmdBase = path.basename(effectiveDriverArg).toLowerCase();
@@ -504,31 +574,10 @@ export function prepareVerifierExecution({
   return {
     earlyReturn: null,
     ctx: {
-      resolvedRepo,
-      hasVerifySpec,
-      featureIds,
-      effectiveDriverArg,
-      preArgs,
-      baseExtraArgs,
-      absDriver,
-      absNeg,
-      absDoctor,
-      doctorUndeclared,
-      absCleanup,
-      posInv,
-      execCwd,
-      childEnv,
-      contract,
-      contractPath,
-      featureMap,
-      outPath,
-      actor,
-      scenario,
-      timeoutMs,
-      doctorPath,
-      cleanupPath,
-      negativeControlPath,
-      surfaceId: surface?.id || null,
+      resolvedRepo, hasVerifySpec, featureIds, effectiveDriverArg, preArgs, baseExtraArgs,
+      absDriver, absNeg, absDoctor, doctorUndeclared, absCleanup, posInv, execCwd, childEnv,
+      contract, contractPath, featureMap, outPath, actor, scenario, timeoutMs,
+      doctorPath, cleanupPath, negativeControlPath, surfaceId: surface?.id || null,
     },
   };
 }

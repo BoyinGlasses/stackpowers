@@ -15,7 +15,6 @@ function loadSchemaMeta(filename) {
 const SCHEMA_META = {
   contract: loadSchemaMeta('contract.schema.json'),
   receipt: loadSchemaMeta('evidence-receipt.schema.json'),
-  graph: loadSchemaMeta('task-graph.schema.json'),
   checkpoint: loadSchemaMeta('checkpoint.schema.json'),
 };
 
@@ -58,11 +57,6 @@ function inspectObject(filePath, kind, meta, issues) {
       issues.push({ file: filePath, kind, severity: 'warn', code: 'LEGACY_RECEIPT_NO_INTENT_DIGEST', message: 'receipt omits contract_intent_digest; re-verify under current contract revision before acceptance' });
     }
   }
-  if (kind === 'graph') {
-    if (parsed.version !== undefined && String(parsed.version).startsWith('0.')) {
-      issues.push({ file: filePath, kind, severity: 'warn', code: 'LEGACY_GRAPH_VERSION', message: `task-graph version "${parsed.version}" predates v1 schema freeze` });
-    }
-  }
   if (kind === 'checkpoint') {
     const missing = meta.required.filter((k) => !(k in parsed));
     if (missing.length > 0) {
@@ -90,7 +84,6 @@ export function checkStackpowersMigration({ repoDir = process.cwd() } = {}) {
     inspectObject(abs, kind, SCHEMA_META[kind], issues);
   };
   checkIfPresent('.stackpowers/contract.json', 'contract');
-  checkIfPresent('.stackpowers/task-graph.json', 'graph');
   checkIfPresent('.stackpowers/checkpoint.json', 'checkpoint');
   checkIfPresent('.stackpowers/receipt.json', 'receipt');
 

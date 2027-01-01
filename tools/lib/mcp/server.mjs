@@ -151,7 +151,6 @@ export function startMcpServer({ defaultRepoDir = process.cwd(), stdin = process
           piece = piece.subarray(nl + 1);
           continue;
         }
-        // Append at most one frame's worth, so concat never exceeds the cap.
         const take = piece.subarray(0, MAX_FRAME_BYTES + MAX_HEADER_BYTES - buffer.length);
         piece = piece.subarray(take.length);
         const extracted = extractFrames(Buffer.concat([buffer, take]));

@@ -19,7 +19,6 @@ export function isProcessAlive(pid) {
     process.kill(pid, 0);
     return true;
   } catch (err) {
-    // EPERM means process exists but owned by another user
     return err?.code === 'EPERM';
   }
 }
@@ -74,7 +73,6 @@ export function sanitizeSecrets(text) {
     .replace(/\bAKIA[0-9A-Z]{16}\b/g, '<REDACTED_AWS_KEY>')
     .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, '<REDACTED_GOOGLE_KEY>')
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{16,}\b/gi, 'Bearer <REDACTED_TOKEN>');
-  // Guard with includes('://') and bound scheme length to avoid O(n^2) backtracking on long dashed tokens.
   if (out.includes('://')) {
     out = out.replace(/\b([a-z][a-z0-9+.-]{1,20}:\/\/)([^/\s:@]*):([^/\s@]+)@/gi, '$1<REDACTED_USER>:<REDACTED_PASS>@');
   }
@@ -149,7 +147,6 @@ function tryCleanStaleReclaimLock(reclaimPath, reclaimLeaseMs) {
       fs.rmSync(reclaimPath, { force: true });
     }
   } catch {
-    // ignore reclaim cleanup race
   }
 }
 
@@ -178,7 +175,6 @@ function tryAcquireLock(lockPath, nonce, leaseMs) {
     return { acquired: true, retryable: false };
   } catch (err) {
     if (err?.code === 'EEXIST') {
-      // Inspect existing lock snapshot; only attempt atomic reclaim if stale (dead PID or doubly-expired lease).
       const before = inspectLockSnapshot(lockPath, leaseMs);
       if (before?.stale) {
         const reclaimPath = `${lockPath}.reclaim`;
@@ -200,7 +196,6 @@ function tryAcquireLock(lockPath, nonce, leaseMs) {
 
         if (holdsReclaim) {
           try {
-            // Re-verify lock identity & staleness INSIDE the reclaim mutex so ABA replacement can never be stolen.
             const verified = inspectLockSnapshot(lockPath, leaseMs);
             if (verified?.stale && sameLockIdentity(before, verified)) {
               const stalePath = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
@@ -209,12 +204,10 @@ function tryAcquireLock(lockPath, nonce, leaseMs) {
                 fs.renameSync(lockPath, stalePath);
                 moved = true;
               } catch {
-                // lock disappeared or busy
               }
               if (moved) {
                 const movedSnap = inspectLockSnapshot(stalePath, leaseMs);
                 if (movedSnap && !sameLockIdentity(before, movedSnap) && !movedSnap.stale) {
-                  // A fresh live lock replaced lockPath in the rename window; restore instead of deleting.
                   try {
                     fs.linkSync(stalePath, lockPath);
                     fs.rmSync(stalePath, { force: true });
@@ -222,20 +215,17 @@ function tryAcquireLock(lockPath, nonce, leaseMs) {
                     try {
                       if (!fs.existsSync(lockPath)) fs.renameSync(stalePath, lockPath);
                     } catch {
-                      // another contender already created lockPath
                     }
                   }
                 } else {
                   try {
                     fs.rmSync(stalePath, { force: true });
                   } catch {
-                    // ignore cleanup error on stale file
                   }
                   try {
                     writeLockFileExcl(lockPath, payload);
                     return { acquired: true, retryable: false };
                   } catch {
-                    // another contender acquired lockPath first; retry
                   }
                 }
               }
@@ -367,7 +357,6 @@ export function writeFileAtomicSync(filePath, content) {
     try {
       if (fs.existsSync(tmpPath)) fs.rmSync(tmpPath, { force: true });
     } catch {
-      // ignore temp cleanup error
     }
   }
 }
@@ -423,7 +412,6 @@ export function copyFileAtomicExclSync(fromPath, toPath, { onTempWritten = null 
     try {
       if (fs.existsSync(tmpPath)) fs.rmSync(tmpPath, { force: true });
     } catch {
-      // ignore temp cleanup error
     }
   }
 

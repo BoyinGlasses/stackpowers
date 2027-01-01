@@ -117,7 +117,7 @@ export function extractTargetWritePaths(args, baseDir, toolName = '') {
     }
   }
   if (/(?:^|_)sp_init$/i.test(normTool) && !args?.dry_run) {
-    paths.push(path.join(effectiveBase, '.gitignore'));
+    paths.push(path.join(effectiveBase, '.git', 'info', 'exclude'));
   }
   return paths;
 }
@@ -367,6 +367,7 @@ const AGENT_WRITABLE_STATE_FILES = new Set([
   '.stackpowers/design.md',
   '.stackpowers/plan.json',
 ]);
+const AGENT_WRITABLE_VERIFIER_RE = /^\.stackpowers\/verifiers\/[^/]+\.mjs$/;
 const AUTHORIZED_SP_MCP_STATE_FILES = new Set([
   '.stackpowers/receipt.json',
   '.stackpowers/checkpoint.json',
@@ -398,7 +399,8 @@ export function isActiveContractFileRel(rel) {
 export function isAllowedAgentStateWriteRel(rel, contract) {
   if (!contract || typeof contract !== 'object' || Array.isArray(contract)) return false;
   if (isReadOnlyContract(contract)) return false;
-  return AGENT_WRITABLE_STATE_FILES.has(normalizeStateRel(rel));
+  const norm = normalizeStateRel(rel);
+  return AGENT_WRITABLE_STATE_FILES.has(norm) || AGENT_WRITABLE_VERIFIER_RE.test(norm);
 }
 
 export function isDefaultSensitiveRel(rel) {
@@ -440,6 +442,8 @@ export function checkE33ContractTamper({ writeTargets = [], fileRefs = [], repoR
       eventName,
       mode,
       reason: `E33 (CONTRACT_TAMPER): Direct modification of ".stackpowers/contract.json" is forbidden while active contract "${contract.id || 'current'}" exists. Contract revision must be executed out-of-band by the human owner outside agent tool calls (e.g. "sp contract revise --approved-by <owner>").`,
+      repoRoot,
+      contract,
     });
   }
   return null;
@@ -479,6 +483,8 @@ export function checkE33StateTamper({
       eventName,
       mode,
       reason: `E33 (STATE_TAMPER): Direct modification of "${rel}" is forbidden while active contract "${contract?.id || 'current'}" exists. Only Stackpowers CLI/MCP tools may mutate control-plane state under ".stackpowers/".`,
+      repoRoot,
+      contract,
     });
 
   for (const target of writeTargets) {
@@ -519,6 +525,8 @@ export function checkE33SecretPaths({ writeTargets, readTargets, fileRefs, repoR
           eventName,
           mode,
           reason: `E33 (SECRET_PATH): ${cand.kind === 'write' ? 'Write' : 'Access'} to sensitive path "${info.rel}" is denied by default secret policy (override via contract.scope.allow_sensitive_paths).`,
+          repoRoot,
+          contract,
         });
       }
     } else if (isDefaultSensitiveRefOutsideRepo(cand.path, contract, pathMatchesAllowed)) {
@@ -527,6 +535,8 @@ export function checkE33SecretPaths({ writeTargets, readTargets, fileRefs, repoR
         eventName,
         mode,
         reason: `E33 (SECRET_PATH): ${cand.kind === 'write' ? 'Write' : 'Access'} to sensitive path "${info.rel}" is denied by default secret policy (override via contract.scope.allow_sensitive_paths).`,
+        repoRoot,
+        contract,
       });
     }
   }

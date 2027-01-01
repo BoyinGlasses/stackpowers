@@ -2,7 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { computeFileSha256 } from '../../tools/lib/evidence.mjs';
+import { computeFileSha256 } from '../../tools/lib/evidence/git-digest.mjs';
 import {
   BASELINE_BUNDLE_PATHS,
   REPO_ROOT,
@@ -13,12 +13,11 @@ import {
   copyRepoSubset,
   gitHeadSha,
   writeJson,
-  loadSchema,
-  assertValidSchema,
+  readJson,
+  assertValidEvalResultRecord,
   buildContractFixture,
   buildEvidenceReceiptFixture,
   buildCheckpointFixture,
-  buildTaskGraphFixture,
   buildEvalResultFixture,
 } from './_helpers.mjs';
 
@@ -225,14 +224,13 @@ describe('Tier 2 — F09: Orchestration, Checkpoint & Budget Negative/Boundary G
       }
     }
 
-    // Schema must also reject null or negative telemetry while accepting "unavailable"
-    const evalSchema = loadSchema('eval-result');
+    // Eval result validator must also reject null or negative telemetry while accepting "unavailable"
     const validEval = buildEvalResultFixture();
-    assertValidSchema(validEval, evalSchema, 'valid unavailable telemetry');
+    assertValidEvalResultRecord(validEval, 'valid unavailable telemetry');
     const nullMetrics = buildEvalResultFixture({
       metrics: { tokens_in: null, tokens_out: 'unavailable', cost_usd: 'unavailable', duration_ms: 10, retries: 0 },
     });
-    assert.throws(() => assertValidSchema(nullMetrics, evalSchema, 'null metrics must fail'));
+    assert.throws(() => assertValidEvalResultRecord(nullMetrics, 'null metrics must fail'));
 
     // E11 total cost comparison: cheap (1 * 8 = 8) vs strong (3 * 2 = 6)
     const e11Path = path.join(workDir, 'metrics-e11.json');
@@ -264,137 +262,6 @@ describe('Tier 2 — F09: Orchestration, Checkpoint & Budget Negative/Boundary G
       e11Res.json.comparison.cheap_total_cost > e11Res.json.comparison.strong_total_cost,
       'E11 must reflect cheap-with-retries total cost (8) > strong (6)'
     );
-  });
-
-  it('T2-F09-05 rejects DAG cycle, competing active branch writers, ownerless RUNNING, and invalid transition (E09)', (t) => {
-    const workDir = makeTempDir('sp-e2e-dag-bad-', { t });
-
-    const cycleGraph = buildTaskGraphFixture({
-      graph_id: 'graph-cycle',
-      nodes: [
-        {
-          id: 'A',
-          title: 'Node A',
-          state: 'PENDING',
-          owner: null,
-          branch: 'feat/a',
-          worktree: null,
-          depends_on: ['B'],
-          contract_ref: '.stackpowers/contract.json',
-          evidence_ref: null,
-          invalidated_by: [],
-        },
-        {
-          id: 'B',
-          title: 'Node B',
-          state: 'PENDING',
-          owner: null,
-          branch: 'feat/b',
-          worktree: null,
-          depends_on: ['A'],
-          contract_ref: '.stackpowers/contract.json',
-          evidence_ref: null,
-          invalidated_by: [],
-        },
-      ],
-    });
-    const cyclePath = path.join(workDir, 'cycle.json');
-    writeJson(cyclePath, cycleGraph);
-    const cycRes = runSp(['graph', 'validate', '--graph', cyclePath, '--json']);
-    assertImplementedCommand(cycRes, 'graph', 'T2-F09-05 cycle');
-    assert.equal(cycRes.status, 1, `Expected exit 1 on cycle, got ${cycRes.status}`);
-    assertValidJson(cycRes, 'T2-F09-05 cycle');
-    assert.equal(cycRes.json.valid, false);
-    assert.equal(cycRes.json.cycle_detected, true);
-
-    const dupBranchGraph = buildTaskGraphFixture({
-      graph_id: 'graph-dup-branch',
-      nodes: [
-        {
-          id: 'A',
-          title: 'Writer 1',
-          state: 'RUNNING',
-          owner: 'worker-1',
-          branch: 'feat/shared',
-          worktree: null,
-          depends_on: [],
-          contract_ref: '.stackpowers/contract.json',
-          evidence_ref: null,
-          invalidated_by: [],
-        },
-        {
-          id: 'B',
-          title: 'Writer 2',
-          state: 'RUNNING',
-          owner: 'worker-2',
-          branch: 'feat/shared',
-          worktree: null,
-          depends_on: [],
-          contract_ref: '.stackpowers/contract.json',
-          evidence_ref: null,
-          invalidated_by: [],
-        },
-      ],
-    });
-    const dupPath = path.join(workDir, 'dup-branch.json');
-    writeJson(dupPath, dupBranchGraph);
-    const dupRes = runSp(['graph', 'validate', '--graph', dupPath, '--json']);
-    assertImplementedCommand(dupRes, 'graph', 'T2-F09-05 dup branch');
-    assert.equal(dupRes.status, 1, `Expected exit 1 on dual writer, got ${dupRes.status}`);
-    assertValidJson(dupRes, 'T2-F09-05 dup branch');
-    assert.equal(dupRes.json.valid, false);
-    assert.ok(
-      Array.isArray(dupRes.json.ownership_conflicts) && dupRes.json.ownership_conflicts.length >= 1,
-      'Expected ownership_conflicts for feat/shared'
-    );
-
-    const ownerlessGraph = buildTaskGraphFixture({
-      graph_id: 'graph-ownerless',
-      nodes: [
-        {
-          id: 'A',
-          title: 'Ownerless running',
-          state: 'RUNNING',
-          owner: null,
-          branch: 'feat/a',
-          worktree: null,
-          depends_on: [],
-          contract_ref: '.stackpowers/contract.json',
-          evidence_ref: null,
-          invalidated_by: [],
-        },
-      ],
-    });
-    const ownerlessPath = path.join(workDir, 'ownerless.json');
-    writeJson(ownerlessPath, ownerlessGraph);
-    const ownerlessRes = runSp(['graph', 'validate', '--graph', ownerlessPath, '--json']);
-    assertImplementedCommand(ownerlessRes, 'graph', 'T2-F09-05 ownerless');
-    assert.equal(ownerlessRes.status, 1);
-    assertValidJson(ownerlessRes, 'T2-F09-05 ownerless');
-    assert.equal(ownerlessRes.json.valid, false);
-
-    const jumpGraph = buildTaskGraphFixture({
-      graph_id: 'graph-jump',
-      nodes: [
-        {
-          id: 'A',
-          title: 'Pending task',
-          state: 'PENDING',
-          owner: null,
-          branch: 'feat/a',
-          worktree: null,
-          depends_on: [],
-          contract_ref: '.stackpowers/contract.json',
-          evidence_ref: null,
-          invalidated_by: [],
-        },
-      ],
-    });
-    const jumpPath = path.join(workDir, 'jump.json');
-    writeJson(jumpPath, jumpGraph);
-    const jumpRes = runSp(['task', 'transition', '--graph', jumpPath, '--id', 'A', '--to', 'MERGED', '--json']);
-    assertImplementedCommand(jumpRes, 'task', 'T2-F09-05 invalid jump');
-    assert.equal(jumpRes.status, 1, `Expected exit 1 on PENDING->MERGED jump, got ${jumpRes.status}`);
   });
 });
 
@@ -751,6 +618,12 @@ describe('Tier 2 — F11: Eval Runner & Gate Integrity Negative Guards', () => {
     writeWrapper(posWrapper, 'positive', posLogDir, posReceipt);
     writeWrapper(negWrapper, 'false-green', negLogDir, negReceipt);
 
+    const baseContract = readJson(contractPath);
+    const posContractPath = path.join(tmpRoot, 'runs', 'contract-pos.json');
+    const negContractPath = path.join(tmpRoot, 'runs', 'contract-neg.json');
+    writeJson(posContractPath, { ...baseContract, verification: { ...baseContract.verification, driver: posWrapper } });
+    writeJson(negContractPath, { ...baseContract, verification: { ...baseContract.verification, driver: negWrapper } });
+
     const calibOut = path.join(tmpRoot, 'runs', 'calibrated-receipt.json');
     const calibRes = runSp(
       [
@@ -761,7 +634,7 @@ describe('Tier 2 — F11: Eval Runner & Gate Integrity Negative Guards', () => {
         '--negative-control',
         negWrapper,
         '--contract',
-        contractPath,
+        posContractPath,
         '--out',
         calibOut,
         '--json',
@@ -776,7 +649,7 @@ describe('Tier 2 — F11: Eval Runner & Gate Integrity Negative Guards', () => {
 
     const posOut = path.join(tmpRoot, 'runs', 'sp-pos-receipt.json');
     const posRes = runSp(
-      ['verify', 'run', '--driver', posWrapper, '--contract', contractPath, '--out', posOut, '--json'],
+      ['verify', 'run', '--driver', posWrapper, '--contract', posContractPath, '--out', posOut, '--json'],
       { repoRoot: tmpRoot, cwd: tmpRoot }
     );
     assertImplementedCommand(posRes, 'verify', 'T2-F11-04 positive');
@@ -786,7 +659,7 @@ describe('Tier 2 — F11: Eval Runner & Gate Integrity Negative Guards', () => {
 
     const badOut = path.join(tmpRoot, 'runs', 'sp-bad-receipt.json');
     const badRes = runSp(
-      ['verify', 'run', '--driver', negWrapper, '--contract', contractPath, '--out', badOut, '--json'],
+      ['verify', 'run', '--driver', negWrapper, '--contract', negContractPath, '--out', badOut, '--json'],
       { repoRoot: tmpRoot, cwd: tmpRoot }
     );
     assertImplementedCommand(badRes, 'verify', 'T2-F11-04 false-green');

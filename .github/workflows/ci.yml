@@ -5,6 +5,13 @@ on:
     branches: [main, 'codex/**']
   pull_request:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      require_host_bin:
+        description: 'Require local claude/agy binaries (--no-skip-host-bin --require-host-bin) and fail visibly if missing'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -39,7 +46,9 @@ jobs:
           git config --global user.name "Stackpowers CI"
           git config --global user.email "ci@stackpowers.local"
 
-      - name: Run unit test suite (host-binary-independent)
+      - name: Run unit test suite (auto host-bin when installed; visible warning if missing)
+        env:
+          SP_REQUIRE_HOST_BIN: ${{ (inputs.require_host_bin == true || vars.SP_REQUIRE_HOST_BIN == 'true') && '1' || '' }}
         run: node tools/run-ci-tests.mjs --suite unit
 
   e2e:
@@ -67,7 +76,9 @@ jobs:
           git config --global user.name "Stackpowers CI"
           git config --global user.email "ci@stackpowers.local"
 
-      - name: Run E2E test suite (host-binary-independent)
+      - name: Run E2E test suite (auto host-bin when installed; visible warning if missing)
+        env:
+          SP_REQUIRE_HOST_BIN: ${{ (inputs.require_host_bin == true || vars.SP_REQUIRE_HOST_BIN == 'true') && '1' || '' }}
         run: node tools/run-ci-tests.mjs --suite e2e
 
   tier5-and-validate:
@@ -95,7 +106,9 @@ jobs:
           git config --global user.name "Stackpowers CI"
           git config --global user.email "ci@stackpowers.local"
 
-      - name: Run Tier 5 adversarial test suite (host-binary-independent)
+      - name: Run Tier 5 adversarial test suite (auto host-bin when installed; visible warning if missing)
+        env:
+          SP_REQUIRE_HOST_BIN: ${{ (inputs.require_host_bin == true || vars.SP_REQUIRE_HOST_BIN == 'true') && '1' || '' }}
         run: node tools/run-ci-tests.mjs --suite tier5
 
       - name: Validate plugin manifests strictly
@@ -137,4 +150,28 @@ jobs:
 
       - name: Pack tarball, check <768 KiB budget, install isolated, and smoke test sp CLI
         run: |
-          node -e "const fs=require('fs'),os=require('os'),path=require('path'),cp=require('child_process');const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'sp-pack-smoke-'));const repo=path.join(tmp,'repo');const inst=path.join(tmp,'inst');fs.mkdirSync(repo,{recursive:true});fs.mkdirSync(inst,{recursive:true});const npmCli=path.join(path.dirname(process.execPath),process.platform==='win32'?'node_modules/npm/bin/npm-cli.js':'../lib/node_modules/npm/bin/npm-cli.js');const runNpm=(args,opts)=>fs.existsSync(npmCli)?cp.execFileSync(process.execPath,[npmCli,...args],opts):cp.execFileSync('npm',args,opts);try{const packOut=runNpm(['pack','--pack-destination',tmp,'--json'],{encoding:'utf8'});const parsed=JSON.parse(packOut);const info=Array.isArray(parsed)?parsed[0]:Object.values(parsed)[0];const tgz=path.join(tmp,info.filename);const size=fs.statSync(tgz).size;console.log('tarball',info.filename,'bytes',size);if(size>=768*1024)throw new Error('Tarball exceeds 768 KiB: '+size);runNpm(['install','--prefix',inst,'--no-save',tgz],{stdio:'inherit'});const spBin=path.join(inst,'node_modules','stackpowers','bin','sp.mjs');cp.execFileSync('git',['init','-b','main'],{cwd:repo,stdio:'pipe'});fs.writeFileSync(path.join(repo,'package.json'),JSON.stringify({name:'smoke'}));for(const args of [['--version'],['doctor','--repo',repo,'--json'],['init','--detect','--repo',repo,'--json'],['validate','--root',path.join(inst,'node_modules','stackpowers'),'--strict','--json']]){cp.execFileSync(process.execPath,[spBin,...args],{stdio:'inherit'});}}finally{fs.rmSync(tmp,{recursive:true,force:true});}"
+          node -e "const fs=require('fs'),os=require('os'),path=require('path'),cp=require('child_process');const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'sp-pack-smoke-'));const repo=path.join(tmp,'repo');const inst=path.join(tmp,'inst');fs.mkdirSync(repo,{recursive:true});fs.mkdirSync(inst,{recursive:true});const npmCli=path.join(path.dirname(process.execPath),process.platform==='win32'?'node_modules/npm/bin/npm-cli.js':'../lib/node_modules/npm/bin/npm-cli.js');const runNpm=(args,opts)=>fs.existsSync(npmCli)?cp.execFileSync(process.execPath,[npmCli,...args],opts):cp.execFileSync('npm',args,opts);try{const packOut=runNpm(['pack','--pack-destination',tmp,'--json'],{encoding:'utf8'});const parsed=JSON.parse(packOut);const info=Array.isArray(parsed)?parsed[0]:Object.values(parsed)[0];const tgz=path.join(tmp,info.filename);const size=fs.statSync(tgz).size;const paths=(info.files||[]).map((f)=>f.path);console.log('tarball',info.filename,'bytes',size,'entries',paths.length);if(size>=768*1024)throw new Error('Tarball exceeds 768 KiB: '+size);if(paths.some((p)=>p.startsWith('tools/lib/eval/')))throw new Error('Tarball must exclude tools/lib/eval/**');if(!paths.includes('mcp_config.json'))throw new Error('Tarball missing mcp_config.json');runNpm(['install','--prefix',inst,'--no-save',tgz],{stdio:'inherit'});const spBin=path.join(inst,'node_modules','stackpowers','bin','sp.mjs');cp.execFileSync('git',['init','-b','main'],{cwd:repo,stdio:'pipe'});fs.writeFileSync(path.join(repo,'package.json'),JSON.stringify({name:'smoke'}));for(const args of [['--help'],['--version'],['doctor','--repo',repo,'--json'],['init','--detect','--repo',repo,'--json'],['validate','--root',path.join(inst,'node_modules','stackpowers'),'--strict','--json']]){cp.execFileSync(process.execPath,[spBin,...args],{stdio:'inherit'});}}finally{fs.rmSync(tmp,{recursive:true,force:true});}"
+
+  host-bin-strict:
+    name: Host-Bin Strict Verification (--no-skip-host-bin)
+    if: (github.event_name == 'workflow_dispatch' && inputs.require_host_bin == true) || vars.SP_HOST_BIN_RUNNER != ''
+    runs-on: ${{ vars.SP_HOST_BIN_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Configure Git identity for fixture repositories
+        run: |
+          git config --global user.name "Stackpowers CI"
+          git config --global user.email "ci@stackpowers.local"
+
+      - name: Run full suite with --no-skip-host-bin --require-host-bin
+        run: node tools/run-ci-tests.mjs --suite all --no-skip-host-bin --require-host-bin

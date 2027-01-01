@@ -7,7 +7,6 @@ export const COMMON_REQUIRED_FILES = [
   'README.md',
   'package.json',
   'skills/using-stackpowers/SKILL.md',
-  'registry/capabilities.json',
 ];
 
 export const HOST_REQUIRED_FILES = {

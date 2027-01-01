@@ -1,12 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { evaluateGate, evaluateGateReceipts, loadReceiptSet } from '../gate.mjs';
-import { reviewScope } from '../scope-diff.mjs';
-import { checkVerifierDrift, resolveContractDriverOptions, runSurfaces, runVerifier } from '../verifier-runner.mjs';
-import { runFaultProbe } from '../fault-probe.mjs';
-import { checkStatechartPreservation } from '../statechart-check.mjs';
+import { evaluateGate } from '../gate/evaluate.mjs';
+import { evaluateGateReceipts, loadReceiptSet } from '../gate/surfaces.mjs';
+import { reviewScope } from '../scope/review.mjs';
+import { checkVerifierDrift } from '../verifier/drift.mjs';
+import { resolveContractDriverOptions } from '../verifier/command-form.mjs';
+import { runSurfaces } from '../verifier/surfaces.mjs';
+import { runVerifier } from '../verifier/execution.mjs';
+import { runFaultProbe } from '../fault-probe/runner.mjs';
 import { scaffoldVerifier } from '../verifier/scaffold.mjs';
-import { loadCheckpoint, reconcileCheckpoint, saveCheckpoint } from '../checkpoint.mjs';
+import { bisectPolluter } from '../verifier/bisect-polluter.mjs';
+import { loadCheckpoint, saveCheckpoint } from '../checkpoint/store.mjs';
+import { reconcileCheckpoint } from '../checkpoint/reconcile.mjs';
 import {
   emit, emitCommandHelp, inferGitRepoFromStateFile, parseIntFlag, readJsonFile,
   requireNonEmptyFlag, resolveOptionalRepoDir, resolveRepoRelativePath,
@@ -15,6 +20,11 @@ import {
 const VERIFY_RUN_FLAGS = new Set([
   'driver', 'runtime', 'doctor', 'cleanup', 'negative-control', 'contract',
   'feature-map', 'repo', 'out', 'surface', 'run', 'actor', 'scenario',
+  'dry-run', 'json', 'help',
+]);
+
+const VERIFY_BISECT_FLAGS = new Set([
+  'target', 'candidates', 'dir', 'cmd', 'reset-cmd', 'repo', 'timeout-ms',
   'dry-run', 'json', 'help',
 ]);
 
@@ -178,7 +188,7 @@ export async function handleVerifyCommand({ cmd, sub, flags, jsonMode, dryRun })
           ok: false,
           status: 'UNIMPLEMENTED',
           command: 'verify',
-          message: 'Bare "sp verify" requires a subcommand; use scaffold|run|fault-probe|check-drift|statechart-check.',
+          message: 'Bare "sp verify" requires a subcommand; use scaffold|run|fault-probe|check-drift|bisect-polluter.',
           hint: 'node bin/sp.mjs verify run --driver verify/run.mjs --json',
         };
         emit(payload, jsonMode, [payload.message]);
@@ -237,7 +247,10 @@ export async function handleVerifyCommand({ cmd, sub, flags, jsonMode, dryRun })
         const negativeControlPath = requireNonEmptyFlag(flags, 'negative-control', jsonMode, 'verify run');
         const contractArg = requireNonEmptyFlag(flags, 'contract', jsonMode, 'verify run');
         const featureMapArg = requireNonEmptyFlag(flags, 'feature-map', jsonMode, 'verify run');
-        const outPath = requireNonEmptyFlag(flags, 'out', jsonMode, 'verify run');
+        const rawOutPath = requireNonEmptyFlag(flags, 'out', jsonMode, 'verify run');
+        const outPath = rawOutPath && repoDir && !path.isAbsolute(rawOutPath)
+          ? path.resolve(repoDir, rawOutPath)
+          : rawOutPath;
         const actor = requireNonEmptyFlag(flags, 'actor', jsonMode, 'verify run') || 'verifier-runner';
         const scenario = requireNonEmptyFlag(flags, 'scenario', jsonMode, 'verify run');
         const surface = requireNonEmptyFlag(flags, 'surface', jsonMode, 'verify run');
@@ -298,6 +311,7 @@ export async function handleVerifyCommand({ cmd, sub, flags, jsonMode, dryRun })
           cleanupPath,
           negativeControlPath,
           contract,
+          contractPath: contractArg ? resolveRepoRelativePath(contractArg, repoDir) : null,
           featureMap,
           featureMapPath: featureMapArg,
           repoDir,
@@ -366,39 +380,54 @@ export async function handleVerifyCommand({ cmd, sub, flags, jsonMode, dryRun })
         return res.exitCode;
       }
 
-      if (sub === 'statechart-check') {
-        const modelPath = requireNonEmptyFlag(flags, 'model', jsonMode, 'verify statechart-check');
-        if (!modelPath) {
-          const hint = 'node bin/sp.mjs verify statechart-check --model verify/model.json --json';
-          emit({ ok: false, error: 'verify statechart-check requires --model <path>', hint }, jsonMode, [
-            'Error: --model <path> is required',
+      if (sub === 'bisect-polluter') {
+        const unknownFlags = Object.keys(flags).filter((k) => !VERIFY_BISECT_FLAGS.has(k));
+        if (unknownFlags.length > 0) {
+          const hint = `Allowed flags: ${[...VERIFY_BISECT_FLAGS].map((k) => `--${k}`).join(', ')}`;
+          const error = `Unknown flag(s) for verify bisect-polluter: ${unknownFlags.map((k) => `--${k}`).join(', ')}. ${hint}`;
+          emit(
+            {
+              ok: false,
+              verdict: 'BLOCKED',
+              exitCode: 2,
+              code: 'E06_UNKNOWN_FLAG',
+              unknown_flags: unknownFlags,
+              error,
+              hint,
+            },
+            jsonMode,
+            [`Error [E06_UNKNOWN_FLAG]: ${error}`],
+          );
+          return 2;
+        }
+        const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'verify bisect-polluter') || process.cwd();
+        const target = requireNonEmptyFlag(flags, 'target', jsonMode, 'verify bisect-polluter');
+        if (!target) {
+          const hint = 'node bin/sp.mjs verify bisect-polluter --target tests/failing.test.mjs --dir tests --json';
+          emit({ ok: false, verdict: 'BLOCKED', exitCode: 2, error: 'verify bisect-polluter requires --target <testFile>', hint }, jsonMode, [
+            'Error: --target <testFile> is required',
             `Hint: ${hint}`,
           ]);
           return 2;
         }
-        const mermaidPath = requireNonEmptyFlag(flags, 'mermaid', jsonMode, 'verify statechart-check');
-        const emitMermaidPath = requireNonEmptyFlag(flags, 'emit-mermaid', jsonMode, 'verify statechart-check');
-        const replayDriverPath = requireNonEmptyFlag(flags, 'replay-driver', jsonMode, 'verify statechart-check');
-        const bridge = requireNonEmptyFlag(flags, 'bridge', jsonMode, 'verify statechart-check') || 'off';
-        const maxStates = parseIntFlag(flags, 'max-states', jsonMode, 'verify statechart-check', { min: 1 });
-        const tlaCfgPath = requireNonEmptyFlag(flags, 'tla-cfg', jsonMode, 'verify statechart-check');
-        const repoDir = resolveOptionalRepoDir(flags, jsonMode, 'verify statechart-check');
-        const res = checkStatechartPreservation({
-          modelPath,
-          mermaidPath,
-          emitMermaidPath,
-          replayDriverPath,
-          requireReplay: Boolean(flags['require-replay']),
-          bridge,
-          maxStates,
-          tlaCfgPath,
+        const candidates = requireNonEmptyFlag(flags, 'candidates', jsonMode, 'verify bisect-polluter');
+        const dir = requireNonEmptyFlag(flags, 'dir', jsonMode, 'verify bisect-polluter');
+        const cmdTemplate = requireNonEmptyFlag(flags, 'cmd', jsonMode, 'verify bisect-polluter') || undefined;
+        const resetCmd = requireNonEmptyFlag(flags, 'reset-cmd', jsonMode, 'verify bisect-polluter') || null;
+        const timeoutMs = parseIntFlag(flags, 'timeout-ms', jsonMode, 'verify bisect-polluter', { min: 100 });
+        const res = bisectPolluter({
+          target,
+          candidates: candidates ?? undefined,
+          dir: dir ?? undefined,
+          cmd: cmdTemplate,
+          resetCmd,
           repoDir,
+          ...(timeoutMs !== null ? { timeoutMs } : {}),
           dryRun,
         });
         emit(res, jsonMode, [
-          `verify statechart-check: verdict=${res.verdict} exit=${res.exitCode}${res.format ? ` format=${res.format}` : ''}`,
+          `verify bisect-polluter: verdict=${res.verdict}${res.polluter ? ` polluter=${res.polluter}` : ''}${res.runs_executed !== undefined ? ` runs=${res.runs_executed}` : ''}${res.dry_run ? ` planned_max_runs=${res.planned_max_runs} (dry-run)` : ''}`,
           ...(res.error ? [`  ERROR: ${res.error}`] : []),
-          ...(res.violations || []).map((v) => `  VIOLATION [${v.code}] ${v.message}`),
         ]);
         return res.exitCode;
       }

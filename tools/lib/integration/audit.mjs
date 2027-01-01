@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { checkFreshness, resolveContractOwners, resolveGitHead, validateReceipt } from '../evidence.mjs';
+import { checkFreshness } from '../evidence/freshness.mjs';
+import { resolveContractOwners, validateReceipt } from '../evidence/receipt.mjs';
+import { resolveGitHead } from '../evidence/git-digest.mjs';
 import { isNonEmptyString, runGit, shasMatch, resolveTrunk, loadOptionalJson } from './helpers.mjs';
 
 export function postMergeAudit({
@@ -56,7 +58,6 @@ export function postMergeAudit({
   } else if (typeof targetSha !== 'string' || !/^(?:[\da-f]{40}|[\da-f]{64})$/i.test(targetSha)) {
     blockers.push('Post-merge audit requires a full commit SHA.');
   } else {
-    // --is-ancestor alone also accepts a tag object after peeling it.
     const ancestorRes = runGit(absRepo, ['merge-base', targetSha, trunkVerify.stdout]);
     mergedIntoTrunk = ancestorRes.ok && shasMatch(ancestorRes.stdout, targetSha);
     if (!mergedIntoTrunk) {

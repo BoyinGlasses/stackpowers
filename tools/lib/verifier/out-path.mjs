@@ -47,7 +47,6 @@ export function canonicalizeTargetPath(targetPath) {
       try {
         return path.join(fs.realpathSync.native(cursor), ...suffix.reverse());
       } catch {
-        // walk up to nearest existing ancestor
       }
     }
   }
@@ -87,6 +86,21 @@ function isProtectedContractFile(targetPath) {
 
 export function isProtectedContractOrStateDir(targetPath) {
   return isProtectedStateDir(targetPath) || isProtectedContractFile(targetPath);
+}
+
+export function readReplaceableClosedContract(filePath) {
+  if (!filePath || typeof filePath !== 'string') return null;
+  const absPath = path.resolve(filePath);
+  const st = fs.lstatSync(absPath, { throwIfNoEntry: false });
+  if (!st || st.isSymbolicLink() || !st.isFile()) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(absPath, 'utf8'));
+    if (!isValidClosedContract(parsed)) return null;
+    if (!resolveAuthority({ contract: parsed }).ok) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
 }
 
 function inspectContractAt(dir) {
@@ -201,7 +215,6 @@ export function guardCliWritePath(
   const lexicalAbs = path.resolve(outPath);
   const canonicalAbs = canonicalizeTargetPath(lexicalAbs);
 
-  // 1. Fail closed if any enclosing repo has an active Read-Only or tampered contract.
   const roCheck = checkReadOnlyActiveContract([repoDir, path.dirname(canonicalAbs), path.dirname(lexicalAbs)], toolName);
   if (!roCheck.ok) return roCheck;
 
@@ -220,7 +233,6 @@ export function guardCliWritePath(
     Boolean(repoContractRoot && hasActiveContractAt(repoContractRoot)) ||
     Boolean(targetContractRoot && hasActiveContractAt(targetContractRoot));
 
-  // 2. Block protected .stackpowers/contract.json (unless new contract init) and sensitive paths.
   for (const candidate of [lexicalAbs, canonicalAbs]) {
     if (isProtectedStateDir(candidate)) {
       return {
@@ -232,11 +244,17 @@ export function guardCliWritePath(
       };
     }
     if (isProtectedContractFile(candidate)) {
-      const exists = Boolean(
-        fs.lstatSync(lexicalAbs, { throwIfNoEntry: false }) ||
-        fs.lstatSync(canonicalAbs, { throwIfNoEntry: false }),
-      );
-      if (!allowNewContractInit || exists || anyActiveContract) {
+      const lexStat = fs.lstatSync(lexicalAbs, { throwIfNoEntry: false });
+      const canStat = fs.lstatSync(canonicalAbs, { throwIfNoEntry: false });
+      const exists = Boolean(lexStat || canStat);
+      const replaceableClosed =
+        allowNewContractInit &&
+        exists &&
+        !anyActiveContract &&
+        Boolean(lexStat?.isFile() && !lexStat.isSymbolicLink()) &&
+        Boolean(canStat?.isFile() && !canStat.isSymbolicLink()) &&
+        Boolean(readReplaceableClosedContract(canonicalAbs));
+      if (!allowNewContractInit || anyActiveContract || (exists && !replaceableClosed)) {
         return {
           ok: false,
           verdict: 'BLOCKED',
@@ -272,7 +290,6 @@ export function guardCliWritePath(
     }
   }
 
-  // 3. Enforce .stackpowers/ confinement when required (verify/checkpoint).
   if (confineToStackpowers) {
     const vRes = validateVerifierOutPath(outPath, { repoDir, contractPath });
     if (!vRes.ok) {
@@ -286,7 +303,6 @@ export function guardCliWritePath(
     }
   }
 
-  // 4. Enforce active writable contract scope.allowed_paths / scope.denied_paths for in-repo targets outside .stackpowers/.
   const checkedRoots = new Set();
   for (const root of [repoContractRoot, targetContractRoot]) {
     if (!root) continue;
@@ -328,7 +344,7 @@ export function guardCliWritePath(
 
 export function validateVerifierOutPath(outPath, { repoDir = null, contractPath = null } = {}) {
   if (!outPath || typeof outPath !== 'string' || !outPath.trim()) return { ok: true };
-  const lexicalAbs = path.resolve(outPath);
+  const lexicalAbs = resolvePathAgainst(repoDir, outPath);
   const canonicalAbs = canonicalizeTargetPath(lexicalAbs);
 
   for (const candidate of [lexicalAbs, canonicalAbs]) {

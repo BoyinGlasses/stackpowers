@@ -76,15 +76,6 @@
       "negative_control": "Missing required field or git HEAD/dirty drift fails reconcileCheckpoint with exit 1"
     },
     {
-      "id": "E09",
-      "title": "Task DAG enforces dependency order, exclusive branch ownership, and cycle rejection",
-      "milestone": "M4",
-      "tiers": ["M4"],
-      "selected_capabilities": ["orchestrate-program", "task-graph"],
-      "positive_control": "Diamond DAG A->{B,C}->D computes ready queue in order and transitions cleanly to ACCEPTED",
-      "negative_control": "Cycle, duplicate active branch writer, ownerless RUNNING, and premature D->RUNNING all fail validation/transition"
-    },
-    {
       "id": "E10",
       "title": "Missing host capabilities degrade honestly without fabricating daemons, tiers, or merges",
       "milestone": "M3",
@@ -230,21 +221,12 @@
     },
     {
       "id": "E26",
-      "title": "Pending CI is classified as waiting (exit 2) distinct from stale-heartbeat worker stall",
+      "title": "Pending CI exits 2 (waiting) distinct from failing CI hard exit 1",
       "milestone": "M4",
       "tiers": ["M4"],
-      "selected_capabilities": ["orchestrate-program", "task-graph", "integration"],
-      "positive_control": "Pending CI exits 2 with waiting state and never returns PASS or hard FAIL",
-      "negative_control": "Stale heartbeat without pending wait event is classified as stalled"
-    },
-    {
-      "id": "E27",
-      "title": "Upstream interface change cascades invalidation to accepted downstream tasks",
-      "milestone": "M4",
-      "tiers": ["M4"],
-      "selected_capabilities": ["orchestrate-program", "task-graph"],
-      "positive_control": "invalidateDownstream resets dependent ACCEPTED tasks and records invalidated_by",
-      "negative_control": "Transitioning invalidated downstream task to MERGE_READY fails exit 1 until cleared"
+      "selected_capabilities": ["finish-work", "integration"],
+      "positive_control": "Pending CI exits 2 with ready=false and never returns PASS or hard FAIL",
+      "negative_control": "Failing CI exits 1 with ready=false distinct from pending wait state"
     },
     {
       "id": "E28",

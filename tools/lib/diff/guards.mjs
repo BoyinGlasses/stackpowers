@@ -420,7 +420,6 @@ function extractBraceBlocks(text) {
     if (!name || KEYWORDS.has(name)) continue;
     const matchEnd = m.index + m[0].length;
     if (!m[0].endsWith('{')) {
-      // Concise arrow expression
       const restLine = text.slice(matchEnd).split(/\r?\n/)[0];
       blocks.push({ name, body: `return ${restLine.trim()}` });
       continue;
@@ -542,7 +541,6 @@ export function detectAuthGuardWeakening({ fileRecord, targetFile, prevText = nu
     }
   }
 
-  // Diff-only fallback (when git blobs are unavailable or non-brace languages like Python)
   if (removedHadDeny && !addedHasDeny) {
     const addedBody = strippedAdded.text;
     const hasParamPropertyCheck = /\breturn\s+(?:Boolean\s*\()?[A-Za-z_]\w*(?:\?\.|\.|\[)[A-Za-z_]\w*/.test(addedBody);

@@ -238,7 +238,6 @@ export function evaluateBlastRadius({
   return blastRadius;
 }
 
-// Optional repo invariants (.stackpowers/invariants.json) — zero-op when absent
 export function evaluateRepoInvariants({ effectiveRepoRoot, parsedFiles, contract }) {
   const invariantViolations = [];
   if (!effectiveRepoRoot) return invariantViolations;

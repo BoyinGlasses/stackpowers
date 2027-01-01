@@ -2,6 +2,60 @@
 
 All notable changes to Stackpowers are documented in this file.
 
+## [2.0.0-rc.1] - 2026-12-31
+
+Prerelease candidate (`ab6363a`) delivering Wave 1 P0/P1 security and runtime hardening (`F1–F10`), Wave 2 core de-scope and bundle slimming, and Wave 3 zero-bleed 300s blind A/B plus honest live-host evidence. Published as `v2.0.0-rc.1` rather than `v2.0.0` GA because only `1/3` primary CLI hosts (`agy`) is live-authenticated (`>= 2` authenticated live hosts required for `v2.0.0` GA; `BLOCKED != PASS`).
+
+### Wave 1 P0/P1 security & runtime fixes (`F1–F10`)
+
+- **Delegation, corrupt-contract safety & hook fast-path (`F1–F2, F6, K2`):** Enforced read-only and scoped contract controls on subagent/swarm/workflow delegation tools (`invoke_subagent`, `Agent`/`Task`, `swarm`/`spawn_agent`, `run_workflow`) across Antigravity, Claude, and Codex hooks; kept writes fail-closed on corrupt contracts while allowing non-secret diagnostics and relaxing uncontracted hook stdin (`F6`); extracted shared `hooks/fast-entry.mjs` fast-path bootstrap (`K2`).
+- **Fail-closed missing-git enforcement (`F3`):** Failed closed with `E10_GIT_UNAVAILABLE` (`exit 2`, `BLOCKED`) whenever `.git` exists and `git` is unavailable across evidence freshness, scope review, gate diff/evaluation, verify run, and MCP doctor.
+- **Verifier driver lock, missing-driver deadlock & tool honesty (`F4–F5, F9`):** Locked declared `verification.driver` against substitution across CLI, MCP `sp_verify_run`, and `hooks/gate-hook.mjs` (rejecting forbidden `--driver` flags and inline eval/shell interpreters; extracted `tools/lib/verifier/driver-match.mjs`); persisted witnessed `BLOCKED` receipts on missing declared drivers to prevent Stop deadlocks (`F5`); required explicit `repo_dir` in MCP when CWD is a non-git plugin root; added `--reset-cmd` and residual disk-pollution detection to `sp verify bisect-polluter`, replaced stubbed UI scaffolds with fail-closed `E10_UI_RUNNER_UNAVAILABLE`, and added `execution_witness` binding plus `advisory_only` metadata to `tools/lib/perf-vet.mjs` (`F9`).
+- **CLI precision, trace forensics, surface hygiene & CI gates (`F7–F8, F10, V1`):** Rejected self-approval in `sp contract revise`, accepted repeatable `--allow-paths`/`--allowed-paths`, and resolved relative evidence paths against `--repo` (`F7`); hardened `sp trace diagnose` to return `ok=false` / exit `2` on `parse_error`, parse AGY native `transcript.jsonl` hook denials, preserve Claude `raw.usage` and null unavailable usage fields, and ignore non-violation events in scope/weakening analysis (`F8`); failed closed on corrupt contracts in `sp ketchup`, aligned `sp init`/`sp_init`/docs with `.git/info/exclude`, and added GFM `#anchor` validation to `sp validate` (`F10`); added visible host-bin CI policy (`--require-host-bin` / `::warning::`), isolated npm tarball smoke testing, and static-linter metadata on `sp eval ablate-prose` (`V1`).
+
+### Wave 2 core de-scope & packaging (`-12,901 LOC`, `npm pack` `660.85 -> 485.38 KiB`)
+
+- **Core surface cut (`-12,901 LOC`):** Removed non-core/unverified modules (`swarm-runner`, `dispatch`, `task-graph` DAG, `statechart` checker, `arena`, `plan preview`/`to-graph`), deleted 16 legacy barrel shims, 7 unused JSON schemas, 5 prose-only integration stubs, and `templates/contract.yaml`, and consolidated 11 route playbooks into `playbooks/routes.md`.
+- **MCP auto-load & lean bundles:** Added plugin-root `mcp_config.json` auto-load for Antigravity and Codex alongside `.claude-plugin/plugin.json` MCP server wiring; staged `hooks/fast-entry.mjs` across all hook-bearing host bundles; excluded `assets/banner.png`, `registry/`, and `tools/lib/eval/**` from packaged/npm deliverables (`npm pack` reduced from `660.85 KiB` to `485.38 KiB`, `227` entries).
+
+### Wave 3 zero-bleed 300s blind A/B & honest live-host status
+
+- **Zero-bleed 9-trial blind A/B (`evals/records/pilot-0.3.8.json`):** Executed `B01..B09` at `ab6363a` on `agy` `1.6.7` (`gemini-4-neon-medium`, `300s` timeout, `USERPROFILE=<fakeHome> HOME=<fakeHome> --no-server`, `blinding_key_accessed_by_judge: false`, `n=1`/cell, `9/9` independent verifier PASS, `0` timeouts, `sp trace diagnose` `clean` with `0` parse errors, `cost_usd: "unavailable"`): `vanilla` mean `93.67` (`[97, 97, 87]`), `stackpowers` mean `91.67` (`[97, 95, 83]`), `superpowers-prose` mean `87.33` (`[92, 85, 85]`). At `n=1`/cell no statistical superiority over `vanilla` is claimed; `stackpowers` beat `superpowers-prose` by `+4.34` mean pts, `-10%` to `-31%` latency, and `-21%` to `-29%` uncached tokens on `mini-app-search`/`mini-app-csv` (`-65%` to `-67%` cache-read across all 3 fixtures) via adaptive `direct` routing (`self_invoked_sp: false`, `mcp_tools_called: []` on 2–3 file tasks).
+- **Live host matrix & prerelease rationale (`evals/transcripts/summary.json`):** `1/3` primary CLI hosts live-authenticated (`agy` `1.6.7` `PASS` across 2a natural `mini-app-csv`, 2b read-only `E15` edit denial with `0` deadlock, and 2c scoped writable `E09`/`E07`/`E33`/`E31` denials + 4 `trace.jsonl` records with `0` deadlock; `claude` `2.1.355` `BLOCKED` on `authentication_failed`/`no_credential` after pre-turn plugin/hook/MCP PASS; `codex` `0.177.3` `BLOCKED` on `402 deactivated_workspace` after pre-turn manifest/hook/MCP PASS; `opencode` `BLOCKED` staged-ESM-only; `cursor` `NOT_INSTALLED`), with `3/3` real host transcripts parsed cleanly by `sp trace diagnose` (`0` parse errors, `0` false-positive `E05`). Release stays `v2.0.0-rc.1` awaiting `>= 2` authenticated live hosts before promoting to `v2.0.0` GA.
+
+## [2.0.0] - 2026-12-27
+
+Major architectural, runtime hardening, cognitive depth, token efficiency, and host-parity release backed by deterministic E2E regressions, Stage 3 live-host trials, blind 3x3 A/B measurements, and 5-repo dogfooding.
+
+### Runtime P0 hardening & dogfood fixes
+
+- **Multi-task contract lifecycle & E28 de-overfitting:** Hardened `closeContract` with canonical archival (`contract.archive`) so consecutive Task-2 `sp contract init` calls cleanly archive and replace valid closed contracts; removed hardcoded E28 search heuristics and generalized `E18` workload checks.
+- **Multi-root hooks, 35/35 trace wiring & full gate early-return tracing:** Allowed uncontracted multi-root workspace events while keeping active contracts fail-closed; wired `repoRoot` and `contract` across all 35 path-policy and gate-hook verdict sites (with `E15` read-only trace guard and `RECEIPT_FAIL`/`OUT_OF_SCOPE_PATH` extraction); emitted trace events across every `evaluateGate` early return.
+- **Multi-host `sp trace diagnose` & router/preflight edge cases:** Added AGY, Claude (`stream-json`), and Codex (`exec-json`) transcript parsers with `E10` host auth/billing error surfacing, `parse_error` status on JSONL parse errors, and repeated dirty-tree `verify_run` premise-trap detection. Fixed router/preflight handling for wide `N`-file refactors, leading merge-prohibition + review prompts, zero/no-edit prohibitions, `mark-pr-ready` variants, security exploit escalation (`engineered`), and destructive DB migration clarification.
+- **5-repo dogfood P0 fixes:** Wrote `.stackpowers/runs/` to `.git/info/exclude` in git repos; exempted `.stackpowers/verifiers/*.mjs` edits on writable contracts and untracked `.stackpowers/verify`, `verifiers/`, and read-only `contract.json` from scope diffs; normalized relative `--out` against `--repo` across CLI/verify paths; recorded real wall-clock `verify_run` `duration_ms`; allowed pre-contract PR history in read-only `scope review`; fixed `contract revise` stale read-only field transitions and added `--driver`; defaulted `fault-probe` base to `contract.base_sha` with `contract.route` and `node --test` glob support; fixed starter/UI verifier `DEP0190` warnings, root `index.html` watch paths, `plan` `test/` vs `tests/` matching, and contained sibling static assets in HTML preview.
+
+### Cognitive depth & standalone tools
+
+- **Experience-first framing & interactive plan preview:** Added `principles/experience-first.md`, Socratic hidden-assumption interrogation and pre-mortem references (`skills/frame-task/references/socratic-premortem.md`, `skills/design-architecture/references/premortem-and-assumptions.md`), and zero-dep local HTTP `sp plan preview` for Markdown/Mermaid/plan artifacts.
+- **Deep debugging & `O(log N)` polluter bisection:** Embedded 4 deep debugging techniques (backward tracing, L1-L3 defense-in-depth, condition-based waiting, test-pollution bisection) in `skills/execute-work/references/debugging-techniques.md` and `playbooks/systematic-debugging.md`, backed by cross-platform `sp verify bisect-polluter`.
+- **Unified review, visual parity & runtime forensics:** Standardized the 10-key review verdict schema (`skills/review-work/references/review-verdict-schema.md`), synced all 9 review lenses, added adversarial cross-model interrogation (`skills/review-work/references/adversarial-interrogation.md`), and upgraded the deslop rubric. Added `playbooks/visual-parity.md`, `visual-parity-checklist.md`, `browser-qa-brief.md`, upgraded Playwright/host browser driver guidance, and added `playbooks/runtime-forensics.md` (CPU/heap/leak profiling separated from workflow hillclimb).
+- **Skill Pressure-Testing:** Added `skills/improve-workflow/references/skill-pressure-testing.md` (wired into `skills/improve-workflow/SKILL.md`), defining stacked adversarial pressure scenarios (time pressure, sunk-cost trap, authority override, false-green unit tests, scope-creep temptation), a RED->GREEN->HARDEN baseline-vs-skill loop with grader isolation, pass/fail rubric + negative controls, and `subtract-before-add` zero-lift prose deletion.
+
+### Token efficiency, security & host parity
+
+- **Always-on `<= 750t` budget & zero CLI orphans:** Cut always-on context from ~1,550 tokens to `<= 750` tokens (`arm_b_router_plus_t0` 699t; full bootstrap + `rules/stackpowers.md` `<= 750t`), highlighted 7 Tier-1 Core commands in `using-stackpowers/SKILL.md`, achieved `0` orphan CLI commands across all 28 frozen command groups, and added turnkey Worktree Preflight + fast-start discipline to `execute-work/SKILL.md`.
+- **Mandatory witness HMAC & learned-invariants gate (`E32`):** Made `execution_witness` mandatory in `validateReceipt`, added session and out-of-repo HMAC witness signing (`tools/lib/witness.mjs`), and enforced `.stackpowers/invariants.json` during `evaluateGate` (`E32`).
+- **Host parity & fast-path:** Added Windows no-contract hook fast-path, `PreCompact` hook parity across Claude and Codex bundles, AGY `run_workflow` guidance with honest AGY 1.6.4 event/threat-model docs (`docs/host-compatibility.md`, `adapters/MATRIX.md`), and cross-directory loader fail-closed guards.
+
+### Honest Stage 3 evidence & caveats (`evals/records/pilot-0.3.8.json`)
+
+- **Live hosts (`executed-partial`):** `agy` (`gemini-4-neon-medium`) verified live `PASS` on `mini-app-csv` (independent verifier `PASS`, `tokens_in: 58293`, `tokens_out: 7467`, `cost_usd: "unavailable"`). `claude` (`BLOCKED: no_credential`) and `codex` (`BLOCKED: 402 deactivated_workspace`) remain blocked on local credentials/billing (`opencode` remains `not-executed`).
+- **Blind 3x3 A/B & 5-repo dogfood:** Provisioned `fixtures/mini-app-search/` and ran 9 blind trials (`vanilla`, `stackpowers`, `superpowers-prose` x 3 fixtures) plus 5 real dogfood scenarios (`backend-greenfield`, `async-race-bug`, `frontend-ui-visual`, `pr-review-triage`, `multi-task-stack`). Documented high-severity confounds (`print-timeout-180s-truncation` on 6/9 trials, `host-global-config-bleed` without AGY `--setting-sources` isolation, and `windows-pwsh-cli-dx`); unmeasured telemetry stays literal `"unavailable"` and no statistical superiority is claimed from partial/confounded runs.
+
+### Rollback
+
+- Rollback target: `v1.3.0` (`2a7f423b0f743cf022a628f9dce70fa0ad1f42a4`).
+
 ## [1.3.0] - 2026-12-26
 
 Session forensics, core module decomposition, end-to-end engineering certification, and honest cross-host qualification release.

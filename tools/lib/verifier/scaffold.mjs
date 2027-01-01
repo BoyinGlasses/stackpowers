@@ -37,7 +37,7 @@ const SURFACE_PROFILES = {
     description: 'Run end-to-end browser flow against rendered UI route and assert DOM and persisted state',
     preconditions: ['Local dev/preview server and browser runner (e.g. Playwright)'],
     commandHint: 'npx playwright test',
-    watchedPaths: ['src/**', 'app/**', 'web/**', 'pages/**', 'components/**'],
+    watchedPaths: ['index.html', 'src/**', 'app/**', 'web/**', 'pages/**', 'components/**'],
     observableState: ['Rendered DOM assertions', 'Zero uncaught page or console errors'],
     expected: 'UI flow renders expected state without console or navigation errors',
     negObserved: 'UI contract mismatch caught by negative control fixture',
@@ -76,18 +76,40 @@ function readProjectName(repoDir) {
     const pkg = JSON.parse(fs.readFileSync(path.join(repoDir, 'package.json'), 'utf8'));
     if (typeof pkg?.name === 'string' && pkg.name.trim()) return pkg.name.trim();
   } catch {
-    // fallback to directory basename
   }
   return path.basename(repoDir) || 'project';
 }
 
-function selectPrimaryStack(stacks, surface) {
+function hasInstalledPlaywright(repoDir) {
+  for (const parts of [
+    ['node_modules', '@playwright', 'test', 'cli.js'],
+    ['node_modules', 'playwright', 'cli.js'],
+  ]) {
+    try {
+      if (fs.statSync(path.join(repoDir, ...parts)).isFile()) return true;
+    } catch {
+    }
+  }
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(repoDir, 'package.json'), 'utf8'));
+    const deps = { ...(pkg?.dependencies || {}), ...(pkg?.devDependencies || {}) };
+    if ('@playwright/test' in deps || 'playwright' in deps) return true;
+  } catch {
+  }
+  return false;
+}
+
+function selectPrimaryStack(stacks, surface, repoDir = null) {
+  if (surface === 'ui') {
+    const pw = Array.isArray(stacks) ? stacks.find((s) => s.id === 'playwright') : null;
+    if (pw) return pw;
+    if (repoDir && hasInstalledPlaywright(repoDir)) {
+      return { id: 'playwright', command: 'npx', args: ['playwright', 'test'], noTests: [] };
+    }
+    return { id: 'ui-unconfigured', command: null, args: [], noTests: [] };
+  }
   if (!Array.isArray(stacks) || stacks.length === 0) {
     return { id: 'generic', command: null, args: [], noTests: [] };
-  }
-  if (surface === 'ui') {
-    const pw = stacks.find((s) => s.id === 'playwright');
-    if (pw) return pw;
   }
   return stacks[0];
 }
@@ -104,22 +126,117 @@ function buildNegativeControlFixture({ id, surface, profile }) {
   };
 }
 
+function renderUiVerifierDriver({ id, stack, profile }) {
+  return `#!/usr/bin/env node
+// Stackpowers reusable UI verifier (${id}) | surface: ui | stack: ${stack.id}
+// TODO: ${profile.todo}
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { spawnSync } from 'node:child_process';
+
+const VERIFIER_ID = ${JSON.stringify(id)};
+const SURFACE = 'ui';
+const EXPECTED = ${JSON.stringify(profile.expected)};
+
+function emit(payload, exitCode) {
+  process.stdout.write(\`\${JSON.stringify(payload)}\\n\`);
+  process.exitCode = exitCode;
+}
+
+function resolvePlaywrightCli(cwd) {
+  const candidates = [
+    path.join(cwd, 'node_modules', '@playwright', 'test', 'cli.js'),
+    path.join(cwd, 'node_modules', 'playwright', 'cli.js'),
+  ];
+  for (const candidate of candidates) {
+    try {
+      if (fs.statSync(candidate).isFile()) return candidate;
+    } catch {
+    }
+  }
+  try {
+    const req = createRequire(path.join(cwd, 'package.json'));
+    for (const pkgEntry of ['@playwright/test/cli', 'playwright/cli']) {
+      try {
+        const resolved = req.resolve(pkgEntry);
+        if (fs.statSync(resolved).isFile()) return resolved;
+      } catch {
+      }
+    }
+  } catch {
+  }
+  return null;
+}
+
+const cwd = process.cwd();
+const negPath = process.env.SP_NEGATIVE_CONTROL_PATH || process.argv[2] || '';
+const scenario = negPath ? \`\${VERIFIER_ID}-negative-control\` : \`\${VERIFIER_ID}-positive\`;
+const playwrightCli = resolvePlaywrightCli(cwd);
+
+if (!playwrightCli) {
+  emit({
+    verdict: 'BLOCKED',
+    code: 'E10_UI_RUNNER_UNAVAILABLE',
+    properties: [VERIFIER_ID],
+    surface: SURFACE,
+    scenario,
+    expected: EXPECTED,
+    observed: 'E10_UI_RUNNER_UNAVAILABLE: Real browser runner (@playwright/test or playwright) is unavailable. Install Playwright and add real UI DOM/state assertions before verifying this surface.',
+  }, 2);
+} else {
+  const childEnv = negPath ? { ...process.env, SP_NEGATIVE_CONTROL_PATH: negPath } : process.env;
+  const run = spawnSync(process.execPath, [playwrightCli, 'test'], {
+    cwd,
+    env: childEnv,
+    encoding: 'utf8',
+    shell: false,
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  const tail = (text) => String(text || '').trim().slice(-1500);
+  const combined = \`\${run.stdout || ''}\\n\${run.stderr || ''}\`;
+  const missing = Boolean(run.error || run.status === null);
+  const noTests = !missing && run.status !== 0 && /no tests found/i.test(combined);
+  const verdict = missing ? 'BLOCKED' : run.status === 0 ? 'PASS' : noTests ? 'INCONCLUSIVE' : 'FAIL';
+  const exitCode = verdict === 'PASS' ? 0 : verdict === 'FAIL' ? 1 : 2;
+  const observed = missing
+    ? \`E10_UI_RUNNER_UNAVAILABLE: Playwright execution failed: \${run.error ? run.error.message : \`exit \${run.status}\`}\`
+    : \`ui verification (playwright test) exited \${run.status}\${tail(run.stdout) ? \`\\n\${tail(run.stdout)}\` : ''}\${tail(run.stderr) ? \`\\n\${tail(run.stderr)}\` : ''}\`;
+  emit({
+    verdict,
+    ...(missing ? { code: 'E10_UI_RUNNER_UNAVAILABLE' } : {}),
+    properties: [VERIFIER_ID],
+    surface: SURFACE,
+    scenario,
+    command: 'playwright test',
+    expected: EXPECTED,
+    observed,
+  }, exitCode);
+}
+`;
+}
+
 function renderVerifierDriver({ id, surface, stack, profile }) {
+  if (surface === 'ui') {
+    return renderUiVerifierDriver({ id, stack, profile });
+  }
   const displayCmd = stack.command ? [stack.command, ...(stack.args || [])].join(' ') : null;
   const positiveBody = stack.command
     ? `  const command = ${JSON.stringify(stack.command)};
   const args = ${JSON.stringify(stack.args || [])};
   const noTests = ${JSON.stringify(stack.noTests || [])};
   const display = ${JSON.stringify(displayCmd)};
-  const shell = process.platform === 'win32' && (command === 'npm' || command === 'npx');
-  const run = spawnSync(command === 'node' ? process.execPath : command, args, {
+  const useCmdShim = process.platform === 'win32' && (command === 'npm' || command === 'npx');
+  const spawnCmd = useCmdShim ? (process.env.ComSpec || 'cmd.exe') : (command === 'node' ? process.execPath : command);
+  const spawnArgs = useCmdShim ? ['/d', '/s', '/c', command, ...args] : args;
+  const run = spawnSync(spawnCmd, spawnArgs, {
     cwd: process.cwd(),
     encoding: 'utf8',
-    shell,
+    shell: false,
     maxBuffer: 64 * 1024 * 1024,
   });
   const tail = (text) => String(text || '').trim().slice(-1500);
-  const missing = Boolean(run.error || run.status === null || (shell && run.status === 9009));
+  const missing = Boolean(run.error || run.status === null || (useCmdShim && run.status === 9009));
   const verdict = missing ? 'BLOCKED' : run.status === 0 ? 'PASS' : noTests.includes(run.status) ? 'INCONCLUSIVE' : 'FAIL';
   const exitCode = verdict === 'PASS' ? 0 : verdict === 'FAIL' ? 1 : 2;
   const observed = missing
@@ -307,7 +424,7 @@ export function scaffoldVerifier({
   }
 
   const stacks = detectStarterStacks(resolvedRepo);
-  const primaryStack = selectPrimaryStack(stacks, cleanSurface);
+  const primaryStack = selectPrimaryStack(stacks, cleanSurface, resolvedRepo);
   const profile = SURFACE_PROFILES[cleanSurface];
   const relDriverPosix = toPosix(path.relative(resolvedRepo, absDriver));
   const relNegPosix = toPosix(path.relative(resolvedRepo, absNeg));

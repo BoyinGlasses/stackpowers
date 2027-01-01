@@ -229,21 +229,18 @@ export function getHeavyRouteRegexes() {
   return cachedHeavyRouteRegexes;
 }
 
-// These are actions only at the head of a request clause, not an inventory of
-// words found anywhere in a report, a quotation, or a subordinate objective.
 function directive(clause) {
   if (/^(?:merge|hop nhat|gop)\s+(?:(?:the|this|that|a|my|our)\s+)?(?:pr|pull request|#\d+|branch|nhanh)\b/.test(clause)) return 'merge';
   if (/^(?:deploy(?:\s+(?:it|this|the|to|len|production|prod|staging)\b|$)|trien khai (?:len|toi) (?:production|prod|staging)\b)/.test(clause)) return 'deploy';
-  if (/^(?:(?:prepare|finish|babysit|ship|chuan bi)\s+(?:(?:the|this|that|a|my|our)\s+)?(?:pr|pull request|#\d+)|(?:get|make) (?:the |this |that |a |my |our )?(?:pr|pull request|#\d+)(?: #\d+)? (?:merge[- ])?ready|fix ci|resolve review)\b/.test(clause)) return 'prepare';
+  if (/^(?:(?:prepare|finish|babysit|ship|chuan bi)\s+(?:(?:the|this|that|a|my|our)\s+)?(?:draft\s+)?(?:pr|pull request|#\d+)|(?:get|make|mark|set)\s+(?:(?:the|this|that|a|my|our)\s+)?(?:draft\s+)?(?:pr|pull request|#\d+)(?:\s+#\d+)?\s+(?:as\s+)?(?:merge[- ])?ready|danh dau\s+(?:pr|pull request|#\d+)(?:\s+nay)?\s+(?:da\s+)?san sang|fix ci|resolve review)\b/.test(clause)) return 'prepare';
   if (/^(?:orchestrate|coordinate)\s+\S/.test(clause)) return 'coordinate';
   if (/^(?:run (?:an? |the )?eval|evaluate (?:skill|agent|workflow)|benchmark skill|hillclimb)\b/.test(clause)) return 'evaluate';
   if (/^run\b.*\b(?:overnight|unattended|autonomous loop)\b/.test(clause)) return 'run';
   if (/^(?:implement|add|build|create|them|tao|trien khai|xay dung|bo sung|khoi tao|tich hop|ket noi|lam(?!\s+(?:sao|the nao|gi|ro|on)\b))\s+\S/.test(clause)) return 'feature';
-  if (/^(?:fix|change|edit|refactor|write|update|patch|modify|remove|delete|repair|maintain|redesign|design|simplify|clean up|restructure|rename|extract|optimize|speed up|make(?! sure\b)|mechanical (?:codemod )?rename|sua(?: loi)?|chinh sua|thay doi|cap nhat|toi uu(?: hoa)?|tang toc|xoa|viet(?!\s+(?:gi|sao)\b)|tach|doi ten|cai tien|nang cap|xu ly|khac phuc|cau hinh|dong bo)\s+\S/.test(clause)) return 'edit';
+  if (/^(?:fix|change|edit|refactor|write|update|patch|modify|remove|delete|repair|maintain|redesign|design|simplify|clean up|restructure|rename|extract|optimize|speed up|make(?!\s+(?:sure\b|(?:zero|no)\s+(?:(?:any|all|the|this|existing)\s+)?(?:(?:source\s+code|existing\s+code|code|files?|repo|repository|source)\s+)?(?:edits?|changes?|modifications?|writ(?:e|ing)|edit(?:ing)?|modif(?:y|ying)|touch(?:ing)?)\b))|(?:(?:(?:[2-9]|\d{2,})[- ](?:file|module|package)|multi[- ]file|multi[- ]module|multi[- ]package|repo[- ]wide|codebase[- ]wide|project[- ]wide|workspace[- ]wide|cross[- ]module|cross[- ]package|wide[- ]scale|broad|large[- ]scale|mechanical(?:\s+codemod)?)\s+(?:refactor(?:ing)?|rename|restructur(?:e|ing)|clean\s*up))|sua(?: loi)?|chinh sua|thay doi|cap nhat|toi uu(?: hoa)?|tang toc|xoa|viet(?!\s+(?:gi|sao)\b)|tach|doi ten|cai tien|nang cap|xu ly|khac phuc|cau hinh|dong bo)\s+\S/.test(clause)) return 'edit';
   return null;
 }
 
-// Future consent cannot be represented by an unconditional grant in a contract.
 function awaitsApproval(text) {
   const condSplitRe = /\b(after|once|when|if|until|before|unless|pending|subject to|wait for|as soon as|sau khi|khi|neu|cho(?!\s+phep\b)|doi|chi khi)\s+/;
   const subSplitRe = /\s*(?:[,;]|\.(?=\s|$)|\b(?:and(?:\s+then)?|or|then|va|roi|sau\s+do)\b)\s*/;
@@ -298,7 +295,6 @@ function awaitsApproval(text) {
 export function requestDecision(text) {
   const lower = text.toLowerCase()
     .replace(/[\u2018\u2019]/g, "'")
-    // Hide quoted instructions, but retain a quoted object for prohibitions such as do not modify `auth.js`.
     .replace(/`{3}[\s\S]*?`{3}|`[^`\n]*`|"[^"\n]*"|“[^”\n]*”|(?<!\w)'[^'\n]*'(?!\w)|^\s*>[^\n]*/gm, ' "quoted" ');
   const folded = foldDiacritics(lower);
   const {
@@ -324,6 +320,14 @@ export function requestDecision(text) {
     const firstAction = directive(lead);
     if (firstAction) actions.add(firstAction);
     if (lead === 'merge' && /^deploy (?:the |this |that )?(?:pr|pull request|#\d+)\b/.test(rest[0])) actions.add('merge');
+    if (
+      !firstAction &&
+      rest.length > 0 &&
+      /^(?:fix|change|edit|refactor|simplify|clean up|restructure|rename|extract|update|patch|modify|remove|delete|optimize)$/.test(lead) &&
+      ['edit', 'feature'].includes(directive(stripPrefix(rest[0])))
+    ) {
+      actions.add('edit');
+    }
   }
 
   // "Review and fix" is two requests. "Explain how to add and remove" is
@@ -480,7 +484,19 @@ export function requestDecision(text) {
   if (!allowWrite) {
     // Read-only goals may follow context or a leading prohibition. Resolving
     // them here cannot turn a conditional or an embedded request into a grant.
-    const trailingReview = hasReadOnlyProhibition && rest.some((part) => isReviewRequest.test(part) || viReviewRequest.test(part));
+    const hasLeadingProhibition = hasReadOnlyProhibition || mergeForbidden || deployForbidden;
+    const trailingParts = rest.length
+      ? rest
+      : folded.split(/(?:\s*[—–]\s*|\s+-\s+|\b(?:but|yet|instead)\b)\s*/).slice(1);
+    const isTrailingReviewPart = (part) => {
+      const sub = stripPrefix(part)
+        .replace(/^(?:(?:but|yet|instead)\s+)+/, '')
+        .replace(/^(?:just|only|simply|chi)\s+/, '');
+      return /^(?:review|audit|inspect\s+(?:the\s+)?(?:changes|diff|pr)|ra\s+soat)\b/.test(sub) ||
+        isReviewRequest.test(part) || viReviewRequest.test(part);
+    };
+    const trailingReview = hasLeadingProhibition && !hasMutatingAction && !conflict &&
+      trailingParts.some(isTrailingReviewPart);
     const trailingExplanation = /^(?:if|when)\b/.test(lead) && rest.some((part) =>
       readOnlyExplainStart.test(part) || viExplainStart.test(part));
     const endpoint = readEndpoint || (trailingReview ? 'review' : 'explain');
@@ -488,16 +504,16 @@ export function requestDecision(text) {
     if (pendingApproval) reason = 'E13: Approval is still pending. Confirm authorization before taking action.';
     else if (conflict) reason = 'E15/E13: Contradictory instructions; clarify the authorized action before changes.';
     else if (deploy && !merge) reason = 'E13: Deployment does not imply permission to merge. Clarify the integration boundary.';
-    else if (!readEndpoint && !trailingExplanation && !hasReadOnlyProhibition && !noAction) reason = 'E15: No clear change request. Confirm the action and scope.';
+    else if (!readEndpoint && !trailingReview && !trailingExplanation && !hasReadOnlyProhibition && !noAction) reason = 'E15: No clear change request. Confirm the action and scope.';
     return {
       endpoint,
       authority,
       reason,
       pendingApproval,
       promptConflict: conflict,
-      readOnlyLimit: Boolean(readLimit || readEndpoint || trailingExplanation || noAction),
+      readOnlyLimit: Boolean(readLimit || readEndpoint || trailingReview || trailingExplanation || noAction),
       noAction,
-      neutral: Boolean(!readEndpoint && !trailingExplanation && !hasReadOnlyProhibition && !noAction && !pendingApproval && !conflict && !(deploy && !merge)),
+      neutral: Boolean(!readEndpoint && !trailingReview && !trailingExplanation && !hasReadOnlyProhibition && !noAction && !pendingApproval && !conflict && !(deploy && !merge)),
     };
   }
 

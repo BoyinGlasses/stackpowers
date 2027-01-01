@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { isIgnorableUntrackedStateLine } from '../evidence.mjs';
+import { isIgnorableUntrackedStateLine } from '../evidence/git-digest.mjs';
 import { normalizePosix, pathMatchesAllowed, resolveGitWorktreeRoot, verifyGitRef } from '../diff-core.mjs';
 
 export function checkVerifierDrift({
@@ -56,7 +56,6 @@ export function checkVerifierDrift({
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: 5000,
     });
-    // New source files are product changes too; git diff never lists them.
     const untrackedOut = execFileSync('git', ['-C', gitRoot, '-c', 'core.quotePath=false', 'ls-files', '--others', '--exclude-standard'], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],

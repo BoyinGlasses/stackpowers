@@ -22,7 +22,6 @@ Route steps across deterministic `T0` tools and semantic actors using host capab
 5. **Host degradation (`E10`, `adapters/MATRIX.md`):**
    - No native subagents -> run sequential `Worker -> Verifier -> Reviewer` turns (or `BLOCKED` if parallel isolation required).
    - `git worktree` isolates files only, not an OS sandbox.
-   - Cross-harness CLI dispatch uses [cross-harness-swarm.md](cross-harness-swarm.md) (`sp swarm`).
 
 ## References
 - [adaptive-router.md](../skills/using-stackpowers/references/adaptive-router.md),
@@ -30,4 +29,4 @@ Route steps across deterministic `T0` tools and semantic actors using host capab
   [model-routing.md](model-routing.md), [build-the-lever.md](../principles/build-the-lever.md),
   [verifiable-units.md](../principles/verifiable-units.md), [policies.md](../principles/policies.md),
   [execute-work](../skills/execute-work/SKILL.md), [review-work](../skills/review-work/SKILL.md),
-  `adapters/MATRIX.md`, `tools/lib/trigger-lint.mjs`
+  `adapters/MATRIX.md`, `tools/lib/trigger/preflight.mjs`

@@ -4,11 +4,11 @@ Optional integration for PR status, CI checks, stack ordering, and authorized me
 
 ## Availability Detection
 
-1. Run `sp route-preflight --prompt "<task>" --repo <dir> --json` to probe `host_capabilities.git` and `host_capabilities.gh` (`available`, `version`, `path` via [`tools/lib/trigger-lint.mjs`](../tools/lib/trigger-lint.mjs)).
+1. Run `sp route-preflight --prompt "<task>" --repo <dir> --json` to probe `host_capabilities.git` and `host_capabilities.gh` (`available`, `version`, `path` via [`tools/lib/trigger/preflight.mjs`](../tools/lib/trigger/preflight.mjs)).
 2. Confirm remote and CLI authentication before assuming live forge access:
    - `git remote -v` (verifies a real forge remote exists)
    - `gh auth status` (GitHub) or `glab auth status` (GitLab) when using a forge CLI
-3. Use deterministic Stackpowers integration checks ([`tools/lib/integration.mjs`](../tools/lib/integration.mjs)) for local git/CI/authority gating:
+3. Use deterministic Stackpowers integration checks ([`tools/lib/integration/merge-eligibility.mjs`](../tools/lib/integration/merge-eligibility.mjs)) for local git/CI/authority gating:
    - `sp integration check --repo <dir> [--pr-head <sha>] [--trunk <ref>] [--endpoint <ep>] [--authority <auth>] [--ci <path>] [--contract <path>] [--receipt <path>] --json`
    - `sp integration babysit --repo <dir> ... --json`
    - `sp integration ship-stack --graph <path> --repo <dir> ... --json`
@@ -33,6 +33,6 @@ Optional integration for PR status, CI checks, stack ordering, and authorized me
 - [Optional Integrations Overview](README.md)
 - [Integration Role](../roles/integration.md)
 - [Finish Work Skill](../skills/finish-work/SKILL.md)
-- [Route PR Finishing Playbook](../playbooks/route-pr-finishing.md)
+- [Route Playbooks (PR Finishing)](../playbooks/routes.md#pr-finishing)
 - [Ship PR Stack Playbook](../playbooks/ship-pr-stack.md)
 - [Cross-Host Adapter Matrix](../adapters/MATRIX.md)

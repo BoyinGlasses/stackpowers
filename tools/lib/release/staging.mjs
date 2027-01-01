@@ -12,7 +12,6 @@ const COMMON_DIRS = [
   'tools',
   'schemas',
   'templates',
-  'registry',
   'skills',
   'playbooks',
   'principles',
@@ -21,6 +20,15 @@ const COMMON_DIRS = [
   'integrations',
   'docs',
 ];
+const DEV_TOOL_EXCLUDED_DIRS = new Set(['tools/lib/eval', 'tools/lib/release']);
+const DEV_TOOL_EXCLUDED_FILES = new Set([
+  'tools/run-ci-tests.mjs',
+  'tools/archive-release.mjs',
+  'tools/package-release.mjs',
+  'tools/lib/eval-runner.mjs',
+  'tools/lib/pilot-harness.mjs',
+  'tools/lib/prose-ablation.mjs',
+]);
 const SKIP_NAMES = new Set(['.git', '.stackpowers', 'dist', 'node_modules', '.DS_Store', 'Thumbs.db']);
 
 export function toPosix(relPath) {
@@ -71,7 +79,16 @@ function copyCommonContent(srcRoot, dstRoot, outDirAbs, { host = 'unified' } = {
     copyFileIfPresent(srcRoot, dstRoot, fileRel);
   }
   for (const dirRel of COMMON_DIRS) {
+    const excludeDirs = dirRel === 'tools' ? DEV_TOOL_EXCLUDED_DIRS : new Set();
+    const excludeRelPaths =
+      dirRel === 'assets'
+        ? new Set(['assets/banner.png'])
+        : dirRel === 'tools'
+          ? DEV_TOOL_EXCLUDED_FILES
+          : new Set();
     copyDirRecursive(path.join(srcRoot, dirRel), path.join(dstRoot, dirRel), {
+      excludeDirs,
+      excludeRelPaths,
       srcRoot,
       outDirAbs,
     });
@@ -145,7 +162,7 @@ export function stageUnifiedBundle(srcRoot, dstRoot, outDirAbs) {
   fs.rmSync(dstRoot, { recursive: true, force: true });
   copyCommonContent(srcRoot, dstRoot, outDirAbs, { host: 'unified' });
 
-  for (const fileRel of ['plugin.json', 'hooks.json', 'index.js']) {
+  for (const fileRel of ['plugin.json', 'hooks.json', 'mcp_config.json', 'index.js']) {
     copyFileIfPresent(srcRoot, dstRoot, fileRel);
   }
 
@@ -156,6 +173,12 @@ export function stageUnifiedBundle(srcRoot, dstRoot, outDirAbs) {
       outDirAbs,
     });
   }
+  copyFileIfPresent(srcRoot, dstRoot, 'tools/lib/eval-runner.mjs');
+  copyFileIfPresent(srcRoot, dstRoot, 'tools/lib/prose-ablation.mjs');
+  copyDirRecursive(path.join(srcRoot, 'tools', 'lib', 'eval'), path.join(dstRoot, 'tools', 'lib', 'eval'), {
+    srcRoot,
+    outDirAbs,
+  });
 }
 
 export function stageClaudeBundle(srcRoot, dstRoot, outDirAbs) {
@@ -166,6 +189,7 @@ export function stageClaudeBundle(srcRoot, dstRoot, outDirAbs) {
   copyFileIfPresent(srcRoot, dstRoot, 'hooks/hooks.json');
   copyFileIfPresent(srcRoot, dstRoot, 'hooks/session-start.mjs');
   copyFileIfPresent(srcRoot, dstRoot, 'hooks/gate-hook.mjs');
+  copyFileIfPresent(srcRoot, dstRoot, 'hooks/fast-entry.mjs');
   copyDirRecursive(path.join(srcRoot, 'hooks', 'lib'), path.join(dstRoot, 'hooks', 'lib'), {
     srcRoot,
     outDirAbs,
@@ -180,8 +204,10 @@ export function stageAgyBundle(srcRoot, dstRoot, outDirAbs) {
 
   copyFileIfPresent(srcRoot, dstRoot, 'plugin.json');
   copyFileIfPresent(srcRoot, dstRoot, 'hooks.json');
+  copyFileIfPresent(srcRoot, dstRoot, 'mcp_config.json');
   copyFileIfPresent(srcRoot, dstRoot, 'hooks/session-start.mjs');
   copyFileIfPresent(srcRoot, dstRoot, 'hooks/gate-hook.mjs');
+  copyFileIfPresent(srcRoot, dstRoot, 'hooks/fast-entry.mjs');
   copyDirRecursive(path.join(srcRoot, 'hooks', 'lib'), path.join(dstRoot, 'hooks', 'lib'), {
     srcRoot,
     outDirAbs,
@@ -205,13 +231,16 @@ export function stageCodexBundle(srcRoot, dstRoot, outDirAbs) {
       outDirAbs,
     });
   }
+  copyFileIfPresent(srcRoot, dstRoot, 'mcp_config.json');
   copyFileIfPresent(srcRoot, dstRoot, 'hooks/codex-hooks.json');
   copyFileIfPresent(srcRoot, dstRoot, 'hooks/session-start.mjs');
   copyFileIfPresent(srcRoot, dstRoot, 'hooks/gate-hook.mjs');
+  copyFileIfPresent(srcRoot, dstRoot, 'hooks/fast-entry.mjs');
   copyDirRecursive(path.join(srcRoot, 'hooks', 'lib'), path.join(dstRoot, 'hooks', 'lib'), {
     srcRoot,
     outDirAbs,
   });
+  copyFileIfPresent(srcRoot, dstRoot, 'hooks/pre-compact.mjs');
   finalizeHostBundle(dstRoot, 'codex');
 }
 
@@ -221,6 +250,7 @@ export function stageOpencodeBundle(srcRoot, dstRoot, outDirAbs) {
 
   copyFileIfPresent(srcRoot, dstRoot, 'index.js');
   copyFileIfPresent(srcRoot, dstRoot, 'hooks/gate-hook.mjs');
+  copyFileIfPresent(srcRoot, dstRoot, 'hooks/fast-entry.mjs');
   copyDirRecursive(path.join(srcRoot, 'hooks', 'lib'), path.join(dstRoot, 'hooks', 'lib'), {
     srcRoot,
     outDirAbs,

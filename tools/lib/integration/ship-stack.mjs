@@ -1,12 +1,114 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { resolveGitHead } from '../evidence.mjs';
-import { getNodeRequiredCodeInputs, normalizeWorktreeKey } from '../graph/helpers.mjs';
-import { inspectBaseInputs } from '../graph/schema-ops.mjs';
+import { execFileSync } from 'node:child_process';
+import { resolveGitHead } from '../evidence/git-digest.mjs';
 import { endpointRank } from '../authority.mjs';
-import { isNonEmptyString, runGit } from './helpers.mjs';
+import { getNodeRequiredCodeInputs, isNonEmptyString, runGit } from './helpers.mjs';
 import { isIntraGraphBatchDriftOnly } from './rebase.mjs';
 import { checkIntegration } from './merge-eligibility.mjs';
+
+const SATISFIED_DEP_STATES = new Set(['ACCEPTED', 'MERGE_READY', 'MERGED']);
+
+function normalizeWorktreeKey(wt, baseDir = null) {
+  if (!isNonEmptyString(wt)) return null;
+  const trimmed = wt.trim();
+  if (baseDir) {
+    let resolved = path.isAbsolute(trimmed) ? path.normalize(trimmed) : path.resolve(baseDir, trimmed);
+    const root = path.parse(resolved).root;
+    if (resolved.length > root.length && (resolved.endsWith(path.sep) || resolved.endsWith('/'))) {
+      resolved = resolved.slice(0, -1);
+    }
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  }
+  let posix = trimmed.replace(/\\/g, '/');
+  const isUnc = posix.startsWith('//');
+  posix = path.posix.normalize(posix);
+  if (isUnc && !posix.startsWith('//')) posix = `/${posix}`;
+  if (posix.length > 1 && posix.endsWith('/') && !/^[A-Za-z]:\/$/.test(posix)) {
+    posix = posix.slice(0, -1);
+  }
+  if (process.platform === 'win32' && (/^[A-Za-z]:(?:\/|$)/.test(posix) || posix.startsWith('//'))) {
+    posix = posix.toLowerCase();
+  }
+  return posix;
+}
+
+function resolveBranchSha(repoDir, ref) {
+  if (!repoDir || !ref) return null;
+  try {
+    const out = execFileSync(
+      'git',
+      ['-C', repoDir, 'show-ref', '--verify', '--hash', ref],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 3000, shell: false },
+    ).trim();
+    return out || null;
+  } catch {
+    return null;
+  }
+}
+
+function isCommitAncestor(repoDir, ancestorSha, descendantSha) {
+  if (!repoDir || !isNonEmptyString(ancestorSha) || !isNonEmptyString(descendantSha) ||
+      ancestorSha.length !== descendantSha.length || !/^[\da-f]+$/.test(ancestorSha)) return false;
+  try {
+    const base = execFileSync(
+      'git',
+      ['-C', repoDir, 'merge-base', ancestorSha, descendantSha],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 3000, shell: false },
+    ).trim();
+    return base === ancestorSha;
+  } catch {
+    return false;
+  }
+}
+
+function inspectBaseInputs(graph, node, { repoDir = null, candidateSha = null } = {}) {
+  const absRepo = repoDir && fs.existsSync(repoDir) ? path.resolve(repoDir) : null;
+  const nodeById = new Map((graph?.nodes || []).filter((n) => n && isNonEmptyString(n.id)).map((n) => [n.id, n]));
+  const requiredList = getNodeRequiredCodeInputs(node);
+  const deps = [...new Set([...(Array.isArray(node?.depends_on) ? node.depends_on.filter(isNonEmptyString) : []), ...requiredList])];
+  const requiredSet = new Set(requiredList);
+  const effectiveBaseSha = isNonEmptyString(candidateSha) ? candidateSha.trim() : null;
+  const missingRequired = [];
+
+  for (const depId of deps) {
+    if (!requiredSet.has(depId)) continue;
+    const depNode = nodeById.get(depId) || null;
+    const depBranch = isNonEmptyString(depNode?.branch) ? depNode.branch.trim() : null;
+    const depSatisfied = Boolean(depNode && SATISFIED_DEP_STATES.has(depNode.state));
+    let depRevision = null;
+    if (depNode) {
+      if (depNode.state === 'MERGED' && isNonEmptyString(depNode.merged_sha)) {
+        depRevision = depNode.merged_sha.trim();
+      } else if (absRepo && depBranch && !depBranch.startsWith('-')) {
+        depRevision = resolveBranchSha(absRepo, `refs/heads/${depBranch}`);
+      }
+      if (!depRevision && isNonEmptyString(depNode.evidence_ref)) {
+        const depWt = isNonEmptyString(depNode.worktree) ? depNode.worktree.trim() : null;
+        const evDir = depWt && fs.existsSync(path.resolve(absRepo || process.cwd(), depWt))
+          ? path.resolve(absRepo || process.cwd(), depWt)
+          : absRepo;
+        const rFile = evDir ? (path.isAbsolute(depNode.evidence_ref) ? depNode.evidence_ref : path.resolve(evDir, depNode.evidence_ref)) : null;
+        if (rFile && fs.existsSync(rFile) && fs.statSync(rFile).isFile()) {
+          try {
+            const loaded = JSON.parse(fs.readFileSync(rFile, 'utf8'));
+            if (loaded?.artifact?.kind === 'git-commit' && isNonEmptyString(loaded?.artifact?.identity)) {
+              depRevision = loaded.artifact.identity.trim();
+            }
+          } catch {
+          }
+        }
+      }
+    }
+    const includedInBase = absRepo && effectiveBaseSha && depRevision ? isCommitAncestor(absRepo, depRevision, effectiveBaseSha) : false;
+    const satisfiedOnBase = absRepo
+      ? depSatisfied && Boolean(effectiveBaseSha) && Boolean(depRevision) && includedInBase === true
+      : depNode?.state === 'MERGED';
+    if (!satisfiedOnBase) missingRequired.push(depId);
+  }
+
+  return { ok: missingRequired.length === 0, missing_required: missingRequired };
+}
 
 export function topoSortNodes(nodes) {
   const byId = new Map(nodes.map((n) => [n.id, n]));
@@ -203,7 +305,6 @@ export function shipStack({
   for (const node of order) {
     const unmetDeps = node.depends_on.filter((id) =>
       !['ACCEPTED', 'MERGE_READY', 'MERGED'].includes(stateById.get(id)));
-    // Historical rows skip readiness checks, not dependency or invalidation gates.
     if (node.state === 'MERGED' && !unmetDeps.length && !node.invalidated_by.length) {
       results.push({ id: node.id, state: node.state, ready: true, exitCode: 0, skipped: true });
       continue;
@@ -408,7 +509,6 @@ export function shipStack({
           prHead: branchSha,
           expectedHead: branchSha,
           trunk: effectiveTrunk,
-          // PENDING is inspected, never executed. Every actual candidate needs its own grant.
           endpoint: node.state === 'PENDING' && endpoint === 'merged' ? 'merge-ready' : endpoint,
           authority,
           ciPath,
@@ -450,7 +550,6 @@ export function shipStack({
     ok: overallExit === 0,
     exitCode: overallExit,
     ready: overallExit === 0,
-    // Inspection visits every node. Only ready, accepted work can enter the plan.
     order: order.map((n) => n.id),
     pending: order.filter((n) => n.state === 'PENDING').map((n) => n.id),
     merge_order: overallExit === 0 && endpointRank(endpoint) >= endpointRank('merge-ready')

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { parseSkillFrontmatter } from '../trigger-lint.mjs';
-import { REQUIRED_RECEIPT_FIELDS, VALID_ARTIFACT_KINDS, VALID_VERDICTS } from '../evidence.mjs';
+import { parseSkillFrontmatter } from '../trigger/probe.mjs';
+import { REQUIRED_RECEIPT_FIELDS, VALID_ARTIFACT_KINDS, VALID_VERDICTS } from '../evidence/receipt.mjs';
 import {
   MARKDOWN_ROOT_FILES,
   MARKDOWN_SCAN_DIRS,

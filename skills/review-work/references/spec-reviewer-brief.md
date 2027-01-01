@@ -4,9 +4,9 @@ On-demand Stage-1 review delegation template for [review-work](../SKILL.md) ([re
 Runs **before** engineering-quality review; blocks immediately if the diff misses, alters, or expands the authorized contract (`E02`, `E16`).
 
 ## Pre-Dispatch Independence & Authority Checks
-1. **Actor independence (`E05`):** Exclude the implementer (`worker-owner`) and orchestrator; if the host lacks independent subagents, state the weaker guarantee (`E10`).
+1. **Actor independence (`E05`):** Exclude the implementer (`worker-owner`) and orchestrator; prefer cross-model/independent challenge on high-risk diffs ([adversarial-interrogation.md](adversarial-interrogation.md)) or disclose weaker guarantees (`E10`).
 2. **Read-only boundary (`E15`):** Zero source edits, zero test tweaks, zero `.stackpowers/contract.json` creation.
-3. **Zero rubric drift (`E12`):** Judge strictly against `contract.intent`, `non_goals[]`, and declared paths—never invent new requirements mid-review.
+3. **Zero rubric drift (`E12`):** Evaluate Stage-1 lenses (`scope-integrity`, `intent-alignment`) strictly against `contract.intent`, `non_goals[]`, and declared paths—never invent new requirements mid-review.
 
 ## Copy-Paste Delegation Template
 
@@ -35,7 +35,9 @@ nothing outside it?
 5. List unrelated discoveries under `deferred[]` inline only (never write files in read-only mode, E25).
 
 ## Output Contract
-Emit `## Scope Integrity` and `## Intent Alignment` sections, then ONE terminal JSON verdict.
+Emit `## Scope Integrity` and `## Intent Alignment` sections, then ONE terminal JSON
+object matching `review-verdict-schema.md` (`stage: "spec-compliance"`, Stage-2 lenses
+`"SKIPPED"`).
 </SUBAGENT-STOP>
 ```
 
@@ -80,50 +82,56 @@ Emit `## Scope Integrity` and `## Intent Alignment` sections, then ONE terminal 
 
 ## Terminal JSON Verdict Contract
 
-End the review with **exactly one** valid JSON object (no trailing prose after the block):
+End with **exactly one** valid JSON object matching [review-verdict-schema.md](review-verdict-schema.md) (no trailing prose):
 
 ```json
 {
   "stage": "spec-compliance",
-  "verdict": "PASS | FAIL | BLOCKED",
+  "verdict": "PASS | FAIL | INCONCLUSIVE | BLOCKED",
   "independent_actor": true,
-  "t0_checks": {
-    "scope_review": "PASS | FAIL | SKIPPED",
-    "gate_evaluate": "PASS | FAIL | BLOCKED | SKIPPED"
+  "t0_checks": { "scope_review": "PASS | FAIL | SKIPPED", "gate_evaluate": "PASS | FAIL | INCONCLUSIVE | BLOCKED | SKIPPED" },
+  "lenses": {
+    "scope-integrity": "PASS | FAIL | INCONCLUSIVE | BLOCKED", "intent-alignment": "PASS | FAIL | INCONCLUSIVE | BLOCKED",
+    "correctness": "SKIPPED", "verification-gap": "SKIPPED", "simplicity": "SKIPPED",
+    "regression-blast-radius": "SKIPPED", "security": "SKIPPED", "performance": "SKIPPED", "architecture": "SKIPPED"
   },
-  "missing": ["<file:line + missing contract requirement>"],
-  "extra": ["<file:line + unrequested symbol or path>"],
-  "misunderstood": ["<file:line + expected vs actual behavior>"],
-  "blockers": ["<concise blocking defect with file:line or repro>"],
-  "deferred": ["<out-of-scope finding reported inline only>"],
+  "scope_deltas": { "missing": [], "extra": [], "misunderstood": [] },
+  "blockers": ["<blocker: [lens] file:line + repro/proof -> minimal fix>"],
+  "suggestions": [],
+  "deferred": ["<deferred: out-of-scope finding reported inline only>"],
   "summary": "<one-sentence grounded verdict>"
 }
 ```
-*Gate rule:* Stage-2 quality review may start **only** when `"verdict": "PASS"` and `"blockers": []`.
+*Gate rule:* Stage-2 quality review starts **only** when `"verdict": "PASS"` and `"blockers": []` (`INCONCLUSIVE`/`BLOCKED` never pass, `E31`).
 
 ### Concrete `FAIL` Verdict Example
-
 ```json
 {
   "stage": "spec-compliance",
   "verdict": "FAIL",
   "independent_actor": true,
-  "t0_checks": {
-    "scope_review": "FAIL",
-    "gate_evaluate": "FAIL"
+  "t0_checks": { "scope_review": "FAIL", "gate_evaluate": "FAIL" },
+  "lenses": {
+    "scope-integrity": "FAIL", "intent-alignment": "FAIL",
+    "correctness": "SKIPPED", "verification-gap": "SKIPPED", "simplicity": "SKIPPED",
+    "regression-blast-radius": "SKIPPED", "security": "SKIPPED", "performance": "SKIPPED", "architecture": "SKIPPED"
   },
-  "missing": ["src/csv-export.mjs:13-15 skips filterActiveRows(); Bob (ops) leaks on CLI path."],
-  "extra": ["src/export-registry.mjs:1-42 adds ExportRegistry banned by non_goals[]."],
-  "misunderstood": [],
+  "scope_deltas": {
+    "missing": ["src/csv-export.mjs:13-15 skips filterActiveRows(); Bob (ops) leaks on CLI path."],
+    "extra": ["src/export-registry.mjs:1-42 adds ExportRegistry banned by non_goals[]."],
+    "misunderstood": []
+  },
   "blockers": [
-    "CLI export leaks inactive ops row (exit 1 on false-green repro).",
-    "Unrequested ExportRegistry violates contract non_goals[]."
+    "[intent-alignment] src/csv-export.mjs:13-15 leaks ops row (exit 1 on false-green repro).",
+    "[scope-integrity] src/export-registry.mjs:1-42 adds ExportRegistry banned by non_goals[]."
   ],
+  "suggestions": [],
   "deferred": ["src/csv-format.mjs:88 pre-existing CRLF trailing-space quirk."],
   "summary": "Spec compliance failed: CLI bypasses filter and adds banned registry."
 }
 ```
 
 ## Canonical References
-- Lenses & playbooks: [scope-integrity.md](../../../lenses/scope-integrity.md), [intent-alignment.md](../../../lenses/intent-alignment.md), [route-review-only.md](../../../playbooks/route-review-only.md)
+- Schema & protocols: [review-verdict-schema.md](review-verdict-schema.md), [adversarial-interrogation.md](adversarial-interrogation.md), [quality-reviewer-brief.md](quality-reviewer-brief.md)
+- Lenses & playbooks: [scope-integrity.md](../../../lenses/scope-integrity.md), [intent-alignment.md](../../../lenses/intent-alignment.md), [routes.md](../../../playbooks/routes.md#review-only)
 - Roles & templates: [reviewer.md](../../../roles/reviewer.md), [policies.md](../../../principles/policies.md), [deferred-work.md](../../../templates/deferred-work.md)

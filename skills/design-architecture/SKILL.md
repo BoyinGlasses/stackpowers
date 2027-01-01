@@ -32,19 +32,17 @@ Design minimal, single-owner, deep-module boundaries and verifiable vertical sli
    ([verifiable-units.md](../../principles/verifiable-units.md)); use
    [figure-it-out.md](../../playbooks/figure-it-out.md) for migrations and
    [migrate-and-delete.md](../../principles/migrate-and-delete.md) (`E30`) to drop legacy shims.
-4. **Spikes & Comparison (`prototype` / `arena`):** Falsify risky assumptions via
-   [architecture-spike.md](../../playbooks/architecture-spike.md); pick clean **Base** + **Graft** via
-   [compare-solutions.md](../../playbooks/compare-solutions.md) before re-running `sp verify run`.
+4. **Spikes & Comparison (`prototype`):** Falsify risky assumptions via
+   [architecture-spike.md](../../playbooks/architecture-spike.md); compare isolated candidate shapes in worktrees to pick clean **Base** + **Graft** ([compare-solutions.md](../../playbooks/compare-solutions.md)) before re-running `sp verify run`.
 5. **Drift & `replan` (`convergence`):** Run read-only `consistency-and-drift-analysis` (`E29`).
    Track `contract.requirements[]` `traceability` on `product-engineering`. Replan only impacted units
    while keeping `contract.intent` (`E16`); stop `BLOCKED` if auth/input missing.
 6. **Executable plan (`sp plan`):** Scaffold `.stackpowers/design.md` and `.stackpowers/plan.json` via `sp plan init`,
-   verify DAG acyclicity, disjoint parallel paths, `red_test`, and `acceptance_refs` via `sp plan validate`,
-   and compile `.stackpowers/task-graph.json` via `sp plan to-graph`.
+   and verify slice acyclicity, disjoint parallel paths, `red_test`, and `acceptance_refs` via `sp plan validate`.
 
 ## References
-- [formal-verification.md](../../playbooks/formal-verification.md),
-  [route-feature.md](../../playbooks/route-feature.md),
+- Pre-mortem & assumptions: [premortem-and-assumptions.md](references/premortem-and-assumptions.md)
+- [routes.md](../../playbooks/routes.md#feature),
   [architecture.md](../../lenses/architecture.md),
   [separate-before-serializing.md](../../principles/separate-before-serializing.md),
   [idempotent-operations.md](../../principles/idempotent-operations.md),

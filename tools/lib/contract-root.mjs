@@ -24,10 +24,6 @@ export function isValidClosedContract(c) {
   );
 }
 
-// Walk up to the enclosing repository boundary first so nested contracts inside
-// a git checkout can never shadow the repo root. Linked worktrees may inherit
-// the main checkout's contract; standalone non-git workspaces fall back to the
-// nearest contract found along the walk.
 export function findContractRepoRoot(startDir) {
   if (!startDir) return null;
   let dir = path.resolve(startDir);
@@ -100,7 +96,6 @@ export function resolveRepoGitHead(repoDir) {
       }
     }
   } catch {
-    // fall through to git rev-parse
   }
   try {
     const out = execFileSync('git', ['-C', absRepo, 'rev-parse', '--verify', '--quiet', 'HEAD'], {
@@ -110,18 +105,6 @@ export function resolveRepoGitHead(repoDir) {
       shell: false,
     }).trim();
     return out || null;
-  } catch {
-    return null;
-  }
-}
-
-export function loadTaskGraphSafe(repoDir) {
-  if (!repoDir) return null;
-  const graphPath = path.join(repoDir, '.stackpowers', 'task-graph.json');
-  if (!fs.existsSync(graphPath)) return null;
-  try {
-    const parsed = JSON.parse(fs.readFileSync(graphPath, 'utf8'));
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
   } catch {
     return null;
   }
@@ -143,7 +126,6 @@ export function findLatestReceiptPath(repoDir) {
         candidateMap.set(resolved, { filePath: resolved, mtimeMs: st.mtimeMs, orderHint });
       }
     } catch {
-      // ignore missing or inaccessible path
     }
   };
 
@@ -156,7 +138,6 @@ export function findLatestReceiptPath(repoDir) {
         }
       }
     } catch {
-      // ignore unreadable .stackpowers dir
     }
   }
 
@@ -176,23 +157,6 @@ export function findLatestReceiptPath(repoDir) {
     try {
       walk(runsDir);
     } catch {
-      // ignore partial runs directory scan
-    }
-  }
-
-  const graph = loadTaskGraphSafe(absRepo);
-  if (Array.isArray(graph?.nodes)) {
-    for (const node of graph.nodes) {
-      if (typeof node?.evidence_ref !== 'string' || !node.evidence_ref.trim()) continue;
-      const evRef = node.evidence_ref.trim();
-      const primary = path.isAbsolute(evRef) ? path.resolve(evRef) : path.resolve(absRepo, evRef);
-      addCandidate(primary, ++seq);
-      if (!candidateMap.has(primary) && typeof node?.worktree === 'string' && node.worktree.trim()) {
-        const wtDir = path.isAbsolute(node.worktree.trim())
-          ? path.resolve(node.worktree.trim())
-          : path.resolve(absRepo, node.worktree.trim());
-        addCandidate(path.resolve(wtDir, evRef), ++seq);
-      }
     }
   }
 

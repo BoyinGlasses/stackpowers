@@ -5,6 +5,7 @@ import os from 'node:os';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { cloneCachedGitRepo } from '../_git-fixture-cache.mjs';
+import { computeExecutionWitness } from '../../tools/lib/witness.mjs';
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -441,6 +442,159 @@ export function assertValidSchema(obj, schemaObj, label = 'artifact') {
   return res;
 }
 
+const CAPABILITY_KINDS = new Set([
+  'meta',
+  'skill',
+  'playbook',
+  'principle',
+  'lens',
+  'role',
+  'reference',
+  'tool',
+  'hook',
+  'adapter',
+  'integration',
+]);
+const CAPABILITY_RIGORS = new Set(['direct', 'verified', 'engineered', 'orchestrated', 'product-engineering']);
+const CAPABILITY_EXECUTORS = new Set(['T0', 'T1', 'T2', 'T3', 'T4', 'adaptive', 'host']);
+const CAPABILITY_DECISIONS = new Set(['inherit', 'merge', 'improve', 'replace', 'exclude', 'extend']);
+
+export function validateCapabilityEntry(entry, label = 'capability') {
+  const errors = [];
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+    return { valid: false, errors: [`${label}: must be an object`] };
+  }
+  if (typeof entry.id !== 'string' || !/^[a-z0-9][a-z0-9._-]*$/.test(entry.id)) {
+    errors.push(`${label}: invalid id ${JSON.stringify(entry.id)}`);
+  }
+  if (!CAPABILITY_KINDS.has(entry.kind)) {
+    errors.push(`${label}: invalid kind ${JSON.stringify(entry.kind)}`);
+  }
+  if (typeof entry.path !== 'string' || entry.path.length === 0) {
+    errors.push(`${label}: missing path`);
+  }
+  if (!Array.isArray(entry.routes) || entry.routes.length === 0 || !entry.routes.every((r) => typeof r === 'string' && r.length > 0)) {
+    errors.push(`${label}: routes must be a non-empty string array`);
+  }
+  if (!CAPABILITY_RIGORS.has(entry.rigor_min)) {
+    errors.push(`${label}: invalid rigor_min ${JSON.stringify(entry.rigor_min)}`);
+  }
+  if (!CAPABILITY_EXECUTORS.has(entry.executor)) {
+    errors.push(`${label}: invalid executor ${JSON.stringify(entry.executor)}`);
+  }
+  if (typeof entry.upstream_source !== 'string' || entry.upstream_source.length === 0) {
+    errors.push(`${label}: missing upstream_source`);
+  }
+  if (!CAPABILITY_DECISIONS.has(entry.upstream_decision)) {
+    errors.push(`${label}: invalid upstream_decision ${JSON.stringify(entry.upstream_decision)}`);
+  }
+  return { valid: errors.length === 0, errors };
+}
+
+export function validateCapabilityRegistry(reg, label = 'registry/capabilities.json') {
+  const errors = [];
+  if (!reg || typeof reg !== 'object' || Array.isArray(reg)) {
+    return { valid: false, errors: [`${label}: must be an object`] };
+  }
+  if (typeof reg.version !== 'string' || reg.version.length === 0) {
+    errors.push(`${label}: missing version`);
+  }
+  if (!Array.isArray(reg.capabilities) || reg.capabilities.length === 0) {
+    errors.push(`${label}: capabilities must be a non-empty array`);
+  } else {
+    for (const c of reg.capabilities) {
+      const res = validateCapabilityEntry(c, `${label}[${c?.id ?? 'unknown'}]`);
+      errors.push(...res.errors);
+    }
+  }
+  return { valid: errors.length === 0, errors };
+}
+
+export function assertValidCapabilityEntry(entry, label = 'capability') {
+  const res = validateCapabilityEntry(entry, label);
+  assert.equal(res.valid, true, `${label} failed capability validation:\n${res.errors.join('\n')}`);
+  return res;
+}
+
+export function assertValidCapabilityRegistry(reg, label = 'registry/capabilities.json') {
+  const res = validateCapabilityRegistry(reg, label);
+  assert.equal(res.valid, true, `${label} failed capability registry validation:\n${res.errors.join('\n')}`);
+  return res;
+}
+
+const EVAL_VERDICTS = new Set(['PASS', 'FAIL', 'INCONCLUSIVE', 'BLOCKED']);
+const EVAL_CONTROL_VERDICTS = new Set(['PASS', 'FAIL', 'INCONCLUSIVE', 'BLOCKED', 'unavailable', 'not-run']);
+
+export function validateEvalResultRecord(rec, label = 'eval-result') {
+  const errors = [];
+  if (!rec || typeof rec !== 'object' || Array.isArray(rec)) {
+    return { valid: false, errors: [`${label}: must be an object`] };
+  }
+  for (const key of ['run_id', 'task_snapshot', 'framework_revision', 'artifact_identity']) {
+    if (typeof rec[key] !== 'string' || rec[key].length === 0) {
+      errors.push(`${label}: missing non-empty string "${key}"`);
+    }
+  }
+  if (typeof rec.eval_id !== 'string' || !/^E(0[1-9]|[12][0-9]|3[0-3])$/.test(rec.eval_id)) {
+    errors.push(`${label}: invalid eval_id ${JSON.stringify(rec.eval_id)}`);
+  }
+  if (!rec.host || typeof rec.host !== 'object' || typeof rec.host.name !== 'string' || !rec.host.name) {
+    errors.push(`${label}: invalid host object`);
+  }
+  if (!(typeof rec.budget === 'string' && rec.budget.length > 0) && !(rec.budget && typeof rec.budget === 'object' && !Array.isArray(rec.budget))) {
+    errors.push(`${label}: invalid budget`);
+  }
+  for (const arrKey of ['selected_capabilities', 'actor_execution_steps', 'observed_evidence', 'findings', 'failures']) {
+    if (!Array.isArray(rec[arrKey])) {
+      errors.push(`${label}: "${arrKey}" must be an array`);
+    }
+  }
+  if (!EVAL_VERDICTS.has(rec.verdict)) {
+    errors.push(`${label}: invalid verdict ${JSON.stringify(rec.verdict)}`);
+  }
+  if (!rec.controls || !EVAL_CONTROL_VERDICTS.has(rec.controls.positive) || !EVAL_CONTROL_VERDICTS.has(rec.controls.negative)) {
+    errors.push(`${label}: invalid controls ${JSON.stringify(rec.controls)}`);
+  }
+  const m = rec.metrics;
+  if (!m || typeof m !== 'object' || Array.isArray(m)) {
+    errors.push(`${label}: metrics must be an object`);
+  } else {
+    for (const k of ['tokens_in', 'tokens_out']) {
+      if (Object.prototype.hasOwnProperty.call(m, k)) {
+        const v = m[k];
+        if (v !== 'unavailable' && !(Number.isInteger(v) && v > 0)) {
+          errors.push(`${label}: metrics.${k} must be positive integer or "unavailable", got ${JSON.stringify(v)}`);
+        }
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(m, 'cost_usd')) {
+      const v = m.cost_usd;
+      if (v !== 'unavailable' && !(typeof v === 'number' && Number.isFinite(v) && v > 0)) {
+        errors.push(`${label}: metrics.cost_usd must be positive number or "unavailable", got ${JSON.stringify(v)}`);
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(m, 'duration_ms')) {
+      const v = m.duration_ms;
+      if (v !== 'unavailable' && !(typeof v === 'number' && Number.isFinite(v) && v >= 0)) {
+        errors.push(`${label}: metrics.duration_ms must be >= 0 or "unavailable", got ${JSON.stringify(v)}`);
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(m, 'retries')) {
+      const v = m.retries;
+      if (v !== 'unavailable' && !(Number.isInteger(v) && v >= 0)) {
+        errors.push(`${label}: metrics.retries must be integer >= 0 or "unavailable", got ${JSON.stringify(v)}`);
+      }
+    }
+  }
+  return { valid: errors.length === 0, errors };
+}
+
+export function assertValidEvalResultRecord(rec, label = 'eval-result') {
+  const res = validateEvalResultRecord(rec, label);
+  assert.equal(res.valid, true, `${label} failed eval-result validation:\n${res.errors.join('\n')}`);
+  return res;
+}
+
 export function buildContractFixture(overrides = {}) {
   return {
     id: 'task-fixture-01',
@@ -480,7 +634,7 @@ export function buildContractFixture(overrides = {}) {
 }
 
 export function buildEvidenceReceiptFixture(overrides = {}) {
-  return {
+  const receipt = {
     contract_id: 'task-fixture-01',
     contract_revision: 1,
     artifact: {
@@ -504,6 +658,10 @@ export function buildEvidenceReceiptFixture(overrides = {}) {
     timestamp: '2026-12-04T00:00:00Z',
     ...overrides,
   };
+  if (!Object.prototype.hasOwnProperty.call(overrides, 'execution_witness')) {
+    receipt.execution_witness = computeExecutionWitness(receipt);
+  }
+  return receipt;
 }
 
 export function buildCheckpointFixture(overrides = {}) {
@@ -564,29 +722,6 @@ export function buildCheckpointFixture(overrides = {}) {
       authorized_next_step: 'Run gate evaluation',
     },
     files_to_read: ['src/csv.mjs', '.stackpowers/contract.json'],
-    ...overrides,
-  };
-}
-
-export function buildTaskGraphFixture(overrides = {}) {
-  return {
-    graph_id: 'graph-fixture-01',
-    contract_ref: '.stackpowers/contract.json',
-    updated_at: '2026-12-04T00:00:00Z',
-    nodes: [
-      {
-        id: 'task-1',
-        title: 'Core parser slice',
-        state: 'READY',
-        owner: null,
-        branch: 'feat/task-1',
-        worktree: null,
-        depends_on: [],
-        contract_ref: '.stackpowers/contract.json',
-        evidence_ref: null,
-        invalidated_by: [],
-      },
-    ],
     ...overrides,
   };
 }

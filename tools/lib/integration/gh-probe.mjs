@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { resolveDirectExecutableFromShim } from '../trigger-lint.mjs';
+import { resolveDirectExecutableFromShim } from '../trigger/probe.mjs';
 import { isNonEmptyString, checkOutcome, extractCiSha, shasMatch } from './helpers.mjs';
 
 export function evaluateCiStatus(ciData, { expectedSha = null, requireChecks = false } = {}) {
@@ -196,11 +196,9 @@ export function parseCiReport(ciInput, baseDir = process.cwd()) {
 export function unresolvedReviewCount(nodes, complete) {
   if (!Array.isArray(nodes) || nodes.some((thread) => typeof thread?.isResolved !== 'boolean')) return 'unavailable';
   const open = nodes.filter((thread) => !thread.isResolved).length;
-  // A partial page can prove an open thread, never that all threads are resolved.
   return open > 0 || complete ? open : 'unavailable';
 }
 
-// Only the legacy, entirely unnumbered shape can rely on chronology alone.
 export function retryAttempt(item, runUrl, urlAttempt) {
   for (const id of [item.runId, item.run_id]) {
     if (id !== undefined && String(id) !== runUrl?.split('/').at(-1)) return NaN;
@@ -255,7 +253,6 @@ export function resolveGhCommand(bin) {
       }
     }
   } catch {
-    // Fall back to cmd.exe only for pure batch scripts without a wrapped executable
   }
   return { command: 'cmd.exe', prefixArgs: ['/d', '/c', bin] };
 }
@@ -326,8 +323,6 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
   }
   const rollup = Array.isArray(prData?.statusCheckRollup) ? prData.statusCheckRollup : [];
 
-  // gh identifies a job by its workflow, run URL and name. A display name
-  // alone can suggest a retry, but cannot supersede another job's result.
   const byRun = new Map();
   for (const item of rollup) {
     const name = item?.name || item?.context;
@@ -345,7 +340,6 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
     const jobId = item.__typename === 'CheckRun' && item.status === 'COMPLETED' && isNonEmptyString(workflow)
       ? job?.[3] : null;
     const key = JSON.stringify([item.__typename, workflow, name, commitOid, runUrl || item.detailsUrl || item.targetUrl]);
-    // GitHub's COMPLETED describes lifecycle, not success.
     const status = checkOutcome(item.status === 'COMPLETED' ? null : item.status, item.conclusion, item.state) || 'unknown';
     const check = { name, status, head_sha: commitOid, ...(workflow ? { workflow } : {}) };
     if (!byRun.has(key)) byRun.set(key, []);
@@ -363,7 +357,6 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
     const recovered = ordered && latest.check.status === 'pass' &&
       prior.some((r) => r.check.status === 'fail' && r.end < latest.end);
     if (recovered) flakyReruns.push(latest.check.name);
-    // A plausible flake is diagnostic. Only distinct, ordered jobs can clear red.
     const verifiedRetry = recovered && new Set(runs.map((r) => r.jobId)).size === runs.length &&
       runs.every((r, i) => r.jobId && ['pass', 'fail'].includes(r.check.status) &&
         r.start <= r.end && (i === 0 || runs[i - 1].end < r.start));
@@ -460,7 +453,6 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
       if (!failed) {
         unresolvedThreads = unresolvedReviewCount(allNodes, complete);
         if (unresolvedThreads === 0) {
-          // Never combine green checks from one revision with clear threads from another.
           if (reviewHead === undefined) {
             const current = execGh(['pr', 'view', target, '--json', 'headRefOid']);
             if (current.ok) {
@@ -479,7 +471,6 @@ export function probeGithubPr(prRef, { repoDir = null, ghBin = null } = {}) {
     }
   }
 
-  // A clean merge state says nothing about which checks actually ran.
   return {
     ok: true,
     blocked: false,

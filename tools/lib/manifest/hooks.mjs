@@ -1,10 +1,23 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { isDeepStrictEqual } from 'node:util';
 import path from 'node:path';
 import { isPathInsideRoot, readJsonSafe, readPngDimensions, resolveInsideRoot } from './fs-helpers.mjs';
 import { validateMarketplaceSources } from './links.mjs';
 
 const UNSAFE_HOOK_RE = /\b(bash|sh|python3?|jq|bun|powershell(?:\.exe)?|pwsh(?:\.exe)?|cmd(?:\.exe)?|wsl(?:\.exe)?)\b/i;
+const CODEX_PRETOOL_MATCHER =
+  '^(Bash|PowerShell|Edit|MultiEdit|Write|NotebookEdit|apply_patch|Read|read_file|Grep|Glob|Agent|Task|spawn_agent|mcp__.*)$';
+const CODEX_CMD_SHA256 = {
+  SessionStart: '4151250abd724e7cb9cc5773cd584045e13f4851e7802b17889909045132e175',
+  PreToolUse: '0ccd4c30a2ba9d8cbec2b6785649bfc95626d938f61960945269a2430986cafa',
+  Stop: 'e268d2a8464ce0ec2744ae1115a8d93376bd956808390eda777b490f0e8f61bb',
+  PreCompact: '339742c9dbb15fe1d82d60e25f1c3ed3ea6abe656aafd0dbbff889ab1fb34057',
+};
+const sameKeys = (obj, expected) => {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+  const keys = Object.keys(obj);
+  return keys.length === expected.length && expected.every((k) => Object.prototype.hasOwnProperty.call(obj, k));
+};
 
 export function validateHookCommands(commands, fileLabel, errors) {
   for (const cmd of commands) {
@@ -29,10 +42,9 @@ export function validateHookCommands(commands, fileLabel, errors) {
   }
 }
 
-// Only synchronous, plugin-root-relative gates and Codex SessionStart bootstrap: no alternate command overrides.
 export function validateCodexHooks(root, rootReal, errors, pkgVersion) {
   const file = 'hooks/codex-hooks.json';
-  for (const rel of [file, 'hooks/session-start.mjs', 'hooks/gate-hook.mjs']) {
+  for (const rel of [file, 'hooks/session-start.mjs', 'hooks/gate-hook.mjs', 'hooks/pre-compact.mjs']) {
     const target = path.join(root, rel);
     if (!isPathInsideRoot(root, rootReal, target) || !fs.existsSync(target) || !fs.statSync(target).isFile()) {
       errors.push({ code: 'E23_HOOK_TARGET', file: rel, message: 'Codex hook target missing or outside bundle' });
@@ -41,18 +53,7 @@ export function validateCodexHooks(root, rootReal, errors, pkgVersion) {
   }
   const config = readJsonSafe(path.join(root, file), errors, file);
   const minVer = typeof pkgVersion === 'string' && pkgVersion.trim() ? pkgVersion.trim() : '';
-  const codexHelpers = `try{h=o.homedir()}catch(x){}function pv(v){var m=String(v).trim().replace(/^v/i,'').split('+')[0].match(/^(\\d+)\\.(\\d+)\\.(\\d+)(?:-([0-9A-Za-z.-]+))?$/);return m?[+m[1],+m[2],+m[3],m[4]?m[4].split('.'):[]]:null}function cmp(a,b){var x=pv(a),y=pv(b);if(!x||!y)return -1;for(var i=0;i<3;i++)if(x[i]!==y[i])return x[i]<y[i]?-1:1;var xp=x[3],yp=y[3];if(!xp.length&&!yp.length)return 0;if(!xp.length)return 1;if(!yp.length)return -1;for(var j=0;j<Math.max(xp.length,yp.length);j++){if(j>=xp.length)return -1;if(j>=yp.length)return 1;var xn=/^\\d+$/.test(xp[j]),yn=/^\\d+$/.test(yp[j]);if(xn&&yn){var d=+xp[j]-+yp[j];if(d)return d<0?-1:1}else if(xn!==yn)return xn?-1:1;else if(xp[j]!==yp[j])return xp[j]<yp[j]?-1:1}return 0}function ok(r){try{var j=JSON.parse(f.readFileSync(p.resolve(r,'.codex-plugin','plugin.json'),'utf8'));if(!j||j.name!=='stackpowers')return false;if(typeof j.version==='string'&&cmp(j.version,mv)<0){process.stderr.write('[stackpowers] codex hook ('+evn+'): skipping stale plugin version '+j.version+' at '+r+' (requires >='+mv+')\\n');return false}return true}catch(x){return false}}function cc(b){var out=[];if(!b)return out;try{for(var mk of f.readdirSync(b)){var sp=p.join(b,mk,'stackpowers');try{for(var vd of f.readdirSync(sp)){var dir=p.join(sp,vd),ver=vd;try{var mj=JSON.parse(f.readFileSync(p.join(dir,'.codex-plugin','plugin.json'),'utf8'));if(mj&&typeof mj.version==='string'&&pv(mj.version))ver=mj.version}catch(x){}out.push([dir,ver])}}catch(x){}}}catch(x){}out.sort(function(a,b){var x=pv(a[1]),y=pv(b[1]);if(x&&y)return cmp(b[1],a[1]);if(x)return -1;if(y)return 1;return b[0].localeCompare(a[0])});return out.map(function(x){return x[0]})}`;
-  const codexCandidates = `[e.STACKPOWERS_PLUGIN_ROOT,e.PLUGIN_ROOT,e.CODEX_PLUGIN_ROOT,e.CLAUDE_PLUGIN_ROOT,e.CODEX_HOME?p.join(e.CODEX_HOME,'plugins','stackpowers'):'',h?p.join(h,'.codex','plugins','stackpowers'):''].concat(cc(e.CODEX_HOME?p.join(e.CODEX_HOME,'plugins','cache'):''),cc(h?p.join(h,'.codex','plugins','cache'):''))`;
-  const sessionStartCommand = `node -e "var f=require('node:fs'),p=require('node:path'),o=require('node:os'),u=require('node:url'),e=process.env,h='',hit=0,mv='${minVer}',evn='SessionStart';${codexHelpers}for(var d of${codexCandidates}){if(d&&String(d).trim()){var r=p.resolve(String(d).trim()),s=p.resolve(r,'hooks','session-start.mjs');if(f.existsSync(s)&&ok(r)){hit=1;e.CODEX_PLUGIN_ROOT=r;import(u.pathToFileURL(s).href).then(function(m){return m.main()}).catch(function(err){process.stderr.write('[stackpowers] codex hook ('+evn+'): '+((err&&err.message)||String(err))+'\\n');process.stdout.write('{}\\n')});break;}}}if(hit===0){process.stderr.write('[stackpowers] codex hook ('+evn+'): STACKPOWERS_PLUGIN_ROOT/PLUGIN_ROOT unset or plugin not found\\n');process.stdout.write('{}\\n')}" -- --codex`;
-  const gateCommand = `node -e "var f=require('node:fs'),p=require('node:path'),o=require('node:os'),u=require('node:url'),e=process.env,h='',hit=0,mv='${minVer}',evn=process.argv[process.argv.length-1];${codexHelpers}function chk(cf){try{if(!f.lstatSync(cf,{throwIfNoEntry:false}))return 0;var c=JSON.parse(f.readFileSync(cf,'utf8'));return c&&typeof c==='object'&&!Array.isArray(c)&&c.active===false&&typeof c.id==='string'&&c.id.trim()&&typeof c.intent==='string'&&c.intent.trim()&&typeof c.closed_at==='string'&&c.closed_at.trim()&&(c.endpoint||c.authority)?-1:1}catch(x){return 1}}function act(sd){if(!sd||typeof sd!=='string')return false;var cur=p.resolve(sd),fb=0;while(true){var dg=p.join(cur,'.git'),hg=0;try{hg=!!f.lstatSync(dg,{throwIfNoEntry:false})}catch(x){return true}if(hg){try{var gs=f.statSync(dg);if(gs.isDirectory())return chk(p.join(cur,'.stackpowers','contract.json'))>0;if(!gs.isFile())return true;var gm=f.readFileSync(dg,'utf8').trim().match(/^gitdir:\\s*(.+)$/i);if(!gm)return true;var gd=p.resolve(cur,gm[1].trim());if(!f.statSync(gd).isDirectory())return true;var cl=p.join(gd,'commondir'),hl=f.statSync(cl,{throwIfNoEntry:false});if(!hl&&p.basename(p.dirname(gd))==='worktrees')return true;var cm=hl?f.readFileSync(cl,'utf8').trim():'';if(hl&&!cm)return true;var cd=hl?p.resolve(gd,cm):gd;if(!f.statSync(cd).isDirectory())return true;var ls=chk(p.join(cur,'.stackpowers','contract.json'));return ls!==0?ls>0:chk(p.join(p.dirname(cd),'.stackpowers','contract.json'))>0}catch(x){return true}}if(!fb){var st=chk(p.join(cur,'.stackpowers','contract.json'));if(st!==0)fb=st}var par=p.dirname(cur);if(par===cur)return fb>0;cur=par}}function fail(msg){process.stderr.write('[stackpowers] codex hook ('+evn+'): '+msg+'\\n');var ev=null;try{if(!process.stdin.isTTY){var raw=f.readFileSync(0,'utf8');if(raw&&raw.trim())ev=JSON.parse(raw)}}catch(x){}var dirs=[process.cwd()];if(ev&&typeof ev==='object'){for(var k of['cwd','directory','workspacePath'])if(typeof ev[k]==='string'&&ev[k].trim())dirs.push(ev[k].trim());if(Array.isArray(ev.workspacePaths))for(var w of ev.workspacePaths)if(typeof w==='string'&&w.trim())dirs.push(w.trim());var ta=ev.tool_input||ev.args;if(ta&&typeof ta==='object')for(var tk of['cwd','Cwd','workdir'])if(typeof ta[tk]==='string'&&ta[tk].trim())dirs.push(ta[tk].trim())}var blocked=!(evn==='Stop'&&ev&&ev.stop_hook_active===true)&&dirs.some(act);var out=blocked?(evn==='PreToolUse'?{hookSpecificOutput:{hookEventName:'PreToolUse',permissionDecision:'deny',permissionDecisionReason:'E15/E31: Stackpowers PreToolUse hook failed closed ('+msg+').'}}:{decision:'block',reason:'E15/E31: Stackpowers Stop hook failed closed ('+msg+').'}):{};process.stdout.write(JSON.stringify(out)+'\\n')}for(var d of${codexCandidates}){if(d&&String(d).trim()){var r=p.resolve(String(d).trim()),s=p.resolve(r,'hooks','gate-hook.mjs');if(f.existsSync(s)&&ok(r)){hit=1;e.CODEX_PLUGIN_ROOT=r;import(u.pathToFileURL(s).href).then(function(m){return m.main()}).catch(function(err){fail((err&&err.message)||String(err))});break;}}}if(hit===0)fail('STACKPOWERS_PLUGIN_ROOT/PLUGIN_ROOT unset or plugin not found')" -- --codex --event `;
-  const handler = (event) => ({ type: 'command', command: gateCommand + event, timeout: 10 });
-  const expected = {
-    hooks: {
-      SessionStart: [{ hooks: [{ type: 'command', command: sessionStartCommand, timeout: 10 }] }],
-      PreToolUse: [{ matcher: '^(Bash|PowerShell|Edit|MultiEdit|Write|NotebookEdit|apply_patch|Read|read_file|Grep|Glob|mcp__.*)$', hooks: [handler('PreToolUse')] }],
-      Stop: [{ hooks: [handler('Stop')] }],
-    },
-  };
+  const verToken = `mv='${minVer}'`;
   if (minVer && config?.hooks && typeof config.hooks === 'object') {
     const codexCmds = [];
     for (const group of Object.values(config.hooks)) {
@@ -73,8 +74,29 @@ export function validateCodexHooks(root, rootReal, errors, pkgVersion) {
       });
     }
   }
-  if (!isDeepStrictEqual(config, expected)) {
-    errors.push({ code: 'CODEX_HOOKS_INVALID', file, message: 'Expected only the native SessionStart, PreToolUse and Stop gates' });
+  const events = ['SessionStart', 'PreToolUse', 'Stop', 'PreCompact'];
+  const matchesCanonical = (() => {
+    if (!sameKeys(config, ['hooks']) || !sameKeys(config.hooks, events)) return false;
+    for (const ev of events) {
+      const group = config.hooks[ev];
+      if (!Array.isArray(group) || group.length !== 1) return false;
+      const item = group[0];
+      const expectedItemKeys = ev === 'PreToolUse' ? ['matcher', 'hooks'] : ['hooks'];
+      if (!sameKeys(item, expectedItemKeys)) return false;
+      if (ev === 'PreToolUse' && item.matcher !== CODEX_PRETOOL_MATCHER) return false;
+      if (!Array.isArray(item.hooks) || item.hooks.length !== 1) return false;
+      const h = item.hooks[0];
+      if (!sameKeys(h, ['type', 'command', 'timeout']) || h.type !== 'command' || h.timeout !== 10) return false;
+      if (typeof h.command !== 'string' || !h.command.includes(verToken) || h.command.includes("mv='__VER__'")) {
+        return false;
+      }
+      const norm = h.command.replace(verToken, "mv='__VER__'");
+      if (crypto.createHash('sha256').update(norm).digest('hex') !== CODEX_CMD_SHA256[ev]) return false;
+    }
+    return true;
+  })();
+  if (!matchesCanonical) {
+    errors.push({ code: 'CODEX_HOOKS_INVALID', file, message: 'Expected only the native SessionStart, PreToolUse, Stop and PreCompact gates' });
   }
 }
 
@@ -88,7 +110,6 @@ export function validateHostManifests({
   errors,
   warnings,
 }) {
-  // Validate Claude plugin & marketplace
   const claudePluginPath = path.join(root, '.claude-plugin/plugin.json');
   if (fs.existsSync(claudePluginPath)) {
     const cp = readJsonSafe(claudePluginPath, errors, '.claude-plugin/plugin.json');
@@ -128,7 +149,6 @@ export function validateHostManifests({
     }
   }
 
-  // Validate Claude hooks/hooks.json
   const claudeHooksPath = path.join(root, 'hooks/hooks.json');
   if (fs.existsSync(claudeHooksPath)) {
     const ch = readJsonSafe(claudeHooksPath, errors, 'hooks/hooks.json');
@@ -152,13 +172,11 @@ export function validateHostManifests({
     }
   }
 
-  // Validate Antigravity plugin.json & hooks.json
   const agyPluginPath = path.join(root, 'plugin.json');
   if (fs.existsSync(agyPluginPath)) {
     const ap = readJsonSafe(agyPluginPath, errors, 'plugin.json');
     checkVersion('plugin.json', ap?.version);
     if (ap) {
-      // A root OpenAI extension replaces (rather than merges with) the Codex overlay.
       const inline = ap.extensions?.['com.openai'];
       if (inline && typeof inline === 'object' && inline.hooks !== './hooks/codex-hooks.json') {
         errors.push({
@@ -234,7 +252,6 @@ export function validateHostManifests({
     }
   }
 
-  // Validate Codex manifests
   const codexPluginPath = path.join(root, '.codex-plugin/plugin.json');
   if (fs.existsSync(codexPluginPath)) {
     const xp = readJsonSafe(codexPluginPath, errors, '.codex-plugin/plugin.json');
@@ -271,7 +288,6 @@ export function validateHostManifests({
     }
   }
 
-  // Validate Cursor static bundle manifests when present
   const cursorPluginPath = path.join(root, '.cursor-plugin/plugin.json');
   if (fs.existsSync(cursorPluginPath)) {
     const curp = readJsonSafe(cursorPluginPath, errors, '.cursor-plugin/plugin.json');
@@ -304,7 +320,6 @@ export function validateHostManifests({
     checkMdOnce(cursorRulePath);
   }
 
-  // Validate package.json & OpenCode main
   if (pkg) {
     if (pkg.type !== 'module') {
       errors.push({ code: 'PKG_NOT_ESM', file: 'package.json', message: 'package.json must set "type": "module"' });

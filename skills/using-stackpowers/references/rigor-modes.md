@@ -7,7 +7,7 @@
 | `direct` | Small, obvious edit or factual question (`E01`) | Minimal direct check; zero design docs, panels, or multi-agent fan-out. |
 | `verified` | Standard bug fix, feature slice, refactor, or review | Task contract/non-goals, proof design, deterministic check, scope/quality check. |
 | `engineered` | Uncertain interfaces, performance, security, or high blast radius | Prototype/spike, architecture/ownership modeling, baseline measurements, independent review. |
-| `orchestrated` | Multiple interdependent work units or branches | Task DAG (`task-graph.schema.json`), isolated branch/worktree owners, ready queue, 10-field checkpoints. |
+| `orchestrated` | Multiple interdependent work units or branches | Validated slice plan (`plan.json`), isolated branch/worktree owners, 10-field checkpoints. |
 | `product-engineering` | High stakeholder ambiguity or multi-team traceability | Requirement IDs, requirement-to-proof traceability, convergence checks, multi-actor signoff. |
 
 ## Anti-Rationalization

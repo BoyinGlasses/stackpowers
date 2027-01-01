@@ -2,16 +2,18 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createReceipt, isIgnorableUntrackedStateLine, resolveGitHead, validateReceipt } from '../evidence.mjs';
-import { probeGitState } from '../checkpoint.mjs';
+import { createReceipt, validateReceipt } from '../evidence/receipt.mjs';
+import { probeRepoCleanliness, resolveGitHead } from '../evidence/git-digest.mjs';
 import { sanitizeSecrets } from '../store-lock.mjs';
 import { storeBlob, tailExcerpt } from '../blob-store.mjs';
-import { appendTraceEvent } from '../trace-ledger.mjs';
+import { appendTraceEvent } from '../trace/ledger.mjs';
 import { isReadOnlyContract } from '../authority.mjs';
 import { computeExecutionWitness } from '../witness.mjs';
 import {
   checkReadOnlyActiveContract,
+  isWithinDir,
   normalizePathKey,
+  resolvePathAgainst,
   safeRealPath,
   validateVerifierOutPath,
 } from './out-path.mjs';
@@ -45,20 +47,22 @@ export function persistBlockedReceipt({
   error = 'Verification blocked before execution',
 } = {}) {
   if (!outPath || typeof outPath !== 'string' || !outPath.trim()) return null;
-  const resolvedOutPath = path.resolve(outPath);
+  const resolvedOutPath = resolvePathAgainst(resolvedRepo, outPath);
   const logDir = path.dirname(resolvedOutPath);
 
   if (contract && isReadOnlyContract(contract)) return null;
   if (!checkReadOnlyActiveContract([resolvedRepo, logDir], 'sp verify run').ok) return null;
   if (!validateVerifierOutPath(outPath, { repoDir: resolvedRepo, contractPath }).ok) return null;
 
-  // Probe git state before writing verify.log so the log itself does not dirty status.
-  const gitState = resolvedRepo ? probeGitState(resolvedRepo) : null;
-  const dirtyRepoFiles = gitState?.isGitRepo
-    ? gitState.dirtyFiles.filter((line) => !isIgnorableUntrackedStateLine(line, resolvedRepo))
-    : [];
-  const isDirtyGitRepo = Boolean(gitState?.isGitRepo && dirtyRepoFiles.length > 0);
-  const headSha = gitState?.isGitRepo ? gitState.head : resolvedRepo ? resolveGitHead(resolvedRepo) : null;
+  const gitState = resolvedRepo ? probeRepoCleanliness(resolvedRepo) : null;
+  const isDirtyGitRepo = Boolean(gitState?.isGitRepo && (gitState.gitUnavailable || gitState.dirty));
+  const headSha = gitState?.gitUnavailable
+    ? null
+    : gitState?.isGitRepo
+      ? gitState.head
+      : resolvedRepo
+        ? resolveGitHead(resolvedRepo)
+        : null;
   const artifactKind = headSha && !isDirtyGitRepo ? 'git-commit' : 'working-tree';
   const artifactIdentity = headSha ? (isDirtyGitRepo ? `working-tree@${headSha}` : headSha) : 'working-tree';
 
@@ -150,7 +154,6 @@ export function parseJsonFromStdout(stdout) {
         try {
           return JSON.parse(lines[i]);
         } catch {
-          // continue searching earlier lines
         }
       }
     }
@@ -218,7 +221,6 @@ export function evaluateNegativeControlResult(ctx, driverOutcome, negRun) {
   let negDetails = '';
   if (ctx.absNeg) {
     const neg = interpretChildResult(negRun);
-    // Preserve legacy Node value comparisons, not generic assert.ok setup checks.
     const comparison = ctx.posInv.runtime === 'node' && !neg.parsedJson &&
       /^AssertionError \[ERR_ASSERTION\]/m.test(negRun.stderr) &&
       /^\s+operator: '(strictEqual|deepStrictEqual|notStrictEqual|notDeepStrictEqual|match|doesNotMatch)'/m.exec(negRun.stderr);
@@ -228,7 +230,6 @@ export function evaluateNegativeControlResult(ctx, driverOutcome, negRun) {
     const observed = neg.parsedJson?.receipt?.observed ?? neg.parsedJson?.observed;
     if (typeof observed === 'string') negDetails += '\nnegative_observed=' + sanitizeSecrets(observed);
     if (!negativeControlCaught && overallVerdict === 'PASS') {
-      // A clean pass on broken input disproves the verifier. A broken run does not.
       overallVerdict = neg.verdict === 'BLOCKED' ? 'BLOCKED' : 'INCONCLUSIVE';
       if (neg.verdict === 'PASS') overallVerdict = 'FAIL';
       overallExitCode = overallVerdict === 'FAIL' ? 1 : 2;
@@ -241,7 +242,6 @@ export function writeLogAndPrepareArtifacts(ctx, driverProc, driverOutcome, negS
   let { overallVerdict, overallExitCode } = negState;
 
   // A single-purpose driver may omit properties on a conclusive run. A
-  // shared driver must name the mapped features it actually checked.
   const reported = driverOutcome.parsedJson?.properties;
   const claims = Array.isArray(reported) && reported.every((id) => typeof id === 'string' && id.trim())
     ? reported : [];
@@ -255,29 +255,36 @@ export function writeLogAndPrepareArtifacts(ctx, driverProc, driverOutcome, negS
     overallExitCode = 2;
   }
 
-  // Probe git cleanliness after driver run and before writing verify.log
-  const gitState = ctx.resolvedRepo ? probeGitState(ctx.resolvedRepo) : null;
-  const dirtyRepoFiles = gitState?.isGitRepo
-    ? gitState.dirtyFiles.filter((line) => !isIgnorableUntrackedStateLine(line, ctx.resolvedRepo))
-    : [];
-  const isDirtyGitRepo = Boolean(gitState?.isGitRepo && dirtyRepoFiles.length > 0);
+  const probeTarget =
+    ctx.resolvedRepo ||
+    (ctx.execCwd && (!ctx.absDriver || isWithinDir(ctx.absDriver, ctx.execCwd)) ? ctx.execCwd : null);
+  const rawGitState = probeTarget ? probeRepoCleanliness(probeTarget) : null;
+  const gitState = ctx.resolvedRepo
+    ? rawGitState
+    : rawGitState?.gitUnavailable
+      ? rawGitState
+      : null;
+  const gitUnavailableError = gitState?.gitUnavailable ? gitState.error : null;
+  const isDirtyGitRepo = Boolean(gitState?.isGitRepo && (gitState.gitUnavailable || gitState.dirty));
+  if (gitUnavailableError) {
+    overallVerdict = 'BLOCKED';
+    overallExitCode = 2;
+  }
 
   let logDir;
   if (ctx.outPath) {
-    logDir = path.dirname(path.resolve(ctx.outPath));
+    logDir = path.dirname(resolvePathAgainst(ctx.resolvedRepo, ctx.outPath));
   } else if (ctx.resolvedRepo) {
     logDir = path.join(ctx.resolvedRepo, '.stackpowers', 'runs', `verify-${Date.now()}-${process.pid}`);
   } else {
     logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-verify-'));
   }
   fs.mkdirSync(logDir, { recursive: true });
-  // Raw output goes to a content-addressed blob; the log and receipt keep bounded tails.
   const stdoutText = sanitizeSecrets(String(driverProc.stdout || '').trim());
   const stderrText = sanitizeSecrets(String(driverProc.stderr || '').trim());
   const rawOutput = `--- stdout ---\n${String(driverProc.stdout || '')}\n--- stderr ---\n${String(driverProc.stderr || '')}\n`;
   const blob = ctx.resolvedRepo ? storeBlob(ctx.resolvedRepo, rawOutput) : null;
   const excerpt = blob ? blob.excerpt : tailExcerpt(sanitizeSecrets(rawOutput));
-  // Surface receipts share one directory, so each keeps its own log.
   const logPath = path.join(logDir, ctx.surfaceId ? `${ctx.surfaceId}.verify.log` : 'verify.log');
   const logLines = [
     `driver=${ctx.absDriver || ctx.effectiveDriverArg}`,
@@ -287,6 +294,7 @@ export function writeLogAndPrepareArtifacts(ctx, driverProc, driverOutcome, negS
     `driver_verdict=${driverOutcome.verdict}`,
     ...(ctx.absDoctor ? [`doctor=${ctx.absDoctor}`] : []),
     ...(ctx.absNeg ? [`negative_control=${ctx.absNeg}`, negState.negDetails] : []),
+    ...(gitUnavailableError ? [`git_error=${sanitizeSecrets(gitUnavailableError)}`] : []),
     `overall_verdict=${overallVerdict}`,
     ...(blob ? [`blob_path=${blob.blob_path}`, `blob_sha256=${blob.blob_sha256}`] : []),
     `stdout=${tailExcerpt(stdoutText)}`,
@@ -316,6 +324,7 @@ export function writeLogAndPrepareArtifacts(ctx, driverProc, driverOutcome, negS
     covered,
     uncovered,
     gitState,
+    gitUnavailableError,
     isDirtyGitRepo,
     logPath,
     baseForValidation,
@@ -343,19 +352,19 @@ export function finalizeVerifierExecution(ctx, driverOutcome, state, cleanupExit
     survivalError = `E31_ARTIFACT_DELETED_BY_CLEANUP: Receipt artifact(s) missing after cleanup: ${deletedByCleanup.join(', ')}`;
   }
 
-  const headSha = state.gitState?.isGitRepo ? state.gitState.head : ctx.resolvedRepo ? resolveGitHead(ctx.resolvedRepo) : null;
+  const headSha = state.gitState?.gitUnavailable
+    ? null
+    : state.gitState?.isGitRepo
+      ? state.gitState.head
+      : ctx.resolvedRepo
+        ? resolveGitHead(ctx.resolvedRepo)
+        : null;
   const artifactKind = headSha && !state.isDirtyGitRepo ? 'git-commit' : 'working-tree';
   const artifactIdentity = headSha ? (state.isDirtyGitRepo ? `working-tree@${headSha}` : headSha) : 'working-tree';
 
-  // The receipt requires a nonempty property, even for a blocked run.
   const observedProperties = ctx.featureIds.length ? state.covered : state.claims;
   const properties = observedProperties.length ? observedProperties : ['driver-exit-status'];
 
-  // Freshness compares command strings. Keep plain tokens unchanged but
-  // distinguish one argument containing spaces from multiple arguments.
-  // The negative control is a runner phase, not a driver argument: keep it out
-  // of the command so the receipt still matches the declared driver. Scenario
-  // and observed record that the control ran and was caught.
   const tokens = ctx.hasVerifySpec
     ? [ctx.effectiveDriverArg, ...ctx.baseExtraArgs]
     : [ctx.posInv.runtime, ...ctx.preArgs, ctx.effectiveDriverArg, ...ctx.baseExtraArgs];
@@ -368,9 +377,11 @@ export function finalizeVerifierExecution(ctx, driverOutcome, state, cleanupExit
     : 'Positive driver exits 0 with PASS';
   const observedStr = survivalError
     ? survivalError
-    : ctx.absNeg
-      ? `driver=${driverOutcome.verdict} (exit ${driverOutcome.status}), negative_control=${ctx.negativeControlPath}, negative_control_caught=${state.negativeControlCaught}`
-      : `driver=${driverOutcome.verdict} (exit ${driverOutcome.status})`;
+    : state.gitUnavailableError
+      ? state.gitUnavailableError
+      : ctx.absNeg
+        ? `driver=${driverOutcome.verdict} (exit ${driverOutcome.status}), negative_control=${ctx.negativeControlPath}, negative_control_caught=${state.negativeControlCaught}`
+        : `driver=${driverOutcome.verdict} (exit ${driverOutcome.status})`;
 
   const receipt = createReceipt({
     contractId: ctx.contract?.id || 'ad-hoc-verify',
@@ -402,14 +413,15 @@ export function finalizeVerifierExecution(ctx, driverOutcome, state, cleanupExit
     receipt.blob_path = state.blob.blob_path;
     receipt.blob_sha256 = state.blob.blob_sha256;
   }
+  receipt.execution_witness = computeExecutionWitness(receipt);
   const receiptValidation = validateReceipt(receipt, { baseDir: state.baseForValidation });
   if (!receiptValidation.valid && overallVerdict === 'PASS') {
     overallVerdict = 'FAIL';
     overallExitCode = 1;
     receipt.verdict = 'FAIL';
     receipt.exit_status = 1;
+    receipt.execution_witness = computeExecutionWitness(receipt);
   }
-  receipt.execution_witness = computeExecutionWitness(receipt);
 
   let resolvedOutPath = null;
   if (overallVerdict !== 'PASS' && state.excerpt) receipt.failure_excerpt = state.excerpt;
@@ -424,19 +436,22 @@ export function finalizeVerifierExecution(ctx, driverOutcome, state, cleanupExit
         error: outCheck.error,
       };
     }
-    resolvedOutPath = path.resolve(ctx.outPath);
+    resolvedOutPath = resolvePathAgainst(ctx.resolvedRepo, ctx.outPath);
     fs.mkdirSync(path.dirname(resolvedOutPath), { recursive: true });
     fs.writeFileSync(resolvedOutPath, `${JSON.stringify(receipt, null, 2)}\n`, 'utf8');
   }
 
   if (ctx.resolvedRepo && !isReadOnlyContract(ctx.contract)) {
+    const durationMs = Number.isFinite(driverOutcome.durationMs)
+      ? Math.max(1, Math.round(driverOutcome.durationMs))
+      : 1;
     appendTraceEvent(ctx.resolvedRepo, {
       event_type: 'verify_run',
       decision: overallVerdict,
       contract_id: ctx.contract?.id || null,
       contract_rev: Number.isInteger(ctx.contract?.revision) ? ctx.contract.revision : null,
       head_sha: receipt.artifact?.kind === 'git-commit' ? receipt.artifact.identity : null,
-      duration_ms: driverOutcome.durationMs ?? 0,
+      duration_ms: durationMs,
     });
   }
 
@@ -453,7 +468,10 @@ export function finalizeVerifierExecution(ctx, driverOutcome, state, cleanupExit
     cleanup_exit_status: cleanupExitStatus,
     artifacts_survived_cleanup: deletedByCleanup.length === 0,
     ...(survivalError ? { code: 'E31_ARTIFACT_DELETED_BY_CLEANUP', error: survivalError } : {}),
-    ...(!survivalError && (driverOutcome.errorCode === 'ENOENT' || driverOutcome.errorCode === 'EACCES')
+    ...(!survivalError && state.gitUnavailableError
+      ? { code: 'E10_GIT_UNAVAILABLE', error: state.gitUnavailableError }
+      : {}),
+    ...(!survivalError && !state.gitUnavailableError && (driverOutcome.errorCode === 'ENOENT' || driverOutcome.errorCode === 'EACCES')
       ? { code: 'E10_RUNTIME_UNAVAILABLE', error: driverOutcome.detail }
       : {}),
     negative_control: ctx.negativeControlPath || null,

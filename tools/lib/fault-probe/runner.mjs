@@ -301,7 +301,7 @@ export function runFaultProbe({
   runtime = null,
   mode = 'auto',
   route = null,
-  base = 'HEAD~1',
+  base = null,
   negativeControlPath = null,
   unauthorizedProbe = false,
   contract = null,
@@ -353,10 +353,23 @@ export function runFaultProbe({
     };
   }
 
+  const contractBaseSha =
+    typeof contract?.base_sha === 'string' && contract.base_sha.trim()
+      ? contract.base_sha.trim()
+      : null;
+  const effectiveBase =
+    (!base || base === 'HEAD~1') && contractBaseSha
+      ? contractBaseSha
+      : (base || 'HEAD~1');
+  const effectiveRoute =
+    (typeof route === 'string' && route.trim()) ||
+    (typeof contract?.route === 'string' && contract.route.trim()) ||
+    null;
+
   let effectiveMode = mode;
   if (!effectiveMode || effectiveMode === 'auto') {
     if (negativeControlPath || unauthorizedProbe) effectiveMode = 'negative-control';
-    else if (route === 'bug-fix') effectiveMode = 'base-red';
+    else if (effectiveRoute === 'bug-fix') effectiveMode = 'base-red';
     else effectiveMode = 'hunk-revert';
   }
 
@@ -400,7 +413,6 @@ export function runFaultProbe({
     });
   }
 
-  // Modes requiring git history: base-red & hunk-revert
   const gitRoot = resolveGitWorktreeRoot(resolvedRepo);
   if (!gitRoot) {
     return {
@@ -409,10 +421,10 @@ export function runFaultProbe({
       exitCode: 2,
       mode: effectiveMode,
       code: 'NOT_A_GIT_REPO',
-      error: `${effectiveMode} requires a git repository with base commit "${base}"`,
+      error: `${effectiveMode} requires a git repository with base commit "${effectiveBase}"`,
     };
   }
-  const baseCheck = verifyGitRef(gitRoot, base);
+  const baseCheck = verifyGitRef(gitRoot, effectiveBase);
   if (!baseCheck.ok) {
     return {
       ok: false,
@@ -426,7 +438,7 @@ export function runFaultProbe({
 
   let diffText = '';
   try {
-    diffText = execFileSync('git', ['-C', gitRoot, '-c', 'core.quotePath=false', 'diff', '--find-renames', base, 'HEAD'], {
+    diffText = execFileSync('git', ['-C', gitRoot, '-c', 'core.quotePath=false', 'diff', '--find-renames', effectiveBase, 'HEAD'], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: 10000,
@@ -461,7 +473,7 @@ export function runFaultProbe({
       exitCode: 2,
       mode: effectiveMode,
       code: 'NO_PRODUCT_DIFF',
-      error: `No changed non-test product files found between ${base} and HEAD`,
+      error: `No changed non-test product files found between ${effectiveBase} and HEAD`,
     };
   }
 
@@ -475,7 +487,7 @@ export function runFaultProbe({
     if (effectiveMode === 'base-red') {
       return runBaseRedProbe({
         gitRoot,
-        base,
+        base: effectiveBase,
         productFiles,
         tmpWorkspace,
         tmpCwd,
@@ -486,7 +498,7 @@ export function runFaultProbe({
     }
     return runHunkRevertProbe({
       gitRoot,
-      base,
+      base: effectiveBase,
       productFiles,
       tmpWorkspace,
       tmpCwd,

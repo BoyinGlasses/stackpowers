@@ -1,5 +1,6 @@
-import { checkFreshness, resolveContractOwners, validateReceipt } from './evidence.mjs';
-import { detectHostCapabilities } from './trigger-lint.mjs';
+import { checkFreshness } from './evidence/freshness.mjs';
+import { resolveContractOwners, validateReceipt } from './evidence/receipt.mjs';
+import { detectHostCapabilities } from './trigger/probe.mjs';
 import { readNdjsonSafe } from './store-lock.mjs';
 
 export const TELEMETRY_UNAVAILABLE = 'unavailable';
@@ -121,7 +122,6 @@ export function computeCostMetrics(metricsInput = null) {
   let costPerAcceptedPr = TELEMETRY_UNAVAILABLE;
   let comparison = null;
 
-  // 1. Direct stage breakdown path
   if (stageBreakdown) {
     const accepted = pickFinite(metricsInput, ['accepted', 'accepted_prs']);
     if (stageBreakdown.allPresent && accepted !== null && accepted > 0) {
@@ -212,7 +212,6 @@ export function computeCostMetrics(metricsInput = null) {
     }
   }
 
-  // 3. candidates[] / runs[] path
   const pool = Array.isArray(metricsInput.candidates)
     ? metricsInput.candidates
     : Array.isArray(metricsInput.runs)

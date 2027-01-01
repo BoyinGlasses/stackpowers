@@ -3,7 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { validateBundle } from '../manifest-validator.mjs';
+import { validateBundle } from '../manifest/bundle.mjs';
 import {
   ALL_ADAPTER_HOSTS,
   HOST_STAGERS,
@@ -215,7 +215,6 @@ export function packageRelease({
       staged: true,
       dir: hostDir,
       relDir: `hosts/${h}`,
-      // Historical CLI compatibility label, not a live-session result for this build.
       supportStatus: h === 'claude' ? 'manifest-and-hook-validated' : 'unverified-live',
       liveSession: 'not-run',
       fileCount: stats.fileCount,
@@ -244,7 +243,6 @@ export function packageRelease({
     (unifiedInfo ? unifiedInfo.fileCount : 0) +
     Object.values(hostsMeta).reduce((acc, item) => acc + (item.staged ? item.fileCount : 0), 0);
 
-  // Preserve absolute paths in the local API response, never in distributed metadata.
   const portable = (info) => ({ ...info, dir: info.relDir });
   const portableHosts = Object.fromEntries(Object.entries(hostsMeta).map(([key, info]) =>
     [key, { ...portable(info), supportStatus: info.liveValidation ? info.supportStatus : 'unverified-live' }]));

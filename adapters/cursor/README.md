@@ -6,9 +6,9 @@
 
 ## Packaging Status
 - `node tools/package-release.mjs` stages a static `hosts/cursor` bundle containing `.cursor-plugin/plugin.json` and `.cursor/rules/stackpowers.mdc` (`alwaysApply: true`).
-- Per `05-catalog-and-packaging.md` and `E10` (Gate 8), static packaging does **not** constitute live runtime proof: live Cursor execution remains `unverified-live` / `unsupported` until authenticated live Cursor transcripts are recorded.
+- Per [Host Compatibility](../../docs/host-compatibility.md) and `E10` (Gate 8), static packaging does **not** constitute live runtime proof: live Cursor execution remains `unverified-live` / `unsupported` until authenticated live Cursor transcripts are recorded. Cursor has no native Stackpowers hook bindings; see [cooperative guardrails threat model](../../docs/host-compatibility.md#cooperative-guardrails--precompact-parity).
 
-## 8-Area Capability Mapping (`05-catalog-and-packaging.md`)
+## 8-Area Capability Mapping
 
 | Area | Cursor (`cursor`) Status | Honest `E10` Behavior |
 |---|---|---|
@@ -22,12 +22,12 @@
 | **8. Events / Wakeups (`wakeup`)** | `unsupported` / `unverified` | `background_wake_daemon: false`; unattended execution unsupported. |
 
 ## CLI Guard & Fallback Behavior (`E10`)
-- [`tools/lib/trigger-lint.mjs`](../../tools/lib/trigger-lint.mjs): `node bin/sp.mjs route-preflight --prompt "fix bug" --host cursor --json` sets `host_capabilities.cursor.available = false` and `status: "unsupported"` unconditionally (even if a `cursor` binary is detected on `PATH`) and records an explicit `E10` note.
+- [`tools/lib/trigger/preflight.mjs`](../../tools/lib/trigger/preflight.mjs): `node bin/sp.mjs route-preflight --prompt "fix bug" --host cursor --json` sets `host_capabilities.cursor.available = false` and `status: "unsupported"` unconditionally (even if a `cursor` binary is detected on `PATH`) and records an explicit `E10` note.
 - [`tools/lib/budget.mjs`](../../tools/lib/budget.mjs): `node bin/sp.mjs budget route --step-type semantic --risk high --host cursor --json` returns exit `2` with `status: "BLOCKED"`, `unsupported: true`, and `tier: null` instead of fabricating reasoning tiers.
 
 ## Optional Thin Stdio MCP Server (`.cursor/mcp.json` / `.mcp.json`)
 
-While live Cursor CLI orchestration remains `unverified-live`, Cursor IDE and other MCP clients can invoke Stackpowers' 9 deterministic `T0` tools (6 core: `sp_init`, `sp_doctor`, `sp_contract_status`, `sp_verify_run`, `sp_scope_review`, `sp_gate_evaluate`; 3 experimental: `sp_checkpoint_save`, `sp_checkpoint_reconcile`, `sp_ketchup`) on demand via [`bin/sp.mjs`](../../bin/sp.mjs) (`sp mcp`, backed by [`tools/lib/mcp-server.mjs`](../../tools/lib/mcp-server.mjs)). It uses pure Node.js `>=20` ESM over stdio (both newline-delimited and `Content-Length` JSON-RPC 2.0) with zero runtime dependencies and no background daemon.
+While live Cursor CLI orchestration remains `unverified-live`, Cursor IDE and other MCP clients can invoke Stackpowers' 9 deterministic `T0` tools (6 core: `sp_init`, `sp_doctor`, `sp_contract_status`, `sp_verify_run`, `sp_scope_review`, `sp_gate_evaluate`; 3 experimental: `sp_checkpoint_save`, `sp_checkpoint_reconcile`, `sp_ketchup`) on demand via [`bin/sp.mjs`](../../bin/sp.mjs) (`sp mcp`, backed by [`tools/lib/mcp/server.mjs`](../../tools/lib/mcp/server.mjs)). It uses pure Node.js `>=20` ESM over stdio (both newline-delimited and `Content-Length` JSON-RPC 2.0) with zero runtime dependencies and no background daemon.
 
 Add `.cursor/mcp.json` (or `.mcp.json`) in your project root:
 

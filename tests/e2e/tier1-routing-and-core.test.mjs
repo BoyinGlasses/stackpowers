@@ -10,8 +10,8 @@ import {
   readJson,
   writeJson,
   parseSkillFrontmatter,
-  loadSchema,
-  assertValidSchema,
+  assertValidCapabilityRegistry,
+  assertValidCapabilityEntry,
 } from './_helpers.mjs';
 
 const CANONICAL_ROUTES = [
@@ -352,65 +352,57 @@ describe('Tier 1 — F04: 9 Core Responsibilities, Frontmatter & Registry', () =
   });
 
   it('T1-F04-02 validates frame-task and design-architecture in capabilities registry and on disk', () => {
-    const capSchema = loadSchema('capabilities');
-    const itemSchema = capSchema.properties.capabilities.items;
     const registry = readJson(path.join(REPO_ROOT, 'registry', 'capabilities.json'));
-    assertValidSchema(registry, capSchema, 'registry/capabilities.json');
+    assertValidCapabilityRegistry(registry, 'registry/capabilities.json');
 
     for (const id of ['frame-task', 'design-architecture']) {
       const entry = registry.capabilities.find((c) => c.id === id);
       assert.ok(entry, `Missing capability "${id}" in registry/capabilities.json`);
-      assertValidSchema(entry, itemSchema, id);
+      assertValidCapabilityEntry(entry, id);
       assert.equal(fs.existsSync(path.join(REPO_ROOT, entry.path)), true, `Missing file on disk: ${entry.path}`);
     }
   });
 
   it('T1-F04-03 validates design-verification and execute-work in capabilities registry and on disk', () => {
-    const capSchema = loadSchema('capabilities');
-    const itemSchema = capSchema.properties.capabilities.items;
     const registry = readJson(path.join(REPO_ROOT, 'registry', 'capabilities.json'));
 
     for (const id of ['design-verification', 'execute-work']) {
       const entry = registry.capabilities.find((c) => c.id === id);
       assert.ok(entry, `Missing capability "${id}" in registry/capabilities.json`);
-      assertValidSchema(entry, itemSchema, id);
+      assertValidCapabilityEntry(entry, id);
       assert.ok(entry.routes.length >= 1);
       assert.equal(fs.existsSync(path.join(REPO_ROOT, entry.path)), true, `Missing file on disk: ${entry.path}`);
     }
   });
 
   it('T1-F04-04 validates review-work and finish-work routes and disk paths', () => {
-    const capSchema = loadSchema('capabilities');
-    const itemSchema = capSchema.properties.capabilities.items;
     const registry = readJson(path.join(REPO_ROOT, 'registry', 'capabilities.json'));
 
     const reviewWork = registry.capabilities.find((c) => c.id === 'review-work');
     assert.ok(reviewWork, 'Missing capability "review-work"');
-    assertValidSchema(reviewWork, itemSchema, 'review-work');
+    assertValidCapabilityEntry(reviewWork, 'review-work');
     assert.ok(reviewWork.routes.includes('review-only'), 'review-work must support review-only route');
     assert.equal(fs.existsSync(path.join(REPO_ROOT, reviewWork.path)), true, `Missing file: ${reviewWork.path}`);
 
     const finishWork = registry.capabilities.find((c) => c.id === 'finish-work');
     assert.ok(finishWork, 'Missing capability "finish-work"');
-    assertValidSchema(finishWork, itemSchema, 'finish-work');
+    assertValidCapabilityEntry(finishWork, 'finish-work');
     assert.ok(finishWork.routes.includes('pr-finishing'), 'finish-work must support pr-finishing route');
     assert.equal(fs.existsSync(path.join(REPO_ROOT, finishWork.path)), true, `Missing file: ${finishWork.path}`);
   });
 
   it('T1-F04-05 validates orchestrate-program and improve-workflow routes and disk paths', () => {
-    const capSchema = loadSchema('capabilities');
-    const itemSchema = capSchema.properties.capabilities.items;
     const registry = readJson(path.join(REPO_ROOT, 'registry', 'capabilities.json'));
 
     const orch = registry.capabilities.find((c) => c.id === 'orchestrate-program');
     assert.ok(orch, 'Missing capability "orchestrate-program"');
-    assertValidSchema(orch, itemSchema, 'orchestrate-program');
+    assertValidCapabilityEntry(orch, 'orchestrate-program');
     assert.ok(orch.routes.includes('program-orchestration'), 'orchestrate-program must support program-orchestration');
     assert.equal(fs.existsSync(path.join(REPO_ROOT, orch.path)), true, `Missing file: ${orch.path}`);
 
     const improve = registry.capabilities.find((c) => c.id === 'improve-workflow');
     assert.ok(improve, 'Missing capability "improve-workflow"');
-    assertValidSchema(improve, itemSchema, 'improve-workflow');
+    assertValidCapabilityEntry(improve, 'improve-workflow');
     assert.ok(improve.routes.includes('workflow-eval'), 'improve-workflow must support workflow-eval');
     assert.equal(fs.existsSync(path.join(REPO_ROOT, improve.path)), true, `Missing file: ${improve.path}`);
   });

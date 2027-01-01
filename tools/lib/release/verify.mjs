@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { validateBundle } from '../manifest-validator.mjs';
-import { resolveDirectExecutableFromShim } from '../trigger-lint.mjs';
+import { validateBundle } from '../manifest/bundle.mjs';
+import { resolveDirectExecutableFromShim } from '../trigger/probe.mjs';
 
 const REQUIRED_SOURCE_DIRS = [
   'schemas',

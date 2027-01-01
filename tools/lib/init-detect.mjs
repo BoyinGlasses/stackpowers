@@ -1,10 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-// `sp init --detect` starter verifiers: one zero-dependency Node driver per detected
-// stack. Each wraps the project's own test runner and prints the verdict JSON that
-// `sp verify run` reads (PASS exit 0, FAIL exit 1, BLOCKED/INCONCLUSIVE exit 2).
-// They are a starting point: extend them with real-product checks and a negative control.
 
 const NPM_DEFAULT_TEST = /no test specified/i;
 
@@ -16,7 +12,6 @@ function readPackageJson(repoDir) {
   }
 }
 
-// Returns [{ id, command, args, noTests }] in a stable order; noTests lists exit codes meaning "nothing ran".
 export function detectStarterStacks(repoDir) {
   const has = (name) => fs.existsSync(path.join(repoDir, name));
   const stacks = [];
@@ -35,7 +30,6 @@ export function detectStarterStacks(repoDir) {
     stacks.push({ id: 'playwright', command: 'npx', args: ['playwright', 'test'], noTests: [] });
   }
   if (['pyproject.toml', 'setup.py', 'setup.cfg', 'requirements.txt'].some(has)) {
-    // pytest exits 5 when it collects no tests.
     stacks.push({ id: 'python', command: process.platform === 'win32' ? 'python' : 'python3', args: ['-m', 'pytest', '-q'], noTests: [5] });
   }
   if (has('go.mod')) stacks.push({ id: 'go', command: 'go', args: ['test', './...'], noTests: [] });
@@ -53,17 +47,19 @@ import { spawnSync } from 'node:child_process';
 const command = ${JSON.stringify(command)};
 const args = ${JSON.stringify(args)};
 const noTests = ${JSON.stringify(noTests)};
-// npm/npx are .cmd shims on Windows and need a shell; the command line is fixed above.
-const shell = process.platform === 'win32' && (command === 'npm' || command === 'npx');
-const run = spawnSync(command === 'node' ? process.execPath : command, args, {
+// npm/npx are .cmd shims on Windows; invoke via ComSpec with shell: false to avoid Node DEP0190.
+const useCmdShim = process.platform === 'win32' && (command === 'npm' || command === 'npx');
+const spawnCmd = useCmdShim ? (process.env.ComSpec || 'cmd.exe') : (command === 'node' ? process.execPath : command);
+const spawnArgs = useCmdShim ? ['/d', '/s', '/c', command, ...args] : args;
+const run = spawnSync(spawnCmd, spawnArgs, {
   cwd: process.cwd(),
   encoding: 'utf8',
-  shell,
+  shell: false,
   maxBuffer: 64 * 1024 * 1024,
 });
 const tail = (text) => String(text || '').trim().slice(-2000);
 // ENOENT, or cmd.exe's 9009 "not recognized", means the runtime is missing: BLOCKED, never FAIL.
-const missing = run.error || run.status === null || (shell && run.status === 9009);
+const missing = run.error || run.status === null || (useCmdShim && run.status === 9009);
 const verdict = missing ? 'BLOCKED' : run.status === 0 ? 'PASS' : noTests.includes(run.status) ? 'INCONCLUSIVE' : 'FAIL';
 const observed = missing
   ? \`runtime unavailable: \${run.error ? run.error.message : \`exit \${run.status}\`}\`

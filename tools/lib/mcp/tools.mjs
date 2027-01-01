@@ -16,6 +16,7 @@ export const SERVER_VERSION = (() => {
 })();
 
 const strProp = (description) => ({ type: 'string', description });
+const repoDirProp = () => strProp('Target repository directory (pass explicitly when calling from plugin MCP, as server cwd may default to the plugin install directory).');
 const toolDef = (name, description, properties, annotations = {}) => ({
   name,
   description,
@@ -28,18 +29,18 @@ const toolDef = (name, description, properties, annotations = {}) => ({
 });
 
 export const MCP_TOOLS = Object.freeze([
-  toolDef('sp_init', 'Initialize .stackpowers/ in a repository, idempotently update .gitignore for .stackpowers/runs/, and detect stacks.', {
-    repo_dir: strProp('Target repository directory (defaults to server repo or cwd).'),
+  toolDef('sp_init', 'Initialize .stackpowers/ in a repository, idempotently update .git/info/exclude for .stackpowers/runs/, and detect stacks.', {
+    repo_dir: repoDirProp(),
     dry_run: { type: 'boolean', description: 'Preview changes without mutating disk (default: false).' },
   }, { readOnlyHint: false, destructiveHint: false, idempotentHint: true }),
   toolDef('sp_doctor', 'Run unified Stackpowers runtime, git, CLI, host capability, and plugin hook health diagnostics.', {
-    repo_dir: strProp('Target repository directory (defaults to server repo or cwd).'),
+    repo_dir: repoDirProp(),
   }, { readOnlyHint: true, destructiveHint: false, idempotentHint: true }),
   toolDef('sp_contract_status', 'Read active .stackpowers/contract.json and run honest ketchup validated status against HEAD and receipts.', {
-    repo_dir: strProp('Target repository directory (defaults to server repo or cwd).'),
+    repo_dir: repoDirProp(),
   }, { readOnlyHint: true, destructiveHint: false, idempotentHint: true }),
   toolDef('sp_verify_run', 'Run a real-product verification driver or declared surface(s) and produce 14-field receipt(s) with bounded log offloading.', {
-    repo_dir: strProp('Target repository directory.'),
+    repo_dir: repoDirProp(),
     contract_path: strProp('Contract JSON path (defaults to .stackpowers/contract.json if present).'),
     out_path: strProp('Output path for the 14-field evidence receipt JSON (single-driver mode).'),
     driver_path: strProp('Verification driver script path.'),
@@ -48,12 +49,12 @@ export const MCP_TOOLS = Object.freeze([
     actor: strProp('Actor recorded on the evidence receipt (default: verifier-runner).'),
   }, { readOnlyHint: false, destructiveHint: false, idempotentHint: false }),
   toolDef('sp_scope_review', 'Audit repository diff against contract scope for Missing/Extra/Misunderstood findings and blast radius.', {
-    repo_dir: strProp('Target repository directory.'),
+    repo_dir: repoDirProp(),
     contract_path: strProp('Contract JSON path (defaults to .stackpowers/contract.json).'),
     diff_base: strProp('Optional base git ref to diff against.'),
   }, { readOnlyHint: true, destructiveHint: false, idempotentHint: true }),
   toolDef('sp_gate_evaluate', 'Evaluate acceptance gate against task contract, 14-field receipt or multi-surface receipt set, freshness, and diff weakening rules.', {
-    repo_dir: strProp('Target repository directory.'),
+    repo_dir: repoDirProp(),
     contract_path: strProp('Contract JSON path (defaults to .stackpowers/contract.json).'),
     receipt_path: strProp('Evidence receipt JSON path (defaults to the latest receipt in .stackpowers/ or .stackpowers/runs/).'),
     receipts: strProp('Multi-surface receipt directory or comma-separated receipt paths.'),
@@ -62,7 +63,7 @@ export const MCP_TOOLS = Object.freeze([
     approved_by: strProp('Optional human approver for an authorized gate change (E05).'),
   }, { readOnlyHint: true, destructiveHint: false, idempotentHint: true }),
   toolDef('sp_checkpoint_save', 'Save a validated 10-field handoff checkpoint bound to the active task and git state.', {
-    repo_dir: strProp('Target repository directory.'),
+    repo_dir: repoDirProp(),
     file_path: strProp('Checkpoint JSON path (defaults to .stackpowers/checkpoint.json inside repo_dir).'),
     contract_path: strProp('Contract JSON path (defaults to .stackpowers/contract.json if present).'),
     owner: strProp('Owner label recorded on the checkpoint.'),
@@ -71,13 +72,13 @@ export const MCP_TOOLS = Object.freeze([
     dry_run: { type: 'boolean', description: 'Preview checkpoint without writing to disk (default: false).' },
   }, { readOnlyHint: false, destructiveHint: false, idempotentHint: false }),
   toolDef('sp_checkpoint_reconcile', 'Reconcile a saved checkpoint against live git HEAD, dirty files, contract binding, and referenced artifacts.', {
-    repo_dir: strProp('Target repository directory.'),
+    repo_dir: repoDirProp(),
     file_path: strProp('Checkpoint JSON path (defaults to .stackpowers/checkpoint.json).'),
     contract_path: strProp('Contract JSON path (defaults to .stackpowers/contract.json if present).'),
     strict: { type: 'boolean', description: 'Treat warnings and missing referenced files as failures (default: false).' },
   }, { readOnlyHint: true, destructiveHint: false, idempotentHint: true }),
   toolDef('sp_ketchup', 'Generate a concise (<100-word) validated status brief with One-Way Doors against live git HEAD and receipts.', {
-    repo_dir: strProp('Target repository directory.'),
+    repo_dir: repoDirProp(),
   }, { readOnlyHint: true, destructiveHint: false, idempotentHint: true }),
 ]);
 

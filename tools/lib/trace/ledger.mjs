@@ -1,5 +1,3 @@
-// Zero-dependency append-only trajectory ledger (`.stackpowers/runs/<run>/trace.jsonl`).
-// Writes only when `.stackpowers/runs/` already exists; never crashes read-only repos.
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -104,7 +102,6 @@ export function readTraceEvents(repoDir, { runId = null } = {}) {
       try {
         events.push(JSON.parse(line));
       } catch {
-        // skip corrupted partial line
       }
     }
   }

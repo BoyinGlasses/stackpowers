@@ -7,7 +7,6 @@ export const PLAN_SCHEMA_VERSION = '1.0';
 export const SLICE_ID_RE = /^[a-z0-9][a-z0-9._-]*$/;
 export const DEFAULT_PLAN_REL = '.stackpowers/plan.json';
 export const DEFAULT_DESIGN_REL = '.stackpowers/design.md';
-export const DEFAULT_GRAPH_REL = '.stackpowers/task-graph.json';
 export const DEFAULT_CONTRACT_REL = '.stackpowers/contract.json';
 
 const PLACEHOLDER_RE = /^(?:tbd|todo|none|n\/a|placeholder|wip|fixme|\?+)$/i;

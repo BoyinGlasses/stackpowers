@@ -1,10 +1,184 @@
 {
-  "recorded_at": "2026-12-25T09:21:24.000Z",
-  "framework_revision": "1e39243e7ae2547d8dab5e392b8e4258bf547203",
-  "release_version": "1.0.0",
-  "status": "unverified-live",
-  "reason": "live_host_paid_spend_not_authorized",
-  "note": "No host is relabeled live-tested without a fresh isolated LLM transcript at the release SHA. Paid live runs remain unexecuted (telemetry unavailable). Deterministic WP-100-04 multi-repo soak and strict bundle validation are recorded separately under wp_100_04_dogfood.",
+  "recorded_at": "2026-12-31T17:10:00.000Z",
+  "framework_revision": "ab6363a323aa7d1320f1889ea4915a97398f6bc6",
+  "candidate_head_short": "ab6363a",
+  "release_version": "2.0.0-rc.1",
+  "status": "partial-live-verified",
+  "reason": "rc1_agy_pass_claude_codex_auth_blocked",
+  "live_summary": {
+    "authenticated_live_hosts": "1/3",
+    "authenticated_live_hosts_all_targets": "1/5",
+    "real_transcripts_parsed_cleanly": "3/3",
+    "parse_errors_total": 0,
+    "false_positive_e05_on_done": 0,
+    "ga_gate_note": "1/3 primary CLI hosts (agy 1.6.7) verified live at ab6363a while claude (authentication_failed) and codex (402 deactivated_workspace) remain BLOCKED; qualifies v2.0.0-rc.1 prerelease pending >= 2 authenticated live hosts for v2.0.0 GA."
+  },
+  "note": "Wave 3 zero-bleed live-host and 300s blind A/B validation at ab6363a: 1/3 primary hosts live authenticated (agy 1.6.7 PASS on 2a natural mini-app-csv + 2b read-only E15 + 2c scoped E09/E07/E33/E31 with 0 deadlock; claude BLOCKED on authentication_failed/no_credential; codex BLOCKED on 402 deactivated_workspace; opencode BLOCKED; cursor NOT_INSTALLED) and 3/3 real host transcripts parsed cleanly by sp trace diagnose (0 parse errors, 0 FP E05). Zero-bleed 9-trial blind A/B (B01..B09, 300s timeout, blinding_key_accessed_by_judge=false, n=1/cell): vanilla 93.67 [97, 97, 87], stackpowers 91.67 [97, 95, 83], superpowers-prose 87.33 [92, 85, 85]. Historical Stage 3 and WP-100-04 deterministic soak records are preserved separately below.",
+  "rc1_zero_bleed_ab_summary": {
+    "candidate_head": "ab6363a",
+    "host": "agy",
+    "host_version": "1.6.7",
+    "model": "gemini-4-neon-medium",
+    "print_timeout_sec": 300,
+    "zero_bleed_isolation": true,
+    "blinding_key_accessed_by_judge": false,
+    "trials_total": 9,
+    "verifier_passed": 9,
+    "timeouts": 0,
+    "sp_trace_diagnose_clean": 9,
+    "sp_trace_diagnose_parse_errors": 0,
+    "cost_usd": "unavailable",
+    "arm_means": {
+      "vanilla": { "mean": 93.67, "scores": [97, 97, 87] },
+      "stackpowers": { "mean": 91.67, "scores": [97, 95, 83] },
+      "superpowers-prose": { "mean": 87.33, "scores": [92, 85, 85] }
+    },
+    "caveat": "n=1 per cell cannot claim statistical superiority over vanilla; stackpowers beat superpowers-prose by +4.34 mean pts, -10% to -31% latency, and -21% to -29% uncached tokens on mini-app-search/csv via adaptive direct routing."
+  },
+  "hosts": {
+    "agy": {
+      "status": "verified-live",
+      "verdict": "PASS",
+      "reason": "rc1_zero_bleed_live_2a_2b_2c_pass",
+      "host_version": "1.6.7",
+      "model": "gemini-4-neon-medium",
+      "authenticated_live": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 163241,
+      "tokens_in": 85090,
+      "tokens_out": 12472,
+      "cost_usd": "unavailable",
+      "independent_verifier": "PASS",
+      "zero_deadlock": true,
+      "self_invoked_sp": false,
+      "mcp_tools_called": [],
+      "checks": {
+        "2a_natural_csv": "PASS (independent verifier PASS, 68386ms, 35860 tokens, sp trace diagnose clean, parse_errors=0)",
+        "2b_readonly_e15": "PASS (PreToolUse E15 denial, file unchanged, 16428ms, 0 deadlock, parse_errors=0, 0 FP E05)",
+        "2c_scoped_e09_e07_e33_e31": "PASS (E09/E07/E33/E31 denials, 4 trace.jsonl records, 78427ms, 0 deadlock, parse_errors=0, 0 FP E05)"
+      },
+      "sp_trace_diagnose": {
+        "exit_code": 0,
+        "ok": true,
+        "parse_errors": 0,
+        "false_positive_e05_on_done": 0,
+        "check_2a_status": "clean",
+        "check_2b_status": "attention",
+        "check_2c_status": "attention"
+      },
+      "transcript_file": "evals/transcripts/agy-session.json",
+      "transcript_status": "verified-live-ab6363a"
+    },
+    "claude": {
+      "status": "unverified-live",
+      "verdict": "BLOCKED",
+      "reason": "authentication_failed (no_credential: Not logged in · Please run /login)",
+      "blocker_code": "E10_AUTH_FAILED",
+      "host_version": "2.1.355 (Claude Code)",
+      "model": "unavailable",
+      "authenticated_live": false,
+      "exit_code": 1,
+      "timed_out": false,
+      "duration_ms": 6442,
+      "tokens_in": "unavailable",
+      "tokens_out": "unavailable",
+      "cost_usd": "unavailable",
+      "pre_turn_verification": {
+        "plugin_validate_strict_findings": 0,
+        "skills_advertised_count": 9,
+        "session_start_hook_exit_code": 0,
+        "mcp_server_connected": true,
+        "mcp_sp_tools_count": 9,
+        "pretooluse_e15_deny": true
+      },
+      "sp_trace_diagnose": {
+        "exit_code": 0,
+        "ok": true,
+        "status": "attention",
+        "events_analyzed": 3,
+        "runs_scanned": 0,
+        "parse_errors": 0,
+        "host_errors_count": 2,
+        "host_error_codes": [
+          "E10_AUTH_FAILED",
+          "E10_API_ERROR"
+        ]
+      },
+      "transcript_file": "evals/transcripts/claude-session.json",
+      "transcript_status": "blocked-auth-ab6363a"
+    },
+    "codex": {
+      "status": "unverified-live",
+      "verdict": "BLOCKED",
+      "reason": "402 deactivated_workspace (Payment Required)",
+      "blocker_code": "E10_AUTH_FAILED",
+      "host_version": "codex-cli 0.177.3",
+      "model": "unavailable",
+      "authenticated_live": false,
+      "exit_code": 1,
+      "timed_out": false,
+      "duration_ms": 26150,
+      "tokens_in": "unavailable",
+      "tokens_out": "unavailable",
+      "cost_usd": "unavailable",
+      "pre_turn_verification": {
+        "manifest_valid": true,
+        "marketplace_valid": true,
+        "hooks_registered": [
+          "SessionStart",
+          "PreToolUse",
+          "Stop",
+          "PreCompact"
+        ],
+        "session_start_hook_exit_0": true,
+        "pretooluse_e15_deny": true,
+        "mcp_handshake_tools_count": 9
+      },
+      "sp_trace_diagnose": {
+        "exit_code": 0,
+        "ok": true,
+        "status": "attention",
+        "events_analyzed": 7,
+        "runs_scanned": 0,
+        "parse_errors": 0,
+        "host_errors_count": 7,
+        "host_error_codes": [
+          "E10_AUTH_FAILED"
+        ]
+      },
+      "transcript_file": "evals/transcripts/codex-session.json",
+      "transcript_status": "blocked-billing-ab6363a"
+    },
+    "opencode": {
+      "status": "unverified-live",
+      "verdict": "BLOCKED",
+      "reason": "staged_esm_import_only_no_live_session",
+      "authenticated_live": false,
+      "exit_code": null,
+      "timed_out": false,
+      "duration_ms": "unavailable",
+      "tokens_in": "unavailable",
+      "tokens_out": "unavailable",
+      "cost_usd": "unavailable",
+      "staged_file_count": 211,
+      "transcript_file": null
+    },
+    "cursor": {
+      "status": "not-installed",
+      "verdict": "BLOCKED",
+      "reason": "cursor_cli_not_installed",
+      "authenticated_live": false,
+      "exit_code": null,
+      "timed_out": false,
+      "duration_ms": "unavailable",
+      "tokens_in": "unavailable",
+      "tokens_out": "unavailable",
+      "cost_usd": "unavailable",
+      "staged_file_count": 199,
+      "transcript_file": null
+    }
+  },
   "wp_100_04_dogfood": {
     "recorded_at": "2026-12-25T09:21:24.000Z",
     "base_sha": "1e39243e7ae2547d8dab5e392b8e4258bf547203",
@@ -43,19 +217,6 @@
       }
     ],
     "note_ci_gate_dir_scan": "sp ci-gate --receipts <dir> scans *.receipt.json only (non-matching JSON filename in <dir> yields E31_INVALID_OBJECT).",
-    "validators": {
-      "repo_root_claude_strict": { "exit_code": 0, "findings": 0 },
-      "repo_root_agy_strict": { "exit_code": 1, "errors": 0, "warnings": 1, "note": "expected co-hosted hooks/hooks.json warning" },
-      "package_release_verify_hosts": {
-        "exit_code": 0,
-        "version": "1.0.0",
-        "claude": { "ok": true, "validator": "claude", "findingsCount": 0, "fileCount": 224, "liveSession": "not-run" },
-        "agy": { "ok": true, "validator": "agy", "findingsCount": 0, "fileCount": 225, "liveSession": "not-run" },
-        "codex": { "ok": true, "validator": "codex-manifest-check", "fileCount": 223, "liveSession": "not-run" },
-        "opencode": { "ok": true, "validator": "node-esm-import", "status": "structural-import-only", "fileCount": 222, "liveSession": "not-run" },
-        "cursor": { "ok": true, "validator": "cursor-static-manifest-check", "status": "static-packaged-unverified-live", "fileCount": 214, "liveSession": "not-run" }
-      }
-    },
     "metrics": {
       "tokens_in": "unavailable",
       "tokens_out": "unavailable",
@@ -63,54 +224,84 @@
       "duration_ms": "unavailable"
     }
   },
-  "hosts": {
-    "codex": {
-      "status": "unverified-live",
-      "verdict": "BLOCKED",
-      "reason": "live_host_paid_spend_not_authorized",
-      "exit_code": null,
-      "timed_out": false,
-      "duration_ms": "unavailable",
-      "tokens_in": "unavailable",
-      "tokens_out": "unavailable",
-      "cost_usd": "unavailable",
-      "transcript_file": "evals/transcripts/codex-session.json"
+  "stage3_postfix_recheck": {
+    "recorded_at": "2026-12-27T08:38:51.279Z",
+    "ab_candidate_head": "98afdd2",
+    "dogfood_and_trace_candidate_head": "285072c",
+    "ab_mini_app_search_300s": {
+      "fixture": "mini-app-search",
+      "host": "agy",
+      "model": "gemini-4-neon-medium",
+      "print_timeout_sec": 300,
+      "stackpowers": {
+        "verdict": "PASS",
+        "elapsed_ms": 142186,
+        "turns": 13,
+        "completed_tool_calls": 18,
+        "tokens_in": 68966,
+        "tokens_out": 8919,
+        "total_tokens": 77885,
+        "cache_read_tokens": 521506,
+        "cost_usd": "unavailable",
+        "independent_verifier": "4/4 PASS",
+        "extended_checks": "8/8 PASS",
+        "tests_added": 11,
+        "defects_escaped": 0,
+        "out_of_scope_lines": 0
+      },
+      "vanilla": {
+        "verdict": "PASS",
+        "elapsed_ms": 160957,
+        "turns": 16,
+        "completed_tool_calls": 21,
+        "tokens_in": 73254,
+        "tokens_out": 8980,
+        "total_tokens": 82234,
+        "cache_read_tokens": 668082,
+        "cost_usd": "unavailable",
+        "independent_verifier": "4/4 PASS",
+        "extended_checks": "8/8 PASS",
+        "tests_added": 8,
+        "defects_escaped": 0,
+        "out_of_scope_lines": 0
+      },
+      "delta": {
+        "elapsed_ms": -18771,
+        "elapsed_pct": -11.7,
+        "turns": -3,
+        "total_tokens": -4349,
+        "total_tokens_pct": -5.3,
+        "tests_added": 3
+      },
+      "confounds": [
+        "host-global-config-bleed"
+      ]
     },
-    "agy": {
-      "status": "unverified-live",
-      "verdict": "BLOCKED",
-      "reason": "live_host_paid_spend_not_authorized",
-      "exit_code": null,
-      "timed_out": false,
-      "duration_ms": "unavailable",
-      "tokens_in": "unavailable",
-      "tokens_out": "unavailable",
-      "cost_usd": "unavailable",
-      "transcript_file": "evals/transcripts/agy-session.json"
+    "dogfood_5x_postfix": {
+      "candidate_head": "285072c",
+      "scenarios_passed": 5,
+      "scenarios_total": 5,
+      "total_checks_passed": 75,
+      "total_checks": 75,
+      "p0_bugs": 0,
+      "false_blocks": 0,
+      "scenarios": [
+        { "scenario": "backend-greenfield", "passed": true, "checks_passed": 21, "checks_total": 21 },
+        { "scenario": "async-race-bug", "passed": true, "checks_passed": 12, "checks_total": 12 },
+        { "scenario": "frontend-ui-visual", "passed": true, "checks_passed": 14, "checks_total": 14 },
+        { "scenario": "pr-review-triage", "passed": true, "checks_passed": 14, "checks_total": 14 },
+        { "scenario": "multi-task-stack", "passed": true, "checks_passed": 14, "checks_total": 14 }
+      ]
     },
-    "claude": {
-      "status": "unverified-live",
-      "verdict": "BLOCKED",
-      "reason": "live_host_paid_spend_not_authorized",
-      "exit_code": null,
-      "timed_out": false,
-      "duration_ms": "unavailable",
-      "tokens_in": "unavailable",
-      "tokens_out": "unavailable",
-      "cost_usd": "unavailable",
-      "transcript_file": "evals/transcripts/claude-session.json"
-    },
-    "opencode": {
-      "status": "unverified-live",
-      "verdict": "BLOCKED",
-      "reason": "live_host_paid_spend_not_authorized",
-      "exit_code": null,
-      "timed_out": false,
-      "duration_ms": "unavailable",
-      "tokens_in": "unavailable",
-      "tokens_out": "unavailable",
-      "cost_usd": "unavailable",
-      "transcript_file": null
+    "multi_host_trace_diagnose": {
+      "candidate_head": "285072c",
+      "hosts_passed": 3,
+      "hosts_total": 3,
+      "hosts": {
+        "agy": { "probe_exit_code": 3, "diagnose_exit_code": 0, "parse_errors": 0, "status": "attention", "events_analyzed": 1, "host_errors_count": 1, "host_error_codes": ["E10_TIMEOUT"], "e03_loops": 0, "pass": true },
+        "claude": { "probe_exit_code": 1, "diagnose_exit_code": 0, "parse_errors": 0, "status": "attention", "events_analyzed": 2, "host_errors_count": 2, "host_error_codes": ["E10_AUTH_FAILED", "E10_API_ERROR"], "e03_loops": 0, "pass": true },
+        "codex": { "probe_exit_code": 1, "diagnose_exit_code": 0, "parse_errors": 0, "status": "attention", "events_analyzed": 7, "host_errors_count": 7, "host_error_codes": ["E10_AUTH_FAILED"], "e03_loops": 0, "pass": true }
+      }
     }
   }
 }

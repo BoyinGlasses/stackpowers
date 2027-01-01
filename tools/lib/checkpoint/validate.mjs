@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { hasValidIntentBinding, matchesReceiptIntent } from '../contract-identity.mjs';
+import { hasValidIntentBinding, matchesReceiptIntent } from '../contract/identity.mjs';
 import { unquoteGitPath } from '../diff-core.mjs';
 
 export const REQUIRED_CHECKPOINT_FIELDS = [
@@ -35,8 +35,6 @@ export function isNonEmptyString(v) {
   return typeof v === 'string' && v.trim().length > 0;
 }
 
-// The stored ID and revision are necessary but not sufficient. A subtask
-// narrows that binding; never infer one from a host session or a ledger.
 function matchesTaskBinding(binding, contract) {
   return isNonEmptyString(contract?.id) && binding?.contract_id === contract.id &&
     Number.isSafeInteger(contract.revision) && contract.revision >= 1 &&
@@ -461,8 +459,6 @@ export function validateCheckpoint(checkpoint) {
   return { valid: errors.length === 0, errors };
 }
 
-// JSON.parse validates syntax but discards earlier values of repeated keys.
-// Check each handoff object separately, skipping strings and decoding escaped keys.
 export function parseHandoffJson(raw) {
   const parsed = JSON.parse(raw);
   const stack = [];

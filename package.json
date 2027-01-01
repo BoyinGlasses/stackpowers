@@ -1,6 +1,6 @@
 {
   "name": "stackpowers",
-  "version": "1.3.0",
+  "version": "2.0.0-rc.1",
   "description": "Adaptive, verification-first agentic engineering plugin framework",
   "type": "module",
   "main": ".opencode/plugins/stackpowers.js",
@@ -21,6 +21,7 @@
     "index.js",
     "plugin.json",
     "hooks.json",
+    "mcp_config.json",
     ".claude-plugin/",
     ".codex-plugin/",
     ".agents/plugins/",
@@ -34,13 +35,20 @@
     "lenses/",
     "playbooks/",
     "principles/",
-    "registry/",
     "roles/",
     "rules/",
     "schemas/",
     "skills/",
     "templates/",
-    "tools/"
+    "tools/",
+    "!tools/run-ci-tests.mjs",
+    "!tools/archive-release.mjs",
+    "!tools/package-release.mjs",
+    "!tools/lib/release/**",
+    "!tools/lib/eval/**",
+    "!tools/lib/eval-runner.mjs",
+    "!tools/lib/pilot-harness.mjs",
+    "!tools/lib/prose-ablation.mjs"
   ],
   "scripts": {
     "test": "node tools/run-ci-tests.mjs --suite all --no-skip-host-bin",

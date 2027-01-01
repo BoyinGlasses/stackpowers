@@ -1,36 +1,34 @@
 # Architecture Spike Playbook
 
-Run a time- and scope-bounded throwaway experiment to falsify a technical, ownership, or performance hypothesis before committing production code.
+Run a time- and scope-bounded throwaway experiment to falsify a technical, ownership, or
+performance hypothesis before committing production code.
 
-## Applicability & Skip Rules
-- **When:** `engineered`+ uncertainty around module boundaries, state ownership, library feasibility, or workload bottlenecks (`E18`, `E28`).
-- **Minimum Rigor:** `engineered`.
-- **Skip when:** Trivial/obvious edits (`direct` `E01`), read-only routes (`E15`), or uncertainties already answered by reading existing code ([Laziness Protocol](../principles/laziness-protocol.md)).
-
-## Roles & Authority
-- **Primary Role:** [Architect](../roles/architect.md) frames the hypothesis and boundary options; [Worker/Owner](../roles/worker-owner.md) executes any isolated experiment.
-- **Boundary Note:** A spike never silently mutates `contract.intent` (`E16`), invents product requirements, or lands throwaway prototype code directly into the main patch.
+## Applicability & Roles (`E01`, `E15`, `E16`, `E18`, `E28`)
+- **Apply (`engineered`+):** Uncertainty around module boundaries, state ownership, library feasibility, or workload
+  bottlenecks. **Skip:** `direct` edits (`E01`), read-only routes (`E15`), or answers already in code ([Laziness
+  Protocol](../principles/laziness-protocol.md)).
+- **Roles:** [Architect](../roles/architect.md) frames hypothesis/options; [Worker/Owner](../roles/worker-owner.md) runs
+  isolated probes. Never mutate `contract.intent` (`E16`) or land throwaway code in the deliverable diff.
 
 ## Conditional Steps
-1. **Verify contract & uncertainty:** Confirm `contract.intent` and `non_goals[]` (`frame-task` at `skills/frame-task/SKILL.md`); verify existing repo inspection cannot settle the question without an experiment.
-2. **Model boundaries & single ownership:** Identify candidate domain types, schemas, and deep module boundaries (`design-architecture` at `skills/design-architecture/SKILL.md`, [Foundational Thinking](../principles/foundational-thinking.md), [Model the
-  Domain](../principles/model-the-domain.md)).
-3. **Define a falsifying hypothesis:** State the exact unknown, test condition, time/budget cap, and what result confirms vs falsifies the approach.
-4. **Execute isolated throwaway check:** Run the minimal probe or `T0` representative measurement (`E18`, `"unavailable"` for missing metrics—never invent numbers) inside an isolated branch/scratch spike separate from deliverable edits.
-5. **Apply deletion test & fold decision (`E16`, `E17`):** Inspect findings with [Architecture Lens](../lenses/architecture.md) and [Subtract Before Add](../principles/subtract-before-add.md),
-  record the decision into the revisable plan without mutating `contract.intent`, and discard throwaway prototype code.
+1. **Verify contract & assumptions:** Lock `contract.intent` , `non_goals[]` , and failure states ([Experience
+  First](../principles/experience-first.md), `skills/frame-task/SKILL.md` ); isolate the riskiest unverified premise via
+  [socratic-premortem.md](../skills/frame-task/references/socratic-premortem.md) .
+2. **Pre-mortem:** Name the production failure mode that would break this design six weeks out
+  ([premortem-and-assumptions.md](../skills/design-architecture/references/premortem-and-assumptions.md)) and target it
+  directly.
+3. **Model single ownership:** Define domain types, schemas, and deep boundaries (`skills/design-architecture/SKILL.md`,
+  [Foundational Thinking](../principles/foundational-thinking.md) ,
+  [Model the Domain](../principles/model-the-domain.md) ).
+4. **Falsifying hypothesis:** Fix the exact unknown, failure condition, budget cap, and confirm/falsify oracle.
+5. **Isolated throwaway probe:** Run minimal `T0` measurement (`E18`, `"unavailable"` for missing metrics) in isolated
+  scratch space, and validate slices with `sp plan validate`.
+6. **Deletion test & fold (`E16`, `E17` ):** Audit with [Architecture Lens](../lenses/architecture.md) and
+  [Subtract Before Add](../principles/subtract-before-add.md) ; turn confirmed failure modes into plan invariants/tests
+  and discard prototype code.
 
-## Scope & Non-Duplication Boundaries
-- Detailed decomposition and drift/traceability rules live in `design-architecture` (`skills/design-architecture/SKILL.md`).
-- Spike findings inform the authorized slice only; they never authorize unrequested repo-wide rewrites (`E29`).
-
-## Exit Criteria & Evidence
-- Hypothesis explicitly confirmed or falsified with recorded `T0`/probe evidence, updated architecture plan, and zero leftover prototype code in the main diff (or `BLOCKED` if missing capability/clarification).
-- **Stop:** Proceed to `design-verification` (`skills/design-verification/SKILL.md`) / `execute-work` (`skills/execute-work/SKILL.md`), or stop at `plan` endpoint if requested.
-
-## Canonical References
-- [Architect Role](../roles/architect.md), [Worker/Owner Role](../roles/worker-owner.md)
-- [Foundational Thinking](../principles/foundational-thinking.md), [Model the Domain](../principles/model-the-domain.md), [Laziness Protocol](../principles/laziness-protocol.md),
-  [Subtract Before Add](../principles/subtract-before-add.md), [Cross-Cutting Policies](../principles/policies.md)
-- [Architecture Lens](../lenses/architecture.md), [Contract Schema](../schemas/contract.schema.json)
-- Canonical skills (M2.3+): `frame-task` (`skills/frame-task/SKILL.md`), `design-architecture` (`skills/design-architecture/SKILL.md`), `design-verification` (`skills/design-verification/SKILL.md`), `execute-work` (`skills/execute-work/SKILL.md`)
+## Exit Criteria & References
+- Hypothesis confirmed or falsified with `T0` evidence, updated plan, zero leftover prototype code, no repo-wide
+  rewrites (`E29`). Proceed to `skills/design-verification/SKILL.md` / `skills/execute-work/SKILL.md` , or stop at
+  `plan` .
+- [Policies](../principles/policies.md), [Contract Schema](../schemas/contract.schema.json)

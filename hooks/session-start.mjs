@@ -99,12 +99,8 @@ export function buildBootstrapText(pluginRoot = DEFAULT_PLUGIN_ROOT) {
   return [
     '<EXTREMELY_IMPORTANT>',
     'You have Stackpowers.',
-    '',
     `STACKPOWERS_CLI=${cliPath}`,
-    `When invoking the Stackpowers CLI from any external repository, run \`node "${cliPath}" <command> ...\` instead of relative \`node bin/sp.mjs\`.`,
-    '',
-    'Below is your `using-stackpowers` adaptive entrypoint. Load references and capabilities on demand for the active route and rigor mode:',
-    '',
+    `External repos: \`node "${cliPath}" <cmd>\` (entrypoint: \`using-stackpowers\`).`,
     body,
     '</EXTREMELY_IMPORTANT>',
   ].join('\n');

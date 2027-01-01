@@ -1,5 +1,5 @@
 {
-  "version": "1.3.0",
+  "version": "2.0.0-rc.1",
   "capabilities": [
     {
       "id": "using-stackpowers",
@@ -41,7 +41,9 @@
       "id": "adaptive-router-reference",
       "kind": "reference",
       "path": "skills/using-stackpowers/references/adaptive-router.md",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "direct",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -59,7 +61,9 @@
       "id": "routes-reference",
       "kind": "reference",
       "path": "skills/using-stackpowers/references/routes.md",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "direct",
       "executor": "adaptive",
       "upstream_source": "stackpowers",
@@ -74,7 +78,9 @@
       "id": "rigor-modes-reference",
       "kind": "reference",
       "path": "skills/using-stackpowers/references/rigor-modes.md",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "direct",
       "executor": "adaptive",
       "upstream_source": "bmad",
@@ -89,7 +95,9 @@
       "id": "session-start-hook",
       "kind": "hook",
       "path": "hooks/session-start.mjs",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "direct",
       "executor": "T0",
       "upstream_source": "superpowers",
@@ -104,7 +112,9 @@
       "id": "sp-cli",
       "kind": "tool",
       "path": "bin/sp.mjs",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "direct",
       "executor": "T0",
       "upstream_source": "pstack",
@@ -117,7 +127,6 @@
         "sp scope",
         "sp verify",
         "sp plan",
-        "sp arena",
         "sp learn",
         "sp trace diagnose"
       ]
@@ -125,8 +134,11 @@
     {
       "id": "manifest-validator",
       "kind": "tool",
-      "path": "tools/lib/manifest-validator.mjs",
-      "routes": ["workflow-eval", "pr-finishing"],
+      "path": "tools/lib/manifest/bundle.mjs",
+      "routes": [
+        "workflow-eval",
+        "pr-finishing"
+      ],
       "rigor_min": "direct",
       "executor": "T0",
       "upstream_source": "addy-osmani",
@@ -140,8 +152,11 @@
     {
       "id": "trigger-lint",
       "kind": "tool",
-      "path": "tools/lib/trigger-lint.mjs",
-      "routes": ["workflow-eval", "investigation"],
+      "path": "tools/lib/trigger/preflight.mjs",
+      "routes": [
+        "workflow-eval",
+        "investigation"
+      ],
       "rigor_min": "direct",
       "executor": "T0",
       "upstream_source": "addy-osmani",
@@ -155,8 +170,15 @@
     {
       "id": "evidence-engine",
       "kind": "tool",
-      "path": "tools/lib/evidence.mjs",
-      "routes": ["bug-fix", "feature", "refactor", "performance", "verifier-maintenance", "pr-finishing"],
+      "path": "tools/lib/evidence/receipt.mjs",
+      "routes": [
+        "bug-fix",
+        "feature",
+        "refactor",
+        "performance",
+        "verifier-maintenance",
+        "pr-finishing"
+      ],
       "rigor_min": "verified",
       "executor": "T0",
       "upstream_source": "pstack",
@@ -170,8 +192,14 @@
     {
       "id": "gate-evaluator",
       "kind": "tool",
-      "path": "tools/lib/gate.mjs",
-      "routes": ["bug-fix", "feature", "refactor", "pr-finishing", "autonomous-run"],
+      "path": "tools/lib/gate/evaluate.mjs",
+      "routes": [
+        "bug-fix",
+        "feature",
+        "refactor",
+        "pr-finishing",
+        "autonomous-run"
+      ],
       "rigor_min": "verified",
       "executor": "T0",
       "upstream_source": "pstack",
@@ -185,8 +213,15 @@
     {
       "id": "scope-diff",
       "kind": "tool",
-      "path": "tools/lib/scope-diff.mjs",
-      "routes": ["bug-fix", "feature", "refactor", "performance", "review-only", "pr-finishing"],
+      "path": "tools/lib/scope/review.mjs",
+      "routes": [
+        "bug-fix",
+        "feature",
+        "refactor",
+        "performance",
+        "review-only",
+        "pr-finishing"
+      ],
       "rigor_min": "direct",
       "executor": "T0",
       "upstream_source": "pstack",
@@ -200,8 +235,16 @@
     {
       "id": "verifier-runner",
       "kind": "tool",
-      "path": "tools/lib/verifier-runner.mjs",
-      "routes": ["bug-fix", "feature", "refactor", "performance", "verifier-maintenance", "pr-finishing", "autonomous-run"],
+      "path": "tools/lib/verifier/execution.mjs",
+      "routes": [
+        "bug-fix",
+        "feature",
+        "refactor",
+        "performance",
+        "verifier-maintenance",
+        "pr-finishing",
+        "autonomous-run"
+      ],
       "rigor_min": "verified",
       "executor": "T0",
       "upstream_source": "pstack",
@@ -216,7 +259,15 @@
       "id": "frame-task",
       "kind": "skill",
       "path": "skills/frame-task/SKILL.md",
-      "routes": ["investigation", "bug-fix", "feature", "refactor", "performance", "autonomous-run", "program-orchestration"],
+      "routes": [
+        "investigation",
+        "bug-fix",
+        "feature",
+        "refactor",
+        "performance",
+        "autonomous-run",
+        "program-orchestration"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "superpowers",
@@ -240,7 +291,12 @@
       "id": "design-architecture",
       "kind": "skill",
       "path": "skills/design-architecture/SKILL.md",
-      "routes": ["feature", "refactor", "performance", "program-orchestration"],
+      "routes": [
+        "feature",
+        "refactor",
+        "performance",
+        "program-orchestration"
+      ],
       "rigor_min": "engineered",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -264,7 +320,14 @@
       "id": "design-verification",
       "kind": "skill",
       "path": "skills/design-verification/SKILL.md",
-      "routes": ["bug-fix", "feature", "refactor", "performance", "verifier-maintenance", "autonomous-run"],
+      "routes": [
+        "bug-fix",
+        "feature",
+        "refactor",
+        "performance",
+        "verifier-maintenance",
+        "autonomous-run"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -288,7 +351,15 @@
       "id": "execute-work",
       "kind": "skill",
       "path": "skills/execute-work/SKILL.md",
-      "routes": ["bug-fix", "feature", "refactor", "performance", "verifier-maintenance", "pr-finishing", "autonomous-run"],
+      "routes": [
+        "bug-fix",
+        "feature",
+        "refactor",
+        "performance",
+        "verifier-maintenance",
+        "pr-finishing",
+        "autonomous-run"
+      ],
       "rigor_min": "direct",
       "executor": "adaptive",
       "upstream_source": "superpowers",
@@ -312,7 +383,15 @@
       "id": "review-work",
       "kind": "skill",
       "path": "skills/review-work/SKILL.md",
-      "routes": ["bug-fix", "feature", "refactor", "performance", "verifier-maintenance", "review-only", "pr-finishing"],
+      "routes": [
+        "bug-fix",
+        "feature",
+        "refactor",
+        "performance",
+        "verifier-maintenance",
+        "review-only",
+        "pr-finishing"
+      ],
       "rigor_min": "direct",
       "executor": "adaptive",
       "upstream_source": "superpowers",
@@ -336,7 +415,11 @@
       "id": "architecture-spike",
       "kind": "playbook",
       "path": "playbooks/architecture-spike.md",
-      "routes": ["feature", "refactor", "performance"],
+      "routes": [
+        "feature",
+        "refactor",
+        "performance"
+      ],
       "rigor_min": "engineered",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -346,7 +429,11 @@
       "id": "test-driven-development",
       "kind": "playbook",
       "path": "playbooks/test-driven-development.md",
-      "routes": ["bug-fix", "feature", "refactor"],
+      "routes": [
+        "bug-fix",
+        "feature",
+        "refactor"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "superpowers",
@@ -356,7 +443,12 @@
       "id": "systematic-debugging",
       "kind": "playbook",
       "path": "playbooks/systematic-debugging.md",
-      "routes": ["bug-fix", "feature", "refactor", "performance"],
+      "routes": [
+        "bug-fix",
+        "feature",
+        "refactor",
+        "performance"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "superpowers",
@@ -366,7 +458,12 @@
       "id": "create-verifier",
       "kind": "playbook",
       "path": "playbooks/create-verifier.md",
-      "routes": ["feature", "bug-fix", "performance", "verifier-maintenance"],
+      "routes": [
+        "feature",
+        "bug-fix",
+        "performance",
+        "verifier-maintenance"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -376,27 +473,26 @@
       "id": "maintain-verifier",
       "kind": "playbook",
       "path": "playbooks/maintain-verifier.md",
-      "routes": ["refactor", "verifier-maintenance"],
+      "routes": [
+        "refactor",
+        "verifier-maintenance"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "pstack",
       "upstream_decision": "inherit"
     },
     {
-      "id": "formal-verification",
-      "kind": "playbook",
-      "path": "playbooks/formal-verification.md",
-      "routes": ["feature", "refactor", "verifier-maintenance"],
-      "rigor_min": "engineered",
-      "executor": "adaptive",
-      "upstream_source": "pstack",
-      "upstream_decision": "improve"
-    },
-    {
       "id": "blast-radius",
       "kind": "playbook",
       "path": "playbooks/blast-radius.md",
-      "routes": ["feature", "refactor", "performance", "review-only", "pr-finishing"],
+      "routes": [
+        "feature",
+        "refactor",
+        "performance",
+        "review-only",
+        "pr-finishing"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -406,7 +502,12 @@
       "id": "deslop",
       "kind": "playbook",
       "path": "playbooks/deslop.md",
-      "routes": ["feature", "refactor", "review-only", "pr-finishing"],
+      "routes": [
+        "feature",
+        "refactor",
+        "review-only",
+        "pr-finishing"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -416,7 +517,11 @@
       "id": "compare-solutions",
       "kind": "playbook",
       "path": "playbooks/compare-solutions.md",
-      "routes": ["feature", "refactor", "performance"],
+      "routes": [
+        "feature",
+        "refactor",
+        "performance"
+      ],
       "rigor_min": "engineered",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -425,8 +530,10 @@
     {
       "id": "route-investigation",
       "kind": "playbook",
-      "path": "playbooks/route-investigation.md",
-      "routes": ["investigation"],
+      "path": "playbooks/routes.md",
+      "routes": [
+        "investigation"
+      ],
       "rigor_min": "direct",
       "executor": "adaptive",
       "upstream_source": "stackpowers",
@@ -435,8 +542,10 @@
     {
       "id": "route-bug-fix",
       "kind": "playbook",
-      "path": "playbooks/route-bug-fix.md",
-      "routes": ["bug-fix"],
+      "path": "playbooks/routes.md",
+      "routes": [
+        "bug-fix"
+      ],
       "rigor_min": "direct",
       "executor": "adaptive",
       "upstream_source": "superpowers",
@@ -445,8 +554,10 @@
     {
       "id": "route-feature",
       "kind": "playbook",
-      "path": "playbooks/route-feature.md",
-      "routes": ["feature"],
+      "path": "playbooks/routes.md",
+      "routes": [
+        "feature"
+      ],
       "rigor_min": "direct",
       "executor": "adaptive",
       "upstream_source": "superpowers",
@@ -455,8 +566,10 @@
     {
       "id": "route-refactor",
       "kind": "playbook",
-      "path": "playbooks/route-refactor.md",
-      "routes": ["refactor"],
+      "path": "playbooks/routes.md",
+      "routes": [
+        "refactor"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "matt-pocock",
@@ -465,8 +578,10 @@
     {
       "id": "route-performance",
       "kind": "playbook",
-      "path": "playbooks/route-performance.md",
-      "routes": ["performance"],
+      "path": "playbooks/routes.md",
+      "routes": [
+        "performance"
+      ],
       "rigor_min": "engineered",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -475,8 +590,10 @@
     {
       "id": "route-verifier-maintenance",
       "kind": "playbook",
-      "path": "playbooks/route-verifier-maintenance.md",
-      "routes": ["verifier-maintenance"],
+      "path": "playbooks/routes.md",
+      "routes": [
+        "verifier-maintenance"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -485,8 +602,10 @@
     {
       "id": "route-review-only",
       "kind": "playbook",
-      "path": "playbooks/route-review-only.md",
-      "routes": ["review-only"],
+      "path": "playbooks/routes.md",
+      "routes": [
+        "review-only"
+      ],
       "rigor_min": "direct",
       "executor": "adaptive",
       "upstream_source": "bmad",
@@ -496,7 +615,9 @@
       "id": "laziness-protocol",
       "kind": "principle",
       "path": "principles/laziness-protocol.md",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "direct",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -506,7 +627,9 @@
       "id": "subtract-before-add",
       "kind": "principle",
       "path": "principles/subtract-before-add.md",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "direct",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -516,7 +639,11 @@
       "id": "foundational-thinking",
       "kind": "principle",
       "path": "principles/foundational-thinking.md",
-      "routes": ["feature", "refactor", "performance"],
+      "routes": [
+        "feature",
+        "refactor",
+        "performance"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -526,7 +653,11 @@
       "id": "model-the-domain",
       "kind": "principle",
       "path": "principles/model-the-domain.md",
-      "routes": ["feature", "refactor", "verifier-maintenance"],
+      "routes": [
+        "feature",
+        "refactor",
+        "verifier-maintenance"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -536,7 +667,13 @@
       "id": "attack-the-premise",
       "kind": "principle",
       "path": "principles/attack-the-premise.md",
-      "routes": ["bug-fix", "feature", "refactor", "performance", "verifier-maintenance"],
+      "routes": [
+        "bug-fix",
+        "feature",
+        "refactor",
+        "performance",
+        "verifier-maintenance"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -546,7 +683,12 @@
       "id": "build-the-lever",
       "kind": "principle",
       "path": "principles/build-the-lever.md",
-      "routes": ["feature", "refactor", "verifier-maintenance", "workflow-eval"],
+      "routes": [
+        "feature",
+        "refactor",
+        "verifier-maintenance",
+        "workflow-eval"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -556,7 +698,9 @@
       "id": "prove-it-works",
       "kind": "principle",
       "path": "principles/prove-it-works.md",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "direct",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -566,7 +710,12 @@
       "id": "test-behavior",
       "kind": "principle",
       "path": "principles/test-behavior.md",
-      "routes": ["bug-fix", "feature", "refactor", "verifier-maintenance"],
+      "routes": [
+        "bug-fix",
+        "feature",
+        "refactor",
+        "verifier-maintenance"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -576,7 +725,11 @@
       "id": "verifiable-units",
       "kind": "principle",
       "path": "principles/verifiable-units.md",
-      "routes": ["feature", "refactor", "program-orchestration"],
+      "routes": [
+        "feature",
+        "refactor",
+        "program-orchestration"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "matt-pocock",
@@ -586,7 +739,10 @@
       "id": "explain-the-number",
       "kind": "principle",
       "path": "principles/explain-the-number.md",
-      "routes": ["performance", "workflow-eval"],
+      "routes": [
+        "performance",
+        "workflow-eval"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -596,7 +752,9 @@
       "id": "context-discipline",
       "kind": "principle",
       "path": "principles/context-discipline.md",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "direct",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -606,7 +764,11 @@
       "id": "encode-lessons",
       "kind": "principle",
       "path": "principles/encode-lessons.md",
-      "routes": ["bug-fix", "verifier-maintenance", "workflow-eval"],
+      "routes": [
+        "bug-fix",
+        "verifier-maintenance",
+        "workflow-eval"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -616,7 +778,9 @@
       "id": "cross-cutting-policies",
       "kind": "reference",
       "path": "principles/policies.md",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "direct",
       "executor": "adaptive",
       "upstream_source": "stackpowers",
@@ -626,7 +790,13 @@
       "id": "intent-alignment",
       "kind": "lens",
       "path": "lenses/intent-alignment.md",
-      "routes": ["bug-fix", "feature", "refactor", "review-only", "pr-finishing"],
+      "routes": [
+        "bug-fix",
+        "feature",
+        "refactor",
+        "review-only",
+        "pr-finishing"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "bmad",
@@ -636,7 +806,9 @@
       "id": "scope-integrity",
       "kind": "lens",
       "path": "lenses/scope-integrity.md",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "direct",
       "executor": "adaptive",
       "upstream_source": "superpowers",
@@ -646,7 +818,9 @@
       "id": "correctness",
       "kind": "lens",
       "path": "lenses/correctness.md",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "direct",
       "executor": "adaptive",
       "upstream_source": "bmad",
@@ -656,7 +830,12 @@
       "id": "lens-architecture",
       "kind": "lens",
       "path": "lenses/architecture.md",
-      "routes": ["feature", "refactor", "review-only", "pr-finishing"],
+      "routes": [
+        "feature",
+        "refactor",
+        "review-only",
+        "pr-finishing"
+      ],
       "rigor_min": "engineered",
       "executor": "adaptive",
       "upstream_source": "matt-pocock",
@@ -666,7 +845,14 @@
       "id": "verification-gap",
       "kind": "lens",
       "path": "lenses/verification-gap.md",
-      "routes": ["bug-fix", "feature", "refactor", "verifier-maintenance", "review-only", "pr-finishing"],
+      "routes": [
+        "bug-fix",
+        "feature",
+        "refactor",
+        "verifier-maintenance",
+        "review-only",
+        "pr-finishing"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "bmad",
@@ -676,7 +862,14 @@
       "id": "regression-blast-radius",
       "kind": "lens",
       "path": "lenses/regression-blast-radius.md",
-      "routes": ["bug-fix", "feature", "refactor", "performance", "review-only", "pr-finishing"],
+      "routes": [
+        "bug-fix",
+        "feature",
+        "refactor",
+        "performance",
+        "review-only",
+        "pr-finishing"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -686,7 +879,12 @@
       "id": "security",
       "kind": "lens",
       "path": "lenses/security.md",
-      "routes": ["feature", "refactor", "review-only", "pr-finishing"],
+      "routes": [
+        "feature",
+        "refactor",
+        "review-only",
+        "pr-finishing"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "bmad",
@@ -696,7 +894,12 @@
       "id": "performance",
       "kind": "lens",
       "path": "lenses/performance.md",
-      "routes": ["performance", "feature", "refactor", "review-only"],
+      "routes": [
+        "performance",
+        "feature",
+        "refactor",
+        "review-only"
+      ],
       "rigor_min": "engineered",
       "executor": "adaptive",
       "upstream_source": "bmad",
@@ -706,7 +909,13 @@
       "id": "simplicity",
       "kind": "lens",
       "path": "lenses/simplicity.md",
-      "routes": ["bug-fix", "feature", "refactor", "review-only", "pr-finishing"],
+      "routes": [
+        "bug-fix",
+        "feature",
+        "refactor",
+        "review-only",
+        "pr-finishing"
+      ],
       "rigor_min": "direct",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -716,7 +925,11 @@
       "id": "orchestrator",
       "kind": "role",
       "path": "roles/orchestrator.md",
-      "routes": ["program-orchestration", "autonomous-run", "feature"],
+      "routes": [
+        "program-orchestration",
+        "autonomous-run",
+        "feature"
+      ],
       "rigor_min": "orchestrated",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -726,7 +939,11 @@
       "id": "architect",
       "kind": "role",
       "path": "roles/architect.md",
-      "routes": ["feature", "refactor", "performance"],
+      "routes": [
+        "feature",
+        "refactor",
+        "performance"
+      ],
       "rigor_min": "engineered",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -736,7 +953,13 @@
       "id": "worker-owner",
       "kind": "role",
       "path": "roles/worker-owner.md",
-      "routes": ["bug-fix", "feature", "refactor", "performance", "pr-finishing"],
+      "routes": [
+        "bug-fix",
+        "feature",
+        "refactor",
+        "performance",
+        "pr-finishing"
+      ],
       "rigor_min": "direct",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -746,7 +969,14 @@
       "id": "verifier",
       "kind": "role",
       "path": "roles/verifier.md",
-      "routes": ["bug-fix", "feature", "refactor", "performance", "verifier-maintenance", "pr-finishing"],
+      "routes": [
+        "bug-fix",
+        "feature",
+        "refactor",
+        "performance",
+        "verifier-maintenance",
+        "pr-finishing"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -756,7 +986,15 @@
       "id": "reviewer",
       "kind": "role",
       "path": "roles/reviewer.md",
-      "routes": ["bug-fix", "feature", "refactor", "performance", "verifier-maintenance", "review-only", "pr-finishing"],
+      "routes": [
+        "bug-fix",
+        "feature",
+        "refactor",
+        "performance",
+        "verifier-maintenance",
+        "review-only",
+        "pr-finishing"
+      ],
       "rigor_min": "direct",
       "executor": "adaptive",
       "upstream_source": "superpowers",
@@ -766,7 +1004,10 @@
       "id": "integration",
       "kind": "role",
       "path": "roles/integration.md",
-      "routes": ["pr-finishing", "program-orchestration"],
+      "routes": [
+        "pr-finishing",
+        "program-orchestration"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -776,7 +1017,9 @@
       "id": "evaluator",
       "kind": "role",
       "path": "roles/evaluator.md",
-      "routes": ["workflow-eval"],
+      "routes": [
+        "workflow-eval"
+      ],
       "rigor_min": "engineered",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -786,7 +1029,12 @@
       "id": "brainstorming",
       "kind": "reference",
       "path": "skills/frame-task/SKILL.md",
-      "routes": ["feature", "refactor", "performance", "program-orchestration"],
+      "routes": [
+        "feature",
+        "refactor",
+        "performance",
+        "program-orchestration"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "superpowers",
@@ -796,7 +1044,11 @@
       "id": "requirement-validation",
       "kind": "reference",
       "path": "skills/frame-task/SKILL.md",
-      "routes": ["feature", "performance", "program-orchestration"],
+      "routes": [
+        "feature",
+        "performance",
+        "program-orchestration"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "spec-kit",
@@ -806,7 +1058,11 @@
       "id": "architecture",
       "kind": "reference",
       "path": "skills/design-architecture/SKILL.md",
-      "routes": ["feature", "refactor", "performance"],
+      "routes": [
+        "feature",
+        "refactor",
+        "performance"
+      ],
       "rigor_min": "engineered",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -816,7 +1072,11 @@
       "id": "prototype",
       "kind": "reference",
       "path": "playbooks/architecture-spike.md",
-      "routes": ["feature", "refactor", "performance"],
+      "routes": [
+        "feature",
+        "refactor",
+        "performance"
+      ],
       "rigor_min": "engineered",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -826,7 +1086,10 @@
       "id": "arena",
       "kind": "reference",
       "path": "playbooks/compare-solutions.md",
-      "routes": ["feature", "performance"],
+      "routes": [
+        "feature",
+        "performance"
+      ],
       "rigor_min": "engineered",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -836,7 +1099,11 @@
       "id": "decompose",
       "kind": "reference",
       "path": "skills/design-architecture/SKILL.md",
-      "routes": ["feature", "refactor", "program-orchestration"],
+      "routes": [
+        "feature",
+        "refactor",
+        "program-orchestration"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "matt-pocock",
@@ -846,7 +1113,11 @@
       "id": "replan",
       "kind": "reference",
       "path": "skills/design-architecture/SKILL.md",
-      "routes": ["feature", "refactor", "program-orchestration"],
+      "routes": [
+        "feature",
+        "refactor",
+        "program-orchestration"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "superpowers",
@@ -856,7 +1127,9 @@
       "id": "traceability",
       "kind": "reference",
       "path": "skills/design-architecture/SKILL.md",
-      "routes": ["program-orchestration"],
+      "routes": [
+        "program-orchestration"
+      ],
       "rigor_min": "product-engineering",
       "executor": "adaptive",
       "upstream_source": "spec-kit",
@@ -866,7 +1139,10 @@
       "id": "convergence",
       "kind": "reference",
       "path": "skills/design-architecture/SKILL.md",
-      "routes": ["feature", "program-orchestration"],
+      "routes": [
+        "feature",
+        "program-orchestration"
+      ],
       "rigor_min": "engineered",
       "executor": "adaptive",
       "upstream_source": "spec-kit",
@@ -876,7 +1152,11 @@
       "id": "consistency-and-drift-analysis",
       "kind": "reference",
       "path": "skills/design-architecture/SKILL.md",
-      "routes": ["refactor", "verifier-maintenance", "program-orchestration"],
+      "routes": [
+        "refactor",
+        "verifier-maintenance",
+        "program-orchestration"
+      ],
       "rigor_min": "engineered",
       "executor": "adaptive",
       "upstream_source": "spec-kit",
@@ -886,7 +1166,10 @@
       "id": "root-cause-analysis",
       "kind": "reference",
       "path": "playbooks/systematic-debugging.md",
-      "routes": ["bug-fix", "performance"],
+      "routes": [
+        "bug-fix",
+        "performance"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "superpowers",
@@ -895,8 +1178,10 @@
     {
       "id": "refactoring",
       "kind": "reference",
-      "path": "playbooks/route-refactor.md",
-      "routes": ["refactor"],
+      "path": "playbooks/routes.md",
+      "routes": [
+        "refactor"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "matt-pocock",
@@ -906,7 +1191,11 @@
       "id": "git-worktrees",
       "kind": "reference",
       "path": "skills/execute-work/SKILL.md",
-      "routes": ["feature", "refactor", "program-orchestration"],
+      "routes": [
+        "feature",
+        "refactor",
+        "program-orchestration"
+      ],
       "rigor_min": "verified",
       "executor": "host",
       "upstream_source": "superpowers",
@@ -916,7 +1205,11 @@
       "id": "subagent-development",
       "kind": "reference",
       "path": "skills/execute-work/SKILL.md",
-      "routes": ["feature", "refactor", "program-orchestration"],
+      "routes": [
+        "feature",
+        "refactor",
+        "program-orchestration"
+      ],
       "rigor_min": "engineered",
       "executor": "host",
       "upstream_source": "superpowers",
@@ -926,7 +1219,13 @@
       "id": "scope-review",
       "kind": "reference",
       "path": "skills/review-work/SKILL.md",
-      "routes": ["bug-fix", "feature", "refactor", "review-only", "pr-finishing"],
+      "routes": [
+        "bug-fix",
+        "feature",
+        "refactor",
+        "review-only",
+        "pr-finishing"
+      ],
       "rigor_min": "direct",
       "executor": "adaptive",
       "upstream_source": "superpowers",
@@ -936,7 +1235,11 @@
       "id": "interrogate",
       "kind": "reference",
       "path": "skills/review-work/SKILL.md",
-      "routes": ["bug-fix", "feature", "review-only"],
+      "routes": [
+        "bug-fix",
+        "feature",
+        "review-only"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -946,7 +1249,11 @@
       "id": "architecture-review",
       "kind": "reference",
       "path": "lenses/architecture.md",
-      "routes": ["feature", "refactor", "review-only"],
+      "routes": [
+        "feature",
+        "refactor",
+        "review-only"
+      ],
       "rigor_min": "engineered",
       "executor": "adaptive",
       "upstream_source": "matt-pocock",
@@ -956,7 +1263,12 @@
       "id": "receiving-review",
       "kind": "reference",
       "path": "skills/review-work/SKILL.md",
-      "routes": ["bug-fix", "feature", "refactor", "pr-finishing"],
+      "routes": [
+        "bug-fix",
+        "feature",
+        "refactor",
+        "pr-finishing"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "superpowers",
@@ -966,7 +1278,12 @@
       "id": "requesting-review",
       "kind": "reference",
       "path": "skills/review-work/SKILL.md",
-      "routes": ["bug-fix", "feature", "refactor", "pr-finishing"],
+      "routes": [
+        "bug-fix",
+        "feature",
+        "refactor",
+        "pr-finishing"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "superpowers",
@@ -976,7 +1293,9 @@
       "id": "deferred-work",
       "kind": "reference",
       "path": "templates/deferred-work.md",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "direct",
       "executor": "adaptive",
       "upstream_source": "bmad",
@@ -985,8 +1304,15 @@
     {
       "id": "checkpoint-engine",
       "kind": "tool",
-      "path": "tools/lib/checkpoint.mjs",
-      "routes": ["feature", "bug-fix", "refactor", "performance", "autonomous-run", "program-orchestration"],
+      "path": "tools/lib/checkpoint/store.mjs",
+      "routes": [
+        "feature",
+        "bug-fix",
+        "refactor",
+        "performance",
+        "autonomous-run",
+        "program-orchestration"
+      ],
       "rigor_min": "verified",
       "executor": "T0",
       "upstream_source": "pstack",
@@ -996,7 +1322,14 @@
       "id": "context-compiler",
       "kind": "tool",
       "path": "tools/lib/context-compiler.mjs",
-      "routes": ["feature", "bug-fix", "refactor", "performance", "autonomous-run", "program-orchestration"],
+      "routes": [
+        "feature",
+        "bug-fix",
+        "refactor",
+        "performance",
+        "autonomous-run",
+        "program-orchestration"
+      ],
       "rigor_min": "verified",
       "executor": "T0",
       "upstream_source": "pstack",
@@ -1006,7 +1339,9 @@
       "id": "budget-router",
       "kind": "tool",
       "path": "tools/lib/budget.mjs",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "direct",
       "executor": "T0",
       "upstream_source": "pstack",
@@ -1016,7 +1351,14 @@
       "id": "checkpoint-resume",
       "kind": "playbook",
       "path": "playbooks/checkpoint-resume.md",
-      "routes": ["feature", "bug-fix", "refactor", "performance", "autonomous-run", "program-orchestration"],
+      "routes": [
+        "feature",
+        "bug-fix",
+        "refactor",
+        "performance",
+        "autonomous-run",
+        "program-orchestration"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -1026,7 +1368,9 @@
       "id": "model-routing",
       "kind": "playbook",
       "path": "playbooks/model-routing.md",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "stackpowers",
@@ -1036,7 +1380,9 @@
       "id": "execution-routing",
       "kind": "playbook",
       "path": "playbooks/execution-routing.md",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "spec-kit",
@@ -1046,7 +1392,9 @@
       "id": "adapter-claude",
       "kind": "adapter",
       "path": "adapters/claude/README.md",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "direct",
       "executor": "host",
       "upstream_source": "superpowers",
@@ -1056,7 +1404,9 @@
       "id": "adapter-agy",
       "kind": "adapter",
       "path": "adapters/agy/README.md",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "direct",
       "executor": "host",
       "upstream_source": "superpowers",
@@ -1066,7 +1416,9 @@
       "id": "adapter-codex",
       "kind": "adapter",
       "path": "adapters/codex/README.md",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "direct",
       "executor": "host",
       "upstream_source": "superpowers",
@@ -1076,7 +1428,9 @@
       "id": "adapter-opencode",
       "kind": "adapter",
       "path": "adapters/opencode/README.md",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "direct",
       "executor": "host",
       "upstream_source": "superpowers",
@@ -1086,7 +1440,9 @@
       "id": "adapter-matrix",
       "kind": "reference",
       "path": "adapters/MATRIX.md",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "direct",
       "executor": "host",
       "upstream_source": "stackpowers",
@@ -1096,7 +1452,9 @@
       "id": "adapter-cursor",
       "kind": "reference",
       "path": "adapters/cursor/README.md",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "direct",
       "executor": "host",
       "upstream_source": "stackpowers",
@@ -1106,7 +1464,13 @@
       "id": "checkpoint",
       "kind": "reference",
       "path": "playbooks/checkpoint-resume.md",
-      "routes": ["feature", "bug-fix", "refactor", "autonomous-run", "program-orchestration"],
+      "routes": [
+        "feature",
+        "bug-fix",
+        "refactor",
+        "autonomous-run",
+        "program-orchestration"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -1116,7 +1480,13 @@
       "id": "session-pickup",
       "kind": "reference",
       "path": "playbooks/checkpoint-resume.md",
-      "routes": ["feature", "bug-fix", "refactor", "autonomous-run", "program-orchestration"],
+      "routes": [
+        "feature",
+        "bug-fix",
+        "refactor",
+        "autonomous-run",
+        "program-orchestration"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -1126,7 +1496,9 @@
       "id": "recall",
       "kind": "reference",
       "path": "tools/lib/context-compiler.mjs",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "direct",
       "executor": "T0",
       "upstream_source": "pstack",
@@ -1136,7 +1508,9 @@
       "id": "guard-context",
       "kind": "reference",
       "path": "playbooks/execution-routing.md",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "direct",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -1146,7 +1520,9 @@
       "id": "budget-management",
       "kind": "reference",
       "path": "playbooks/model-routing.md",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "verified",
       "executor": "T0",
       "upstream_source": "stackpowers",
@@ -1156,13 +1532,16 @@
       "id": "orchestrate-program",
       "kind": "skill",
       "path": "skills/orchestrate-program/SKILL.md",
-      "routes": ["program-orchestration", "autonomous-run"],
+      "routes": [
+        "program-orchestration",
+        "autonomous-run"
+      ],
       "rigor_min": "orchestrated",
       "executor": "adaptive",
       "upstream_source": "pstack",
       "upstream_decision": "merge",
       "activation_cues": [
-        "multi-task dependency DAG",
+        "multi-slice orchestration",
         "branch ownership locks",
         "ready queue dispatch",
         "stall recovery",
@@ -1172,7 +1551,7 @@
         "Single-slice direct/verified task, read-only route, or uniform mechanical T0 codemod"
       ],
       "outputs": [
-        "validated task graph",
+        "validated slice plan",
         "compiled worker briefs",
         "reconciled checkpoints"
       ]
@@ -1181,7 +1560,15 @@
       "id": "finish-work",
       "kind": "skill",
       "path": "skills/finish-work/SKILL.md",
-      "routes": ["pr-finishing", "program-orchestration", "feature", "bug-fix", "refactor", "performance", "autonomous-run"],
+      "routes": [
+        "pr-finishing",
+        "program-orchestration",
+        "feature",
+        "bug-fix",
+        "refactor",
+        "performance",
+        "autonomous-run"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "superpowers",
@@ -1205,7 +1592,10 @@
       "id": "ship-pr-stack",
       "kind": "playbook",
       "path": "playbooks/ship-pr-stack.md",
-      "routes": ["pr-finishing", "program-orchestration"],
+      "routes": [
+        "pr-finishing",
+        "program-orchestration"
+      ],
       "rigor_min": "orchestrated",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -1214,8 +1604,10 @@
     {
       "id": "route-program-orchestration",
       "kind": "playbook",
-      "path": "playbooks/route-program-orchestration.md",
-      "routes": ["program-orchestration"],
+      "path": "playbooks/routes.md",
+      "routes": [
+        "program-orchestration"
+      ],
       "rigor_min": "orchestrated",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -1224,8 +1616,10 @@
     {
       "id": "route-pr-finishing",
       "kind": "playbook",
-      "path": "playbooks/route-pr-finishing.md",
-      "routes": ["pr-finishing"],
+      "path": "playbooks/routes.md",
+      "routes": [
+        "pr-finishing"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "superpowers",
@@ -1234,35 +1628,24 @@
     {
       "id": "route-autonomous-run",
       "kind": "playbook",
-      "path": "playbooks/route-autonomous-run.md",
-      "routes": ["autonomous-run"],
+      "path": "playbooks/routes.md",
+      "routes": [
+        "autonomous-run"
+      ],
       "rigor_min": "engineered",
       "executor": "adaptive",
       "upstream_source": "pstack",
       "upstream_decision": "improve"
     },
     {
-      "id": "task-graph",
-      "kind": "tool",
-      "path": "tools/lib/task-graph.mjs",
-      "routes": ["program-orchestration", "autonomous-run"],
-      "rigor_min": "orchestrated",
-      "executor": "T0",
-      "upstream_source": "pstack",
-      "upstream_decision": "extend",
-      "activation_cues": [
-        "sp task",
-        "sp graph",
-        "dependency DAG",
-        "stall check",
-        "upstream invalidation"
-      ]
-    },
-    {
       "id": "integration-engine",
       "kind": "tool",
-      "path": "tools/lib/integration.mjs",
-      "routes": ["pr-finishing", "program-orchestration", "autonomous-run"],
+      "path": "tools/lib/integration/merge-eligibility.mjs",
+      "routes": [
+        "pr-finishing",
+        "program-orchestration",
+        "autonomous-run"
+      ],
       "rigor_min": "verified",
       "executor": "T0",
       "upstream_source": "pstack",
@@ -1278,7 +1661,10 @@
       "id": "dispatch",
       "kind": "reference",
       "path": "skills/orchestrate-program/SKILL.md",
-      "routes": ["program-orchestration", "autonomous-run"],
+      "routes": [
+        "program-orchestration",
+        "autonomous-run"
+      ],
       "rigor_min": "orchestrated",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -1288,7 +1674,9 @@
       "id": "swarm",
       "kind": "reference",
       "path": "skills/orchestrate-program/SKILL.md",
-      "routes": ["program-orchestration"],
+      "routes": [
+        "program-orchestration"
+      ],
       "rigor_min": "orchestrated",
       "executor": "host",
       "upstream_source": "pstack",
@@ -1298,7 +1686,10 @@
       "id": "recover-worker",
       "kind": "reference",
       "path": "skills/orchestrate-program/SKILL.md",
-      "routes": ["program-orchestration", "autonomous-run"],
+      "routes": [
+        "program-orchestration",
+        "autonomous-run"
+      ],
       "rigor_min": "orchestrated",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -1307,8 +1698,10 @@
     {
       "id": "autonomous-loop",
       "kind": "reference",
-      "path": "playbooks/route-autonomous-run.md",
-      "routes": ["autonomous-run"],
+      "path": "playbooks/routes.md",
+      "routes": [
+        "autonomous-run"
+      ],
       "rigor_min": "engineered",
       "executor": "host",
       "upstream_source": "stackpowers",
@@ -1318,7 +1711,16 @@
       "id": "verification-before-completion",
       "kind": "reference",
       "path": "skills/finish-work/SKILL.md",
-      "routes": ["bug-fix", "feature", "refactor", "performance", "verifier-maintenance", "pr-finishing", "autonomous-run", "program-orchestration"],
+      "routes": [
+        "bug-fix",
+        "feature",
+        "refactor",
+        "performance",
+        "verifier-maintenance",
+        "pr-finishing",
+        "autonomous-run",
+        "program-orchestration"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "superpowers",
@@ -1327,8 +1729,11 @@
     {
       "id": "babysit-pr",
       "kind": "reference",
-      "path": "playbooks/route-pr-finishing.md",
-      "routes": ["pr-finishing", "program-orchestration"],
+      "path": "playbooks/routes.md",
+      "routes": [
+        "pr-finishing",
+        "program-orchestration"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -1338,7 +1743,9 @@
       "id": "ship-pr",
       "kind": "reference",
       "path": "skills/finish-work/SKILL.md",
-      "routes": ["pr-finishing"],
+      "routes": [
+        "pr-finishing"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "superpowers",
@@ -1348,7 +1755,10 @@
       "id": "ship-stack",
       "kind": "reference",
       "path": "playbooks/ship-pr-stack.md",
-      "routes": ["pr-finishing", "program-orchestration"],
+      "routes": [
+        "pr-finishing",
+        "program-orchestration"
+      ],
       "rigor_min": "orchestrated",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -1358,7 +1768,10 @@
       "id": "post-merge-audit",
       "kind": "reference",
       "path": "skills/finish-work/SKILL.md",
-      "routes": ["pr-finishing", "program-orchestration"],
+      "routes": [
+        "pr-finishing",
+        "program-orchestration"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -1368,7 +1781,11 @@
       "id": "integration-forge",
       "kind": "integration",
       "path": "integrations/forge-github-gitlab.md",
-      "routes": ["pr-finishing", "program-orchestration", "autonomous-run"],
+      "routes": [
+        "pr-finishing",
+        "program-orchestration",
+        "autonomous-run"
+      ],
       "rigor_min": "verified",
       "executor": "host",
       "upstream_source": "stackpowers",
@@ -1378,67 +1795,24 @@
       "id": "integration-browser",
       "kind": "integration",
       "path": "integrations/browser-playwright.md",
-      "routes": ["feature", "bug-fix", "verifier-maintenance", "pr-finishing"],
+      "routes": [
+        "feature",
+        "bug-fix",
+        "verifier-maintenance",
+        "pr-finishing"
+      ],
       "rigor_min": "verified",
       "executor": "host",
       "upstream_source": "pstack",
       "upstream_decision": "inherit"
     },
     {
-      "id": "integration-code-intel",
-      "kind": "integration",
-      "path": "integrations/code-intelligence.md",
-      "routes": ["investigation", "bug-fix", "feature", "refactor", "review-only"],
-      "rigor_min": "direct",
-      "executor": "host",
-      "upstream_source": "stackpowers",
-      "upstream_decision": "extend"
-    },
-    {
-      "id": "integration-tracker",
-      "kind": "integration",
-      "path": "integrations/issue-tracker-linear.md",
-      "routes": ["program-orchestration", "pr-finishing", "feature"],
-      "rigor_min": "verified",
-      "executor": "host",
-      "upstream_source": "stackpowers",
-      "upstream_decision": "extend"
-    },
-    {
-      "id": "integration-observability",
-      "kind": "integration",
-      "path": "integrations/observability.md",
-      "routes": ["bug-fix", "performance", "pr-finishing"],
-      "rigor_min": "verified",
-      "executor": "host",
-      "upstream_source": "pstack",
-      "upstream_decision": "extend"
-    },
-    {
-      "id": "integration-database",
-      "kind": "integration",
-      "path": "integrations/database.md",
-      "routes": ["feature", "bug-fix", "performance", "verifier-maintenance"],
-      "rigor_min": "engineered",
-      "executor": "host",
-      "upstream_source": "stackpowers",
-      "upstream_decision": "extend"
-    },
-    {
-      "id": "integration-docs",
-      "kind": "integration",
-      "path": "integrations/documentation-knowledge.md",
-      "routes": ["investigation", "feature", "refactor", "program-orchestration"],
-      "rigor_min": "direct",
-      "executor": "host",
-      "upstream_source": "stackpowers",
-      "upstream_decision": "extend"
-    },
-    {
       "id": "integrations-overview",
       "kind": "reference",
       "path": "integrations/README.md",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "direct",
       "executor": "host",
       "upstream_source": "stackpowers",
@@ -1448,7 +1822,14 @@
       "id": "improve-workflow",
       "kind": "skill",
       "path": "skills/improve-workflow/SKILL.md",
-      "routes": ["workflow-eval", "feature", "bug-fix", "refactor", "autonomous-run", "program-orchestration"],
+      "routes": [
+        "workflow-eval",
+        "feature",
+        "bug-fix",
+        "refactor",
+        "autonomous-run",
+        "program-orchestration"
+      ],
       "rigor_min": "engineered",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -1464,7 +1845,7 @@
       ],
       "outputs": [
         "calibrated structural lever or skill diff",
-        "schema-valid eval-result record",
+        "honest eval result record",
         "retain or discard hillclimb verdict"
       ]
     },
@@ -1472,7 +1853,12 @@
       "id": "correct",
       "kind": "reference",
       "path": "skills/improve-workflow/SKILL.md",
-      "routes": ["workflow-eval", "bug-fix", "feature", "refactor"],
+      "routes": [
+        "workflow-eval",
+        "bug-fix",
+        "feature",
+        "refactor"
+      ],
       "rigor_min": "engineered",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -1482,7 +1868,11 @@
       "id": "automate",
       "kind": "reference",
       "path": "skills/improve-workflow/SKILL.md",
-      "routes": ["workflow-eval", "refactor", "feature"],
+      "routes": [
+        "workflow-eval",
+        "refactor",
+        "feature"
+      ],
       "rigor_min": "engineered",
       "executor": "T0",
       "upstream_source": "pstack",
@@ -1492,7 +1882,9 @@
       "id": "write-skill",
       "kind": "reference",
       "path": "skills/improve-workflow/SKILL.md",
-      "routes": ["workflow-eval"],
+      "routes": [
+        "workflow-eval"
+      ],
       "rigor_min": "engineered",
       "executor": "adaptive",
       "upstream_source": "superpowers",
@@ -1502,7 +1894,9 @@
       "id": "evaluate-skill",
       "kind": "reference",
       "path": "skills/improve-workflow/SKILL.md",
-      "routes": ["workflow-eval"],
+      "routes": [
+        "workflow-eval"
+      ],
       "rigor_min": "engineered",
       "executor": "adaptive",
       "upstream_source": "addyosmani",
@@ -1512,7 +1906,9 @@
       "id": "evaluate-agents",
       "kind": "reference",
       "path": "skills/improve-workflow/SKILL.md",
-      "routes": ["workflow-eval"],
+      "routes": [
+        "workflow-eval"
+      ],
       "rigor_min": "engineered",
       "executor": "adaptive",
       "upstream_source": "stackpowers",
@@ -1522,7 +1918,9 @@
       "id": "optimize-workflow",
       "kind": "reference",
       "path": "skills/improve-workflow/SKILL.md",
-      "routes": ["workflow-eval"],
+      "routes": [
+        "workflow-eval"
+      ],
       "rigor_min": "engineered",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -1532,7 +1930,9 @@
       "id": "reflect",
       "kind": "reference",
       "path": "skills/improve-workflow/SKILL.md",
-      "routes": ["workflow-eval"],
+      "routes": [
+        "workflow-eval"
+      ],
       "rigor_min": "engineered",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -1542,7 +1942,9 @@
       "id": "hillclimb",
       "kind": "reference",
       "path": "skills/improve-workflow/SKILL.md",
-      "routes": ["workflow-eval"],
+      "routes": [
+        "workflow-eval"
+      ],
       "rigor_min": "engineered",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -1552,7 +1954,9 @@
       "id": "evaluate-workflow",
       "kind": "playbook",
       "path": "playbooks/evaluate-workflow.md",
-      "routes": ["workflow-eval"],
+      "routes": [
+        "workflow-eval"
+      ],
       "rigor_min": "engineered",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -1561,8 +1965,10 @@
     {
       "id": "route-workflow-eval",
       "kind": "playbook",
-      "path": "playbooks/route-workflow-eval.md",
-      "routes": ["workflow-eval"],
+      "path": "playbooks/routes.md",
+      "routes": [
+        "workflow-eval"
+      ],
       "rigor_min": "engineered",
       "executor": "adaptive",
       "upstream_source": "stackpowers",
@@ -1572,7 +1978,9 @@
       "id": "eval-runner",
       "kind": "tool",
       "path": "tools/lib/eval-runner.mjs",
-      "routes": ["workflow-eval"],
+      "routes": [
+        "workflow-eval"
+      ],
       "rigor_min": "engineered",
       "executor": "T0",
       "upstream_source": "stackpowers",
@@ -1587,7 +1995,10 @@
       "id": "package-release",
       "kind": "tool",
       "path": "tools/package-release.mjs",
-      "routes": ["pr-finishing", "workflow-eval"],
+      "routes": [
+        "pr-finishing",
+        "workflow-eval"
+      ],
       "rigor_min": "verified",
       "executor": "T0",
       "upstream_source": "superpowers",
@@ -1602,62 +2013,100 @@
       "id": "archive-release",
       "kind": "tool",
       "path": "tools/archive-release.mjs",
-      "routes": ["pr-finishing", "workflow-eval"],
+      "routes": [
+        "pr-finishing",
+        "workflow-eval"
+      ],
       "rigor_min": "verified",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["archive-release", "downloadable archives", "release provenance"]
+      "activation_cues": [
+        "archive-release",
+        "downloadable archives",
+        "release provenance"
+      ]
     },
     {
       "id": "diff-core",
       "kind": "tool",
       "path": "tools/lib/diff-core.mjs",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "verified",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["sp gate evaluate", "sp scope review"]
+      "activation_cues": [
+        "sp gate evaluate",
+        "sp scope review"
+      ]
     },
     {
       "id": "fault-probe",
       "kind": "tool",
-      "path": "tools/lib/fault-probe.mjs",
-      "routes": ["bug-fix", "feature", "refactor", "performance"],
+      "path": "tools/lib/fault-probe/runner.mjs",
+      "routes": [
+        "bug-fix",
+        "feature",
+        "refactor",
+        "performance"
+      ],
       "rigor_min": "verified",
       "executor": "T0",
       "upstream_source": "pstack",
       "upstream_decision": "improve",
-      "activation_cues": ["sp verify fault-probe", "base-red", "hunk-revert"]
+      "activation_cues": [
+        "sp verify fault-probe",
+        "base-red",
+        "hunk-revert"
+      ]
     },
     {
       "id": "gate-hook",
       "kind": "hook",
       "path": "hooks/gate-hook.mjs",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "verified",
       "executor": "host",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["PreToolUse", "Stop"]
+      "activation_cues": [
+        "PreToolUse",
+        "Stop"
+      ]
     },
     {
       "id": "garden-auditor",
       "kind": "tool",
       "path": "tools/lib/garden.mjs",
-      "routes": ["review-only", "refactor", "pr-finishing", "workflow-eval"],
+      "routes": [
+        "review-only",
+        "refactor",
+        "pr-finishing",
+        "workflow-eval"
+      ],
       "rigor_min": "verified",
       "executor": "T0",
       "upstream_source": "pstack",
       "upstream_decision": "improve",
-      "activation_cues": ["sp garden audit", "gardening-queue.json"]
+      "activation_cues": [
+        "sp garden audit",
+        "gardening-queue.json"
+      ]
     },
     {
       "id": "redesign-from-first-principles",
       "kind": "principle",
       "path": "principles/redesign-from-first-principles.md",
-      "routes": ["feature", "refactor", "performance"],
+      "routes": [
+        "feature",
+        "refactor",
+        "performance"
+      ],
       "rigor_min": "engineered",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -1667,7 +2116,9 @@
       "id": "boundary-discipline",
       "kind": "principle",
       "path": "principles/boundary-discipline.md",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -1677,7 +2128,9 @@
       "id": "type-system-discipline",
       "kind": "principle",
       "path": "principles/type-system-discipline.md",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -1687,7 +2140,10 @@
       "id": "separate-before-serializing",
       "kind": "principle",
       "path": "principles/separate-before-serializing.md",
-      "routes": ["feature", "refactor"],
+      "routes": [
+        "feature",
+        "refactor"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -1697,7 +2153,9 @@
       "id": "idempotent-operations",
       "kind": "principle",
       "path": "principles/idempotent-operations.md",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -1707,7 +2165,10 @@
       "id": "migrate-and-delete",
       "kind": "principle",
       "path": "principles/migrate-and-delete.md",
-      "routes": ["refactor", "feature"],
+      "routes": [
+        "refactor",
+        "feature"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -1717,7 +2178,9 @@
       "id": "minimize-reader-load",
       "kind": "principle",
       "path": "principles/minimize-reader-load.md",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -1727,7 +2190,9 @@
       "id": "reversible-autonomy",
       "kind": "principle",
       "path": "principles/reversible-autonomy.md",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -1737,7 +2202,11 @@
       "id": "figure-it-out",
       "kind": "playbook",
       "path": "playbooks/figure-it-out.md",
-      "routes": ["feature", "refactor", "program-orchestration"],
+      "routes": [
+        "feature",
+        "refactor",
+        "program-orchestration"
+      ],
       "rigor_min": "engineered",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -1747,7 +2216,13 @@
       "id": "bot-review-triage",
       "kind": "playbook",
       "path": "playbooks/bot-review-triage.md",
-      "routes": ["review-only", "pr-finishing", "bug-fix", "feature", "refactor"],
+      "routes": [
+        "review-only",
+        "pr-finishing",
+        "bug-fix",
+        "feature",
+        "refactor"
+      ],
       "rigor_min": "verified",
       "executor": "adaptive",
       "upstream_source": "pstack",
@@ -1756,695 +2231,891 @@
     {
       "id": "contract-identity",
       "kind": "tool",
-      "path": "tools/lib/contract-identity.mjs",
-      "routes": ["*"],
+      "path": "tools/lib/contract/identity.mjs",
+      "routes": [
+        "*"
+      ],
       "rigor_min": "verified",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["caller-assigned contract ID", "receipt intent binding"]
+      "activation_cues": [
+        "caller-assigned contract ID",
+        "receipt intent binding"
+      ]
     },
     {
       "id": "contract-init",
       "kind": "tool",
-      "path": "tools/lib/contract-init.mjs",
-      "routes": ["*"],
+      "path": "tools/lib/contract/init.mjs",
+      "routes": [
+        "*"
+      ],
       "rigor_min": "verified",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["sp contract init", "zero-boilerplate contract"]
+      "activation_cues": [
+        "sp contract init",
+        "zero-boilerplate contract"
+      ]
     },
     {
       "id": "authority",
       "kind": "tool",
       "path": "tools/lib/authority.mjs",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "direct",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["endpoint ceiling", "read-only contract", "merge authorization"]
+      "activation_cues": [
+        "endpoint ceiling",
+        "read-only contract",
+        "merge authorization"
+      ]
     },
     {
       "id": "contract-root",
       "kind": "tool",
       "path": "tools/lib/contract-root.mjs",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "direct",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["active contract lookup", "linked worktree", "repository boundary"]
+      "activation_cues": [
+        "active contract lookup",
+        "linked worktree",
+        "repository boundary"
+      ]
     },
     {
       "id": "blob-store",
       "kind": "tool",
       "path": "tools/lib/blob-store.mjs",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "direct",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["verifier log offloading", "bounded failure excerpt", "content-addressed blob"]
+      "activation_cues": [
+        "verifier log offloading",
+        "bounded failure excerpt",
+        "content-addressed blob"
+      ]
     },
     {
       "id": "git-hooks",
       "kind": "tool",
       "path": "tools/lib/git-hooks.mjs",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "direct",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["sp init --git-hooks", "pre-push hook", "non-hook host enforcement"]
+      "activation_cues": [
+        "sp init --git-hooks",
+        "pre-push hook",
+        "non-hook host enforcement"
+      ]
     },
     {
       "id": "init-detect",
       "kind": "tool",
       "path": "tools/lib/init-detect.mjs",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "direct",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["sp init --detect", "polyglot starter verifier", "onboarding"]
+      "activation_cues": [
+        "sp init --detect",
+        "polyglot starter verifier",
+        "onboarding"
+      ]
     },
     {
       "id": "migrate",
       "kind": "tool",
       "path": "tools/lib/migrate.mjs",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "direct",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["sp migrate --check", "schema forward-compat", "upgrade check"]
+      "activation_cues": [
+        "sp migrate --check",
+        "schema forward-compat",
+        "upgrade check"
+      ]
     },
     {
       "id": "run-ci-tests",
       "kind": "tool",
       "path": "tools/run-ci-tests.mjs",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "direct",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["CI test runner", "Node 20 compatibility", "matrix test"]
+      "activation_cues": [
+        "CI test runner",
+        "Node 20 compatibility",
+        "matrix test"
+      ]
     },
     {
       "id": "perf-vet",
       "kind": "tool",
       "path": "tools/lib/perf-vet.mjs",
-      "routes": ["performance", "workflow-eval"],
+      "routes": [
+        "performance",
+        "workflow-eval"
+      ],
       "rigor_min": "engineered",
       "executor": "T0",
       "upstream_source": "pstack",
       "upstream_decision": "improve",
-      "activation_cues": ["sp perf vet", "benchmark-checklist", "hillclimb"]
+      "activation_cues": [
+        "sp perf vet",
+        "benchmark-checklist",
+        "hillclimb"
+      ]
     },
     {
       "id": "ketchup",
       "kind": "tool",
       "path": "tools/lib/ketchup.mjs",
-      "routes": ["program-orchestration", "autonomous-run", "pr-finishing"],
+      "routes": [
+        "program-orchestration",
+        "autonomous-run",
+        "pr-finishing"
+      ],
       "rigor_min": "verified",
       "executor": "T0",
       "upstream_source": "pstack",
       "upstream_decision": "improve",
-      "activation_cues": ["sp ketchup", "one-way doors", "morning brief"]
-    },
-    {
-      "id": "statechart-check",
-      "kind": "tool",
-      "path": "tools/lib/statechart-check.mjs",
-      "routes": ["feature", "bug-fix", "refactor"],
-      "rigor_min": "engineered",
-      "executor": "T0",
-      "upstream_source": "pstack",
-      "upstream_decision": "improve",
-      "activation_cues": ["sp verify statechart-check", "Mermaid preservation"]
+      "activation_cues": [
+        "sp ketchup",
+        "one-way doors",
+        "morning brief"
+      ]
     },
     {
       "id": "prose-ablation",
       "kind": "tool",
       "path": "tools/lib/prose-ablation.mjs",
-      "routes": ["workflow-eval"],
+      "routes": [
+        "workflow-eval"
+      ],
       "rigor_min": "engineered",
       "executor": "T0",
       "upstream_source": "pstack",
       "upstream_decision": "improve",
-      "activation_cues": ["sp eval ablate-prose", "/no-prose"]
-    },
-    {
-      "id": "cross-harness-swarm",
-      "kind": "playbook",
-      "path": "playbooks/cross-harness-swarm.md",
-      "routes": ["program-orchestration", "autonomous-run", "feature"],
-      "rigor_min": "orchestrated",
-      "executor": "adaptive",
-      "upstream_source": "stackpowers",
-      "upstream_decision": "extend",
-      "activation_cues": ["sp swarm", "cross-harness orchestrator", "hourglass reasoning", "parallel CLI workers"]
+      "activation_cues": [
+        "sp eval ablate-prose",
+        "/no-prose"
+      ]
     },
     {
       "id": "store-lock",
       "kind": "tool",
       "path": "tools/lib/store-lock.mjs",
-      "routes": ["program-orchestration", "autonomous-run"],
+      "routes": [
+        "program-orchestration",
+        "autonomous-run"
+      ],
       "rigor_min": "orchestrated",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["atomic file lock", "NDJSON ledger recovery", "secret scrubbing"]
-    },
-    {
-      "id": "cross-harness-dispatch",
-      "kind": "tool",
-      "path": "tools/lib/dispatch.mjs",
-      "routes": ["program-orchestration", "autonomous-run", "feature"],
-      "rigor_min": "orchestrated",
-      "executor": "T0",
-      "upstream_source": "stackpowers",
-      "upstream_decision": "extend",
-      "activation_cues": ["sp swarm doctor", "profiles.json", "pure-CLI worker dispatch"]
-    },
-    {
-      "id": "swarm-runner",
-      "kind": "tool",
-      "path": "tools/lib/swarm-runner.mjs",
-      "routes": ["program-orchestration", "autonomous-run", "feature"],
-      "rigor_min": "orchestrated",
-      "executor": "T0",
-      "upstream_source": "stackpowers",
-      "upstream_decision": "extend",
-      "activation_cues": ["sp swarm prepare", "sp swarm exec", "sp swarm run", "sp swarm status", "sp swarm merge"]
+      "activation_cues": [
+        "atomic file lock",
+        "NDJSON ledger recovery",
+        "secret scrubbing"
+      ]
     },
     {
       "id": "mcp-server",
       "kind": "tool",
-      "path": "tools/lib/mcp-server.mjs",
-      "routes": ["*"],
+      "path": "tools/lib/mcp/server.mjs",
+      "routes": [
+        "*"
+      ],
       "rigor_min": "direct",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["sp mcp", "stdio MCP server", "sp_init", "sp_doctor", "sp_contract_status", "sp_verify_run", "sp_scope_review", "sp_gate_evaluate"]
+      "activation_cues": [
+        "sp mcp",
+        "stdio MCP server",
+        "sp_init",
+        "sp_doctor",
+        "sp_contract_status",
+        "sp_verify_run",
+        "sp_scope_review",
+        "sp_gate_evaluate"
+      ]
     },
     {
       "id": "pilot-harness",
       "kind": "tool",
       "path": "tools/lib/pilot-harness.mjs",
-      "routes": ["workflow-eval"],
+      "routes": [
+        "workflow-eval"
+      ],
       "rigor_min": "verified",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["pilot-18", "evals/pilot-protocol.json", "blind grader", "pilot dry-run"]
+      "activation_cues": [
+        "pilot-18",
+        "evals/pilot-protocol.json",
+        "blind grader",
+        "pilot dry-run"
+      ]
     },
     {
       "id": "pr-packet",
       "kind": "tool",
       "path": "tools/lib/pr-packet.mjs",
-      "routes": ["pr-finishing"],
+      "routes": [
+        "pr-finishing"
+      ],
       "rigor_min": "verified",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["sp pr-packet", "sp ci-gate", "proof packet", "PR CI gate"]
+      "activation_cues": [
+        "sp pr-packet",
+        "sp ci-gate",
+        "proof packet",
+        "PR CI gate"
+      ]
     },
     {
       "id": "trace-ledger",
       "kind": "tool",
-      "path": "tools/lib/trace-ledger.mjs",
-      "routes": ["*"],
+      "path": "tools/lib/trace/ledger.mjs",
+      "routes": [
+        "*"
+      ],
       "rigor_min": "direct",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["sp trace summary", "sp trace diagnose", "trace.jsonl", "trajectory ledger"]
+      "activation_cues": [
+        "sp trace summary",
+        "sp trace diagnose",
+        "trace.jsonl",
+        "trajectory ledger"
+      ]
     },
     {
       "id": "witness",
       "kind": "tool",
       "path": "tools/lib/witness.mjs",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "verified",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["execution_witness", "verifyExecutionWitness", "matchesDeclaredBlockedDriver"]
+      "activation_cues": [
+        "execution_witness",
+        "verifyExecutionWitness",
+        "matchesDeclaredBlockedDriver"
+      ]
     },
     {
       "id": "native-subagent-loop-reference",
       "kind": "reference",
       "path": "skills/orchestrate-program/references/native-subagent-loop.md",
-      "routes": ["program-orchestration", "autonomous-run", "feature"],
+      "routes": [
+        "program-orchestration",
+        "autonomous-run",
+        "feature"
+      ],
       "rigor_min": "orchestrated",
       "executor": "adaptive",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["native subagent loop", "T0 gate", "Stage 0..3", "subagent dispatch"]
-    },
-    {
-      "id": "plan-schema",
-      "kind": "reference",
-      "path": "schemas/plan.schema.json",
-      "routes": ["feature", "refactor", "program-orchestration", "autonomous-run"],
-      "rigor_min": "engineered",
-      "executor": "T0",
-      "upstream_source": "stackpowers",
-      "upstream_decision": "extend",
-      "activation_cues": ["plan.json", "sp plan init", "sp plan validate", "sp plan to-graph"]
-    },
-    {
-      "id": "statechart-expr",
-      "kind": "tool",
-      "path": "tools/lib/statechart/expr.mjs",
-      "routes": ["feature", "bug-fix", "refactor"],
-      "rigor_min": "engineered",
-      "executor": "T0",
-      "upstream_source": "stackpowers",
-      "upstream_decision": "extend",
-      "activation_cues": ["statechart expression parser", "safe guard evaluator"]
-    },
-    {
-      "id": "statechart-mermaid",
-      "kind": "tool",
-      "path": "tools/lib/statechart/mermaid.mjs",
-      "routes": ["feature", "bug-fix", "refactor"],
-      "rigor_min": "engineered",
-      "executor": "T0",
-      "upstream_source": "stackpowers",
-      "upstream_decision": "extend",
-      "activation_cues": ["Mermaid statechart compiler", "preservation check"]
-    },
-    {
-      "id": "statechart-legacy-model",
-      "kind": "tool",
-      "path": "tools/lib/statechart/legacy-model.mjs",
-      "routes": ["feature", "bug-fix", "refactor"],
-      "rigor_min": "engineered",
-      "executor": "T0",
-      "upstream_source": "stackpowers",
-      "upstream_decision": "extend",
-      "activation_cues": ["legacy single-machine statechart", "reachability analyzer"]
-    },
-    {
-      "id": "statechart-bfs-explorer",
-      "kind": "tool",
-      "path": "tools/lib/statechart/bfs-explorer.mjs",
-      "routes": ["feature", "bug-fix", "refactor"],
-      "rigor_min": "engineered",
-      "executor": "T0",
-      "upstream_source": "stackpowers",
-      "upstream_decision": "extend",
-      "activation_cues": ["bounded interleaving BFS", "concurrent actor model checker", "counterexample_trace"]
-    },
-    {
-      "id": "statechart-prover-bridge",
-      "kind": "tool",
-      "path": "tools/lib/statechart/prover-bridge.mjs",
-      "routes": ["feature", "bug-fix", "refactor"],
-      "rigor_min": "engineered",
-      "executor": "T0",
-      "upstream_source": "stackpowers",
-      "upstream_decision": "extend",
-      "activation_cues": ["TLA+ TLC bridge", "Lean 4 bridge", "E10_PROVER_UNAVAILABLE"]
-    },
-    {
-      "id": "statechart-index",
-      "kind": "tool",
-      "path": "tools/lib/statechart/index.mjs",
-      "routes": ["feature", "bug-fix", "refactor"],
-      "rigor_min": "engineered",
-      "executor": "T0",
-      "upstream_source": "stackpowers",
-      "upstream_decision": "extend",
-      "activation_cues": ["checkStatechartPreservation", "bounded model checker facade"]
+      "activation_cues": [
+        "native subagent loop",
+        "T0 gate",
+        "Stage 0..3",
+        "subagent dispatch"
+      ]
     },
     {
       "id": "verifier-scaffold",
       "kind": "tool",
       "path": "tools/lib/verifier/scaffold.mjs",
-      "routes": ["verifier-maintenance", "feature", "bug-fix", "refactor"],
+      "routes": [
+        "verifier-maintenance",
+        "feature",
+        "bug-fix",
+        "refactor"
+      ],
       "rigor_min": "verified",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["sp verify scaffold", "reusable verifier driver", "negative control fixture"]
+      "activation_cues": [
+        "sp verify scaffold",
+        "reusable verifier driver",
+        "negative control fixture"
+      ]
     },
     {
       "id": "plan-helpers",
       "kind": "tool",
       "path": "tools/lib/plan/helpers.mjs",
-      "routes": ["feature", "refactor", "program-orchestration"],
+      "routes": [
+        "feature",
+        "refactor",
+        "program-orchestration"
+      ],
       "rigor_min": "engineered",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["plan path normalization", "scope overlap check"]
-    },
-    {
-      "id": "plan-dag",
-      "kind": "tool",
-      "path": "tools/lib/plan/dag.mjs",
-      "routes": ["feature", "refactor", "program-orchestration"],
-      "rigor_min": "engineered",
-      "executor": "T0",
-      "upstream_source": "stackpowers",
-      "upstream_decision": "extend",
-      "activation_cues": ["plan DAG topology", "parallel wave grouping", "disjoint slice check"]
+      "activation_cues": [
+        "plan path normalization",
+        "scope overlap check"
+      ]
     },
     {
       "id": "plan-init",
       "kind": "tool",
       "path": "tools/lib/plan/init.mjs",
-      "routes": ["feature", "refactor", "program-orchestration"],
+      "routes": [
+        "feature",
+        "refactor",
+        "program-orchestration"
+      ],
       "rigor_min": "engineered",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["sp plan init", "plan.json scaffold", "design.md scaffold"]
+      "activation_cues": [
+        "sp plan init",
+        "plan.json scaffold",
+        "design.md scaffold"
+      ]
     },
     {
       "id": "plan-validate",
       "kind": "tool",
       "path": "tools/lib/plan/validate.mjs",
-      "routes": ["feature", "refactor", "program-orchestration"],
+      "routes": [
+        "feature",
+        "refactor",
+        "program-orchestration"
+      ],
       "rigor_min": "engineered",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["sp plan validate", "slice scope validation"]
-    },
-    {
-      "id": "plan-to-graph",
-      "kind": "tool",
-      "path": "tools/lib/plan/to-graph.mjs",
-      "routes": ["feature", "refactor", "program-orchestration"],
-      "rigor_min": "engineered",
-      "executor": "T0",
-      "upstream_source": "stackpowers",
-      "upstream_decision": "extend",
-      "activation_cues": ["sp plan to-graph", "task-graph.json compiler"]
+      "activation_cues": [
+        "sp plan validate",
+        "slice scope validation"
+      ]
     },
     {
       "id": "plan-index",
       "kind": "tool",
       "path": "tools/lib/plan/index.mjs",
-      "routes": ["feature", "refactor", "program-orchestration"],
+      "routes": [
+        "feature",
+        "refactor",
+        "program-orchestration"
+      ],
       "rigor_min": "engineered",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["plan pipeline facade", "initPlan", "validatePlan", "compilePlanToGraph"]
+      "activation_cues": [
+        "plan pipeline facade",
+        "initPlan",
+        "validatePlan"
+      ]
     },
     {
       "id": "plan-command",
       "kind": "tool",
       "path": "tools/lib/cli/plan-command.mjs",
-      "routes": ["feature", "refactor", "program-orchestration"],
+      "routes": [
+        "feature",
+        "refactor",
+        "program-orchestration"
+      ],
       "rigor_min": "engineered",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["sp plan", "handlePlanCommand"]
-    },
-    {
-      "id": "arena-prepare",
-      "kind": "tool",
-      "path": "tools/lib/arena/prepare.mjs",
-      "routes": ["feature", "refactor", "performance"],
-      "rigor_min": "engineered",
-      "executor": "T0",
-      "upstream_source": "stackpowers",
-      "upstream_decision": "extend",
-      "activation_cues": ["sp arena prepare", "candidate worktrees"]
-    },
-    {
-      "id": "arena-metrics",
-      "kind": "tool",
-      "path": "tools/lib/arena/metrics.mjs",
-      "routes": ["feature", "refactor", "performance"],
-      "rigor_min": "engineered",
-      "executor": "T0",
-      "upstream_source": "stackpowers",
-      "upstream_decision": "extend",
-      "activation_cues": ["arena diff metrics", "interleaved perf trials", "blast radius"]
-    },
-    {
-      "id": "arena-evaluate",
-      "kind": "tool",
-      "path": "tools/lib/arena/evaluate.mjs",
-      "routes": ["feature", "refactor", "performance"],
-      "rigor_min": "engineered",
-      "executor": "T0",
-      "upstream_source": "stackpowers",
-      "upstream_decision": "extend",
-      "activation_cues": ["sp arena evaluate", "blind candidate matrix", "graft delta"]
-    },
-    {
-      "id": "arena-cleanup",
-      "kind": "tool",
-      "path": "tools/lib/arena/cleanup.mjs",
-      "routes": ["feature", "refactor", "performance"],
-      "rigor_min": "engineered",
-      "executor": "T0",
-      "upstream_source": "stackpowers",
-      "upstream_decision": "extend",
-      "activation_cues": ["sp arena cleanup", "arena worktree teardown"]
-    },
-    {
-      "id": "arena-index",
-      "kind": "tool",
-      "path": "tools/lib/arena/index.mjs",
-      "routes": ["feature", "refactor", "performance"],
-      "rigor_min": "engineered",
-      "executor": "T0",
-      "upstream_source": "stackpowers",
-      "upstream_decision": "extend",
-      "activation_cues": ["arena facade", "prepareArena", "evaluateArena", "cleanupArena"]
-    },
-    {
-      "id": "arena-command",
-      "kind": "tool",
-      "path": "tools/lib/cli/arena-command.mjs",
-      "routes": ["feature", "refactor", "performance"],
-      "rigor_min": "engineered",
-      "executor": "T0",
-      "upstream_source": "stackpowers",
-      "upstream_decision": "extend",
-      "activation_cues": ["sp arena", "handleArenaCommand"]
+      "activation_cues": [
+        "sp plan",
+        "handlePlanCommand"
+      ]
     },
     {
       "id": "learn-regex-safety",
       "kind": "tool",
       "path": "tools/lib/learn/regex-safety.mjs",
-      "routes": ["workflow-eval", "review-only", "bug-fix", "feature", "refactor"],
+      "routes": [
+        "workflow-eval",
+        "review-only",
+        "bug-fix",
+        "feature",
+        "refactor"
+      ],
       "rigor_min": "verified",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["ReDoS-safe regex validator", "forbidden_patterns safety"]
+      "activation_cues": [
+        "ReDoS-safe regex validator",
+        "forbidden_patterns safety"
+      ]
     },
     {
       "id": "learn-calibrate",
       "kind": "tool",
       "path": "tools/lib/learn/calibrate.mjs",
-      "routes": ["workflow-eval", "review-only", "bug-fix", "feature", "refactor"],
+      "routes": [
+        "workflow-eval",
+        "review-only",
+        "bug-fix",
+        "feature",
+        "refactor"
+      ],
       "rigor_min": "verified",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["lesson self-calibration", "positive-sample", "negative-sample"]
+      "activation_cues": [
+        "lesson self-calibration",
+        "positive-sample",
+        "negative-sample"
+      ]
     },
     {
       "id": "learn-rules",
       "kind": "tool",
       "path": "tools/lib/learn/rules.mjs",
-      "routes": ["workflow-eval", "review-only", "bug-fix", "feature", "refactor"],
+      "routes": [
+        "workflow-eval",
+        "review-only",
+        "bug-fix",
+        "feature",
+        "refactor"
+      ],
       "rigor_min": "verified",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["sp learn add", "sp learn list", "sp learn verify", "invariants.json"]
+      "activation_cues": [
+        "sp learn add",
+        "sp learn list",
+        "sp learn verify",
+        "invariants.json"
+      ]
     },
     {
       "id": "learn-index",
       "kind": "tool",
       "path": "tools/lib/learn/index.mjs",
-      "routes": ["workflow-eval", "review-only", "bug-fix", "feature", "refactor"],
+      "routes": [
+        "workflow-eval",
+        "review-only",
+        "bug-fix",
+        "feature",
+        "refactor"
+      ],
       "rigor_min": "verified",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["learn facade", "addLesson", "listLessons", "verifyLessons"]
+      "activation_cues": [
+        "learn facade",
+        "addLesson",
+        "listLessons",
+        "verifyLessons"
+      ]
     },
     {
       "id": "learn-command",
       "kind": "tool",
       "path": "tools/lib/cli/learn-command.mjs",
-      "routes": ["workflow-eval", "review-only", "bug-fix", "feature", "refactor"],
+      "routes": [
+        "workflow-eval",
+        "review-only",
+        "bug-fix",
+        "feature",
+        "refactor"
+      ],
       "rigor_min": "verified",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["sp learn", "handleLearnCommand"]
+      "activation_cues": [
+        "sp learn",
+        "handleLearnCommand"
+      ]
     },
     {
       "id": "trace-ledger-core",
       "kind": "tool",
       "path": "tools/lib/trace/ledger.mjs",
-      "routes": ["*"],
+      "routes": [
+        "*"
+      ],
       "rigor_min": "direct",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["appendTraceEvent", "readTraceEvents", "summarizeTrace", "trace.jsonl"]
+      "activation_cues": [
+        "appendTraceEvent",
+        "readTraceEvents",
+        "summarizeTrace",
+        "trace.jsonl"
+      ]
     },
     {
       "id": "trace-levers",
       "kind": "tool",
       "path": "tools/lib/trace/levers.mjs",
-      "routes": ["workflow-eval", "investigation", "bug-fix", "feature", "refactor"],
+      "routes": [
+        "workflow-eval",
+        "investigation",
+        "bug-fix",
+        "feature",
+        "refactor"
+      ],
       "rigor_min": "direct",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["recommended_levers", "formatDiagnoseLines", "trace forensics levers"]
+      "activation_cues": [
+        "recommended_levers",
+        "formatDiagnoseLines",
+        "trace forensics levers"
+      ]
     },
     {
       "id": "trace-diagnose",
       "kind": "tool",
       "path": "tools/lib/trace/diagnose.mjs",
-      "routes": ["workflow-eval", "investigation", "bug-fix", "feature", "refactor"],
+      "routes": [
+        "workflow-eval",
+        "investigation",
+        "bug-fix",
+        "feature",
+        "refactor"
+      ],
       "rigor_min": "direct",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["sp trace diagnose", "diagnoseTrace", "session forensics", "hook_denial_hotspots", "premise_traps"]
+      "activation_cues": [
+        "sp trace diagnose",
+        "diagnoseTrace",
+        "session forensics",
+        "hook_denial_hotspots",
+        "premise_traps"
+      ]
     },
     {
       "id": "release-staging",
       "kind": "tool",
       "path": "tools/lib/release/staging.mjs",
-      "routes": ["pr-finishing", "workflow-eval"],
+      "routes": [
+        "pr-finishing",
+        "workflow-eval"
+      ],
       "rigor_min": "verified",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["stageUnified", "stageClaude", "stageAgy", "stageCodex", "stageOpencode", "stageCursor"]
+      "activation_cues": [
+        "stageUnified",
+        "stageClaude",
+        "stageAgy",
+        "stageCodex",
+        "stageOpencode",
+        "stageCursor"
+      ]
     },
     {
       "id": "release-verify",
       "kind": "tool",
       "path": "tools/lib/release/verify.mjs",
-      "routes": ["pr-finishing", "workflow-eval"],
+      "routes": [
+        "pr-finishing",
+        "workflow-eval"
+      ],
       "rigor_min": "verified",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["prevalidateSource", "verifyCursorMdcFrontmatter", "runHostVerifier"]
+      "activation_cues": [
+        "prevalidateSource",
+        "verifyCursorMdcFrontmatter",
+        "runHostVerifier"
+      ]
     },
     {
       "id": "release-manifest",
       "kind": "tool",
       "path": "tools/lib/release/manifest.mjs",
-      "routes": ["pr-finishing", "workflow-eval"],
+      "routes": [
+        "pr-finishing",
+        "workflow-eval"
+      ],
       "rigor_min": "verified",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["computeBundleDigest", "packageRelease", "release-manifest.json"]
+      "activation_cues": [
+        "computeBundleDigest",
+        "packageRelease",
+        "release-manifest.json"
+      ]
     },
     {
       "id": "evidence-git-digest",
       "kind": "tool",
       "path": "tools/lib/evidence/git-digest.mjs",
-      "routes": ["bug-fix", "feature", "refactor", "performance", "verifier-maintenance", "pr-finishing"],
+      "routes": [
+        "bug-fix",
+        "feature",
+        "refactor",
+        "performance",
+        "verifier-maintenance",
+        "pr-finishing"
+      ],
       "rigor_min": "verified",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["git digest", "tree SHA", "blob SHA-256", "untracked filters"]
+      "activation_cues": [
+        "git digest",
+        "tree SHA",
+        "blob SHA-256",
+        "untracked filters"
+      ]
     },
     {
       "id": "evidence-receipt",
       "kind": "tool",
       "path": "tools/lib/evidence/receipt.mjs",
-      "routes": ["bug-fix", "feature", "refactor", "performance", "verifier-maintenance", "pr-finishing"],
+      "routes": [
+        "bug-fix",
+        "feature",
+        "refactor",
+        "performance",
+        "verifier-maintenance",
+        "pr-finishing"
+      ],
       "rigor_min": "verified",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["createReceipt", "validateReceipt", "resolveContractOwners"]
+      "activation_cues": [
+        "createReceipt",
+        "validateReceipt",
+        "resolveContractOwners"
+      ]
     },
     {
       "id": "evidence-freshness",
       "kind": "tool",
       "path": "tools/lib/evidence/freshness.mjs",
-      "routes": ["bug-fix", "feature", "refactor", "performance", "verifier-maintenance", "pr-finishing"],
+      "routes": [
+        "bug-fix",
+        "feature",
+        "refactor",
+        "performance",
+        "verifier-maintenance",
+        "pr-finishing"
+      ],
       "rigor_min": "verified",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["checkFreshness", "verifierMismatches", "tree-equivalence freshness"]
+      "activation_cues": [
+        "checkFreshness",
+        "verifierMismatches",
+        "tree-equivalence freshness"
+      ]
     },
     {
       "id": "gate-diff-checks",
       "kind": "tool",
       "path": "tools/lib/gate/diff-checks.mjs",
-      "routes": ["bug-fix", "feature", "refactor", "pr-finishing", "autonomous-run"],
+      "routes": [
+        "bug-fix",
+        "feature",
+        "refactor",
+        "pr-finishing",
+        "autonomous-run"
+      ],
       "rigor_min": "verified",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["detectTestWeakening", "diff violation evaluators", "E05", "E09", "E15"]
+      "activation_cues": [
+        "detectTestWeakening",
+        "diff violation evaluators",
+        "E05",
+        "E09",
+        "E15"
+      ]
     },
     {
       "id": "gate-evaluate",
       "kind": "tool",
       "path": "tools/lib/gate/evaluate.mjs",
-      "routes": ["bug-fix", "feature", "refactor", "pr-finishing", "autonomous-run"],
+      "routes": [
+        "bug-fix",
+        "feature",
+        "refactor",
+        "pr-finishing",
+        "autonomous-run"
+      ],
       "rigor_min": "verified",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["evaluateGate", "checkPremiseLoop", "validateContractForGate"]
+      "activation_cues": [
+        "evaluateGate",
+        "checkPremiseLoop",
+        "validateContractForGate"
+      ]
     },
     {
       "id": "gate-surfaces",
       "kind": "tool",
       "path": "tools/lib/gate/surfaces.mjs",
-      "routes": ["bug-fix", "feature", "refactor", "pr-finishing", "autonomous-run"],
+      "routes": [
+        "bug-fix",
+        "feature",
+        "refactor",
+        "pr-finishing",
+        "autonomous-run"
+      ],
       "rigor_min": "verified",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["loadReceiptSet", "evaluateGateReceipts", "multi-surface receipts"]
+      "activation_cues": [
+        "loadReceiptSet",
+        "evaluateGateReceipts",
+        "multi-surface receipts"
+      ]
     },
     {
       "id": "scope-invariants",
       "kind": "tool",
       "path": "tools/lib/scope/invariants.mjs",
-      "routes": ["bug-fix", "feature", "refactor", "performance", "review-only", "pr-finishing"],
+      "routes": [
+        "bug-fix",
+        "feature",
+        "refactor",
+        "performance",
+        "review-only",
+        "pr-finishing"
+      ],
       "rigor_min": "direct",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["invariants.json", "blast radius", "E20", "deferred work"]
+      "activation_cues": [
+        "invariants.json",
+        "blast radius",
+        "E20",
+        "deferred work"
+      ]
     },
     {
       "id": "scope-review-core",
       "kind": "tool",
       "path": "tools/lib/scope/review.mjs",
-      "routes": ["bug-fix", "feature", "refactor", "performance", "review-only", "pr-finishing"],
+      "routes": [
+        "bug-fix",
+        "feature",
+        "refactor",
+        "performance",
+        "review-only",
+        "pr-finishing"
+      ],
       "rigor_min": "direct",
       "executor": "T0",
       "upstream_source": "stackpowers",
       "upstream_decision": "extend",
-      "activation_cues": ["reviewScope", "Missing Extra Misunderstood", "scope contradiction checks"]
+      "activation_cues": [
+        "reviewScope",
+        "Missing Extra Misunderstood",
+        "scope contradiction checks"
+      ]
+    },
+    {
+      "id": "runtime-forensics",
+      "kind": "playbook",
+      "path": "playbooks/runtime-forensics.md",
+      "routes": [
+        "performance",
+        "bug-fix",
+        "investigation"
+      ],
+      "rigor_min": "engineered",
+      "executor": "adaptive",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend"
+    },
+    {
+      "id": "visual-parity",
+      "kind": "playbook",
+      "path": "playbooks/visual-parity.md",
+      "routes": [
+        "feature",
+        "bug-fix",
+        "refactor",
+        "verifier-maintenance"
+      ],
+      "rigor_min": "verified",
+      "executor": "adaptive",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend"
+    },
+    {
+      "id": "experience-first",
+      "kind": "principle",
+      "path": "principles/experience-first.md",
+      "routes": [
+        "*"
+      ],
+      "rigor_min": "direct",
+      "executor": "adaptive",
+      "upstream_source": "stackpowers",
+      "upstream_decision": "extend"
     }
   ]
 }

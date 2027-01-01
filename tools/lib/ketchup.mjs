@@ -3,10 +3,11 @@ import path from 'node:path';
 import { isMergeAuthorized } from './authority.mjs';
 import { findContractRepoRoot } from './contract-root.mjs';
 import { resolveGitWorktreeRoot } from './diff-core.mjs';
-import { checkFreshness, resolveGitHead, validateReceipt } from './evidence.mjs';
+import { resolveGitHead } from './evidence/git-digest.mjs';
+import { validateReceipt } from './evidence/receipt.mjs';
+import { checkFreshness } from './evidence/freshness.mjs';
 import { guardCliWritePath } from './verifier/out-path.mjs';
 
-// Keep receipt discovery identical to hooks/gate-hook.mjs.
 const RECEIPT_FILE_RE = /(?:receipt|evidence).*\.json$/i;
 
 function normPathKey(p) {
@@ -16,7 +17,6 @@ function normPathKey(p) {
   try {
     canon = fs.realpathSync.native(resolved);
   } catch {
-    // keep resolved path
   }
   return process.platform === 'win32' ? canon.toLowerCase() : canon;
 }
@@ -29,18 +29,27 @@ function resolveTargetRoot(startDir, contractRoot) {
   try {
     inherited = findContractRepoRoot(wtRoot);
   } catch {
-    // fall back to contractRoot
   }
   return inherited && normPathKey(inherited) === normPathKey(contractRoot) ? wtRoot : contractRoot;
 }
 
-function readJsonIfExists(filePath) {
-  if (!filePath || !fs.existsSync(filePath)) return null;
-  try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  } catch {
-    return null;
+function readJsonState(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) {
+    return { exists: false, data: null, error: null };
   }
+  try {
+    const data = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      return { exists: true, data: null, error: 'JSON root must be an object' };
+    }
+    return { exists: true, data, error: null };
+  } catch (err) {
+    return { exists: true, data: null, error: err?.message || String(err) };
+  }
+}
+
+function readJsonIfExists(filePath) {
+  return readJsonState(filePath).data;
 }
 
 function discoverLatestReceipt(spDir) {
@@ -53,7 +62,6 @@ function discoverLatestReceipt(spDir) {
         candidates.push({ filePath: path.resolve(filePath), mtimeNs: st.mtimeNs, seq: ++seq });
       }
     } catch {
-      // ignore unreadable or racing candidate
     }
   };
 
@@ -63,7 +71,6 @@ function discoverLatestReceipt(spDir) {
       if (isReceiptFile(entry)) addCandidate(path.join(spDir, entry.name));
     }
   } catch {
-    // ignore missing or unreadable .stackpowers dir
   }
 
   const runsDir = path.join(spDir, 'runs');
@@ -82,7 +89,6 @@ function discoverLatestReceipt(spDir) {
     try {
       walk(runsDir);
     } catch {
-      // ignore partial runs directory scan
     }
   }
 
@@ -123,7 +129,6 @@ export function generateKetchupBrief({
   repoDir = null,
   contractPath = null,
   checkpointPath = null,
-  graphPath = null,
   receiptPath = null,
   outPath = null,
   dryRun = false,
@@ -136,13 +141,10 @@ export function generateKetchupBrief({
       error: `Repository directory does not exist: ${repoDir || startDir}`,
     };
   }
-  // Find the contract from a subdirectory or a linked worktree, like the gate hook,
-  // while keeping HEAD and receipt discovery anchored to the active worktree first.
   let contractRoot = null;
   try {
     contractRoot = findContractRepoRoot(startDir);
   } catch {
-    // malformed .git metadata: fall back to the given directory
   }
   const targetRoot = resolveTargetRoot(startDir, contractRoot);
   const targetSpDir = path.join(targetRoot, '.stackpowers');
@@ -168,7 +170,6 @@ export function generateKetchupBrief({
 
   const resolvedContractPath = resolveStatePath(contractPath, 'contract.json').filePath;
   const resolvedCheckpointPath = resolveStatePath(checkpointPath, 'checkpoint.json').filePath;
-  const resolvedGraphPath = resolveStatePath(graphPath, 'task-graph.json').filePath;
   const decisionsHit = resolveStatePath(null, 'runs', 'decisions.tsv');
   const decisionsTsvPath = decisionsHit.filePath;
 
@@ -192,12 +193,25 @@ export function generateKetchupBrief({
     }
   }
 
-  const contract = readJsonIfExists(resolvedContractPath);
+  const contractState = readJsonState(resolvedContractPath);
+  const contract = contractState.data;
+  const headSha = resolveGitHead(targetRoot);
+  if (contractState.error) {
+    const relContract = path.relative(targetRoot, resolvedContractPath).replace(/\\/g, '/');
+    const diagnostic = `Corrupt or unreadable contract JSON (${relContract}): ${contractState.error}`;
+    return {
+      ok: false,
+      exitCode: 2,
+      verdict: 'INVALID',
+      head_sha: headSha,
+      contract_path: relContract,
+      contract_error: diagnostic,
+      error: diagnostic,
+    };
+  }
   const checkpoint = readJsonIfExists(resolvedCheckpointPath);
-  const graph = readJsonIfExists(resolvedGraphPath);
   const receiptFileExists = Boolean(resolvedReceiptPath && fs.existsSync(resolvedReceiptPath));
   const receipt = receiptFileExists ? readJsonIfExists(resolvedReceiptPath) : null;
-  const headSha = resolveGitHead(targetRoot);
 
   // Validate receipt schema/artifacts and check freshness against current repo & contract (E07)
   let effectiveVerdict = 'UNVERIFIED';
@@ -249,18 +263,6 @@ export function generateKetchupBrief({
   }
 
   const oneWayDoors = [];
-  if (graph && Array.isArray(graph.nodes)) {
-    if (graph.hold?.active) {
-      oneWayDoors.push(`Andon HOLD active: ${graph.hold.reason || 'release required'}`);
-    }
-    for (const n of graph.nodes) {
-      if (n?.state === 'NEEDS_DECISION') {
-        oneWayDoors.push(`Task ${n.id}: ${n.waiting_reason || n.title || 'awaiting architectural decision'}`);
-      } else if (n?.state === 'MERGE_READY' && !isMergeAuthorized(contract)) {
-        oneWayDoors.push(`Task ${n.id}: MERGE_READY awaiting human merge approval (E13)`);
-      }
-    }
-  }
   if (Array.isArray(checkpoint?.open_blockers?.blockers)) {
     for (const b of checkpoint.open_blockers.blockers.slice(0, 3)) {
       if (typeof b === 'string' && b.trim()) oneWayDoors.push(b.trim());
@@ -274,12 +276,7 @@ export function generateKetchupBrief({
 
   const goalSummary = String(contract?.goal || checkpoint?.goal_intent?.goal || checkpoint?.goal || 'No active contract').slice(0, 90);
   const headLabel = headSha ? headSha.slice(0, 8) : 'no-git';
-  let statusLine = `Status: HEAD=${headLabel} verdict=${effectiveVerdict}`;
-  if (graph && Array.isArray(graph.nodes)) {
-    const done = graph.nodes.filter((n) => ['ACCEPTED', 'MERGE_READY', 'MERGED'].includes(n?.state)).length;
-    const blocked = graph.nodes.filter((n) => ['BLOCKED', 'NEEDS_DECISION', 'NEEDS_FIX'].includes(n?.state)).length;
-    statusLine += ` DAG=${done}/${graph.nodes.length}accepted(${blocked}blocked)${graph.hold?.active ? '[HELD]' : ''}`;
-  }
+  const statusLine = `Status: HEAD=${headLabel} verdict=${effectiveVerdict}`;
 
   const rawLines = [
     `Goal: ${goalSummary}`,
@@ -319,7 +316,6 @@ export function generateKetchupBrief({
     receipt_issues: receiptIssues,
     word_count: wordCount,
     max_words: 100,
-    hold_active: Boolean(graph?.hold?.active),
     evidence_paths: evidencePaths,
     one_way_doors: oneWayDoors,
     brief,

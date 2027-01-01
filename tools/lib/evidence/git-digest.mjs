@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { probeGitState } from '../checkpoint.mjs';
+import { probeGitState } from '../checkpoint/validate.mjs';
 import { resolveGitWorktreeRoot, unquoteGitPath } from '../diff-core.mjs';
 
 export const AUTO_LINKED_DEP_DIRS = new Set(['node_modules', '.venv', 'venv']);
@@ -38,34 +38,87 @@ export function sameResolvedPath(a, b) {
   return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
 }
 
+export function findGitMarker(startDir) {
+  if (!startDir || typeof startDir !== 'string') return null;
+  let dir = path.resolve(startDir);
+  let startStat;
+  try {
+    startStat = fs.statSync(dir);
+  } catch {
+    return null;
+  }
+  if (!startStat.isDirectory()) dir = path.dirname(dir);
+  while (true) {
+    const dotGit = path.join(dir, '.git');
+    const st = fs.lstatSync(dotGit, { throwIfNoEntry: false });
+    if (st) {
+      if (st.isDirectory()) return { root: dir, dotGit, kind: 'directory' };
+      if (st.isFile()) {
+        let kind = 'file';
+        try {
+          if (/^\s*gitdir:\s*\S+/im.test(fs.readFileSync(dotGit, 'utf8'))) kind = 'worktree';
+        } catch {
+        }
+        return { root: dir, dotGit, kind };
+      }
+      if (st.isSymbolicLink()) {
+        try {
+          const targetStat = fs.statSync(dotGit);
+          if (targetStat.isDirectory()) return { root: dir, dotGit, kind: 'directory' };
+          if (targetStat.isFile()) return { root: dir, dotGit, kind: 'file' };
+        } catch {
+        }
+        return { root: dir, dotGit, kind: 'symlink' };
+      }
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+export function isGitUnavailableError(err) {
+  if (!err) return false;
+  const code = err.code || err.errno;
+  if (code === 'ENOENT' || code === 'EACCES' || code === 'EPERM' || code === 'ENOTDIR' || code === 'ENOEXEC') {
+    return true;
+  }
+  const msg = String(err.message || '');
+  return /\b(?:ENOENT|EACCES|ENOEXEC)\b/i.test(msg) || /spawn(?:Sync)?\s+git\b/i.test(msg);
+}
+
+export function probeGitBinary() {
+  try {
+    const out = execFileSync('git', ['--version'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 5000,
+      shell: false,
+    });
+    return { available: true, version: out.trim() || null, code: null, error: null };
+  } catch (err) {
+    const detail = (err?.stderr ? String(err.stderr).trim() : '') || err?.message || 'git executable unavailable';
+    return { available: false, version: null, code: 'E10_GIT_UNAVAILABLE', error: detail };
+  }
+}
+
+function formatGitUnavailableError(marker, detail = null) {
+  const suffix = detail ? ` (${detail})` : '';
+  return `E10_GIT_UNAVAILABLE: Git repository detected at ${marker.root} (.git ${marker.kind}), but git executable is unavailable on PATH${suffix}.`;
+}
+
 export function resolveGitHead(repoDir) {
   if (!repoDir) return null;
   const absRepo = path.resolve(repoDir);
   try {
-    const dotGit = path.join(absRepo, '.git');
-    if (fs.existsSync(dotGit) && fs.statSync(dotGit).isDirectory()) {
-      const headRaw = fs.readFileSync(path.join(dotGit, 'HEAD'), 'utf8').trim();
-      if (/^[0-9a-f]{40,64}$/i.test(headRaw)) return headRaw;
-      if (headRaw.startsWith('ref:')) {
-        const refRel = headRaw.slice(4).trim();
-        const refPath = path.join(dotGit, refRel);
-        if (fs.existsSync(refPath)) {
-          const refSha = fs.readFileSync(refPath, 'utf8').trim();
-          if (/^[0-9a-f]{40,64}$/i.test(refSha)) return refSha;
-        }
-      }
-    }
-  } catch {
-    // fall back to git rev-parse
-  }
-  try {
     const out = execFileSync('git', ['-C', absRepo, 'rev-parse', 'HEAD'], {
       encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
+      stdio: ['ignore', 'pipe', 'pipe'],
       timeout: 15000,
+      shell: false,
     });
     const sha = out.trim();
-    return sha || null;
+    return /^[0-9a-f]{40,64}$/i.test(sha) ? sha : null;
   } catch {
     return null;
   }
@@ -111,7 +164,6 @@ function resolveCommonRepoRoot(worktreeDir) {
       return path.dirname(commonDir);
     }
   } catch {
-    // ignore non-git worktree
   }
   return null;
 }
@@ -152,7 +204,6 @@ export function isAutoLinkedWorktreeDep(worktreeDir, porcelainLine) {
 
 const repoPrefixCache = new Map();
 
-// Porcelain paths are relative to the Git top level; a contract project may live in a subdirectory.
 function resolveRepoPrefix(repoDir) {
   if (!repoDir) return '';
   const key = path.resolve(repoDir);
@@ -175,7 +226,6 @@ function resolveRepoPrefix(repoDir) {
 
 export function isIgnorableUntrackedStateLine(porcelainLine, repoDir = null) {
   const raw = String(porcelainLine || '');
-  // Tracked modifications are ALWAYS dirty (including inside .stackpowers/); only untracked state artifacts are ignored.
   if (!raw.startsWith('?? ')) return false;
   if (repoDir && isAutoLinkedWorktreeDep(repoDir, raw)) {
     return true;
@@ -192,25 +242,46 @@ export function isIgnorableUntrackedStateLine(porcelainLine, repoDir = null) {
   }
   const rel = prefix ? fullRel.slice(prefix.length) : fullRel;
   const lower = rel.toLowerCase();
-  // Stackpowers untracked control-plane data/log files under the project's .stackpowers/ (never executable scripts)
   if (lower.startsWith('.stackpowers/') && /\.(?:json|diff|patch|log|txt|md|ya?ml|tsv)$/.test(lower)) {
     return true;
   }
-  // swarm-runner writes this one ledger in the integration repo, not the worker.
+  if (/^\.stackpowers\/(?:verify|verifiers)\//.test(lower)) {
+    return true;
+  }
   if (rel === '.stackpowers/runs/dispatch-ledger.jsonl') return true;
-  // trace-ledger appends to per-run trace.jsonl under .stackpowers/runs/<run>/.
   if (/^\.stackpowers\/runs\/[A-Za-z0-9._-]+\/trace\.jsonl$/.test(rel)) return true;
   return false;
 }
 
 export function probeRepoCleanliness(repoDir) {
-  const git = probeGitState(repoDir);
+  if (!repoDir) {
+    return { isGitRepo: false, gitUnavailable: false, head: null, branch: null, dirty: false, dirtyFiles: [] };
+  }
+  const resolved = path.resolve(repoDir);
+  const marker = findGitMarker(resolved);
+  const git = probeGitState(resolved);
   if (!git.isGitRepo) {
-    return { ...git, dirty: false, dirtyFiles: [] };
+    if (marker) {
+      const bin = probeGitBinary();
+      if (!bin.available) {
+        return {
+          isGitRepo: true,
+          gitUnavailable: true,
+          code: 'E10_GIT_UNAVAILABLE',
+          error: formatGitUnavailableError(marker, bin.error),
+          head: null,
+          branch: null,
+          dirty: null,
+          dirtyFiles: [],
+        };
+      }
+    }
+    return { ...git, isGitRepo: false, gitUnavailable: false, dirty: false, dirtyFiles: [] };
   }
   const dirtyFiles = git.dirtyFiles.filter((line) => !isIgnorableUntrackedStateLine(line, repoDir));
   return {
     ...git,
+    gitUnavailable: false,
     dirty: dirtyFiles.length > 0,
     dirtyFiles,
   };

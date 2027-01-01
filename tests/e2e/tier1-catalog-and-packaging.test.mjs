@@ -16,8 +16,8 @@ import {
   runHook,
   gitHeadSha,
   parseSkillFrontmatter,
-  loadSchema,
-  assertValidSchema,
+  assertValidCapabilityRegistry,
+  assertValidCapabilityEntry,
   buildContractFixture,
 } from './_helpers.mjs';
 
@@ -103,7 +103,6 @@ const CORE_PLAYBOOKS = [
   'systematic-debugging',
   'create-verifier',
   'maintain-verifier',
-  'formal-verification',
   'blast-radius',
   'deslop',
   'compare-solutions',
@@ -160,8 +159,8 @@ const LOGICAL_ROLES = [
   ['evaluator'],
 ];
 
-describe('Tier 1 — F12: Playbooks (12 core + 9 route)', () => {
-  it('T1-F12-01 provides all 12 core playbooks under playbooks/ and registers them in capabilities.json', () => {
+describe('Tier 1 — F12: Playbooks (11 core + consolidated routes.md)', () => {
+  it('T1-F12-01 provides all 11 core playbooks under playbooks/ and registers them in capabilities.json', () => {
     const playbooksDir = path.join(REPO_ROOT, 'playbooks');
     assert.equal(fs.existsSync(playbooksDir), true, 'playbooks/ directory must exist');
 
@@ -209,57 +208,56 @@ describe('Tier 1 — F12: Playbooks (12 core + 9 route)', () => {
     }
   });
 
-  it('T1-F12-03 provides >= 9 route playbooks covering adaptive routes without forcing heavy SDLC into direct/review-only', () => {
+  it('T1-F12-03 provides consolidated playbooks/routes.md covering adaptive routes without forcing heavy SDLC into direct/review-only', () => {
     const playbooksDir = path.join(REPO_ROOT, 'playbooks');
     assert.equal(fs.existsSync(playbooksDir), true, 'playbooks/ directory must exist');
 
-    const routeFiles = listMarkdownFilesRecursive(playbooksDir).filter((f) =>
-      /^route-.*\.md$/i.test(path.basename(f))
-    );
-    assert.ok(routeFiles.length >= 9, `Expected >= 9 route-*.md playbooks, found ${routeFiles.length}`);
+    const routesFile = path.join(playbooksDir, 'routes.md');
+    assert.equal(fs.existsSync(routesFile), true, 'Missing consolidated playbooks/routes.md');
+    const routesText = fs.readFileSync(routesFile, 'utf8');
+    assert.ok(routesText.trim().length > 200, 'playbooks/routes.md is unexpectedly empty');
 
-    for (const requiredRoutePb of [
-      'route-program-orchestration.md',
-      'route-pr-finishing.md',
-      'route-autonomous-run.md',
-      'route-workflow-eval.md',
+    for (const requiredRoute of [
+      'program-orchestration',
+      'pr-finishing',
+      'autonomous-run',
+      'workflow-eval',
+      'review-only',
     ]) {
-      assert.ok(
-        routeFiles.some((f) => path.basename(f) === requiredRoutePb),
-        `Missing required route playbook playbooks/${requiredRoutePb}`
+      assert.match(
+        routesText,
+        new RegExp(`^##\\s+${requiredRoute}\\b`, 'm'),
+        `Missing required route section "## ${requiredRoute}" in playbooks/routes.md`
       );
     }
 
     const reg = readJson(path.join(REPO_ROOT, 'registry', 'capabilities.json'));
+    const routeEntries = reg.capabilities.filter(
+      (c) => c.kind === 'playbook' && /^route-/.test(c.id)
+    );
+    assert.ok(routeEntries.length >= 9, `Expected >= 9 route-* playbook entries in registry, found ${routeEntries.length}`);
     const coveredRoutes = new Set();
-    for (const rf of routeFiles) {
-      const body = fs.readFileSync(rf, 'utf8').trim();
-      assert.ok(body.length > 80, `Route playbook ${path.basename(rf)} is unexpectedly empty`);
-      const rel = normalizePath(path.relative(REPO_ROOT, rf));
-      const entry = reg.capabilities.find((c) => c.kind === 'playbook' && normalizePath(c.path) === rel);
-      assert.ok(entry, `Route playbook ${rel} must be registered in capabilities.json with kind="playbook"`);
-      assert.ok(Array.isArray(entry.routes) && entry.routes.length >= 1, `Route playbook ${rel} needs routes[]`);
+    for (const entry of routeEntries) {
+      assert.equal(normalizePath(entry.path), 'playbooks/routes.md', `Route entry ${entry.id} must point to playbooks/routes.md`);
+      assert.ok(Array.isArray(entry.routes) && entry.routes.length >= 1, `Route entry ${entry.id} needs routes[]`);
       for (const r of entry.routes) coveredRoutes.add(r);
     }
     assert.ok(coveredRoutes.size >= 9, `Route playbooks must cover >= 9 distinct routes, got ${coveredRoutes.size}`);
 
-    const reviewOnlyFile = routeFiles.find((f) => /review-only/i.test(path.basename(f)));
-    if (reviewOnlyFile) {
-      const txt = fs.readFileSync(reviewOnlyFile, 'utf8');
-      assert.doesNotMatch(txt, /must\s+implement|mandatory\s+tdd/i, 'review-only playbook must not mandate code writes');
-    }
+    const reviewOnlySection = routesText.match(/^##\s+review-only\b[\s\S]*?(?=\r?\n##\s|$)/m)?.[0] || '';
+    assert.ok(reviewOnlySection.length > 0, 'Missing ## review-only section in playbooks/routes.md');
+    assert.doesNotMatch(reviewOnlySection, /must\s+implement|mandatory\s+tdd/i, 'review-only playbook must not mandate code writes');
   });
 
-  it('T1-F12-04 validates every playbook entry in capabilities.json against capabilities.schema.json and disk path', () => {
-    const schema = loadSchema('capabilities');
+  it('T1-F12-04 validates every playbook entry in capabilities.json and disk path', () => {
     const reg = readJson(path.join(REPO_ROOT, 'registry', 'capabilities.json'));
-    assertValidSchema(reg, schema, 'registry/capabilities.json');
+    assertValidCapabilityRegistry(reg, 'registry/capabilities.json');
 
     const playbooks = reg.capabilities.filter((c) => c.kind === 'playbook');
-    assert.ok(playbooks.length >= 21, `Expected >= 21 playbooks (12 core + 9 route), got ${playbooks.length}`);
+    assert.ok(playbooks.length >= 21, `Expected >= 21 playbook entries (core + route), got ${playbooks.length}`);
 
     for (const pb of playbooks) {
-      assertValidSchema(pb, schema.properties.capabilities.items, `playbook:${pb.id}`);
+      assertValidCapabilityEntry(pb, `playbook:${pb.id}`);
       const abs = path.join(REPO_ROOT, pb.path);
       assert.equal(fs.existsSync(abs), true, `Registered playbook path missing on disk: ${pb.path}`);
     }
@@ -269,7 +267,7 @@ describe('Tier 1 — F12: Playbooks (12 core + 9 route)', () => {
     const playbooksDir = path.join(REPO_ROOT, 'playbooks');
     assert.equal(fs.existsSync(playbooksDir), true, 'playbooks/ directory must exist');
     const mdFiles = listMarkdownFilesRecursive(playbooksDir);
-    assert.ok(mdFiles.length >= 21, `Expected >= 21 playbook markdown files, got ${mdFiles.length}`);
+    assert.ok(mdFiles.length >= 18, `Expected >= 18 playbook markdown files, got ${mdFiles.length}`);
 
     for (const mdFile of mdFiles) {
       for (const link of extractRelativeMarkdownLinks(fs.readFileSync(mdFile, 'utf8'))) {
@@ -373,14 +371,13 @@ describe('Tier 1 — F13: Principles (12), Policies (8) & Lenses (9)', () => {
     );
   });
 
-  it('T1-F13-05 validates all principle and lens registry entries against schema and sp validate --strict --json', () => {
-    const schema = loadSchema('capabilities');
+  it('T1-F13-05 validates all principle and lens registry entries and sp validate --strict --json', () => {
     const reg = readJson(path.join(REPO_ROOT, 'registry', 'capabilities.json'));
     const targets = reg.capabilities.filter((c) => c.kind === 'principle' || c.kind === 'lens');
     assert.ok(targets.length >= 21, `Expected >= 21 principle + lens entries, got ${targets.length}`);
 
     for (const item of targets) {
-      assertValidSchema(item, schema.properties.capabilities.items, `${item.kind}:${item.id}`);
+      assertValidCapabilityEntry(item, `${item.kind}:${item.id}`);
       assert.equal(fs.existsSync(path.join(REPO_ROOT, item.path)), true, `Missing path ${item.path}`);
     }
 
@@ -464,14 +461,13 @@ describe('Tier 1 — F14: Logical Roles (7) & Authority Boundaries', () => {
     );
   });
 
-  it('T1-F14-05 validates all 7 role entries against capabilities.schema.json and sp validate --strict --json', () => {
-    const schema = loadSchema('capabilities');
+  it('T1-F14-05 validates all 7 role entries and sp validate --strict --json', () => {
     const reg = readJson(path.join(REPO_ROOT, 'registry', 'capabilities.json'));
     const roleEntries = reg.capabilities.filter((c) => c.kind === 'role');
     assert.equal(roleEntries.length, 7);
 
     for (const r of roleEntries) {
-      assertValidSchema(r, schema.properties.capabilities.items, `role:${r.id}`);
+      assertValidCapabilityEntry(r, `role:${r.id}`);
     }
 
     const res = runSp(['validate', '--strict', '--json']);
@@ -482,7 +478,7 @@ describe('Tier 1 — F14: Logical Roles (7) & Authority Boundaries', () => {
 });
 
 describe('Tier 1 — F15: Deterministic Tools & sp CLI (bin/sp.mjs)', () => {
-  it('T1-F15-01 sp --help documents all 13 canonical command groups as active CLI commands', () => {
+  it('T1-F15-01 sp --help documents all 11 canonical command groups as active CLI commands', () => {
     const res = runSp(['--help']);
     assertSpExecuted(res, 'T1-F15-01');
     assert.equal(res.status, 0, `Expected sp --help exit 0, got ${res.status}`);
@@ -497,8 +493,6 @@ describe('Tier 1 — F15: Deterministic Tools & sp CLI (bin/sp.mjs)', () => {
       'checkpoint',
       'context',
       'budget',
-      'task',
-      'graph',
       'integration',
       'eval',
     ];
@@ -512,7 +506,7 @@ describe('Tier 1 — F15: Deterministic Tools & sp CLI (bin/sp.mjs)', () => {
     assert.doesNotMatch(res.stdout, /UNIMPLEMENTED/, 'sp --help should document active implemented commands');
   });
 
-  it('T1-F15-02 all 13 sp CLI command groups emit structured --json and are genuinely implemented', (t) => {
+  it('T1-F15-02 all 11 sp CLI command groups emit structured --json and are genuinely implemented', (t) => {
     const repo = makeTempGitRepo(
       (dir) => {
         seedGateVerifier(dir, 'verify.mjs');
@@ -623,8 +617,6 @@ describe('Tier 1 — F15: Deterministic Tools & sp CLI (bin/sp.mjs)', () => {
       ['checkpoint', 'load', '--repo', repo, '--json'],
       ['context', 'compile', '--task', 'task-1', '--json'],
       ['budget', 'route', '--step-type', 'tool', '--risk', 'low', '--json'],
-      ['task', 'list', '--json'],
-      ['graph', 'status', '--json'],
       ['integration', 'check', '--repo', repo, '--json'],
       ['eval', 'run', '--tier', 'structural', '--json'],
     ];
@@ -835,7 +827,7 @@ describe('Tier 1 — F16: Hooks, Manifests & Commands', () => {
     const codexPlugin = readJson(path.join(REPO_ROOT, '.codex-plugin', 'plugin.json'));
     assert.equal(codexPlugin.name, 'stackpowers');
     assert.equal(codexPlugin.hooks, './hooks/codex-hooks.json');
-    assert.deepEqual(Object.keys(readJson(path.resolve(REPO_ROOT, codexPlugin.hooks)).hooks).sort(), ['PreToolUse', 'SessionStart', 'Stop']);
+    assert.deepEqual(Object.keys(readJson(path.resolve(REPO_ROOT, codexPlugin.hooks)).hooks).sort(), ['PreCompact', 'PreToolUse', 'SessionStart', 'Stop']);
     assert.equal(fs.existsSync(path.resolve(REPO_ROOT, codexPlugin.skills)), true, 'Codex skills path missing');
     assert.equal(
       fs.existsSync(path.resolve(REPO_ROOT, codexPlugin.interface?.logo || '')),
@@ -961,7 +953,7 @@ describe('Tier 1 — F17: Host Adapters & Optional Integrations', () => {
     }
   });
 
-  it('T1-F17-03 documents all 7 optional integrations as optional and authorization-gated without mandatory server', () => {
+  it('T1-F17-03 documents retained optional integrations as optional and authorization-gated without mandatory server', () => {
     const intDir = path.join(REPO_ROOT, 'integrations');
     assert.equal(fs.existsSync(intDir), true, 'integrations/ directory must exist');
 
@@ -969,7 +961,7 @@ describe('Tier 1 — F17: Host Adapters & Optional Integrations', () => {
       .map((f) => fs.readFileSync(f, 'utf8'))
       .join('\n');
 
-    for (const area of [/github|gitlab|forge/i, /playwright|browser/i, /code\s*intelligence|symbol/i, /linear|issue/i, /observability|trace/i, /database/i, /documentation|knowledge/i]) {
+    for (const area of [/github|gitlab|forge/i, /playwright|browser/i]) {
       assert.match(combined, area, `integrations/ missing coverage for ${area}`);
     }
     assert.match(combined, /optional/i);

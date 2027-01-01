@@ -303,14 +303,14 @@ Reliable tools still fail if their instructions misdirect a decision or overstat
 
 ### Guidance accuracy and replay safety
 
-- Verified all 11 route links in [routes.md](skills/using-stackpowers/references/routes.md).
-- Gated `sp scope review` and `sp gate evaluate` on active contract and receipt presence in [Review-Only Route](playbooks/route-review-only.md) and [Review Work](skills/review-work/SKILL.md) so reviews without a contract stay strictly read-only.
-- Added `[--replay-driver <path>] [--require-replay]` and an explicit counterexample warning to [Formal Verification](playbooks/formal-verification.md), and fixed missing required CLI flags (`--prompt`, `--driver`, `--repo`, `--trunk`, `--contract`, `--receipt`, `--negative-control`) across integrations, playbooks, skills, lenses, docs, and host adapters (`tests/m-v038-guidance.test.mjs`).
+- Verified all 11 route links in [routes.md](../skills/using-stackpowers/references/routes.md).
+- Gated `sp scope review` and `sp gate evaluate` on active contract and receipt presence in [Review-Only Route](../playbooks/route-review-only.md) and [Review Work](../skills/review-work/SKILL.md) so reviews without a contract stay strictly read-only.
+- Added `[--replay-driver <path>] [--require-replay]` and an explicit counterexample warning to [Formal Verification](../playbooks/formal-verification.md), and fixed missing required CLI flags (`--prompt`, `--driver`, `--repo`, `--trunk`, `--contract`, `--receipt`, `--negative-control`) across integrations, playbooks, skills, lenses, docs, and host adapters (`tests/m-v038-guidance.test.mjs`).
 
 ### Frozen behavioral evaluation pilot
 
 - Froze the 18-session comparative pilot in `evals/records/pilot-0.3.8.json` (Vietnamese 2-turn Search and CSV false-green scripts across 3 conditions × 3 fresh replicates, blind grading and contamination rules, safety veto, `paid_spend_authorized: false`, strict 4-way separation of deterministic CLI, simulated, live, and not-executed results, and literal `"unavailable"` for unmeasured spend and ratios), keeping 0.4–0.6 conditional bets outside 0.3.x release gates.
-- Referenced the frozen pilot specification from [Improve Workflow](skills/improve-workflow/SKILL.md), [Evaluate Workflow](playbooks/evaluate-workflow.md), and `evals/README.md` (`tests/m-v038-pilot.test.mjs`).
+- Referenced the frozen pilot specification from [Improve Workflow](../skills/improve-workflow/SKILL.md), [Evaluate Workflow](../playbooks/evaluate-workflow.md), and `evals/README.md` (`tests/m-v038-pilot.test.mjs`).
 
 ### Release qualification and support boundaries
 
@@ -336,7 +336,7 @@ A fresh session must be able to reconstruct what landed even after worktrees are
 ### Interrupted merge recovery
 
 - `reconcileGraph` inspects the target branch for `ACCEPTED` and `MERGE_READY` nodes and flags landed-but-unpersisted merges as `MERGE_STATE_DRIFT`.
-- `sp swarm merge` classifies targets first (`reconcile_order` vs `merge_order`, matching `--dry-run`), reconciles interrupted merges without duplicating Git merges, overwriting proof, or skipping remaining tasks, requires first-parent exclusion in `isMergedViaNonFirstParent` (and `.every(...)` on intra-graph batch merges), and preserves recoverable worktrees whenever inclusion or proof is uncertain (`MERGE_RECOVERY_UNCERTAIN`). See [Checkpoint and Resume](playbooks/checkpoint-resume.md) and [Cross-Harness Swarm](playbooks/cross-harness-swarm.md).
+- `sp swarm merge` classifies targets first (`reconcile_order` vs `merge_order`, matching `--dry-run`), reconciles interrupted merges without duplicating Git merges, overwriting proof, or skipping remaining tasks, requires first-parent exclusion in `isMergedViaNonFirstParent` (and `.every(...)` on intra-graph batch merges), and preserves recoverable worktrees whenever inclusion or proof is uncertain (`MERGE_RECOVERY_UNCERTAIN`). See [Checkpoint and Resume](../playbooks/checkpoint-resume.md) and [Cross-Harness Swarm](../playbooks/cross-harness-swarm.md).
 
 Verification ran locally on Windows against controlled fixtures and temporary Git repositories, with no live model sessions and no configured GitHub Actions CI run.
 
@@ -353,13 +353,13 @@ Parallel execution needs strict boundaries: one writer per task, edits inside bo
 
 - `sp swarm exec` and `sp swarm run` acquire atomic per-task `worker_claim` (`RUNNING`) and `reviewer_claim` (`VERIFYING`) locks with `owner_pid` metadata, releasing short graph locks before spawning processes. `store-lock.mjs` reclaims lock files held by dead processes before lease expiry.
 - Added `sp swarm recover --task <id> [--role auto|worker-owner|reviewer] [--dry-run] [--json]` and automatic dead-claim recovery in `sp swarm run`. Legacy `RUNNING` claims lacking `owner_pid` fail closed with `STALE_OWNER_UNKNOWN` instead of launching a second writer.
-- `sp swarm cancel --task <id> [--dispatch-id <id>]` revokes the matching claim atomically before signaling the child process. Fallback invocations record `DISPATCH_STARTED`, and late outputs from canceled or superseded workers or reviewers are rejected without corrupting graph state, `live/<task>.json`, or retry counters while preserving physical `E11` cost entries in the dispatch ledger. See [Cross-Harness Swarm](playbooks/cross-harness-swarm.md) and [Managing swarm claims, recovery, and retries](docs/cli-reference.md#managing-swarm-claims-recovery-and-retries).
+- `sp swarm cancel --task <id> [--dispatch-id <id>]` revokes the matching claim atomically before signaling the child process. Fallback invocations record `DISPATCH_STARTED`, and late outputs from canceled or superseded workers or reviewers are rejected without corrupting graph state, `live/<task>.json`, or retry counters while preserving physical `E11` cost entries in the dispatch ledger. See [Cross-Harness Swarm](../playbooks/cross-harness-swarm.md) and [Managing swarm claims, recovery, and retries](../docs/cli-reference.md#managing-swarm-claims-recovery-and-retries).
 
 ### Persistent retry budgets and transport separation
 
 - `contract.budget.max_retries` (and optional narrower `node.max_retries`) enforces `1 + max_retries` product attempts across rounds and restarts (`max_retries: 0` allows one primary attempt), persisted on `node.product_attempts` and the dispatch ledger (`RETRY_BUDGET_EXHAUSTED` -> `NEEDS_DECISION`).
 - Pure transport failures (`infra_failed`) and `blocked` dispatches do not consume product retries or trip the `E03` same-premise loop; transport failures are bounded separately (`INFRA_RETRY_EXHAUSTED` -> `BLOCKED`), while a `fallback_model` completing product work counts as one attempt.
-- Busy, canceled, stalled, or exhausted tasks stay isolated so disjoint sibling tasks remain runnable in `sp swarm prepare` and `sp swarm run`. See [Orchestrate Program](skills/orchestrate-program/SKILL.md) and [Autonomous Run Route](playbooks/route-autonomous-run.md).
+- Busy, canceled, stalled, or exhausted tasks stay isolated so disjoint sibling tasks remain runnable in `sp swarm prepare` and `sp swarm run`. See [Orchestrate Program](../skills/orchestrate-program/SKILL.md) and [Autonomous Run Route](../playbooks/route-autonomous-run.md).
 
 Verification ran locally on Windows against controlled fixtures and temporary Git repositories, with no live model sessions and no configured GitHub Actions CI run.
 
@@ -371,19 +371,19 @@ A green check can show that a change is ready. It cannot prove permission to mer
 
 - `sp integration check` rejects contradictory head SHAs and failing conclusions hidden by a passing status. A green report cannot cancel a failing live check. When CI is required, a summary without check evidence is not enough.
 - A successful retry can supersede a failure only when distinct, completed attempts of the same job, workflow run and head can be ordered reliably. If attempt numbers are present, they must agree with that order.
-- If the PR head changes during review lookup, refresh the evidence. See [Conflicting PR evidence](skills/finish-work/SKILL.md#conflicting-pr-evidence-e10-e26) for how to distinguish a pending check from missing proof.
+- If the PR head changes during review lookup, refresh the evidence. See [Conflicting PR evidence](../skills/finish-work/SKILL.md#conflicting-pr-evidence-e10-e26) for how to distinguish a pending check from missing proof.
 
 ### Landing on the intended branch
 
 - A readiness decision records the candidate and target. A new head needs a new decision. A same-name tag, a preview ref or a different branch that happens to contain the commit cannot replace the recorded target.
 - Recording `MERGED` requires the verified Git commit to be reachable from that target. A queue acknowledgement is not a merge. Even while CI is pending, a known absence from the target is a failure; missing evidence remains blocked.
-- `sp integration audit` checks a full commit ID and a Git commit receipt. A matching tree alone does not prove a squash or rebase preserved the original candidate. See [Landing proof conflicts](playbooks/route-pr-finishing.md#landing-proof-conflicts-e13-e32).
+- `sp integration audit` checks a full commit ID and a Git commit receipt. A matching tree alone does not prove a squash or rebase preserved the original candidate. See [Landing proof conflicts](../playbooks/route-pr-finishing.md#landing-proof-conflicts-e13-e32).
 
 ### Partial stacks and merge authority
 
 - `sp integration ship-stack` reports the inspection `order` separately from `merge_order`. A pending leaf can pass inspection without becoming a merge candidate. Unresolved dependencies still block the stack.
 - Before checkout, `sp swarm merge` checks the local target, candidate heads, receipts and contracts. A CLI request can narrow the graph's merge grant, not create one. Each candidate also needs its own permission. Opting out of CI at graph level supplies no passing check to a stricter task.
-- Dry runs report plans, not completed merges. A partial merge names the remaining tasks and returns `stack_landed=false`. An empty eligible set returns `NO_MERGE_CANDIDATES` without switching branches. See [a ready stack with a pending leaf](playbooks/ship-pr-stack.md#a-ready-stack-with-a-pending-leaf).
+- Dry runs report plans, not completed merges. A partial merge names the remaining tasks and returns `stack_landed=false`. An empty eligible set returns `NO_MERGE_CANDIDATES` without switching branches. See [a ready stack with a pending leaf](../playbooks/ship-pr-stack.md#a-ready-stack-with-a-pending-leaf).
 
 Local Git checks establish local ancestry, not remote publication. The regression fixtures exercise controlled provider responses and temporary Git repositories, not live model sessions.
 
@@ -395,17 +395,17 @@ A CSV export can pass its unit tests, exit successfully and still include rows t
 
 - `sp verify run` now resolves relative feature-map drivers against `--repo`, or against the map directory when no repository is supplied (the parent of `.stackpowers` for a map stored there). A matching filename suffix is not enough. Driver arguments must be strings, and receipts preserve argument boundaries.
 - Run distinct commands or variants separately. Combining them in one map is `BLOCKED`, in either order, without a new receipt. A shared invocation must report every mapped ID in its JSON `properties` for a complete pass. Partial coverage stays `INCONCLUSIVE`; the fallback `driver-exit-status` is not a product assertion.
-- A negative control must be readable and, when `--repo` is set, inside that repository. The same invocation receives the control as an absolute path or a Node module file URL. A passing driver that also accepts broken input fails calibration. A setup crash or bare exit 1 is not a successful control. See [Create Verifier](playbooks/create-verifier.md#csv-calibration) for the expected mismatch, supported Node comparisons and recorded observations.
+- A negative control must be readable and, when `--repo` is set, inside that repository. The same invocation receives the control as an absolute path or a Node module file URL. A passing driver that also accepts broken input fails calibration. A setup crash or bare exit 1 is not a successful control. See [Create Verifier](../playbooks/create-verifier.md#csv-calibration) for the expected mismatch, supported Node comparisons and recorded observations.
 
 ### Independent reviews
 
 - Reviewer selection excludes the orchestrator, contract owners and current or previous task owners, including fallback candidates. Missing task ownership or malformed ownership records block independent review. A new worker claim cannot silently discard invalid owner history.
-- Give one final decision. A clean JSON verdict or legacy terminal `VERDICT: PASS` can still advance with fresh passing evidence. Conflicting verdicts, unresolved blockers and incomplete review streams cannot approve a change. [Review Work](skills/review-work/SKILL.md) shows how to separate a quoted result from the actual conclusion.
+- Give one final decision. A clean JSON verdict or legacy terminal `VERDICT: PASS` can still advance with fresh passing evidence. Conflicting verdicts, unresolved blockers and incomplete review streams cannot approve a change. [Review Work](../skills/review-work/SKILL.md) shows how to separate a quoted result from the actual conclusion.
 
 ### Repeated failures
 
 - Supply the chronological attempt log to `sp gate evaluate --history <path>`. Two failed repairs at the same gate under the same premise require a discriminating test. A failed receipt remains `FAIL` (exit 1), with the premise action alongside the failure. An otherwise passing receipt remains `BLOCKED` (exit 2) until the issue is resolved.
-- A confirming premise test clears only its own unresolved retry lock. A falsified premise requires replanning; another ordinary retry cannot clear it. Malformed history or contradictory test outcomes are usage errors. [Systematic Debugging](playbooks/systematic-debugging.md) walks through the CSV diagnosis. The gate checks the supplied history, not whether a recorded test actually ran.
+- A confirming premise test clears only its own unresolved retry lock. A falsified premise requires replanning; another ordinary retry cannot clear it. Malformed history or contradictory test outcomes are usage errors. [Systematic Debugging](../playbooks/systematic-debugging.md) walks through the CSV diagnosis. The gate checks the supplied history, not whether a recorded test actually ran.
 
 The CSV examples use the source checkout. Lean host bundles omit fixtures. The review stream tests use controlled inputs, not live model sessions. Node.js 20+ and the dependency-free runtime are unchanged.
 
@@ -416,17 +416,17 @@ A receipt for one task must not verify another just because they share an ID, co
 ### Contract identity and revisions
 
 - A new contract with an explicit `--id` keeps that ID and records a SHA-256 digest of the original intent. `sp verify run --contract <path>` carries the binding into the receipt. For a manual record, pass both `--contract <path>` and the matching `--contract-id` to `sp evidence create`. A conflicting ID, revision or intent digest stops the write.
-- For an approved change to acceptance criteria, keep the original intent and ID, increment the revision, and run verification again. The CSV export example in [Frame Task](skills/frame-task/SKILL.md) follows the change from one revision to the next. `contract init` still creates a new contract; it does not revise an existing one.
+- For an approved change to acceptance criteria, keep the original intent and ID, increment the revision, and run verification again. The CSV export example in [Frame Task](../skills/frame-task/SKILL.md) follows the change from one revision to the next. `contract init` still creates a new contract; it does not revise an existing one.
 
 ### Evidence freshness
 
 - A detached task graph can use `--base-dir` to find a verifier, not to invent a Git HEAD. Commit evidence needs a real candidate. Non-Git evidence still checks the verifier file.
-- A legacy receipt without `verifier.path` must identify the declared script through its command. Matching bytes in a different file are not sufficient. If a command is ambiguous or proof is stale, preserve the old receipt and [run the verifier again](skills/finish-work/SKILL.md).
+- A legacy receipt without `verifier.path` must identify the declared script through its command. Matching bytes in a different file are not sufficient. If a command is ambiguous or proof is stale, preserve the old receipt and [run the verifier again](../skills/finish-work/SKILL.md).
 
 ### Checkpoints and Stop
 
 - Checkpoint save and import check both output files before overwriting a handoff. Reconciliation reports task and intent drift. Ambiguous JSON bindings, incomplete Markdown and conflicting task labels no longer establish a valid blocked handoff.
-- Where the host supplies `Stop`, a `BLOCKED` checkpoint or receipt must match the active contract, revision, any explicit task ID and the applicable intent binding. A checkpoint uses the original text; a bound receipt uses its digest. JSON takes precedence over Markdown. A blocker can pause work, not grant a pass or permission to push. See [Checkpoint and Resume](playbooks/checkpoint-resume.md).
+- Where the host supplies `Stop`, a `BLOCKED` checkpoint or receipt must match the active contract, revision, any explicit task ID and the applicable intent binding. A checkpoint uses the original text; a bound receipt uses its digest. JSON takes precedence over Markdown. A blocker can pause work, not grant a pass or permission to push. See [Checkpoint and Resume](../playbooks/checkpoint-resume.md).
 
 ### Compatibility and verification scope
 
@@ -469,7 +469,7 @@ Swarm scaling, orchestrator quota-saving, live observability, and pre-ship secur
 
 ### Added
 
-- **Auto-Link Gitignored Worktree Dependencies ([tools/lib/evidence.mjs](tools/lib/evidence.mjs), [tools/lib/verifier-runner.mjs](tools/lib/verifier-runner.mjs), [tools/lib/swarm-runner.mjs](tools/lib/swarm-runner.mjs)):**
+- **Auto-Link Gitignored Worktree Dependencies ([tools/lib/evidence.mjs](../tools/lib/evidence.mjs), [tools/lib/verifier-runner.mjs](../tools/lib/verifier-runner.mjs), [tools/lib/swarm-runner.mjs](../tools/lib/swarm-runner.mjs)):**
   - Automatically links untracked/gitignored dependency directories (`node_modules`, `.venv`, `venv`) from the main repository into external worker worktrees via Win32 junctions / POSIX directory symlinks (`0` extra disk space).
   - Shared `isAutoLinkedWorktreeDep` guard verifies exact `realpath` containment against `--git-common-dir` (excluding main-repo root and rejecting `??` arrow spoofing or untrusted symlinks) so commit-bound receipts and `T0` Scope Fence stay accurate.
 - **Read-Only Codebase Scout Offload (`sp swarm explore` & `--explorer <spec>`):**
@@ -479,13 +479,13 @@ Swarm scaling, orchestrator quota-saving, live observability, and pre-ship secur
 - **`0`-Token Live Watchboard, Mid-Flight Steering & Structured Handoffs:**
   - `executeDispatch` writes throttled `0`-token progress telemetry to `.stackpowers/runs/live/<task>.json`; `sp swarm status --board` renders a compact roster table.
   - Added `sp swarm cancel --task <id>` (with ledger-verified open-dispatch PID checks blocking `pid <= 1` / spoofed live files) and `sp swarm steer --task <id> --note "<text>"` (aborting cleanly without tripping false `E03` premise loops).
-  - Auto-extracts `## Handoff Notes` (`<=500` chars) into `WORKER_NOTE` records on `T0_GATE_PASS`; [tools/lib/context-compiler.mjs](tools/lib/context-compiler.mjs) injects parent `WORKER_NOTE` handoffs and `Orchestrator Steer` notes into downstream `<=4KB` briefs with `</untrusted_artifact>` tag neutralization.
+  - Auto-extracts `## Handoff Notes` (`<=500` chars) into `WORKER_NOTE` records on `T0_GATE_PASS`; [tools/lib/context-compiler.mjs](../tools/lib/context-compiler.mjs) injects parent `WORKER_NOTE` handoffs and `Orchestrator Steer` notes into downstream `<=4KB` briefs with `</untrusted_artifact>` tag neutralization.
 
 ### Fixed & Hardened
 
 - Fixed positional `checkFreshness` invocation in reviewer pre-check (`execSwarmTask`) so stale/mismatched receipts fail closed before invoking reviewers (`E07_RECEIPT_INVALID`).
 - Namespaced `--explorer` CLI overrides (`cli_explorer_*`) so sharing a harness/model with `--worker` never clobbers worker effort, agent, or sandbox settings.
-- Hardened `killProcessTree` (`pid <= 1 || pid === process.pid`), disallowed `Bash` in `claude` read-only mode, expanded `sanitizeSecrets` (PEM keys, Slack tokens, JWTs) and `buildScrubbedChildEnv` (`GITHUB_TOKEN`, `GH_TOKEN`, `*_SECRET`), and added strict integer validation for CLI swarm flags in [bin/sp.mjs](bin/sp.mjs).
+- Hardened `killProcessTree` (`pid <= 1 || pid === process.pid`), disallowed `Bash` in `claude` read-only mode, expanded `sanitizeSecrets` (PEM keys, Slack tokens, JWTs) and `buildScrubbedChildEnv` (`GITHUB_TOKEN`, `GH_TOKEN`, `*_SECRET`), and added strict integer validation for CLI swarm flags in [bin/sp.mjs](../bin/sp.mjs).
 
 ## [0.3.0] - 2026-12-12
 
@@ -495,20 +495,20 @@ Pure-CLI Cross-Harness Reasoning Orchestrator & Copycat-Swarm release. Introduce
 
 - **Cross-Harness Pure-CLI Swarm (`sp swarm doctor|configure|prepare|exec|run|status|merge`):**
   - Supports both **Event-Driven Copycat `/swarm`** (`sp swarm exec --task <id> --role worker-owner|reviewer` for reactive background-task hosts like Antigravity) and **Headless `Promise.race`** (`sp swarm run --max-concurrency N` for any terminal, Claude Code, Codex CLI, or CI).
-  - Pure-CLI dispatch drivers ([tools/lib/dispatch.mjs](tools/lib/dispatch.mjs)) for **`opencode`**, **`codex`**, **`claude`**, and **`agy`** (plus deterministic `mock`), with direct Windows executable unwrapping (`shell: false`, banning `cmd.exe /d /c`), process-tree teardown (`taskkill /T /F`), `stall_timeout_sec` / `max_turns` / `timeout_sec` watchdogs, retry-storm fast-fail, and automatic `fallback_model` recovery without ledger double-counting.
-  - **Zero-Config Harness & Model Selection:** Shorthand actor specs `<harness>[:<model>][#<effort>][@<agent>]` via `--worker` / `--reviewer` flags across `sp swarm doctor|prepare|exec|run` and persistent `sp swarm configure --scope user|repo`, paired with natural-language routing in [skills/orchestrate-program/SKILL.md](skills/orchestrate-program/SKILL.md) and [playbooks/cross-harness-swarm.md](playbooks/cross-harness-swarm.md).
-- **Concurrency-Safe Control Plane & External Worktree Isolation ([tools/lib/store-lock.mjs](tools/lib/store-lock.mjs), [tools/lib/swarm-runner.mjs](tools/lib/swarm-runner.mjs)):**
+  - Pure-CLI dispatch drivers ([tools/lib/dispatch.mjs](../tools/lib/dispatch.mjs)) for **`opencode`**, **`codex`**, **`claude`**, and **`agy`** (plus deterministic `mock`), with direct Windows executable unwrapping (`shell: false`, banning `cmd.exe /d /c`), process-tree teardown (`taskkill /T /F`), `stall_timeout_sec` / `max_turns` / `timeout_sec` watchdogs, retry-storm fast-fail, and automatic `fallback_model` recovery without ledger double-counting.
+  - **Zero-Config Harness & Model Selection:** Shorthand actor specs `<harness>[:<model>][#<effort>][@<agent>]` via `--worker` / `--reviewer` flags across `sp swarm doctor|prepare|exec|run` and persistent `sp swarm configure --scope user|repo`, paired with natural-language routing in [skills/orchestrate-program/SKILL.md](../skills/orchestrate-program/SKILL.md) and [playbooks/cross-harness-swarm.md](../playbooks/cross-harness-swarm.md).
+- **Concurrency-Safe Control Plane & External Worktree Isolation ([tools/lib/store-lock.mjs](../tools/lib/store-lock.mjs), [tools/lib/swarm-runner.mjs](../tools/lib/swarm-runner.mjs)):**
   - Cross-platform file locking (`{pid, nonce}` stale-lock recovery), atomic JSON RMW with monotonic `graph_revision`, crash-tail-safe NDJSON append with sequence numbers, and secret redaction.
   - External worktrees under `<tmpdir>/sp-worktrees/<repo-hash>/<task-id>` keeping the main repo `git status` clean (`E07`), `T0` Scope Fence rejecting dirty trees, symlinks (`120000`), and `.stackpowers/**` tampering, `E03` premise-breaker routing via `gate.mjs:checkPremiseLoop`, and `shipStack`-gated topological `--no-ff` merging with `postMergeAudit`.
 - **Trust-First Layered Profiles, Schemas & Ledger Accounting:**
-  - Added [schemas/profiles.schema.json](schemas/profiles.schema.json), [schemas/dispatch-record.schema.json](schemas/dispatch-record.schema.json), [templates/profile-opencode-codex.json](templates/profile-opencode-codex.json), and [templates/profile-single-host.json](templates/profile-single-host.json). User `~/.stackpowers/profiles.json` `security_ceilings` always dominate untrusted repo configs.
+  - Added [schemas/profiles.schema.json](../schemas/profiles.schema.json), [schemas/dispatch-record.schema.json](../schemas/dispatch-record.schema.json), [templates/profile-opencode-codex.json](../templates/profile-opencode-codex.json), and [templates/profile-single-host.json](../templates/profile-single-host.json). User `~/.stackpowers/profiles.json` `security_ceilings` always dominate untrusted repo configs.
   - Added `--ledger` support to `sp budget report` (1-row-per-invocation physical cost accounting, honest `"unavailable"` + `observed_partial_cost_usd` + `missing_cost_actors[]`) and `sp context compile` (wrapped in `<untrusted_artifact>`).
 
 ### Hardened
 
-- **Linked-Worktree Hook & Control-Plane Resolution (`hooks/gate-hook.mjs`, [tools/lib/task-graph.mjs](tools/lib/task-graph.mjs), [tools/lib/verifier-runner.mjs](tools/lib/verifier-runner.mjs), [tools/lib/diff-core.mjs](tools/lib/diff-core.mjs)):**
+- **Linked-Worktree Hook & Control-Plane Resolution (`hooks/gate-hook.mjs`, [tools/lib/task-graph.mjs](../tools/lib/task-graph.mjs), [tools/lib/verifier-runner.mjs](../tools/lib/verifier-runner.mjs), [tools/lib/diff-core.mjs](../tools/lib/diff-core.mjs)):**
   - `gate-hook.mjs` resolves git `commondir` in linked worktrees, enforces `orchestrator-no-worker-code` (`E09`), and inspects `verify_cmd`.
-  - Added shell-free `verify_spec: { command, args[] }` in `verifier-runner.mjs`, Win32 case-folded `pathMatchesAllowed` in `diff-core.mjs`, and 3-state `dispatch_capabilities` (`absent | binary-only | live-smoke-verified`) in [tools/lib/trigger-lint.mjs](tools/lib/trigger-lint.mjs).
+  - Added shell-free `verify_spec: { command, args[] }` in `verifier-runner.mjs`, Win32 case-folded `pathMatchesAllowed` in `diff-core.mjs`, and 3-state `dispatch_capabilities` (`absent | binary-only | live-smoke-verified`) in [tools/lib/trigger-lint.mjs](../tools/lib/trigger-lint.mjs).
 
 ## [0.2.1] - 2026-12-09
 
@@ -543,59 +543,59 @@ Control-hierarchy, polyglot verification, and zero-ceremony operational hardenin
   - Fast-exits in-process in `<1ms` (~0.2ms; subprocess CLI hook invocations incur ~50ms on Windows due to the Node.js startup floor) with `{}` and zero friction when no `.stackpowers/contract.json` is active (`direct` mode).
   - Hard-blocks (`SP_GATE_HOOK_MODE=warn` / `contract.gate_hook_mode: "warn"` to downgrade) unauthorized writes on read-only endpoints (`E15`), unauthorized merges (`E13`), stale/dirty `git commit`/`git push`/`gh pr merge` (`E07`), and unverified task stops while allowing transparent `BLOCKED` stops (`E10`).
 - **Pillar 2 — `<1,500 LOC` `diff-core.mjs` & Route-Aware Polyglot `sp verify fault-probe`:**
-  - Replaced 22,362 lines of duplicated JS constant-folding pseudo-parsers in [tools/lib/gate.mjs](tools/lib/gate.mjs) and [tools/lib/scope-diff.mjs](tools/lib/scope-diff.mjs) with [tools/lib/diff-core.mjs](tools/lib/diff-core.mjs) (`<1,500 LOC`, 0-dep) covering unified diffs, path containment, consumer arity blast radius, and polyglot (JS/TS, Python, Go, Rust) test/guard weakening signals.
-  - Added [tools/lib/fault-probe.mjs](tools/lib/fault-probe.mjs) (`sp verify fault-probe`) supporting `--mode base-red` (rejecting syntax/import crashes via `E05_INVALID_RED_CRASH`), `--mode negative-control` (`--unauthorized-probe`), and `--mode hunk-revert` (`E20_UNPROVEN_GUARD`).
+  - Replaced 22,362 lines of duplicated JS constant-folding pseudo-parsers in [tools/lib/gate.mjs](../tools/lib/gate.mjs) and [tools/lib/scope-diff.mjs](../tools/lib/scope-diff.mjs) with [tools/lib/diff-core.mjs](../tools/lib/diff-core.mjs) (`<1,500 LOC`, 0-dep) covering unified diffs, path containment, consumer arity blast radius, and polyglot (JS/TS, Python, Go, Rust) test/guard weakening signals.
+  - Added [tools/lib/fault-probe.mjs](../tools/lib/fault-probe.mjs) (`sp verify fault-probe`) supporting `--mode base-red` (rejecting syntax/import crashes via `E05_INVALID_RED_CRASH`), `--mode negative-control` (`--unauthorized-probe`), and `--mode hunk-revert` (`E20_UNPROVEN_GUARD`).
 - **Pillar 3 — Universal Polyglot 5-Phase `verifier-runner` & `cli-for-agents` (`bin/sp.mjs`):**
-  - [tools/lib/verifier-runner.mjs](tools/lib/verifier-runner.mjs) now executes `node`, `python`, `go`, `cargo`, `pwsh`, `sh`, and `exec` drivers (`shell: false`) across `--doctor` (`E10` `BLOCKED`), positive run, negative control, `--cleanup`, and Post-Cleanup Artifact Survival checks (`E31`), plus `sp verify check-drift`.
-  - Implemented genuine non-mutating `--dry-run`, layered `--help` (`Exit codes` + `Examples:`), and actionable flag hints across [bin/sp.mjs](bin/sp.mjs).
+  - [tools/lib/verifier-runner.mjs](../tools/lib/verifier-runner.mjs) now executes `node`, `python`, `go`, `cargo`, `pwsh`, `sh`, and `exec` drivers (`shell: false`) across `--doctor` (`E10` `BLOCKED`), positive run, negative control, `--cleanup`, and Post-Cleanup Artifact Survival checks (`E31`), plus `sp verify check-drift`.
+  - Implemented genuine non-mutating `--dry-run`, layered `--help` (`Exit codes` + `Examples:`), and actionable flag hints across [bin/sp.mjs](../bin/sp.mjs).
 - **Pillar 4 — Repository Gardening (`sp garden audit`), `Comment Sicko` & `/unslop`:**
-  - Added [tools/lib/garden.mjs](tools/lib/garden.mjs) (`sp garden audit`) for read-only contagion scanning, git fault clustering, and `AGENTS.md`/`CLAUDE.md` rule-to-enforcer gap analysis (`E29`).
+  - Added [tools/lib/garden.mjs](../tools/lib/garden.mjs) (`sp garden audit`) for read-only contagion scanning, git fault clustering, and `AGENTS.md`/`CLAUDE.md` rule-to-enforcer gap analysis (`E29`).
 - **Pillar 5 — 8 Crisp Leaf Principles, `Caller-First 2-Shape`, `Arena Base + Graft` & `figure-it-out`:**
-  - Added 8 concise leaf principles in `principles/` (`redesign-from-first-principles.md`, `boundary-discipline.md`, `type-system-discipline.md`, `separate-before-serializing.md`, `idempotent-operations.md`, `migrate-and-delete.md`, `minimize-reader-load.md`, `reversible-autonomy.md`) with Decision-Delta Citation, plus [playbooks/figure-it-out.md](playbooks/figure-it-out.md) and [playbooks/bot-review-triage.md](playbooks/bot-review-triage.md).
+  - Added 8 concise leaf principles in `principles/` (`redesign-from-first-principles.md`, `boundary-discipline.md`, `type-system-discipline.md`, `separate-before-serializing.md`, `idempotent-operations.md`, `migrate-and-delete.md`, `minimize-reader-load.md`, `reversible-autonomy.md`) with Decision-Delta Citation, plus [playbooks/figure-it-out.md](../playbooks/figure-it-out.md) and [playbooks/bot-review-triage.md](../playbooks/bot-review-triage.md).
 - **Pillar 6 — `<15ms` `sp contract init`, `reframe`/`sharpen` & Honest Git Archaeology (`recall --git`):**
-  - Added [tools/lib/contract-init.mjs](tools/lib/contract-init.mjs) (`sp contract init`) and hoisted `routePreflight` regex caches with `O(1)` negation pre-guards.
-  - Added `sp context recall --git` in [tools/lib/context-compiler.mjs](tools/lib/context-compiler.mjs) separating `[record]`, `[inference]`, and `[unrecorded]`.
+  - Added [tools/lib/contract-init.mjs](../tools/lib/contract-init.mjs) (`sp contract init`) and hoisted `routePreflight` regex caches with `O(1)` negation pre-guards.
+  - Added `sp context recall --git` in [tools/lib/context-compiler.mjs](../tools/lib/context-compiler.mjs) separating `[record]`, `[inference]`, and `[unrecorded]`.
 - **Pillar 7 — `Double-Repro`, Execution-Backed Review, 5-Rung `blast-radius` & 7-Gate `sp perf vet`:**
-  - Added [tools/lib/perf-vet.mjs](tools/lib/perf-vet.mjs) (`sp perf vet`) enforcing `/benchmark-checklist` (`>=5` interleaved `A-B-A-B` rounds, `work_counter > 0`, Amdahl ceiling, `INCONCLUSIVE` exit `2` variance check) and `hillclimb` `kept`+`reverted` ledgers.
+  - Added [tools/lib/perf-vet.mjs](../tools/lib/perf-vet.mjs) (`sp perf vet`) enforcing `/benchmark-checklist` (`>=5` interleaved `A-B-A-B` rounds, `work_counter > 0`, Amdahl ceiling, `INCONCLUSIVE` exit `2` variance check) and `hillclimb` `kept`+`reverted` ledgers.
 - **Pillar 8 — Live `gh` PR Probe, Smart Rebase, Andon `sp graph hold`, `sp ketchup` & Static `hosts/cursor`:**
-  - Extended [tools/lib/integration.mjs](tools/lib/integration.mjs) (`--pr`, `--smart-rebase`, `--rebase-count`), [tools/lib/task-graph.mjs](tools/lib/task-graph.mjs) (`sp graph hold`, `.stackpowers/runs/decisions.tsv`, physical side-effect liveness), [tools/lib/ketchup.mjs](tools/lib/ketchup.mjs) (`<100-word` brief with **One-Way Doors**), and [tools/package-release.mjs](tools/package-release.mjs) (`hosts/cursor` staged as `unverified-live` per `E10`).
+  - Extended [tools/lib/integration.mjs](../tools/lib/integration.mjs) (`--pr`, `--smart-rebase`, `--rebase-count`), [tools/lib/task-graph.mjs](../tools/lib/task-graph.mjs) (`sp graph hold`, `.stackpowers/runs/decisions.tsv`, physical side-effect liveness), [tools/lib/ketchup.mjs](../tools/lib/ketchup.mjs) (`<100-word` brief with **One-Way Doors**), and [tools/package-release.mjs](../tools/package-release.mjs) (`hosts/cursor` staged as `unverified-live` per `E10`).
 - **Pillar 9 — Blinded `live-host-runner` & `/no-prose` Ablation (`sp eval ablate-prose`):**
-  - Removed observer-effect cues from `evals/live-host-runner.mjs`, added raw-stream `extractOpenedFiles` Intention-to-Treat auditing, and added [tools/lib/prose-ablation.mjs](tools/lib/prose-ablation.mjs).
+  - Removed observer-effect cues from `evals/live-host-runner.mjs`, added raw-stream `extractOpenedFiles` Intention-to-Treat auditing, and added [tools/lib/prose-ablation.mjs](../tools/lib/prose-ablation.mjs).
 - **Pillar 10 — `sp verify statechart-check` Proof-to-Mermaid Preservation:**
-  - Added [tools/lib/statechart-check.mjs](tools/lib/statechart-check.mjs) compiling JSON/TLA+/Lean 4 state models to domain Mermaid diagrams and returning `exit 2` (`PRESERVATION_VIOLATION`) if invariant violations, deadlocks, or `sorry`/`admit`/`axiom` holes are hidden.
+  - Added [tools/lib/statechart-check.mjs](../tools/lib/statechart-check.mjs) compiling JSON/TLA+/Lean 4 state models to domain Mermaid diagrams and returning `exit 2` (`PRESERVATION_VIOLATION`) if invariant violations, deadlocks, or `sorry`/`admit`/`axiom` holes are hidden.
 
 ## [0.1.0] - 2026-12-05
 
-Initial public release of **Stackpowers**, an adaptive, verification-first agentic engineering plugin framework built on Node.js (`>=20`) ESM with zero external runtime dependencies (`package.json` `0.1.0`, MIT [LICENSE](LICENSE)).
+Initial public release of **Stackpowers**, an adaptive, verification-first agentic engineering plugin framework built on Node.js (`>=20`) ESM with zero external runtime dependencies (`package.json` `0.1.0`, MIT [LICENSE](../LICENSE)).
 
 ### Added
 
 - **Foundation, Bootstrap & Verification Harness (`M1`):**
-  - Adaptive entrypoint [skills/using-stackpowers/SKILL.md](skills/using-stackpowers/SKILL.md) with 10-step router, 11 adaptive routes, and 5 progressive rigor modes (`direct` through `product-engineering`).
+  - Adaptive entrypoint [skills/using-stackpowers/SKILL.md](../skills/using-stackpowers/SKILL.md) with 10-step router, 11 adaptive routes, and 5 progressive rigor modes (`direct` through `product-engineering`).
   - Cross-host manifests and Windows-safe `node` session-start hooks (`plugin.json`, `hooks.json`, `rules/stackpowers.md`, `.claude-plugin/`, `hooks/`, `.codex-plugin/`, `.agents/plugins/`, `.opencode/`, `index.js`).
   - JSON schemas (`schemas/`) and templates (`templates/`) for contracts, 14-field evidence receipts, 10-field checkpoints, task graphs, capability registry entries, and eval results.
-  - Core CLI commands in [bin/sp.mjs](bin/sp.mjs): `sp validate`, `sp route-preflight`, `sp evidence`, and `sp gate`.
-  - Upstream provenance and per-capability matrix in [UPSTREAM.md](UPSTREAM.md).
+  - Core CLI commands in [bin/sp.mjs](../bin/sp.mjs): `sp validate`, `sp route-preflight`, `sp evidence`, and `sp gate`.
+  - Upstream provenance and per-capability matrix in [UPSTREAM.md](../UPSTREAM.md).
 
 - **Engineering Core (`M2`):**
-  - Core responsibility skills: [frame-task](skills/frame-task/SKILL.md), [design-architecture](skills/design-architecture/SKILL.md), [design-verification](skills/design-verification/SKILL.md), [execute-work](skills/execute-work/SKILL.md), and [review-work](skills/review-work/SKILL.md).
-  - Canonical engineering library: `playbooks/`, 12 engineering `principles/` plus [policies.md](principles/policies.md), 9 review `lenses/`, and 7 logical `roles/`.
+  - Core responsibility skills: [frame-task](../skills/frame-task/SKILL.md), [design-architecture](../skills/design-architecture/SKILL.md), [design-verification](../skills/design-verification/SKILL.md), [execute-work](../skills/execute-work/SKILL.md), and [review-work](../skills/review-work/SKILL.md).
+  - Canonical engineering library: `playbooks/`, 12 engineering `principles/` plus [policies.md](../principles/policies.md), 9 review `lenses/`, and 7 logical `roles/`.
   - Deterministic diff scope audit (`sp scope review`) and verifier execution (`sp verify run`).
 
 - **Context, Budget Routing & Host Adapters (`M3`):**
   - 10-field checkpoint persistence & git reconciliation (`sp checkpoint save|load|reconcile`), bounded brief compilation & selective recall (`sp context compile|recall`), and `T0`–`T4` budget routing (`sp budget route|report`) with literal `"unavailable"` telemetry honesty.
-  - Honest cross-host compatibility matrix ([adapters/MATRIX.md](adapters/MATRIX.md)) and per-host adapter guides (`adapters/`).
+  - Honest cross-host compatibility matrix ([adapters/MATRIX.md](../adapters/MATRIX.md)) and per-host adapter guides (`adapters/`).
 
 - **Multi-Task Orchestration & Shipping Integration (`M4`):**
-  - Core skills [orchestrate-program](skills/orchestrate-program/SKILL.md) and [finish-work](skills/finish-work/SKILL.md) with orchestration and PR-shipping playbooks.
+  - Core skills [orchestrate-program](../skills/orchestrate-program/SKILL.md) and [finish-work](../skills/finish-work/SKILL.md) with orchestration and PR-shipping playbooks.
   - 10-state dependency DAG engine (`sp task`, `sp graph`), branch ownership locks, wait-vs-stall detection, downstream invalidation, and PR/stack integration gates (`sp integration check|babysit|ship-stack|audit`).
   - Seven optional integration guides (`integrations/`).
 
 - **Continuous Improvement, Evals, Docs & Release Packaging (`M5`):**
-  - Ninth core responsibility [skills/improve-workflow/SKILL.md](skills/improve-workflow/SKILL.md) covering `correct`, `automate`, `write-skill`, `evaluate-skill`, `evaluate-agents`, `optimize-workflow`, `reflect`, and `hillclimb`, paired with [evaluate-workflow.md](playbooks/evaluate-workflow.md) and [route-workflow-eval.md](playbooks/route-workflow-eval.md).
+  - Ninth core responsibility [skills/improve-workflow/SKILL.md](../skills/improve-workflow/SKILL.md) covering `correct`, `automate`, `write-skill`, `evaluate-skill`, `evaluate-agents`, `optimize-workflow`, `reflect`, and `hillclimb`, paired with [evaluate-workflow.md](../playbooks/evaluate-workflow.md) and [route-workflow-eval.md](../playbooks/route-workflow-eval.md).
   - Deterministic `E01`–`E32` evaluation engine (`sp eval list|run|baseline`), guardrail baseline comparison, and live host session transcripts (`evals/`).
   - Deterministic release packager (`tools/package-release.mjs`) emitting `unified/` plus clean per-host bundles (`claude`, `agy`, `codex`, `opencode`), `SHA256SUMS.txt`, and `release-manifest.json`.
-  - Documentation suite: [Architecture](docs/architecture.md), [CLI Reference](docs/cli-reference.md), [Host Compatibility](docs/host-compatibility.md), and [Release and Packaging](docs/release-and-packaging.md).
+  - Documentation suite: [Architecture](../docs/architecture.md), [CLI Reference](../docs/cli-reference.md), [Host Compatibility](../docs/host-compatibility.md), and [Release and Packaging](../docs/release-and-packaging.md).
 
 ### Host Support Status (`0.1.0`)
 

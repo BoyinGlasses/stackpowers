@@ -111,7 +111,6 @@ function buildPrioritySections({ taskId, checkpoint, contract, taskGraph, ledger
       ? taskGraph.nodes.find((n) => n && n.id === taskId) || null
       : null;
 
-  // 1. Header: Task / Goal / Contract / SHA / Stage
   const g = checkpoint?.goal_intent || {};
   const o = checkpoint?.ownership || {};
   const im = checkpoint?.implementation_status || {};
@@ -153,7 +152,6 @@ function buildPrioritySections({ taskId, checkpoint, contract, taskGraph, ledger
   }
   sections.push({ name: 'header', text: headerLines.join('\n') });
 
-  // 2. Non-Goals & Authority
   const nonGoals = dedupeStrings([
     ...(Array.isArray(checkpoint?.non_goals_authority?.non_goals) ? checkpoint.non_goals_authority.non_goals : []),
     ...(Array.isArray(contract?.non_goals) ? contract.non_goals : []),
@@ -174,7 +172,6 @@ function buildPrioritySections({ taskId, checkpoint, contract, taskGraph, ledger
     sections.push({ name: 'non_goals', text: lines.join('\n') });
   }
 
-  // 3. Invariants & Acceptance (pinned before optional swarm/failure tails so 4KB cap never starves acceptance)
   const invariants = dedupeStrings([
     ...(Array.isArray(checkpoint?.non_goals_authority?.invariants) ? checkpoint.non_goals_authority.invariants : []),
     ...(Array.isArray(contract?.invariants) ? contract.invariants : []),
@@ -187,7 +184,6 @@ function buildPrioritySections({ taskId, checkpoint, contract, taskGraph, ledger
     sections.push({ name: 'acceptance', text: lines.join('\n') });
   }
 
-  // 4. Files to Read (slice allowed_paths and declared input_paths first, then checkpoint & contract allowed_paths)
   const filesToRead = dedupeStrings([
     ...(Array.isArray(activeNode?.allowed_paths) ? activeNode.allowed_paths : []),
     ...(Array.isArray(activeNode?.input_paths) ? activeNode.input_paths : []),
@@ -199,7 +195,6 @@ function buildPrioritySections({ taskId, checkpoint, contract, taskGraph, ledger
     sections.push({ name: 'files_to_read', text: lines.join('\n') });
   }
 
-  // 5. Rejected Hypotheses
   const rejected = Array.isArray(checkpoint?.rejected_hypotheses) ? checkpoint.rejected_hypotheses : [];
   if (rejected.length > 0) {
     const lines = [
@@ -209,7 +204,6 @@ function buildPrioritySections({ taskId, checkpoint, contract, taskGraph, ledger
     sections.push({ name: 'rejected_hypotheses', text: lines.join('\n') });
   }
 
-  // 6. Decisions & Open Blockers
   const decisions = Array.isArray(checkpoint?.decisions) ? checkpoint.decisions : [];
   const findings = Array.isArray(checkpoint?.open_blockers?.findings) ? checkpoint.open_blockers.findings : [];
   const blockers = Array.isArray(checkpoint?.open_blockers?.blockers) ? checkpoint.open_blockers.blockers : [];
@@ -223,7 +217,6 @@ function buildPrioritySections({ taskId, checkpoint, contract, taskGraph, ledger
     sections.push({ name: 'decisions', text: lines.join('\n') });
   }
 
-  // 7. Verified State & Next Step
   const verifiedItems = Array.isArray(checkpoint?.verified_state?.items) ? checkpoint.verified_state.items : [];
   const nextStep = checkpoint?.budget_next_step?.authorized_next_step || null;
   const remBudget = checkpoint?.budget_next_step?.remaining_budget;
@@ -239,7 +232,6 @@ function buildPrioritySections({ taskId, checkpoint, contract, taskGraph, ledger
     sections.push({ name: 'verified_state', text: lines.join('\n') });
   }
 
-  // 8. Recent Swarm Context, Parent WORKER_NOTE Handoffs, Steer Notes & Failure Summary (bounded, untrusted data)
   const parentIds = new Set(Array.isArray(activeNode?.depends_on) ? activeNode.depends_on : []);
   const relevantIds = new Set([taskId, ...parentIds]);
   const allLedger = Array.isArray(ledgerRecords) ? ledgerRecords : [];

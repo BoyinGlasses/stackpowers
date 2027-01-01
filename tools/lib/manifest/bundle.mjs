@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { lintSkillTriggers } from '../trigger-lint.mjs';
+import { lintSkillTriggers } from '../trigger/probe.mjs';
 import {
   ANTIGRAVITY_RULE_MAX_BYTES,
   COMMON_REQUIRED_FILES,
@@ -110,7 +110,6 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
     }
   }
 
-  // package.json owns the release version, including in extracted host bundles.
   const pkgPath = path.join(root, 'package.json');
   const pkg = fs.existsSync(pkgPath) ? readJsonSafe(pkgPath, errors, 'package.json') : null;
   if (typeof pkg?.version !== 'string' || !pkg.version.trim() || pkg.version !== pkg.version.trim()) {
@@ -138,7 +137,6 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
 
   validateSchemasAndTemplates({ root, errors });
 
-  // Run trigger overlap lint
   const lint = lintSkillTriggers({ rootDir: root });
   for (const overlap of lint.overlaps) {
     warnings.push({
@@ -148,7 +146,6 @@ export function validateBundle({ rootDir = process.cwd(), strict = false } = {})
     });
   }
 
-  // Syntax check JS/MJS entrypoints
   for (const jsRel of ['bin/sp.mjs', 'hooks/session-start.mjs', 'hooks/gate-hook.mjs', 'index.js', '.opencode/plugins/stackpowers.js']) {
     const abs = path.join(root, jsRel);
     if (fs.existsSync(abs)) {

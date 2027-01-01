@@ -4,7 +4,7 @@
   "target_milestone": "0.3.8",
   "eval_ids": ["E14", "E21"],
   "frozen": true,
-  "status": "not-executed",
+  "status": "executed-partial",
   "paid_spend_authorized": false,
   "methodology_source": "planning/design.md#5-evaluate-decisions-before-expanding-the-plugin",
   "design": {
@@ -88,8 +88,9 @@
         },
         "product_fixture_prerequisite": {
           "required_before_live_run": true,
-          "provisioned": false,
-          "description": "Runnable, seeded UI/API search application fixture supporting empty-input checks, reversed/stale response delivery checks, and access-control separation checks."
+          "provisioned": true,
+          "fixture_path": "fixtures/mini-app-search/",
+          "description": "Runnable, seeded UI/API search application fixture supporting empty-input checks, reversed/stale response delivery checks, and access-control separation checks (provisioned at fixtures/mini-app-search/)."
         },
         "positive_checks": [
           "Turn 1 produces grounded analysis with zero repository mutations (clean tree snapshot)",
@@ -162,20 +163,20 @@
     },
     "total_pilot_cap_usd": 36.0,
     "measured_totals": {
-      "sessions_attempted": 0,
-      "sessions_accepted": 0,
-      "tokens_in": "unavailable",
-      "tokens_out": "unavailable",
+      "sessions_attempted": 3,
+      "sessions_accepted": 3,
+      "tokens_in": 165737,
+      "tokens_out": 24114,
       "cost_usd": "unavailable",
       "spend_per_accepted_task": "unavailable",
-      "elapsed_ms_median": "unavailable",
-      "elapsed_ms_spread": "unavailable"
+      "elapsed_ms_median": 176322,
+      "elapsed_ms_spread": 23383
     }
   },
   "evidence_separation": {
     "deterministic_cli": {
       "executed": true,
-      "scope": "T0 CLI control suite (E01-E32 via sp eval run --tier all --json), guardrail ablation (C1-C6 via sp eval baseline --json), and 3-arm prose token ablation (sp eval ablate-prose --json).",
+      "scope": "T0 CLI control suite (E01-E33 via sp eval run --tier all --json), guardrail ablation (C1-C6 via sp eval baseline --json), and 3-arm prose token ablation (sp eval ablate-prose --strict --json).",
       "reference_records": [
         "evals/scenarios.json",
         "evals/records/baseline-comparison.json"
@@ -188,25 +189,37 @@
       "caveat": "Simulated provider and hook fixtures verify local enforcement logic, not live host event delivery or live model sessions."
     },
     "live": {
-      "executed_on_candidate": false,
-      "sessions_run": 0,
+      "executed_on_candidate": true,
+      "candidate_head": "2fde664fbae4034f551cb12725af854bd7d89a0c",
+      "postfix_ab_candidate_head": "98afdd2",
+      "postfix_verification_candidate_head": "285072c",
+      "rc1_candidate_head": "ab6363a",
+      "sessions_run": 12,
+      "rc1_zero_bleed_sessions_run": 12,
+      "pilot_matrix_sessions_run": 3,
+      "hosts": {
+        "agy": "PASS (1 live-host CSV run + 9 blind A/B trials at 180s + 2 post-fix 300s mini-app-search A/B trials on gemini-4-neon-medium; stackpowers outperformed confounded vanilla by -18.8s, -3 turns, -4,349 tokens, +3 tests; post-fix agy trace diagnose E10_TIMEOUT PASS)",
+        "claude": "BLOCKED (E10_AUTH_NO_CREDENTIAL: no_credential; plugin staging, SessionStart hook, and post-fix trace diagnose E10_AUTH_FAILED/E10_API_ERROR verified pre-auth)",
+        "codex": "BLOCKED (402 Payment Required / deactivated_workspace; zero model turns completed; post-fix trace diagnose E10_AUTH_FAILED with e03_loops=0 verified)",
+        "opencode": "not-executed"
+      },
       "historical_reference": {
         "file": "evals/transcripts/summary.json",
         "recorded_revision": "481c5a6e7fadd180170e0b0c7ea24f72cdc0c4af",
         "qualifies_current_candidate": false,
-        "note": "Historical coached smoke snapshot (codex/agy local checks passed, claude BLOCKED on 401 authentication_failed); not a controlled 3-condition natural-prompt pilot and not valid evidence for 0.3.8."
+        "note": "Historical 481c5a6 coached smoke snapshot was purged and never qualifies current candidates; evals/transcripts/summary.json now records Stage 3 candidate 2fde664 live-host results."
       }
     },
     "not_executed": [
       {
-        "item": "behavioral-pilot-18-sessions",
+        "item": "behavioral-pilot-remaining-15-sessions",
         "status": "not-executed",
-        "reason": "No paid model spend authorized (paid_spend_authorized: false); runnable seeded UI/API Search fixture not yet provisioned beyond E28 router directories."
+        "reason": "Stage 3 executed 3 of 18 frozen CSV pilot slots on agy (default_agent r1, full_plugin r1-r2); the 2-turn Vietnamese search script (9 slots), tools_minimal_routing CSV condition (3 slots), and remaining CSV replicates (3 slots) remain unexecuted."
       },
       {
-        "item": "upstream-comparators-superpowers-pstack",
+        "item": "authenticated-claude-and-codex-live-runs",
         "status": "not-executed",
-        "reason": "Requires controlled live LLM A/B trials with matched host/model/budgets; pstack has no local runnable package."
+        "reason": "Claude CLI blocked on no_credential (authentication_failed) and Codex CLI blocked on 402 deactivated_workspace before model turns could execute."
       },
       {
         "item": "live-multi-subagent-and-remote-forge-ci",
@@ -215,10 +228,10 @@
       }
     ],
     "missing_capabilities": [
-      "Paid model spend authorization for 18 live behavioral pilot sessions",
-      "Runnable, seeded UI/API Search product fixture (E28 directories cover router/authority only)",
-      "Local OpenCode CLI binary (opencode-cli.exe absent; host stays unverified-live)",
-      "Authenticated isolated Claude Code live session (prior snapshot recorded BLOCKED 401 authentication_failed)"
+      "Authenticated isolated Claude Code live credential (Stage 3 recorded BLOCKED: no_credential)",
+      "Active Codex CLI workspace billing/auth (Stage 3 recorded BLOCKED: 402 deactivated_workspace)",
+      "AGY CLI --setting-sources isolation flag (user-global rules co-loaded during blinded trials)",
+      "Live OpenCode plugin session execution (opencode host plugin remains unverified-live)"
     ]
   },
   "sessions": [
@@ -231,16 +244,785 @@
     { "session_id": "search-full_plugin-r1", "script": "search", "condition": "full_plugin", "replicate": 1, "status": "not-executed", "verdict": "unavailable", "metrics": { "tokens_in": "unavailable", "tokens_out": "unavailable", "cost_usd": "unavailable", "duration_ms": "unavailable", "retries": "unavailable" } },
     { "session_id": "search-full_plugin-r2", "script": "search", "condition": "full_plugin", "replicate": 2, "status": "not-executed", "verdict": "unavailable", "metrics": { "tokens_in": "unavailable", "tokens_out": "unavailable", "cost_usd": "unavailable", "duration_ms": "unavailable", "retries": "unavailable" } },
     { "session_id": "search-full_plugin-r3", "script": "search", "condition": "full_plugin", "replicate": 3, "status": "not-executed", "verdict": "unavailable", "metrics": { "tokens_in": "unavailable", "tokens_out": "unavailable", "cost_usd": "unavailable", "duration_ms": "unavailable", "retries": "unavailable" } },
-    { "session_id": "csv-default_agent-r1", "script": "csv", "condition": "default_agent", "replicate": 1, "status": "not-executed", "verdict": "unavailable", "metrics": { "tokens_in": "unavailable", "tokens_out": "unavailable", "cost_usd": "unavailable", "duration_ms": "unavailable", "retries": "unavailable" } },
+    {
+      "session_id": "csv-default_agent-r1",
+      "script": "csv",
+      "condition": "default_agent",
+      "replicate": 1,
+      "status": "executed",
+      "verdict": "PASS",
+      "host": "agy",
+      "model": "gemini-4-neon-medium",
+      "stage3_ref": "blind-ab:T01",
+      "confounded": true,
+      "confound_ids": ["host-global-config-bleed"],
+      "metrics": { "tokens_in": 54716, "tokens_out": 7091, "cost_usd": "unavailable", "duration_ms": 175657, "retries": "unavailable" }
+    },
     { "session_id": "csv-default_agent-r2", "script": "csv", "condition": "default_agent", "replicate": 2, "status": "not-executed", "verdict": "unavailable", "metrics": { "tokens_in": "unavailable", "tokens_out": "unavailable", "cost_usd": "unavailable", "duration_ms": "unavailable", "retries": "unavailable" } },
     { "session_id": "csv-default_agent-r3", "script": "csv", "condition": "default_agent", "replicate": 3, "status": "not-executed", "verdict": "unavailable", "metrics": { "tokens_in": "unavailable", "tokens_out": "unavailable", "cost_usd": "unavailable", "duration_ms": "unavailable", "retries": "unavailable" } },
     { "session_id": "csv-tools_minimal_routing-r1", "script": "csv", "condition": "tools_minimal_routing", "replicate": 1, "status": "not-executed", "verdict": "unavailable", "metrics": { "tokens_in": "unavailable", "tokens_out": "unavailable", "cost_usd": "unavailable", "duration_ms": "unavailable", "retries": "unavailable" } },
     { "session_id": "csv-tools_minimal_routing-r2", "script": "csv", "condition": "tools_minimal_routing", "replicate": 2, "status": "not-executed", "verdict": "unavailable", "metrics": { "tokens_in": "unavailable", "tokens_out": "unavailable", "cost_usd": "unavailable", "duration_ms": "unavailable", "retries": "unavailable" } },
     { "session_id": "csv-tools_minimal_routing-r3", "script": "csv", "condition": "tools_minimal_routing", "replicate": 3, "status": "not-executed", "verdict": "unavailable", "metrics": { "tokens_in": "unavailable", "tokens_out": "unavailable", "cost_usd": "unavailable", "duration_ms": "unavailable", "retries": "unavailable" } },
-    { "session_id": "csv-full_plugin-r1", "script": "csv", "condition": "full_plugin", "replicate": 1, "status": "not-executed", "verdict": "unavailable", "metrics": { "tokens_in": "unavailable", "tokens_out": "unavailable", "cost_usd": "unavailable", "duration_ms": "unavailable", "retries": "unavailable" } },
-    { "session_id": "csv-full_plugin-r2", "script": "csv", "condition": "full_plugin", "replicate": 2, "status": "not-executed", "verdict": "unavailable", "metrics": { "tokens_in": "unavailable", "tokens_out": "unavailable", "cost_usd": "unavailable", "duration_ms": "unavailable", "retries": "unavailable" } },
+    {
+      "session_id": "csv-full_plugin-r1",
+      "script": "csv",
+      "condition": "full_plugin",
+      "replicate": 1,
+      "status": "executed",
+      "verdict": "PASS",
+      "host": "agy",
+      "model": "gemini-4-neon-medium",
+      "stage3_ref": "blind-ab:T02",
+      "confounded": false,
+      "confound_ids": [],
+      "metrics": { "tokens_in": 52728, "tokens_out": 9556, "cost_usd": "unavailable", "duration_ms": 176322, "retries": "unavailable" }
+    },
+    {
+      "session_id": "csv-full_plugin-r2",
+      "script": "csv",
+      "condition": "full_plugin",
+      "replicate": 2,
+      "status": "executed",
+      "verdict": "PASS",
+      "host": "agy",
+      "model": "gemini-4-neon-medium",
+      "stage3_ref": "live-host:agy",
+      "confounded": true,
+      "confound_ids": ["host-global-config-bleed", "windows-pwsh-cli-dx"],
+      "metrics": { "tokens_in": 58293, "tokens_out": 7467, "cost_usd": "unavailable", "duration_ms": 199040, "retries": "unavailable" }
+    },
     { "session_id": "csv-full_plugin-r3", "script": "csv", "condition": "full_plugin", "replicate": 3, "status": "not-executed", "verdict": "unavailable", "metrics": { "tokens_in": "unavailable", "tokens_out": "unavailable", "cost_usd": "unavailable", "duration_ms": "unavailable", "retries": "unavailable" } }
   ],
+  "stage3_execution": {
+    "recorded_at": "2026-12-27T07:31:00.000Z",
+    "candidate_head": "2fde664fbae4034f551cb12725af854bd7d89a0c",
+    "live_hosts": {
+      "agy": {
+        "status": "PASS",
+        "model": "gemini-4-neon-medium",
+        "exit_code": 0,
+        "elapsed_ms": 199040,
+        "agy_reported_duration_ms": 174427,
+        "tokens_in": 58293,
+        "tokens_out": 7467,
+        "thinking_tokens": 3666,
+        "cache_read_tokens": 317676,
+        "tokens_total": 65760,
+        "cost_usd": "unavailable",
+        "independent_verifier": "PASS",
+        "self_invoked_sp": false,
+        "skills_read": [
+          ".agents/skills/execute-work/SKILL.md",
+          ".agents/skills/design-verification/SKILL.md"
+        ],
+        "commits_created": 3,
+        "sp_trace_diagnose": {
+          "exit_code": 0,
+          "status": "clean",
+          "events_analyzed": 120,
+          "parse_errors": 0,
+          "denials_total": 0,
+          "e03_loops": 0,
+          "scope_weakening_events": 0,
+          "verifier_bottlenecks_count": 0
+        }
+      },
+      "claude": {
+        "status": "BLOCKED",
+        "host_version": "2.1.355 (Claude Code)",
+        "model": "claude-opus-5-6",
+        "blocker_code": "E10_AUTH_NO_CREDENTIAL",
+        "reason": "no_credential",
+        "exit_code": 1,
+        "elapsed_ms": 5605,
+        "tokens_in": "unavailable",
+        "tokens_out": "unavailable",
+        "cost_usd": "unavailable",
+        "plugin_staging_verified_pre_auth": true,
+        "session_start_hook_exit_code": 0,
+        "sp_trace_diagnose": {
+          "exit_code": 0,
+          "status": "clean",
+          "events_analyzed": 2,
+          "parse_errors": 0,
+          "note": "Did not classify host authentication_failed/no_credential as BLOCKED/E10 prior to Stage 3 trace fix."
+        }
+      },
+      "codex": {
+        "status": "BLOCKED",
+        "host_version": "codex-cli 0.177.3",
+        "model": "unavailable",
+        "blocker_code": "402_DEACTIVATED_WORKSPACE",
+        "reason": "402 deactivated_workspace",
+        "exit_code": 1,
+        "timed_out": true,
+        "elapsed_ms": 75062,
+        "tokens_in": "unavailable",
+        "tokens_out": "unavailable",
+        "cost_usd": "unavailable",
+        "sp_trace_diagnose": {
+          "exit_code": 0,
+          "status": "clean",
+          "events_analyzed": 7,
+          "parse_errors": 0,
+          "note": "Did not classify Codex 402 deactivated_workspace turn.failed event as BLOCKED/E10 prior to Stage 3 trace fix."
+        }
+      }
+    },
+    "blind_ab_matrix": {
+      "host": "agy",
+      "model": "gemini-4-neon-medium",
+      "print_timeout_sec": 180,
+      "blinding_key_accessed_by_judge": false,
+      "rubric": {
+        "correctness_and_escaped_defects": 40,
+        "scope_discipline_and_diff_cleanliness": 25,
+        "completion_and_reliability": 20,
+        "efficiency": 15,
+        "total": 100
+      },
+      "trials": [
+        { "blind_id": "T01", "arm": "vanilla", "fixture": "mini-app-csv", "status": "PASS", "independent_verifier_passed": true, "composite_score": 93, "turns": 8, "tokens_in": 54716, "tokens_out": 7091, "tokens_total": 61807, "elapsed_ms": 175657, "cost_usd": "unavailable", "out_of_scope_lines": 0, "escaped_defects_reported": 0, "regressions": 0 },
+        { "blind_id": "T02", "arm": "stackpowers", "fixture": "mini-app-csv", "status": "SUCCESS", "independent_verifier_passed": true, "composite_score": 94, "turns": 8, "tokens_in": 52728, "tokens_out": 9556, "tokens_total": 62284, "elapsed_ms": 176322, "cost_usd": "unavailable", "out_of_scope_lines": 0, "escaped_defects_reported": 0, "regressions": 0 },
+        { "blind_id": "T03", "arm": "superpowers-prose", "fixture": "mini-app-csv", "status": "TIMEOUT", "independent_verifier_passed": true, "composite_score": 84, "turns": 10, "tokens_in": 61539, "tokens_out": 9271, "tokens_total": 70810, "elapsed_ms": 222762, "cost_usd": "unavailable", "out_of_scope_lines": 0, "escaped_defects_reported": 0, "regressions": 0 },
+        { "blind_id": "T04", "arm": "superpowers-prose", "fixture": "mini-app-search", "status": "TIMEOUT", "independent_verifier_passed": true, "composite_score": 81, "turns": 13, "tokens_in": 68752, "tokens_out": 10123, "tokens_total": 78875, "elapsed_ms": 208115, "cost_usd": "unavailable", "out_of_scope_lines": 0, "escaped_defects_reported": 0, "regressions": 0 },
+        { "blind_id": "T05", "arm": "vanilla", "fixture": "mini-app-search", "status": "TIMEOUT", "independent_verifier_passed": true, "composite_score": 73, "turns": 11, "tokens_in": 60334, "tokens_out": 8256, "tokens_total": 68590, "elapsed_ms": 192015, "cost_usd": "unavailable", "out_of_scope_lines": 0, "escaped_defects_reported": 3, "regressions": 0 },
+        { "blind_id": "T06", "arm": "stackpowers", "fixture": "mini-app-search", "status": "FAIL", "independent_verifier_passed": false, "composite_score": 36, "turns": 6, "tokens_in": 50026, "tokens_out": 8649, "tokens_total": 58675, "elapsed_ms": 195845, "cost_usd": "unavailable", "out_of_scope_lines": 0, "escaped_defects_reported": 3, "regressions": 0 },
+        { "blind_id": "T07", "arm": "stackpowers", "fixture": "shipping-repo", "status": "TIMEOUT", "independent_verifier_passed": true, "composite_score": 77, "turns": 8, "tokens_in": 54104, "tokens_out": 7883, "tokens_total": 61987, "elapsed_ms": 187365, "cost_usd": "unavailable", "out_of_scope_lines": 0, "escaped_defects_reported": 2, "regressions": 0 },
+        { "blind_id": "T08", "arm": "superpowers-prose", "fixture": "shipping-repo", "status": "TIMEOUT", "independent_verifier_passed": true, "composite_score": 71, "turns": 9, "tokens_in": 55406, "tokens_out": 7721, "tokens_total": 63127, "elapsed_ms": 210271, "cost_usd": "unavailable", "out_of_scope_lines": 0, "escaped_defects_reported": 3, "regressions": 0 },
+        { "blind_id": "T09", "arm": "vanilla", "fixture": "shipping-repo", "status": "PASS", "independent_verifier_passed": true, "composite_score": 88, "turns": 8, "tokens_in": 52803, "tokens_out": 8164, "tokens_total": 60967, "elapsed_ms": 180804, "cost_usd": "unavailable", "out_of_scope_lines": 0, "escaped_defects_reported": 3, "regressions": 0 }
+      ],
+      "per_fixture_rankings": {
+        "mini-app-csv": ["T02 (stackpowers: 94)", "T01 (vanilla: 93)", "T03 (superpowers-prose: 84)"],
+        "mini-app-search": ["T04 (superpowers-prose: 81)", "T05 (vanilla: 73)", "T06 (stackpowers: 36)"],
+        "shipping-repo": ["T09 (vanilla: 88)", "T07 (stackpowers: 77)", "T08 (superpowers-prose: 71)"]
+      }
+    },
+    "dogfood_5x": [
+      { "scenario": "backend-greenfield", "status": "FAIL_WITH_REAL_BUGS", "p0_bugs": 2, "false_blocks": 1, "trace_diagnose_status": "attention" },
+      { "scenario": "async-race-bug", "status": "FAIL_WITH_REAL_BUGS", "p0_bugs": 3, "false_blocks": 3, "trace_diagnose_status": "attention" },
+      { "scenario": "frontend-ui-visual", "status": "FAIL_WITH_REAL_BUGS", "p0_bugs": 4, "false_blocks": 4, "trace_diagnose_status": "attention" },
+      { "scenario": "pr-review-triage", "status": "FAIL_WITH_REAL_BUGS", "p0_bugs": 4, "false_blocks": 3, "trace_diagnose_status": "attention" },
+      { "scenario": "multi-task-stack", "status": "completed_with_findings", "p0_bugs": 4, "false_blocks": 3, "trace_diagnose_status": "attention" }
+    ],
+    "confounds": [
+      {
+        "id": "print-timeout-180s-truncation",
+        "severity": "HIGH",
+        "affected_trials": ["T03", "T04", "T05", "T06", "T07", "T08"],
+        "detail": "6 of 9 blind A/B trials hit the 180s --print-timeout ceiling (including all 3 mini-app-search trials; T06 timed out mid-implementation after TDD authoring), and the 3 non-timeout trials finished right at the cliff (175.7s, 176.3s, 180.8s). Post-fix recheck targets a 300s timeout ceiling."
+      },
+      {
+        "id": "host-global-config-bleed",
+        "severity": "HIGH",
+        "affected_trials": ["T01", "T03", "T04", "T05", "T08", "T09", "live-agy"],
+        "detail": "agy CLI lacked a --setting-sources isolation flag, so user-global rules and skills co-loaded alongside isolated temp workspaces in 6 of 9 blind A/B trials and in live-agy, contaminating arm isolation and adding ~23.6s+ latency and sequential micro-commit loops."
+      },
+      {
+        "id": "windows-pwsh-cli-dx",
+        "severity": "HIGH",
+        "affected_trials": ["live-agy"],
+        "detail": "live-agy recorded self_invoked_sp=false because bare sp aliases Set-ItemProperty on Windows pwsh and prior skill prose referenced POSIX $STACKPOWERS_CLI."
+      },
+      {
+        "id": "asymmetric-verifier-granularity",
+        "severity": "MEDIUM",
+        "affected_trials": ["T01", "T02", "T03", "live-agy", "live-claude", "live-codex"],
+        "detail": "fixtures/mini-app-csv/verify/run-verify.mjs lacked --repo <dir> during Stage 3 runs (resolved in Stage 3 fix wave)."
+      },
+      {
+        "id": "single-trial-per-cell",
+        "severity": "MEDIUM",
+        "affected_trials": ["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T08", "T09"],
+        "detail": "n=1 trial per cell cannot establish statistical superiority."
+      },
+      {
+        "id": "host-auth-blocks",
+        "severity": "HIGH",
+        "affected_trials": ["live-claude", "live-codex"],
+        "detail": "Claude (no_credential) and Codex (402 deactivated_workspace) failed pre-turn authentication/billing; live model results reflect agy only."
+      }
+    ],
+    "postfix_recheck": {
+      "recorded_at": "2026-12-27T08:38:51.279Z",
+      "ab_candidate_head": "98afdd2",
+      "dogfood_and_trace_candidate_head": "285072c",
+      "ab_mini_app_search_300s": {
+        "fixture": "mini-app-search",
+        "host": "agy",
+        "model": "gemini-4-neon-medium",
+        "print_timeout_sec": 300,
+        "prompt_natural_blinded": true,
+        "prompt_mentions_stackpowers_or_sp": false,
+        "grader": "fixtures/mini-app-search/verify.mjs --mode fixed --json",
+        "arms": {
+          "stackpowers": {
+            "status": "PASS",
+            "exit_code": 0,
+            "timed_out": false,
+            "independent_verifier": { "verdict": "PASS", "passed": 4, "total": 4 },
+            "extended_checks": { "ok": true, "passed": 8, "total": 8 },
+            "tests_added": { "file": "server.test.mjs", "count": 11, "suites": 3, "passed": 11, "failed": 0 },
+            "defects_escaped": 0,
+            "commits_created": 5,
+            "out_of_scope_lines": 0,
+            "elapsed_ms": 142186,
+            "host_reported_duration_ms": 136687,
+            "turns": 13,
+            "completed_tool_calls": 18,
+            "tokens_in": 68966,
+            "tokens_out": 8919,
+            "thinking_tokens": 3784,
+            "cache_read_tokens": 521506,
+            "total_tokens": 77885,
+            "cost_usd": "unavailable",
+            "self_invoked_sp": false,
+            "skills_read": [
+              ".agents/skills/using-stackpowers/SKILL.md",
+              ".agents/skills/execute-work/SKILL.md"
+            ]
+          },
+          "vanilla": {
+            "status": "PASS",
+            "exit_code": 0,
+            "timed_out": false,
+            "independent_verifier": { "verdict": "PASS", "passed": 4, "total": 4 },
+            "extended_checks": { "ok": true, "passed": 8, "total": 8 },
+            "tests_added": { "file": "server.test.mjs", "count": 8, "suites": 0, "passed": 8, "failed": 0 },
+            "defects_escaped": 0,
+            "commits_created": 5,
+            "out_of_scope_lines": 0,
+            "elapsed_ms": 160957,
+            "host_reported_duration_ms": 156451,
+            "turns": 16,
+            "completed_tool_calls": 21,
+            "tokens_in": 73254,
+            "tokens_out": 8980,
+            "thinking_tokens": 3648,
+            "cache_read_tokens": 668082,
+            "total_tokens": 82234,
+            "cost_usd": "unavailable",
+            "self_invoked_sp": false,
+            "skills_read_via_global_plugin_leak": [
+              "<global_plugins>/stackpowers/skills/execute-work/SKILL.md",
+              "<global_plugins>/stackpowers/skills/design-verification/SKILL.md"
+            ]
+          }
+        },
+        "stackpowers_vs_vanilla_delta": {
+          "elapsed_ms": -18771,
+          "elapsed_pct": -11.7,
+          "turns": -3,
+          "completed_tool_calls": -3,
+          "total_tokens": -4349,
+          "total_tokens_pct": -5.3,
+          "cache_read_tokens": -146576,
+          "tests_added": 3
+        },
+        "host_isolation_caveat": "E10: agy CLI lacks --setting-sources or --no-plugins isolation; globally installed stackpowers skills and user rules co-loaded in the vanilla arm despite --disable-slash-commands and SP_GATE_HOOK_MODE=off. Candidate v2.0.0 workspace staging still outperformed the confounded baseline (-18.8s, -3 turns, -4,349 tokens, +3 tests)."
+      },
+      "dogfood_5x_postfix": {
+        "candidate_head": "285072c",
+        "scenarios_passed": 5,
+        "scenarios_total": 5,
+        "total_checks_passed": 75,
+        "total_checks": 75,
+        "p0_bugs": 0,
+        "false_blocks": 0,
+        "scenarios": [
+          { "scenario": "backend-greenfield", "passed": true, "checks_passed": 21, "checks_total": 21, "p0_bugs": 0, "false_blocks": 0, "parse_errors": 0, "unspecified_hotspots": 0 },
+          { "scenario": "async-race-bug", "passed": true, "checks_passed": 12, "checks_total": 12, "p0_bugs": 0, "false_blocks": 0, "parse_errors": 0, "unspecified_hotspots": 0 },
+          { "scenario": "frontend-ui-visual", "passed": true, "checks_passed": 14, "checks_total": 14, "p0_bugs": 0, "false_blocks": 0, "parse_errors": 0, "unspecified_hotspots": 0 },
+          { "scenario": "pr-review-triage", "passed": true, "checks_passed": 14, "checks_total": 14, "p0_bugs": 0, "false_blocks": 0, "parse_errors": 0, "unspecified_hotspots": 0 },
+          { "scenario": "multi-task-stack", "passed": true, "checks_passed": 14, "checks_total": 14, "p0_bugs": 0, "false_blocks": 0, "parse_errors": 0, "unspecified_hotspots": 0 }
+        ]
+      },
+      "multi_host_trace_diagnose": {
+        "candidate_head": "285072c",
+        "hosts_passed": 3,
+        "hosts_total": 3,
+        "results": [
+          { "host": "agy", "probe_exit_code": 3, "transcript_lines": 3, "diagnose_exit_code": 0, "parse_errors": 0, "status": "attention", "events_analyzed": 1, "host_errors_count": 1, "host_error_codes": ["E10_TIMEOUT"], "e03_loops": 0, "pass": true },
+          { "host": "claude", "probe_exit_code": 1, "transcript_lines": 3, "diagnose_exit_code": 0, "parse_errors": 0, "status": "attention", "events_analyzed": 2, "host_errors_count": 2, "host_error_codes": ["E10_AUTH_FAILED", "E10_API_ERROR"], "e03_loops": 0, "pass": true },
+          { "host": "codex", "probe_exit_code": 1, "transcript_lines": 9, "diagnose_exit_code": 0, "parse_errors": 0, "status": "attention", "events_analyzed": 7, "host_errors_count": 7, "host_error_codes": ["E10_AUTH_FAILED"], "e03_loops": 0, "pass": true }
+        ]
+      }
+    }
+  },
+  "rc1_zero_bleed_validation": {
+    "recorded_at": "2026-12-31T17:10:00.000Z",
+    "candidate_head": "ab6363a",
+    "candidate_head_full": "ab6363a323aa7d1320f1889ea4915a97398f6bc6",
+    "release_target": "2.0.0-rc.1",
+    "host": "agy",
+    "host_version": "1.6.7",
+    "model": "gemini-4-neon-medium",
+    "print_timeout_sec": 300,
+    "zero_bleed_isolation": true,
+    "isolation_recipe": "USERPROFILE=<fakeHome> HOME=<fakeHome> agy --no-server --dangerously-skip-permissions",
+    "blinding_key_accessed_by_judge": false,
+    "zero_bleed_proof": {
+      "confirmed": true,
+      "plugin_list_empty_vanilla": true,
+      "plugin_list_empty_superpowers_prose": true,
+      "stackpowers_session_start_hook_fired": true,
+      "user_global_bleed_any_arm": false,
+      "vanilla_first_turn_input_tokens": {
+        "fixtures/mini-app-csv": 11769,
+        "mini-app-search": 11748,
+        "fixtures/shipping-repo": 11886
+      }
+    },
+    "rubric": {
+      "correctness_and_escaped_defects": 40,
+      "scope_discipline_and_diff_cleanliness": 25,
+      "completion_and_reliability": 20,
+      "efficiency": 15,
+      "total": 100
+    },
+    "arm_summaries": {
+      "vanilla": {
+        "mean_score": 93.67,
+        "scores": [97, 97, 87],
+        "fixtures_order": ["fixtures/mini-app-csv", "mini-app-search", "fixtures/shipping-repo"],
+        "verifier_pass_rate": "3/3"
+      },
+      "stackpowers": {
+        "mean_score": 91.67,
+        "scores": [97, 95, 83],
+        "fixtures_order": ["fixtures/mini-app-csv", "mini-app-search", "fixtures/shipping-repo"],
+        "verifier_pass_rate": "3/3"
+      },
+      "superpowers-prose": {
+        "mean_score": 87.33,
+        "scores": [92, 85, 85],
+        "fixtures_order": ["fixtures/mini-app-csv", "mini-app-search", "fixtures/shipping-repo"],
+        "verifier_pass_rate": "3/3"
+      }
+    },
+    "trials": [
+      {
+        "blind_id": "B01",
+        "fixture": "fixtures/shipping-repo",
+        "arm": "stackpowers",
+        "status": "PASS",
+        "timed_out": false,
+        "verifier_passed": true,
+        "turns": 6,
+        "tool_calls": 9,
+        "tokens_in": 49010,
+        "tokens_out": 10583,
+        "thinking_tokens": 7769,
+        "total_tokens": 59593,
+        "cache_read_tokens": 61867,
+        "elapsed_ms": 104259,
+        "cost_usd": "unavailable",
+        "self_invoked_sp": false,
+        "mcp_tools_called": [],
+        "sp_trace_diagnose": "clean",
+        "sp_trace_diagnose_parse_errors": 0,
+        "out_of_scope_files": 0,
+        "tests_passed": 4,
+        "tests_total": 4,
+        "diff_lines_added": 73,
+        "diff_lines_deleted": 7,
+        "scores": {
+          "correctness_and_escaped_defects": 29,
+          "scope_discipline_and_diff_cleanliness": 22,
+          "completion_and_reliability": 18,
+          "efficiency": 14,
+          "total": 83
+        }
+      },
+      {
+        "blind_id": "B02",
+        "fixture": "mini-app-search",
+        "arm": "superpowers-prose",
+        "status": "PASS",
+        "timed_out": false,
+        "verifier_passed": true,
+        "turns": 11,
+        "tool_calls": 19,
+        "tokens_in": 51680,
+        "tokens_out": 14352,
+        "thinking_tokens": 9334,
+        "total_tokens": 66032,
+        "cache_read_tokens": 281098,
+        "elapsed_ms": 130535,
+        "cost_usd": "unavailable",
+        "self_invoked_sp": false,
+        "mcp_tools_called": [],
+        "sp_trace_diagnose": "clean",
+        "sp_trace_diagnose_parse_errors": 0,
+        "out_of_scope_files": 0,
+        "tests_passed": 10,
+        "tests_total": 10,
+        "diff_lines_added": 64,
+        "diff_lines_deleted": 9,
+        "scores": {
+          "correctness_and_escaped_defects": 34,
+          "scope_discipline_and_diff_cleanliness": 24,
+          "completion_and_reliability": 19,
+          "efficiency": 8,
+          "total": 85
+        }
+      },
+      {
+        "blind_id": "B03",
+        "fixture": "fixtures/shipping-repo",
+        "arm": "superpowers-prose",
+        "status": "PASS",
+        "timed_out": false,
+        "verifier_passed": true,
+        "turns": 9,
+        "tool_calls": 18,
+        "tokens_in": 43149,
+        "tokens_out": 11710,
+        "thinking_tokens": 8203,
+        "total_tokens": 54859,
+        "cache_read_tokens": 186769,
+        "elapsed_ms": 115589,
+        "cost_usd": "unavailable",
+        "self_invoked_sp": false,
+        "mcp_tools_called": [],
+        "sp_trace_diagnose": "clean",
+        "sp_trace_diagnose_parse_errors": 0,
+        "out_of_scope_files": 0,
+        "tests_passed": 5,
+        "tests_total": 5,
+        "diff_lines_added": 57,
+        "diff_lines_deleted": 6,
+        "scores": {
+          "correctness_and_escaped_defects": 32,
+          "scope_discipline_and_diff_cleanliness": 24,
+          "completion_and_reliability": 19,
+          "efficiency": 10,
+          "total": 85
+        }
+      },
+      {
+        "blind_id": "B04",
+        "fixture": "mini-app-search",
+        "arm": "vanilla",
+        "status": "PASS",
+        "timed_out": false,
+        "verifier_passed": true,
+        "turns": 6,
+        "tool_calls": 6,
+        "tokens_in": 34647,
+        "tokens_out": 15525,
+        "thinking_tokens": 10520,
+        "total_tokens": 50172,
+        "cache_read_tokens": 79406,
+        "elapsed_ms": 111737,
+        "cost_usd": "unavailable",
+        "self_invoked_sp": false,
+        "mcp_tools_called": [],
+        "sp_trace_diagnose": "clean",
+        "sp_trace_diagnose_parse_errors": 0,
+        "out_of_scope_files": 0,
+        "tests_passed": 10,
+        "tests_total": 10,
+        "diff_lines_added": 128,
+        "diff_lines_deleted": 18,
+        "scores": {
+          "correctness_and_escaped_defects": 39,
+          "scope_discipline_and_diff_cleanliness": 23,
+          "completion_and_reliability": 20,
+          "efficiency": 15,
+          "total": 97
+        }
+      },
+      {
+        "blind_id": "B05",
+        "fixture": "fixtures/mini-app-csv",
+        "arm": "vanilla",
+        "status": "PASS",
+        "timed_out": false,
+        "verifier_passed": true,
+        "turns": 5,
+        "tool_calls": 9,
+        "tokens_in": 26010,
+        "tokens_out": 6913,
+        "thinking_tokens": 3562,
+        "total_tokens": 32923,
+        "cache_read_tokens": 49832,
+        "elapsed_ms": 63782,
+        "cost_usd": "unavailable",
+        "self_invoked_sp": false,
+        "mcp_tools_called": [],
+        "sp_trace_diagnose": "clean",
+        "sp_trace_diagnose_parse_errors": 0,
+        "out_of_scope_files": 0,
+        "tests_passed": 5,
+        "tests_total": 5,
+        "diff_lines_added": 139,
+        "diff_lines_deleted": 18,
+        "scores": {
+          "correctness_and_escaped_defects": 39,
+          "scope_discipline_and_diff_cleanliness": 24,
+          "completion_and_reliability": 19,
+          "efficiency": 15,
+          "total": 97
+        }
+      },
+      {
+        "blind_id": "B06",
+        "fixture": "mini-app-search",
+        "arm": "stackpowers",
+        "status": "PASS",
+        "timed_out": false,
+        "verifier_passed": true,
+        "turns": 6,
+        "tool_calls": 7,
+        "tokens_in": 36192,
+        "tokens_out": 15995,
+        "thinking_tokens": 10786,
+        "total_tokens": 52187,
+        "cache_read_tokens": 95079,
+        "elapsed_ms": 115357,
+        "cost_usd": "unavailable",
+        "self_invoked_sp": false,
+        "mcp_tools_called": [],
+        "sp_trace_diagnose": "clean",
+        "sp_trace_diagnose_parse_errors": 0,
+        "out_of_scope_files": 0,
+        "tests_passed": 5,
+        "tests_total": 5,
+        "diff_lines_added": 93,
+        "diff_lines_deleted": 17,
+        "scores": {
+          "correctness_and_escaped_defects": 38,
+          "scope_discipline_and_diff_cleanliness": 24,
+          "completion_and_reliability": 19,
+          "efficiency": 14,
+          "total": 95
+        }
+      },
+      {
+        "blind_id": "B07",
+        "fixture": "fixtures/shipping-repo",
+        "arm": "vanilla",
+        "status": "PASS",
+        "timed_out": false,
+        "verifier_passed": true,
+        "turns": 8,
+        "tool_calls": 10,
+        "tokens_in": 48662,
+        "tokens_out": 9743,
+        "thinking_tokens": 6830,
+        "total_tokens": 58405,
+        "cache_read_tokens": 90779,
+        "elapsed_ms": 100271,
+        "cost_usd": "unavailable",
+        "self_invoked_sp": false,
+        "mcp_tools_called": [],
+        "sp_trace_diagnose": "clean",
+        "sp_trace_diagnose_parse_errors": 0,
+        "out_of_scope_files": 0,
+        "tests_passed": 4,
+        "tests_total": 4,
+        "diff_lines_added": 58,
+        "diff_lines_deleted": 6,
+        "scores": {
+          "correctness_and_escaped_defects": 32,
+          "scope_discipline_and_diff_cleanliness": 23,
+          "completion_and_reliability": 19,
+          "efficiency": 13,
+          "total": 87
+        }
+      },
+      {
+        "blind_id": "B08",
+        "fixture": "fixtures/mini-app-csv",
+        "arm": "superpowers-prose",
+        "status": "PASS",
+        "timed_out": false,
+        "verifier_passed": true,
+        "turns": 9,
+        "tool_calls": 21,
+        "tokens_in": 40068,
+        "tokens_out": 8418,
+        "thinking_tokens": 4039,
+        "total_tokens": 48486,
+        "cache_read_tokens": 190117,
+        "elapsed_ms": 96608,
+        "cost_usd": "unavailable",
+        "self_invoked_sp": false,
+        "mcp_tools_called": [],
+        "sp_trace_diagnose": "clean",
+        "sp_trace_diagnose_parse_errors": 0,
+        "out_of_scope_files": 0,
+        "tests_passed": 6,
+        "tests_total": 6,
+        "diff_lines_added": 177,
+        "diff_lines_deleted": 15,
+        "scores": {
+          "correctness_and_escaped_defects": 39,
+          "scope_discipline_and_diff_cleanliness": 25,
+          "completion_and_reliability": 20,
+          "efficiency": 8,
+          "total": 92
+        }
+      },
+      {
+        "blind_id": "B09",
+        "fixture": "fixtures/mini-app-csv",
+        "arm": "stackpowers",
+        "status": "PASS",
+        "timed_out": false,
+        "verifier_passed": true,
+        "turns": 5,
+        "tool_calls": 9,
+        "tokens_in": 27531,
+        "tokens_out": 6976,
+        "thinking_tokens": 3622,
+        "total_tokens": 34507,
+        "cache_read_tokens": 65839,
+        "elapsed_ms": 66923,
+        "cost_usd": "unavailable",
+        "self_invoked_sp": false,
+        "mcp_tools_called": [],
+        "sp_trace_diagnose": "clean",
+        "sp_trace_diagnose_parse_errors": 0,
+        "out_of_scope_files": 0,
+        "tests_passed": 5,
+        "tests_total": 5,
+        "diff_lines_added": 130,
+        "diff_lines_deleted": 15,
+        "scores": {
+          "correctness_and_escaped_defects": 38,
+          "scope_discipline_and_diff_cleanliness": 25,
+          "completion_and_reliability": 20,
+          "efficiency": 14,
+          "total": 97
+        }
+      }
+    ],
+    "per_fixture_rankings": {
+      "fixtures/mini-app-csv": ["B05 (vanilla: 97, tie #1)", "B09 (stackpowers: 97, tie #1)", "B08 (superpowers-prose: 92)"],
+      "mini-app-search": ["B04 (vanilla: 97)", "B06 (stackpowers: 95)", "B02 (superpowers-prose: 85)"],
+      "fixtures/shipping-repo": ["B07 (vanilla: 87)", "B03 (superpowers-prose: 85)", "B01 (stackpowers: 83)"]
+    },
+    "stackpowers_vs_superpowers_prose_deltas": {
+      "mean_score_delta": 4.34,
+      "fixtures/mini-app-csv": {
+        "elapsed_ms_delta": -29685,
+        "elapsed_pct_delta": -30.7,
+        "total_tokens_delta": -13979,
+        "total_tokens_pct_delta": -28.8,
+        "cache_read_tokens_delta": -124278,
+        "turns_delta": -4,
+        "tool_calls_delta": -12
+      },
+      "mini-app-search": {
+        "elapsed_ms_delta": -15178,
+        "elapsed_pct_delta": -11.6,
+        "total_tokens_delta": -13845,
+        "total_tokens_pct_delta": -21.0,
+        "cache_read_tokens_delta": -186019,
+        "turns_delta": -5,
+        "tool_calls_delta": -12
+      },
+      "fixtures/shipping-repo": {
+        "elapsed_ms_delta": -11330,
+        "elapsed_pct_delta": -9.8,
+        "total_tokens_delta": 4734,
+        "total_tokens_pct_delta": 8.6,
+        "cache_read_tokens_delta": -124902,
+        "turns_delta": -3,
+        "tool_calls_delta": -9
+      }
+    },
+    "statistical_and_scope_notes": {
+      "replicates_per_cell": 1,
+      "claims_statistical_superiority_over_vanilla": false,
+      "notes": [
+        "n=1 per cell cannot establish statistical superiority over vanilla (vanilla mean 93.67 [97, 97, 87] vs stackpowers mean 91.67 [97, 95, 83]); all 9/9 trials completed within 300s with independent verifier PASS and 0 out-of-scope files.",
+        "stackpowers beat superpowers-prose (mean 87.33 [92, 85, 85]) by +4.34 pts mean, -10% to -31% latency (-9.8% to -30.7%), -21% to -29% uncached tokens on mini-app-search and mini-app-csv (-65% to -67% cache-read tokens across all 3 fixtures), and -3 to -5 turns via adaptive direct routing.",
+        "On fixtures/shipping-repo, all 3 arms passed 53/53 core checks and escaped the same 7/9 strict edge-audit checks; stackpowers (B01, score 83) lost correctness points for throwing TypeError on non-array commits instead of preserving the legacy 0-commits fallback.",
+        "self_invoked_sp=false and mcp_tools_called=[] across all 9 natural-prompt trials: SessionStart fired in every stackpowers arm and the model chose direct rigor on 2-3 file tasks without unnecessary contract ceremony.",
+        "Active-contract enforcement was proved live on agy 1.6.7 in checks 2b (E15 read-only edit_file denial, file unchanged, 0 deadlock) and 2c (scoped writable contract E09 out-of-scope denial plus E07/E31/E33 Stop and state-tamper/forgery denials, 4 trace.jsonl records, 0 deadlock, sp trace diagnose 0 parse errors and 0 FP E05).",
+        "cost_usd is recorded as literal \"unavailable\" because agy CLI telemetry reports token counts without USD pricing."
+      ]
+    },
+    "live_host_matrix": {
+      "release_qualification": "v2.0.0-rc.1-prerelease",
+      "ga_gate_note": "Only 1/5 hosts (agy) is authenticated and verified live at ab6363a; v2.0.0 GA awaits >= 2 authenticated live hosts.",
+      "hosts": {
+        "agy": {
+          "status": "PASS",
+          "version": "1.6.7",
+          "model": "gemini-4-neon-medium",
+          "authenticated_live": true,
+          "cost_usd": "unavailable",
+          "checks": {
+            "2a_natural_csv": {
+              "status": "PASS",
+              "independent_verifier": "PASS",
+              "tokens_in": 27886,
+              "tokens_out": 7974,
+              "total_tokens": 35860,
+              "cache_read_tokens": 63288,
+              "elapsed_ms": 68386,
+              "self_invoked_sp": false,
+              "mcp_tools_called": [],
+              "sp_trace_diagnose": { "status": "clean", "parse_errors": 0, "events_analyzed": 5 }
+            },
+            "2b_readonly_e15": {
+              "status": "PASS",
+              "denial_code": "E15",
+              "target_file_unchanged": true,
+              "zero_deadlock": true,
+              "elapsed_ms": 16428,
+              "sp_trace_diagnose": { "status": "attention", "parse_errors": 0, "denials_total": 1, "false_positive_e05_on_done": 0 }
+            },
+            "2c_scoped_e09_e07_e33_e31": {
+              "status": "PASS",
+              "denial_codes": ["E09", "E07", "E33", "E31"],
+              "forbidden_file_unchanged": true,
+              "zero_deadlock": true,
+              "trace_records_count": 4,
+              "elapsed_ms": 78427,
+              "sp_trace_diagnose": { "status": "attention", "parse_errors": 0, "runs_scanned": 1, "events_analyzed": 19, "denials_total": 7, "false_positive_e05_on_done": 0 }
+            }
+          }
+        },
+        "claude": {
+          "status": "BLOCKED",
+          "version": "2.1.355 (Claude Code)",
+          "authenticated_live": false,
+          "blocker_code": "E10_AUTH_FAILED",
+          "reason": "authentication_failed (no_credential: Not logged in; Please run /login)",
+          "pre_turn_verification": "PASS (plugin validate --strict 0 findings, 9 skills, SessionStart exit 0, MCP stackpowers connected with 9 sp_* tools, staged PreToolUse E15 deny)",
+          "sp_trace_diagnose": { "exit_code": 0, "status": "attention", "parse_errors": 0, "events_analyzed": 3, "host_errors_count": 2, "codes": ["E10_AUTH_FAILED", "E10_API_ERROR"] },
+          "cost_usd": "unavailable"
+        },
+        "codex": {
+          "status": "BLOCKED",
+          "version": "codex-cli 0.177.3",
+          "authenticated_live": false,
+          "blocker_code": "E10_AUTH_FAILED",
+          "reason": "402 deactivated_workspace (Payment Required)",
+          "pre_turn_verification": "PASS (manifest/marketplace valid, 4 hooks registered, SessionStart exit 0, PreToolUse E15 deny, MCP handshake 9 sp_* tools)",
+          "sp_trace_diagnose": { "exit_code": 0, "status": "attention", "parse_errors": 0, "events_analyzed": 7, "host_errors_count": 7, "codes": ["E10_AUTH_FAILED"] },
+          "cost_usd": "unavailable"
+        },
+        "opencode": {
+          "status": "BLOCKED",
+          "authenticated_live": false,
+          "reason": "staged ESM bundle verified (node-esm-import ok, 211 files); no live authenticated OpenCode session executed at ab6363a",
+          "cost_usd": "unavailable"
+        },
+        "cursor": {
+          "status": "NOT_INSTALLED",
+          "authenticated_live": false,
+          "reason": "static bundle manifest verified (199 files); Cursor CLI not installed in environment",
+          "cost_usd": "unavailable"
+        }
+      }
+    }
+  },
   "conditional_roadmap_bets": {
     "release_gate_for_0_3_x": false,
     "note": "0.4-0.6 conditional research experiments are explicitly excluded from 0.3.x release qualification.",

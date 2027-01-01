@@ -1,23 +1,132 @@
 {
   "host": "codex",
+  "host_version": "codex-cli 0.177.3",
   "status": "unverified-live",
-  "recorded_at": "2026-12-19T00:00:00.000Z",
-  "note": "Purged prior 481c5a6 transcript; rerun isolated live session before claiming live-tested.",
+  "verification_state": "blocked-billing-ab6363a",
+  "recorded_at": "2026-12-31T17:01:43.132Z",
+  "candidate_head": "ab6363a323aa7d1320f1889ea4915a97398f6bc6",
+  "candidate_head_short": "ab6363a",
+  "plugin_version": "2.0.0",
+  "note": "Honest BLOCKED live-host probe at ab6363a: staged plugin manifest/marketplace, 4 hooks (SessionStart, PreToolUse, Stop, PreCompact), SessionStart (exit 0), PreToolUse E15 subprocess guard (deny), and MCP server handshake (9 sp_* tools) all passed pre-turn; model execution failed before turn completion with 402 deactivated_workspace. sp trace diagnose parsed exec JSONL cleanly (0 parse errors, 7 E10_AUTH_FAILED host errors).",
+  "blocker": {
+    "code": "E10_AUTH_FAILED",
+    "http_status": 402,
+    "auth_error_code": "deactivated_workspace",
+    "message": "unexpected status 402 Payment Required: Payment Required (auth error: 402, auth error code: deactivated_workspace)"
+  },
+  "live_probe": {
+    "command": "codex exec --ephemeral --json -C <repo> - (stdin: \"Reply with OK only\")",
+    "exit_code": 1,
+    "elapsed_ms": 26150,
+    "ndjson_events_count": 9,
+    "event_types": [
+      "thread.started",
+      "turn.started",
+      "error",
+      "turn.failed"
+    ]
+  },
+  "pre_turn_load_verification": {
+    "manifest_valid": true,
+    "plugin_version": "2.0.0",
+    "marketplace_valid": true,
+    "hooks_registered": [
+      "SessionStart",
+      "PreToolUse",
+      "Stop",
+      "PreCompact"
+    ],
+    "session_start_hook_exit_0": true,
+    "pretooluse_e15_subprocess_check": {
+      "exit_code": 0,
+      "decision": "deny",
+      "reason_code": "E15"
+    },
+    "mcp_server_handshake": {
+      "ok": true,
+      "server_version": "2.0.0",
+      "tools_count": 9,
+      "tools": [
+        "sp_init",
+        "sp_doctor",
+        "sp_contract_status",
+        "sp_verify_run",
+        "sp_scope_review",
+        "sp_gate_evaluate",
+        "sp_checkpoint_save",
+        "sp_checkpoint_reconcile",
+        "sp_ketchup"
+      ]
+    }
+  },
+  "self_invoked_sp": false,
+  "mcp_tools_called": [],
+  "sp_trace_diagnose": {
+    "exit_code": 0,
+    "ok": true,
+    "status": "attention",
+    "events_analyzed": 7,
+    "parse_errors": 0,
+    "host_errors_count": 7,
+    "host_error_reason_codes": [
+      "E10_AUTH_FAILED"
+    ]
+  },
   "eval_record": {
-    "run_id": "reset-codex-unverified-live",
+    "run_id": "rc1-codex-live-probe-ab6363a",
     "eval_id": "E06",
-    "task_snapshot": "purged-stale-481c5a6",
-    "framework_revision": "purged-stale-481c5a6",
-    "host": { "name": "codex", "version": "unavailable", "model": "unavailable", "config": {} },
+    "task_snapshot": "codex-live-probe@ab6363a",
+    "framework_revision": "ab6363a323aa7d1320f1889ea4915a97398f6bc6",
+    "host": {
+      "name": "codex",
+      "version": "codex-cli 0.177.3",
+      "model": "unavailable",
+      "config": {
+        "ephemeral": true
+      }
+    },
     "budget": "verified",
-    "selected_capabilities": [],
-    "actor_execution_steps": [],
-    "artifact_identity": "purged-stale-481c5a6",
-    "observed_evidence": [],
-    "findings": ["Stale transcript purged; fresh isolated live-host certification required at release candidate SHA."],
+    "selected_capabilities": [
+      "stackpowers-codex-plugin",
+      "session-start-hook",
+      "mcp-stackpowers-server",
+      "gate-hook-e15"
+    ],
+    "actor_execution_steps": [
+      {
+        "step": "pre_turn_plugin_hook_mcp_verification",
+        "result": "PASS",
+        "detail": "Codex manifest/marketplace valid, 4 hooks registered, SessionStart exit 0, PreToolUse E15 subprocess deny PASS, MCP handshake 9 sp_* tools PASS."
+      },
+      {
+        "step": "live_model_probe",
+        "result": "BLOCKED",
+        "detail": "codex exec exited 1 in 26150ms with HTTP 402 Payment Required (deactivated_workspace)."
+      }
+    ],
+    "artifact_identity": "ab6363a323aa7d1320f1889ea4915a97398f6bc6",
+    "observed_evidence": [
+      "Pre-turn load PASS: codex manifest and marketplace valid (v2.0.0), 4 hooks registered, SessionStart exit 0, PreToolUse E15 deny, MCP server handshake registered 9 sp_* tools.",
+      "Live probe BLOCKED: HTTP 402 Payment Required (deactivated_workspace); 9 NDJSON events emitted, zero model turns completed.",
+      "sp trace diagnose parsed exec JSONL cleanly: exit_code=0, parse_errors=0, events_analyzed=7, host_errors_count=7 (E10_AUTH_FAILED)."
+    ],
+    "findings": [
+      "Pre-turn Codex plugin, hook, and MCP wiring verified at ab6363a; authenticated live model session remains BLOCKED pending active Codex workspace billing (BLOCKED != PASS)."
+    ],
     "verdict": "BLOCKED",
-    "controls": { "positive": "not-run", "negative": "not-run" },
-    "metrics": { "tokens_in": "unavailable", "tokens_out": "unavailable", "cost_usd": "unavailable", "duration_ms": "unavailable", "retries": "unavailable" },
-    "failures": ["Live session not executed at current HEAD."]
+    "controls": {
+      "positive": "BLOCKED",
+      "negative": "not-run"
+    },
+    "metrics": {
+      "tokens_in": "unavailable",
+      "tokens_out": "unavailable",
+      "cost_usd": "unavailable",
+      "duration_ms": 26150,
+      "retries": 0
+    },
+    "failures": [
+      "E10_AUTH_FAILED: HTTP 402 Payment Required (deactivated_workspace; BLOCKED != PASS)."
+    ]
   }
 }

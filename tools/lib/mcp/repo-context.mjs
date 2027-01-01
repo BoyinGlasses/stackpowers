@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { detectHostCapabilities } from '../trigger-lint.mjs';
+import { detectHostCapabilities } from '../trigger/probe.mjs';
 import { findContractRepoRoot, isValidClosedContract } from '../contract-root.mjs';
+import { findGitMarker } from '../evidence/git-digest.mjs';
 import { isReadOnlyContract, resolveAuthority } from '../authority.mjs';
-import { validateVerifierOutPath } from '../verifier-runner.mjs';
+import { validateVerifierOutPath } from '../verifier/out-path.mjs';
 import { guardCliWritePath } from '../verifier/out-path.mjs';
 import { DEFAULT_CLI_PATH, PLUGIN_ROOT, isPlainObject } from './tools.mjs';
 
@@ -54,7 +55,6 @@ function inspectHookFile(rootDir, relPath, parseJson = false) {
   }
 }
 
-// Linked worktrees inherit the main checkout's contract (same rule as hooks).
 export function contractRootFor(repoDir) {
   try {
     return findContractRepoRoot(repoDir) || repoDir;
@@ -72,13 +72,11 @@ export function loadJsonStrict(filePath, label) {
   try {
     return { ok: true, data: JSON.parse(fs.readFileSync(filePath, 'utf8')) };
   } catch {
-    // Do not echo raw JSON.parse error snippets, which may contain file secrets.
     return { ok: false, error: `Invalid JSON in ${label}: ${filePath}` };
   }
 }
 
 // E15: an active read-only contract forbids every write-producing tool. Fail closed
-// when the active contract cannot be located, parsed, or declares no endpoint/authority.
 export function denyReadOnlyContract(contract, tool, contractPath = null) {
   const deny = (error, extra = {}) => ({ payload: { ok: false, verdict: 'BLOCKED', code: 'E15', tool, error, ...extra }, isError: true });
   if (!isPlainObject(contract)) {
@@ -134,6 +132,52 @@ function inspectActiveContract(repoDir) {
   }
 }
 
+function resolveGitExcludePath(absRepo) {
+  const dotGit = path.join(absRepo, '.git');
+  const st = fs.lstatSync(dotGit, { throwIfNoEntry: false });
+  if (!st || st.isSymbolicLink()) return null;
+  let gitDir = null;
+  if (st.isDirectory()) {
+    gitDir = dotGit;
+  } else if (st.isFile()) {
+    try {
+      const raw = fs.readFileSync(dotGit, 'utf8');
+      const m = raw.match(/^gitdir:\s*(.+)$/im);
+      if (m && m[1].trim()) {
+        const candidate = path.resolve(absRepo, m[1].trim());
+        if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+          gitDir = candidate;
+        }
+      }
+    } catch {
+      return null;
+    }
+  }
+  if (!gitDir) return null;
+  let commonDir = gitDir;
+  const commonFile = path.join(gitDir, 'commondir');
+  const commonStat = fs.lstatSync(commonFile, { throwIfNoEntry: false });
+  if (commonStat?.isFile() && !commonStat.isSymbolicLink()) {
+    try {
+      const relCommon = fs.readFileSync(commonFile, 'utf8').trim();
+      if (relCommon) {
+        const candidate = path.resolve(gitDir, relCommon);
+        if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+          commonDir = candidate;
+        }
+      }
+    } catch {
+    }
+  }
+  return path.join(commonDir, 'info', 'exclude');
+}
+
+function hasRunsIgnoreLine(raw) {
+  return String(raw || '')
+    .split(/\r?\n/)
+    .some((line) => /^\/?\.stackpowers(?:\/runs)?\/?$/.test(line.trim()));
+}
+
 export function runInitRepo({ repoDir = process.cwd(), dryRun = false, cliPath = DEFAULT_CLI_PATH } = {}) {
   const absRepo = path.resolve(repoDir || process.cwd());
   if (!fs.existsSync(absRepo) || !fs.statSync(absRepo).isDirectory()) {
@@ -145,15 +189,22 @@ export function runInitRepo({ repoDir = process.cwd(), dryRun = false, cliPath =
   const gitignorePath = path.join(absRepo, '.gitignore');
   const gitignoreExisted = fs.existsSync(gitignorePath);
   const gitignoreRaw = gitignoreExisted ? fs.readFileSync(gitignorePath, 'utf8') : '';
-  const hasIgnore = gitignoreRaw.split(/\r?\n/).some((line) => /^\/?\.stackpowers(?:\/runs)?\/?$/.test(line.trim()));
+  const excludePath = resolveGitExcludePath(absRepo);
+  const excludeExisted = Boolean(excludePath && fs.existsSync(excludePath));
+  const excludeRaw = excludeExisted ? fs.readFileSync(excludePath, 'utf8') : '';
+  const hasIgnore = hasRunsIgnoreLine(gitignoreRaw) || hasRunsIgnoreLine(excludeRaw);
+
+  const targetIgnorePath = excludePath || gitignorePath;
+  const targetIgnoreExisted = excludePath ? excludeExisted : gitignoreExisted;
+  const targetIgnoreRaw = excludePath ? excludeRaw : gitignoreRaw;
 
   let gitignoreStatus = 'already-present';
   let gitignoreUpdated = false;
   if (!hasIgnore) {
     if (dryRun) {
-      gitignoreStatus = gitignoreExisted ? 'would-append' : 'would-create';
+      gitignoreStatus = targetIgnoreExisted ? 'would-append' : 'would-create';
     } else {
-      const guard = guardCliWritePath(gitignorePath, { repoDir: absRepo, toolName: 'sp init' });
+      const guard = guardCliWritePath(targetIgnorePath, { repoDir: absRepo, toolName: 'sp init' });
       if (!guard.ok) {
         return {
           ok: false,
@@ -163,9 +214,10 @@ export function runInitRepo({ repoDir = process.cwd(), dryRun = false, cliPath =
           error: guard.error,
         };
       }
-      const prefix = gitignoreRaw.length > 0 && !gitignoreRaw.endsWith('\n') ? '\n' : '';
-      fs.writeFileSync(gitignorePath, `${gitignoreRaw}${prefix}.stackpowers/runs/\n`, 'utf8');
-      gitignoreStatus = gitignoreExisted ? 'appended' : 'created';
+      fs.mkdirSync(path.dirname(targetIgnorePath), { recursive: true });
+      const prefix = targetIgnoreRaw.length > 0 && !targetIgnoreRaw.endsWith('\n') ? '\n' : '';
+      fs.writeFileSync(targetIgnorePath, `${targetIgnoreRaw}${prefix}.stackpowers/runs/\n`, 'utf8');
+      gitignoreStatus = targetIgnoreExisted ? 'appended' : 'created';
       gitignoreUpdated = true;
     }
   }
@@ -181,7 +233,7 @@ export function runInitRepo({ repoDir = process.cwd(), dryRun = false, cliPath =
     stackpowers_dir: spDir,
     runs_dir: runsDir,
     stackpowers_created: !spDirExisted && !dryRun,
-    gitignore_path: gitignorePath,
+    gitignore_path: targetIgnorePath,
     gitignore_status: gitignoreStatus,
     gitignore_updated: gitignoreUpdated,
     detected_stacks: detectedStacks,
@@ -204,7 +256,8 @@ export function runDoctor({ repoDir = process.cwd(), pluginRoot = PLUGIN_ROOT, c
   const caps = detectHostCapabilities();
   const { detectedStacks, isMonorepo } = detectRepoStacks(absRepo);
   const contractInfo = inspectActiveContract(absRepo);
-  const hasGit = fs.existsSync(path.join(absRepo, '.git'));
+  const gitMarker = findGitMarker(absRepo);
+  const hasGit = Boolean(gitMarker);
   const hasSpDir = fs.existsSync(path.join(absRepo, '.stackpowers'));
   const hasManifest = (rel) => fs.existsSync(path.join(pluginRoot, rel));
   const hookFiles = {
@@ -223,14 +276,35 @@ export function runDoctor({ repoDir = process.cwd(), pluginRoot = PLUGIN_ROOT, c
   for (const [name, info] of Object.entries(hookFiles)) {
     if (info.required && !info.ok) issues.push(`Hook "${name}" (${info.path}) missing or invalid`);
   }
-  if (!caps.git.available) warnings.push('git binary not available on PATH');
+  const gitUnavailable = hasGit && !caps.git.available;
+  const gitUnavailableError = gitUnavailable
+    ? `E10_GIT_UNAVAILABLE: Git repository detected at ${gitMarker.root} (.git ${gitMarker.kind}), but git binary is not available on PATH`
+    : null;
+  if (gitUnavailable) {
+    issues.push(gitUnavailableError);
+  } else if (!caps.git.available) {
+    warnings.push('git binary not available on PATH');
+  }
   if (!hasGit) warnings.push(`Target repo ${absRepo} is not a git repository`);
   if (!hasSpDir) warnings.push(`Target repo ${absRepo} has no .stackpowers/ directory (run "init")`);
 
   return {
     ok: issues.length === 0,
+    ...(gitUnavailable
+      ? {
+          verdict: 'BLOCKED',
+          exitCode: 2,
+          code: 'E10_GIT_UNAVAILABLE',
+          error: gitUnavailableError,
+        }
+      : {}),
     node: nodeCheck,
-    git: { ...caps.git, repo_is_git: hasGit },
+    git: {
+      ...caps.git,
+      repo_is_git: hasGit,
+      ...(gitMarker ? { repo_root: gitMarker.root, dot_git_kind: gitMarker.kind } : {}),
+      ...(gitUnavailable ? { unavailable_for_repo: true } : {}),
+    },
     cli: cliCheck,
     repo: { path: absRepo, exists: true, has_git: hasGit, has_stackpowers_dir: hasSpDir, has_active_contract: contractInfo.active, contract: contractInfo, detected_stacks: detectedStacks, is_monorepo: isMonorepo },
     hosts: { claude: caps.claude, agy: caps.agy, codex: caps.codex, gh: caps.gh, opencode: caps.opencode, cursor: caps.cursor, dispatch_capabilities: caps.dispatch_capabilities },
@@ -244,11 +318,21 @@ export function runDoctor({ repoDir = process.cwd(), pluginRoot = PLUGIN_ROOT, c
   };
 }
 
-export function resolveRepoDir(args, ctx) {
-  const raw = args.repo_dir ?? ctx.defaultRepoDir ?? process.cwd();
+export function resolveRepoDir(args, ctx = {}) {
+  const hasExplicit = typeof args?.repo_dir === 'string' && args.repo_dir.trim().length > 0;
+  const raw = hasExplicit ? args.repo_dir.trim() : (ctx?.defaultRepoDir ?? process.cwd());
   const abs = path.resolve(raw);
   if (!fs.existsSync(abs) || !fs.statSync(abs).isDirectory()) {
     return { ok: false, error: `Repository directory does not exist: ${raw}`, repo: abs };
+  }
+  const pluginRoot = ctx?.pluginRoot ? path.resolve(ctx.pluginRoot) : PLUGIN_ROOT;
+  const norm = (p) => (process.platform === 'win32' ? canonicalizePath(p).toLowerCase() : canonicalizePath(p));
+  if (!hasExplicit && norm(abs) === norm(pluginRoot) && !findGitMarker(abs)) {
+    return {
+      ok: false,
+      error: `Explicit repo_dir is required: MCP server cwd defaulted to installed plugin root (${abs}), which is not a git repository. Pass repo_dir: "<path-to-target-repo>".`,
+      repo: abs,
+    };
   }
   return { ok: true, repoDir: abs };
 }

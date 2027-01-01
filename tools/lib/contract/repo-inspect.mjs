@@ -57,7 +57,6 @@ function readFileHeadSafe(filePath, maxBytes = 65536) {
       try {
         fs.closeSync(fd);
       } catch {
-        // ignore close error
       }
     }
   }
@@ -145,7 +144,6 @@ export function inspectPolyglotRepo(repoDir) {
         for (const root of parseWorkspaceRootDirs(ws, dirs)) pushUnique(workspaceDirs, root);
       }
     } catch {
-      // ignore malformed package.json
     }
   }
 
@@ -348,7 +346,6 @@ export function inferAllowedPaths(prompt, repoDir, polyContext = null, { route =
 
       if (found.length > 0) return found;
     } catch {
-      // fall back to wildcard
     }
   }
   return ['**'];

@@ -250,12 +250,25 @@ export function isDeferredWorkPath(filePath) {
 
 const EXEMPT_STATE_DATA_RE = /^\.stackpowers\/.+\.(?:json|diff|patch|log|txt|md|ya?ml|tsv)$/i;
 const EXEMPT_RUNS_DATA_RE = /^\.stackpowers\/runs\/.+\.(?:jsonl?|diff|patch|log|txt|md|ya?ml|tsv)$/i;
+const EXEMPT_VERIFIER_RE = /^\.stackpowers\/(?:verify|verifiers)\/.+$/i;
+const EXEMPT_CONTRACT_PATH_RE = /^\.stackpowers\/contract\.json$/i;
 
-export function isExemptStatePath(filePath, contract) {
-  if (isReadOnlyContract(contract)) return false;
-  if (isDeferredWorkPath(filePath)) return true;
+export function isExemptStatePath(filePath, contract, options = null) {
   const norm = normalizePosix(filePath);
-  return EXEMPT_RUNS_DATA_RE.test(norm) || EXEMPT_STATE_DATA_RE.test(norm);
+  if (isReadOnlyContract(contract)) {
+    // Allow newly saved (untracked/added) .stackpowers/contract.json from --save-readonly
+    // and untracked/added starter verifiers (.stackpowers/verify/* or verifiers/*),
+    // while still failing tracked modifications/deletions/renames (contract/verifier tampering).
+    if (EXEMPT_CONTRACT_PATH_RE.test(norm) || EXEMPT_VERIFIER_RE.test(norm)) {
+      if (options && (options.tracked === true || (options.status && options.status !== 'added'))) {
+        return false;
+      }
+      return true;
+    }
+    return false;
+  }
+  if (isDeferredWorkPath(filePath)) return true;
+  return EXEMPT_RUNS_DATA_RE.test(norm) || EXEMPT_STATE_DATA_RE.test(norm) || EXEMPT_VERIFIER_RE.test(norm);
 }
 
 export function globToRegex(pattern) {
