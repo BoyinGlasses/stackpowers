@@ -9,13 +9,23 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const HEAVY_FIRST = [
-  path.join('tests', 'm-v035-stack.test.mjs'),
   path.join('tests', 'tier5-adversarial.test.mjs'),
+  path.join('tests', 'release-packaging.test.mjs'),
   path.join('tests', 'e2e', 'tier4-workloads-and-gates.test.mjs'),
   path.join('tests', 'e2e', 'tier3-cross-feature.test.mjs'),
-  path.join('tests', 'm2-scope-diff.test.mjs'),
-  path.join('tests', 'm6-v021-hooks-regressions.test.mjs'),
-  path.join('tests', 'm-codex-hooks.test.mjs'),
+  path.join('tests', 'integration-ci-and-state.test.mjs'),
+  path.join('tests', 'verifier-bisect-scaffold-and-perf.test.mjs'),
+  path.join('tests', 'eval-and-honesty.test.mjs'),
+  path.join('tests', 'integration-shipping-and-stack.test.mjs'),
+  path.join('tests', 'manifest-and-ci-packaging.test.mjs'),
+  path.join('tests', 'scope-diff-and-invariants.test.mjs'),
+  path.join('tests', 'gate-surfaces-and-soundness.test.mjs'),
+  path.join('tests', 'evidence-and-freshness.test.mjs'),
+  path.join('tests', 'verifier-dx-and-polyglot.test.mjs'),
+  path.join('tests', 'e2e', 'tier2-catalog-and-packaging.test.mjs'),
+  path.join('tests', 'verifier-probes-and-fortress.test.mjs'),
+  path.join('tests', 'verifier-runner-and-proof.test.mjs'),
+  path.join('tests', 'evidence-gate-and-witness.test.mjs'),
 ];
 const HEAVY_RANK = new Map(HEAVY_FIRST.map((f, i) => [f, i]));
 
@@ -157,7 +167,7 @@ function listSuiteFiles(suite, rootDir = process.cwd()) {
   if (suite === 'unit') {
     return sortHeavyFirst(
       fs.readdirSync(testsDir)
-        .filter((f) => f.startsWith('m') && f.endsWith('.test.mjs'))
+        .filter((f) => f.endsWith('.test.mjs') && f !== 'tier5-adversarial.test.mjs')
         .sort()
         .map((f) => path.join('tests', f)),
     );
@@ -191,7 +201,7 @@ export function resolveTestConcurrency(env = process.env, cpuCount = os.cpus().l
     if (Number.isInteger(parsed) && parsed >= 1) return parsed;
   }
   const cpus = Number.isFinite(cpuCount) && cpuCount > 0 ? cpuCount : 2;
-  return Math.min(4, Math.max(2, Math.floor(cpus / 2)));
+  return Math.min(6, Math.max(2, Math.floor(cpus / 2)));
 }
 
 function supportsSkipPattern(nodeVersion = process.versions.node) {
