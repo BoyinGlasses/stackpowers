@@ -1449,7 +1449,12 @@ function initGitRepo(t, prefix, files = {}) {
 }
 
 function normPath(p) {
-  const n = path.normalize(p);
+  let resolved = path.resolve(p);
+  try {
+    resolved = fs.realpathSync.native(resolved);
+  } catch {
+  }
+  const n = path.normalize(resolved);
   return process.platform === 'win32' ? n.toLowerCase() : n;
 }
 
