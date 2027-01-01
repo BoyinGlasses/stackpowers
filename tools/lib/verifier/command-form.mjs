@@ -458,22 +458,46 @@ export function unwrapLocalBin(baseDir, binName) {
 }
 
 const NODE_TEST_VAL_FLAGS = /^--(?:test-name-pattern|test-skip-pattern|test-reporter|test-reporter-destination|test-concurrency|test-shard|test-timeout)$/;
+function globToRegex(pat) {
+  const s = String(pat || '').replace(/\\/g, '/').replace(/^\.\//, '');
+  let rx = '^';
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '*' && s[i + 1] === '*') { rx += s[i + 2] === '/' ? '(?:.*/)?' : '.*'; i += s[i + 2] === '/' ? 2 : 1; }
+    else if (s[i] === '*') rx += '[^/]*';
+    else if (s[i] === '?') rx += '[^/]';
+    else rx += /[.+^${}()|[\]\\]/.test(s[i]) ? `\\${s[i]}` : s[i];
+  }
+  return new RegExp(`${rx}$`);
+}
 function expandNodeTestDirArgs(args, baseDir) {
   if (!baseDir || !args.includes('--test')) return args;
   const out = [];
-  const collect = (dir, acc) => {
+  const collect = (dir, acc, filter) => {
     for (const ent of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
       if (ent.name === 'node_modules' || ent.name === '.git') continue;
       const full = path.join(dir, ent.name);
-      if (ent.isDirectory()) collect(full, acc);
-      else if (ent.isFile() && /\.(?:test|spec)\.[cm]?js$|^test(?:[-_.].+)?\.[cm]?js$/i.test(ent.name)) acc.push(path.relative(baseDir, full).replace(/\\/g, '/'));
+      if (ent.isDirectory()) collect(full, acc, filter);
+      else if (ent.isFile()) {
+        const rel = path.relative(baseDir, full).replace(/\\/g, '/');
+        if (filter(ent.name, rel)) acc.push(rel);
+      }
     }
   };
   for (let i = 0; i < args.length; i++) {
     const tok = args[i];
     if (tok.startsWith('-')) { out.push(tok); if (NODE_TEST_VAL_FLAGS.test(tok) && i + 1 < args.length) out.push(args[++i]); continue; }
+    if (/[*?]/.test(tok) && !tok.includes('..') && !path.isAbsolute(tok)) {
+      const re = globToRegex(tok);
+      const files = [];
+      collect(baseDir, files, (_, rel) => re.test(rel));
+      if (files.length) { out.push(...files); continue; }
+    }
     const abs = !/[*?[]/.test(tok) ? path.resolve(baseDir, tok) : null;
-    if (abs && fs.statSync(abs, { throwIfNoEntry: false })?.isDirectory()) { const files = []; collect(abs, files); if (files.length) { out.push(...files); continue; } }
+    if (abs && fs.statSync(abs, { throwIfNoEntry: false })?.isDirectory()) {
+      const files = [];
+      collect(abs, files, (name) => /\.(?:test|spec)\.[cm]?js$|^test(?:[-_.].+)?\.[cm]?js$/i.test(name));
+      if (files.length) { out.push(...files); continue; }
+    }
     out.push(tok);
   }
   return out;
